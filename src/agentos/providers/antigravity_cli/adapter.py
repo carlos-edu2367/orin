@@ -60,6 +60,9 @@ class AntigravityCliAdapter:
     capabilities: CliCapabilities = CliCapabilities(
         native_tool_loop=True,
         tool_list_changed=False,
+        # agy 1.5.18 drops large declarations from an oversized alwaysLoad set and does not
+        # expose newly loaded tools after SSE notifications; use Orin's checked dispatcher.
+        tool_search_dispatcher=True,
         # agy 1.5.6 attaches an image block of an MCP tool result to the model only up to ~10 KB; a larger
         # one is saved under its brain folder and the model gets just the path. The block is still sent (it
         # works for small images), and `offload_tool_images` has Orin also save every tool image in the

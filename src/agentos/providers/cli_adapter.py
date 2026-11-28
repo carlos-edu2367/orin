@@ -336,6 +336,8 @@ class CliCapabilities:
     # CLI's own store). When set, Orin saves each tool image in the workspace (`.orin/tool-media`) and names
     # the file in the tool result, so the model can open it with the CLI's native file reader.
     offload_tool_images: bool = False
+    # Keep a small eagerly loaded tool surface; execute search results through a stable dispatcher.
+    tool_search_dispatcher: bool = False
 
 
 AdapterCapabilities = CliCapabilities

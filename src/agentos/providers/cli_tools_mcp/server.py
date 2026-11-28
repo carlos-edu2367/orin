@@ -270,7 +270,7 @@ class TurnToolServer:
                         "annotations": {
                             "readOnlyHint": bool(spec.read_only or spec.parallel_safe)
                         },
-                        "_meta": {"antigravity/alwaysLoad": True},
+                        "_meta": {"antigravity/alwaysLoad": spec.always_load},
                     }
                     for spec in specs
                 ]

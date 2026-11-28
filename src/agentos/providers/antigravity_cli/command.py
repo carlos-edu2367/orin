@@ -534,6 +534,15 @@ def _media_note_from_gate_config(
     )
 
 
+ANTIGRAVITY_TOOL_DISCOVERY_NOTE = (
+    "# Orin tool discovery\n"
+    "Only a small core of Orin tools is loaded eagerly. For any other tool, call "
+    "ToolSearch with its name or task keywords. For native results call "
+    "CallMcpTool(server=\"orin\", tool=<returned name>, arguments={...}); "
+    "for external MCP results use their returned server slug. This also works when a tool "
+    "is missing from your declarations; do not switch to an unrelated MCP for workspace operations."
+)
+
 _SYSTEM_HISTORY_MARKERS: tuple[str, ...] = (
     "# Earlier turns of this conversation\n",
     "<orin_conversation_history>",
@@ -593,6 +602,7 @@ def _render_orin_agent_md(
         else ""
     )
     instructions_body = system_prompt.strip()
+    instructions_body = _inject_media_note_before_history(instructions_body, ANTIGRAVITY_TOOL_DISCOVERY_NOTE)
     if allow_native_media_read and workspace_root is not None:
         if media_note is None:
             media_note = antigravity_media_prompt_note(workspace_root)
@@ -638,6 +648,7 @@ def _update_agent_md_instructions(
     marker = "# Instructions"
     prefix = existing.split(marker, 1)[0] if marker in existing else ""
     instructions_body = system_prompt.strip()
+    instructions_body = _inject_media_note_before_history(instructions_body, ANTIGRAVITY_TOOL_DISCOVERY_NOTE)
     if "tools: [read_file]" in prefix:
         media_note: str | None = None
         gate_cfg_path = agent_md_path.parent.parent / MEDIA_GATE_CONFIG_FILENAME

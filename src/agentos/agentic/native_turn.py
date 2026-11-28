@@ -71,6 +71,7 @@ from .context_overflow import (
     strip_synthetic_error_from_messages,
     strip_synthetic_error_from_parts,
 )
+from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
 from .reminders import VOLATILE_REMINDER_CHARS, render_reminders, system_reminder
@@ -815,6 +816,7 @@ class RuntimeToolExecutor(ToolExecutor):
         clock: Callable[[], float] = time.monotonic,
         max_tool_call_seconds: int | float | None = None,
         offload_tool_images: bool = False,
+        tool_search_dispatcher: bool = False,
     ) -> None:
         self.runtime = runtime
         self.turn = turn
@@ -823,6 +825,10 @@ class RuntimeToolExecutor(ToolExecutor):
         self._same_message_read_window = max(0.0, float(same_message_read_window))
         self._clock = clock
         self._allow_deferral = bool(allow_deferral)
+        self.tool_search_dispatcher = bool(tool_search_dispatcher)
+        configure_dispatcher = getattr(runtime.toolset, "set_native_tool_dispatcher", None)
+        if callable(configure_dispatcher):
+            configure_dispatcher(self.tool_search_dispatcher)
         self._explicit_tool_schemas: list[dict[str, object]] | None = (
             list(tool_schemas) if tool_schemas is not None else None
         )
@@ -1051,6 +1057,11 @@ class RuntimeToolExecutor(ToolExecutor):
                     input_schema=params,
                     read_only=ro,
                     parallel_safe=ps,
+                    always_load=(
+                        not self.tool_search_dispatcher
+                        or int_name in ALWAYS_LOADED_CODE_TOOLS
+                        or int_name == "call_mcp_tool"
+                    ),
                 )
             )
             pub_names.add(pub_name)
@@ -1383,6 +1394,37 @@ class RuntimeToolExecutor(ToolExecutor):
                 text=f"Unknown tool '{request.name}'. Valid tools: {valid_list}",
                 is_error=True,
             )
+
+        # Resolve the stable transport envelope BEFORE batching: the actual target must pass
+        # the same phase, permission, hooks, accounting, cancellation and image pipeline as a direct call.
+        if (
+            self.tool_search_dispatcher
+            and internal_name == "call_mcp_tool"
+            and str(request.arguments.get("server") or "").strip().lower() == "orin"
+        ):
+            try:
+                if set(request.arguments) - {"server", "tool", "arguments"}:
+                    raise ValueError("Unexpected dispatcher arguments")
+                target = request.arguments.get("tool")
+                if not isinstance(target, str) or not target.strip():
+                    raise ValueError("Provide the Orin tool name")
+                target = _strip_mcp_prefix(target.strip())
+                target_key = self._resolve_internal_name(target)
+                if target_key == "call_mcp_tool" or target_key.startswith("mcp__"):
+                    raise ValueError("The orin dispatcher accepts native tools only, without recursive calls")
+                arguments = request.arguments.get("arguments", {})
+                if isinstance(arguments, str):
+                    arguments = json.loads(arguments)
+                if not isinstance(arguments, Mapping):
+                    raise ValueError("Tool arguments must be a JSON object")
+            except (ValueError, TypeError) as error:
+                return ToolCallResult(text=f"Invalid Orin tool invocation: {error}", is_error=True)
+            call_id = self.correlate(raw_name, request.arguments, request.meta)
+            return self.call_tool(ToolCallRequest(
+                name=target, arguments=dict(arguments),
+                meta={**request.meta, TOOL_USE_ID_META_KEY: call_id},
+                cancelled=request.cancelled,
+            ))
 
         if self.runtime.phases is not None:
             phase_schemas = self.runtime._tool_schemas(self.turn)
@@ -3286,6 +3328,9 @@ class NativeTurnRunner:
         adapter = getattr(self.provider, "adapter", None)
         adapter_name = str(getattr(adapter, "name", "claude") or "claude")
         adapter_caps = getattr(adapter, "capabilities", None)
+        configure_dispatcher = getattr(self.runtime.toolset, "set_native_tool_dispatcher", None)
+        if callable(configure_dispatcher):
+            configure_dispatcher(bool(getattr(adapter_caps, "tool_search_dispatcher", False)))
         allow_deferral = bool(
             getattr(adapter_caps, "tool_list_changed", True)
             if adapter_caps is not None
@@ -3420,6 +3465,7 @@ class NativeTurnRunner:
                 else None
             ),
             offload_tool_images=bool(getattr(adapter_caps, "offload_tool_images", False)),
+            tool_search_dispatcher=bool(getattr(adapter_caps, "tool_search_dispatcher", False)),
         )
         self._executor = executor
         sink = _RunnerSink(self, executor)

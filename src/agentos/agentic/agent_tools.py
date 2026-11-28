@@ -463,6 +463,12 @@ class AgentToolset(
     def set_allow_deferral(self, allowed: bool) -> None:
         self._allow_deferral = bool(allowed)
 
+    def set_native_tool_dispatcher(self, enabled: bool) -> None:
+        if bool(getattr(self, "_native_tool_dispatcher", False)) != bool(enabled):
+            self._native_tool_dispatcher = bool(enabled)
+            # Prompts may already have materialized definitions before the native runner starts.
+            self._definitions = None
+
     def set_tool_restrictions(
         self,
         *,

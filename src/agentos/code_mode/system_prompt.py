@@ -129,6 +129,12 @@ def render_code_system_prompt(options: CodePromptOptions) -> str:
             f"Whenever a Skill matches the task — even partially — call {t('use_skill')} first to load and follow its full instructions instead of improvising."
         )
     if has("search_mcp_tools"):
+        using.append(
+            f"- Use Orin\'s own workspace tools for reading, editing, searching and shell commands; "
+            f"external MCP servers complement them, not replace them. If an Orin tool is not visible, "
+            f"search its exact name with {t('search_mcp_tools')} (`select:Name`) and follow the returned invocation instructions "
+            "instead of switching to an unrelated MCP server. Report a tool-loading failure if it remains unavailable."
+        )
         if options.deferred_tool_names:
             deferred_labels = ", ".join(sorted(tool_label(name, options.public_names) for name in options.deferred_tool_names))
             using.append(

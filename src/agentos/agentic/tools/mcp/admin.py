@@ -159,6 +159,14 @@ class McpTools(McpResourceTools):
         docs: list[McpToolSearchDocument] = []
         by_qualified: dict[str, str] = {}
         deferred = frozenset() if not getattr(self, "_allow_deferral", True) else self.deferred_tool_names
+        if getattr(self, "_native_tool_dispatcher", False):
+            from agentos.agentic.tool_deferral import CODE_MODE_CORE_TOOLS
+            deferred = frozenset(
+                name for name in self._by_name
+                if not name.startswith("mcp__")
+                and (not self._code_mode_active or name in CODE_MODE_CORE_TOOLS)
+                and self._is_tool_permitted(name)
+            )
         for internal in sorted(deferred):
             definition = self._by_name.get(internal)
             if definition is None:
@@ -329,7 +337,14 @@ class McpTools(McpResourceTools):
             "tool_kind": "mcp",
             "mcp_action": "search_tools",
         }
-        if (
+        if getattr(self, "_native_tool_dispatcher", False):
+            note_text = (
+                "Orin tools are available on demand, even if absent from your tool declarations. "
+                "For tool_kind=native call call_mcp_tool(server=\"orin\", tool=<name>, arguments={...}); "
+                "for external MCP tools use their returned server slug. Do not substitute another MCP for Orin workspace tools."
+            )
+            payload["note"] = public_text(note_text) if self.name_translator is not None else note_text
+        elif (
             not getattr(self, "_allow_deferral", True)
             and external_mcp_activated
             and "call_mcp_tool" in available_defs
@@ -683,7 +698,7 @@ SPECS: tuple[ToolSpec, ...] = (
         read_only=False,
         policy_tags=("mcp", "mutates"),
         max_result_chars=100_000,
-        available=lambda self: (self._mcp_provider is not None),
+        available=lambda self: (self._mcp_provider is not None or getattr(self, "_native_tool_dispatcher", False)),
         order=650,
     ),
 )

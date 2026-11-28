@@ -39,6 +39,13 @@ def test_the_code_prompt_has_its_sections_and_speaks_public_names() -> None:
     assert leaked == []
 
 
+def test_missing_workspace_tools_are_searched_before_external_fallback() -> None:
+    prompt = render_code_system_prompt(_options())
+    assert "external MCP servers complement them, not replace them" in prompt
+    assert "`ToolSearch` (`select:Name`)" in prompt
+    assert "Report a tool-loading failure" in prompt
+
+
 def test_internal_names_without_the_flag() -> None:
     prompt = render_code_system_prompt(_options(public=False))
     assert "`read_file`" in prompt and "`Read`" not in prompt

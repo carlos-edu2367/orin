@@ -12,6 +12,7 @@ class McpToolSpec:
     input_schema: Mapping[str, Any]
     read_only: bool = False
     parallel_safe: bool = False
+    always_load: bool = True
 
 
 @dataclass(frozen=True, slots=True)
