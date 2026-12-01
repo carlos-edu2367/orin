@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agentos.agentic.tools._shared import ToolPolicyHints
 from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
 from agentos.settings import EffectiveSettings
 
@@ -301,6 +302,7 @@ class PermissionEngine:
         *,
         plan_mode_active: bool = False,
         extra_allow: tuple[PermissionRule, ...] = (),
+        tool_hints: ToolPolicyHints | None = None,
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
@@ -308,13 +310,19 @@ class PermissionEngine:
         resolved = normalize_permission_mode(mode)
         dialect = "powershell" if internal == "powershell" else self.ctx.shell
         analysis = analyze_for(str(args.get("command") or ""), dialect) if internal in SHELL_TOOLS else None
+        trusted_ro_mcp = bool(
+            tool_hints is not None
+            and tool_hints.read_only
+            and tool_hints.mcp_trusted
+            and not tool_hints.destructive
+        )
 
         denied = self._first(self._deny, internal, args, analysis, any_meaning=True)
         if denied is not None:
             return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source)
 
         if plan_mode_active or resolved is CodePermissionMode.PLAN_MODE:
-            if internal in READ_ONLY_TOOLS or internal in PLAN_MODE_NO_PROMPT_TOOLS:
+            if internal in READ_ONLY_TOOLS or internal in PLAN_MODE_NO_PROMPT_TOOLS or trusted_ro_mcp:
                 return PermissionDecision("allow", "read-only tool in plan mode")
             if internal in {"run_subagent", "ask_agent"}:
                 kind = str(args.get("subagent_type") or args.get("name") or "").strip().lower()
@@ -323,6 +331,20 @@ class PermissionEngine:
             if internal in EDIT_FAMILY and self._is_plan_file(args):
                 return PermissionDecision("allow", "plan file")
             return PermissionDecision("deny", "plan mode is read-only")
+
+        if tool_hints is not None and tool_hints.destructive:
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    "Destructive MCP tool denied in dont_ask mode",
+                    source="destructive_hint",
+                )
+            return PermissionDecision(
+                "ask",
+                "Destructive MCP tool requires explicit human approval",
+                source="destructive_hint",
+                requires_human=True,
+            )
 
         asked = self._first(self._ask, internal, args, analysis, any_meaning=True)
         if asked is not None:
@@ -353,7 +375,7 @@ class PermissionEngine:
         if allowed is not None:
             return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source)
 
-        if internal in READ_ONLY_TOOLS or internal in DELEGATION_TOOLS:
+        if internal in READ_ONLY_TOOLS or internal in DELEGATION_TOOLS or trusted_ro_mcp:
             return PermissionDecision("allow", "read-only or delegation tool")
         if internal in NO_PROMPT_TOOLS:
             return PermissionDecision("allow", "a tool that never prompts")

@@ -244,6 +244,7 @@ class McpServerService:
                     "name": item.name,
                     "description": item.description,
                     "input_schema": dict(item.input_schema),
+                    "annotations": item.annotations_dict or None,
                     "enabled": (
                         (prior_enabled[item.name] and (allowset is None or item.name in allowset))
                         if item.name in prior_enabled

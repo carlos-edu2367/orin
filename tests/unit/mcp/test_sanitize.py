@@ -56,3 +56,56 @@ def test_the_description_is_truncated_rather_than_dropped():
     tools = sanitize_tool_descriptors([{"name": "t", "description": "x" * 10_000, "inputSchema": {"type": "object"}}])
     assert len(tools[0].description) == 8192
 
+
+def test_mcp_protocol_annotations_are_parsed_strictly_as_booleans():
+    tools = sanitize_tool_descriptors([
+        {
+            "name": "ro_tool",
+            "description": "Read items",
+            "inputSchema": {"type": "object"},
+            "annotations": {
+                "readOnlyHint": True,
+                "destructiveHint": False,
+                "idempotentHint": True,
+                "openWorldHint": False,
+                "unknownHint": True,
+            },
+        },
+        {
+            "name": "dirty_annotations",
+            "description": "Non-boolean values are discarded",
+            "inputSchema": {"type": "object"},
+            "annotations": {
+                "readOnlyHint": "true",
+                "destructiveHint": 1,
+                "idempotentHint": None,
+                "openWorldHint": [],
+            },
+        },
+        {
+            "name": "no_annotations",
+            "description": "Absent annotations default to None",
+            "inputSchema": {"type": "object"},
+        },
+    ])
+    by_name = {item.name: item for item in tools}
+    assert by_name["ro_tool"].read_only_hint is True
+    assert by_name["ro_tool"].destructive_hint is False
+    assert by_name["ro_tool"].idempotent_hint is True
+    assert by_name["ro_tool"].open_world_hint is False
+    assert by_name["ro_tool"].annotations_dict == {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    }
+    assert by_name["dirty_annotations"].read_only_hint is None
+    assert by_name["dirty_annotations"].destructive_hint is None
+    assert by_name["dirty_annotations"].idempotent_hint is None
+    assert by_name["dirty_annotations"].open_world_hint is None
+    assert by_name["dirty_annotations"].annotations_dict == {}
+    assert by_name["no_annotations"].read_only_hint is None
+    assert by_name["no_annotations"].destructive_hint is None
+    assert by_name["no_annotations"].annotations_dict == {}
+
+

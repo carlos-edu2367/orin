@@ -102,6 +102,7 @@ def file_bundle(server: FileServer, *, user_id: str) -> ServerBundle:
         server_id=f"file:{server.scope}:{slug}", user_id=user_id, slug=slug, display_name=server.name,
         transport=transport, command=server.command or None, args=server.args,
         url=server.url or None, state=McpServerState.ACTIVE, origin=server.scope, cwd=server.cwd,
+        hints_trusted=server.hints_trusted,
     )
     # An SDK server's "environment" is its relay key (W6), set by the turn that can reach the host.
     secrets = dict(server.env) if stdio or server.transport == "sdk" else {f"header:{name}": value for name, value in server.headers}

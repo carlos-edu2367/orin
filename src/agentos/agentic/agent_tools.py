@@ -121,7 +121,7 @@ from agentos.agentic.tools._shared import (  # noqa: F401 - re-exported for call
     _VERIFICATION_CMD_RE, is_verification_command, _DEV_SERVER_CMD_RE, _SERVER_READY_RE,
     _URL_EXTRACT_RE, _GLOB_IGNORED_DIRS, AgentToolError, _HUNK_HEADER_RE, _MAX_PATCH_HUNKS,
     _MAX_PATCH_LINES, _MAX_PATCH_LINE_CHARS, compute_structured_patch, _PARAM_ALIASES,
-    _broker_arguments, coerce_tool_arguments, ToolDefinition, _safe_public_input, ToolOutcome,
+    _broker_arguments, coerce_tool_arguments, ToolDefinition, ToolPolicyHints, _safe_public_input, ToolOutcome,
     _schema, _TEXT, _QUESTION_ID, _TextExtractor, _bounded, _bounded_output, _public_url,
     _terminate_pid, _terminate_process_tree, _process_is_running, _append_reminder,
     TRUNCATED_ARGUMENTS_MESSAGE, MALFORMED_ARGUMENTS_MESSAGE, parse_arguments,
@@ -144,6 +144,17 @@ READ_ONLY_FILE_TOOLS: frozenset[str] = frozenset(
     }
 )
 VALID_ACCESS_MODES: frozenset[str] = frozenset({"prompt_only", "read_only", "full"})
+
+
+def _is_trusted_read_only_mcp(definition: ToolDefinition) -> bool:
+    """True only for remote `mcp__*` tools from trusted servers declaring readOnlyHint=True and not destructive."""
+    return (
+        definition.kind == "mcp"
+        and definition.name.startswith("mcp__")
+        and definition.read_only
+        and not definition.destructive
+        and bool(definition.policy_hints and definition.policy_hints.mcp_trusted)
+    )
 
 
 def _bounded_value(value: Any, depth: int = 0) -> Any:
@@ -346,7 +357,7 @@ class AgentToolset(
         self._skill_load_recorder = skill_load_recorder
         self._policy = policy
         self._loaded_skills: set[tuple[str, str]] = set()
-        self._mcp_provider = None if restricted_access else mcp_provider
+        self._mcp_provider = None if clean_access_mode == "prompt_only" else mcp_provider
         self._mcp_service = None if restricted_access else mcp_service
         self._mcp_user_id = mcp_user_id
         self._plugin_service = None if restricted_access else plugin_service
@@ -578,7 +589,7 @@ class AgentToolset(
         from agentos.agentic.tools.registry import default_registry
 
         items: list[ToolDefinition] = [spec.bind(self) for spec in default_registry().specs() if spec.available(self)]
-        if self._mcp_provider is not None and self._access_mode != "read_only":
+        if self._mcp_provider is not None:
             # Remote tools come last so a server can never shadow a native tool
             # name, and the namespace prefix already makes collision impossible.
             native = {item.name for item in items}
@@ -596,16 +607,34 @@ class AgentToolset(
                 built: tuple[ToolDefinition, ...] = ()
             else:
                 built = self._build_definitions()
+                has_trusted_ro_mcp = any(_is_trusted_read_only_mcp(x) for x in built)
                 if self._access_mode == "read_only":
-                    built = tuple(item for item in built if item.name in READ_ONLY_FILE_TOOLS)
+                    built = tuple(
+                        item for item in built
+                        if (
+                            item.name in READ_ONLY_FILE_TOOLS
+                            or _is_trusted_read_only_mcp(item)
+                            or (item.name == "call_mcp_tool" and has_trusted_ro_mcp)
+                        )
+                    )
                 elif self._read_only_mode:
                     built = tuple(
                         item for item in built
-                        if item.read_only and item.name not in {
-                            "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
-                            "verify_project", "create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent",
-                            "generate_image", "generate_audio", "generate_video",
-                        }
+                        if (
+                            _is_trusted_read_only_mcp(item)
+                            if item.name.startswith("mcp__")
+                            else (
+                                has_trusted_ro_mcp
+                                if item.name == "call_mcp_tool"
+                                else (
+                                    item.read_only and item.name not in {
+                                        "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
+                                        "verify_project", "create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent",
+                                        "generate_image", "generate_audio", "generate_video",
+                                    }
+                                )
+                            )
+                        )
                     )
                 if self._policy is not None:
                     built = tuple(item for item in built if self._policy.allows(item.name, item.policy_tags))
@@ -1029,13 +1058,20 @@ class AgentToolset(
                 "PROMPT_ONLY_SUBAGENT",
             )
         if self._access_mode == "read_only" and name not in READ_ONLY_FILE_TOOLS:
-            return ToolOutcome(
-                "failed",
-                "Bloqueado em subagente somente-leitura",
-                f"Tool '{name}' is not allowed in read-only subagent mode.",
-                {"tool_kind": "filesystem"},
-                "READ_ONLY_SUBAGENT",
-            )
+            allowed_ro_mcp = False
+            if name.startswith("mcp__"):
+                try:
+                    allowed_ro_mcp = _is_trusted_read_only_mcp(self.resolve(name))
+                except AgentToolError:
+                    allowed_ro_mcp = False
+            if not allowed_ro_mcp:
+                return ToolOutcome(
+                    "failed",
+                    "Bloqueado em subagente somente-leitura",
+                    f"Tool '{name}' is not allowed in read-only subagent mode.",
+                    {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
+                    "READ_ONLY_SUBAGENT",
+                )
         if self._read_only_mode and (
             name.startswith("mcp__")
             or name in {
@@ -1043,13 +1079,20 @@ class AgentToolset(
                 "generate_image", "generate_audio", "generate_video",
             }
         ):
-            return ToolOutcome(
-                "failed",
-                "Bloqueado em subagente somente-leitura",
-                f"Tool '{name}' is not allowed in read-only subagent mode.",
-                {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
-                "READ_ONLY_SUBAGENT",
-            )
+            allowed_ro_mcp = False
+            if name.startswith("mcp__"):
+                try:
+                    allowed_ro_mcp = _is_trusted_read_only_mcp(self.resolve(name))
+                except AgentToolError:
+                    allowed_ro_mcp = False
+            if not allowed_ro_mcp:
+                return ToolOutcome(
+                    "failed",
+                    "Bloqueado em subagente somente-leitura",
+                    f"Tool '{name}' is not allowed in read-only subagent mode.",
+                    {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
+                    "READ_ONLY_SUBAGENT",
+                )
         try:
             definition = self.resolve(name)
         except AgentToolError as error:
@@ -1065,6 +1108,7 @@ class AgentToolset(
                 broker_args,
                 self._permission_mode,
                 plan_mode_active=True,
+                tool_hints=definition.policy_hints,
             )
             if plan_decision == "deny":
                 return ToolOutcome(
@@ -1084,12 +1128,15 @@ class AgentToolset(
             or self._permission_broker.has_rules()
             or self._permission_mode.value == "dont_ask"
             or name.startswith("mcp__")
+            or definition.destructive
         ):
             decision = self._permission_broker.decide(
                 broker_tool_name,
                 broker_args,
                 self._permission_mode,
-                plan_mode_active=self._plan_mode_active, extra_allow=self.skill_grants(),
+                plan_mode_active=self._plan_mode_active,
+                extra_allow=self.skill_grants(),
+                tool_hints=definition.policy_hints,
             )
             from agentos.permissions.engine import PermissionDecision
             from .tools.mcp.admin import apply_wrapper_ask_decision
@@ -1153,7 +1200,11 @@ class AgentToolset(
                             candidate_broker_args = _broker_arguments(name, candidate)
                             if self._plan_mode_active or self._permission_mode.value == "plan_mode":
                                 if self._permission_broker.evaluate(
-                                    broker_tool_name, candidate_broker_args, self._permission_mode, plan_mode_active=True,
+                                    broker_tool_name,
+                                    candidate_broker_args,
+                                    self._permission_mode,
+                                    plan_mode_active=True,
+                                    tool_hints=definition.policy_hints,
                                 ) == "deny":
                                     return ToolOutcome(
                                         "failed",
@@ -1166,7 +1217,9 @@ class AgentToolset(
                                 broker_tool_name,
                                 candidate_broker_args,
                                 self._permission_mode,
-                                plan_mode_active=self._plan_mode_active, extra_allow=self.skill_grants(),
+                                plan_mode_active=self._plan_mode_active,
+                                extra_allow=self.skill_grants(),
+                                tool_hints=definition.policy_hints,
                             )
                             if recheck.behavior == "deny":
                                 return ToolOutcome(
@@ -1198,6 +1251,7 @@ class AgentToolset(
                         conversation_id=self.conversation_id,
                         permission_mode=self._permission_mode,
                         emit_request=self._on_permission_request,
+                        allow_rule_suggestion=not definition.destructive,
                     )
                     if perm_result.get("decision") not in {"allow_once", "allow_always"}:
                         reason_text = str(perm_result.get("reason") or "").strip()

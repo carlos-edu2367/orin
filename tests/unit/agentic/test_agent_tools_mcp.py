@@ -602,7 +602,8 @@ def test_call_mcp_tool_rejects_recursion_server_orin_and_restricted_access_modes
         out = restricted.invoke("call_mcp_tool", {"server": "srv", "tool": "echo", "arguments": {"msg": "x"}})
         assert out.status == "failed"
         assert out.error_code == expected_code
-        assert spy.definitions_called == 0
+        if expected_code == "PROMPT_ONLY_SUBAGENT":
+            assert spy.definitions_called == 0
         assert events == []
         assert not restricted.active_mcp_tool_names
 

@@ -32,8 +32,15 @@ def row_to_config(row: Mapping[str, Any]) -> McpServerConfig:
 
 
 def row_to_tool(row: Mapping[str, Any]) -> McpToolDescriptor:
-    return McpToolDescriptor(name=str(row["name"]), description=str(row["description"]),
-                             input_schema=dict(row["input_schema"] or {}))
+    from agentos.mcp.sanitize import _parse_annotations
+
+    hints = _parse_annotations(row.get("annotations"))
+    return McpToolDescriptor(
+        name=str(row["name"]),
+        description=str(row["description"]),
+        input_schema=dict(row["input_schema"] or {}),
+        **hints,
+    )
 
 
 def public_summary(row: Mapping[str, Any], *, tool_count: int) -> dict[str, Any]:

@@ -1191,6 +1191,7 @@ mcp_server_tools = Table(
     Column("name", String(64), nullable=False),
     Column("description", Text(), nullable=False),
     Column("input_schema", JSON(), nullable=False),
+    Column("annotations", JSON(), nullable=True),
     Column("enabled", Boolean(), nullable=False, server_default="true"),
     Column("discovered_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("server_id", "name", name="uq_mcp_server_tools_ref"),

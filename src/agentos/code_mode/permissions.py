@@ -414,6 +414,7 @@ class ToolPermissionBroker:
         mode: str | CodePermissionMode | CodeAutonomy | None = None,
         plan_mode_active: bool = False,
         extra_allow: tuple = (),
+        tool_hints: Any = None,
     ) -> PermissionDecision:
         effective = mode if mode is not None else permission_mode
         return self.engine().decide(
@@ -422,6 +423,7 @@ class ToolPermissionBroker:
             normalize_permission_mode(effective),
             plan_mode_active=plan_mode_active,
             extra_allow=tuple(extra_allow or ()),
+            tool_hints=tool_hints,
         )
 
     def evaluate(
@@ -432,9 +434,17 @@ class ToolPermissionBroker:
         *,
         mode: str | CodePermissionMode | CodeAutonomy | None = None,
         plan_mode_active: bool = False,
+        tool_hints: Any = None,
     ) -> PermissionEvaluation:
         """Evaluate ``(tool_name, arguments, permission_mode)`` -> ``'allow' | 'ask' | 'deny'``."""
-        return self.decide(tool_name, arguments, permission_mode, mode=mode, plan_mode_active=plan_mode_active).behavior  # type: ignore[return-value]
+        return self.decide(
+            tool_name,
+            arguments,
+            permission_mode,
+            mode=mode,
+            plan_mode_active=plan_mode_active,
+            tool_hints=tool_hints,
+        ).behavior  # type: ignore[return-value]
 
     def request_path(self, request_id: str) -> Path:
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(request_id).strip())

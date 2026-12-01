@@ -435,6 +435,17 @@ def coerce_tool_arguments(tool_name: str, arguments: Mapping[str, Any]) -> tuple
 
 
 @dataclass(frozen=True, slots=True)
+class ToolPolicyHints:
+    """Protocol/policy hints carried from tool discovery into PermissionEngine (R-18)."""
+
+    read_only: bool = False
+    destructive: bool = False
+    idempotent: bool = False
+    open_world: bool = False
+    mcp_trusted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str
     description: str
@@ -458,6 +469,8 @@ class ToolDefinition:
     concurrency_safe: bool = False
     input_model: Any = None
     output_model: Any = None
+    destructive: bool = False
+    policy_hints: ToolPolicyHints | None = None
 
     def schema(self) -> dict[str, Any]:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": dict(self.parameters)}}

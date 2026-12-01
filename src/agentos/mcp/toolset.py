@@ -180,6 +180,16 @@ def connector_for(oauth: "McpOAuth | None") -> Connector:
     return connect
 
 
+def _server_hints_trusted(config: McpServerConfig) -> bool:
+    """Whether ``readOnlyHint`` from ``config`` is trusted for policy relaxation (R-18).
+
+    ``destructiveHint`` is always honored regardless of trust (asymmetric fail-closed rule).
+    """
+    if config.origin == "orin":
+        return config.state is McpServerState.ACTIVE
+    return bool(config.hints_trusted)
+
+
 class McpToolProvider:
     def __init__(
         self,
@@ -501,21 +511,38 @@ class McpToolProvider:
 
 
     def definitions(self) -> tuple[Any, ...]:
-        from agentos.agentic.agent_tools import ToolDefinition
+        from agentos.agentic.agent_tools import ToolDefinition, ToolPolicyHints
 
         built: list[ToolDefinition] = []
         for config, tools, secrets in self._bundles:
+            trusted = _server_hints_trusted(config)
             for tool in tools:
                 description = f"[{config.display_name}] {tool.description}".strip()[:MAX_DESCRIPTION_CHARS + 128]
+                is_destructive = tool.destructive_hint is True
+                effective_read_only = (tool.read_only_hint is True) and trusted and (not is_destructive)
+                hints = ToolPolicyHints(
+                    read_only=effective_read_only,
+                    destructive=is_destructive,
+                    idempotent=tool.idempotent_hint is True,
+                    open_world=tool.open_world_hint is True,
+                    mcp_trusted=trusted,
+                )
+                tags: list[str] = ["mcp", "readonly" if effective_read_only else "mutates"]
+                if is_destructive:
+                    tags.append("destructive")
+                tags.append(f"mcp:{config.slug}")
                 built.append(ToolDefinition(
                     qualified_tool_name(config.slug, tool.name),
                     description,
                     dict(tool.input_schema),
                     self._handler(config, secrets, tool),
                     "mcp",
-                    read_only=False,
-                    policy_tags=("mcp", "mutates", f"mcp:{config.slug}"),
+                    read_only=effective_read_only,
+                    policy_tags=tuple(tags),
                     max_result_size_chars=mcp_output_limit_chars(),
+                    concurrency_safe=effective_read_only,
+                    destructive=is_destructive,
+                    policy_hints=hints,
                 ))
         return tuple(built)
 

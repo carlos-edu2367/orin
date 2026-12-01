@@ -249,6 +249,19 @@ def _targets(internal: str, arguments: Mapping[str, Any], ctx: MatchContext) -> 
     return path_meanings(str(raw), ctx.workspace_root, home=ctx.home)
 
 
+def is_wildcard_mcp_rule(rule: PermissionRule) -> bool:
+    """True for wildcard MCP rules (``mcp__*``, ``mcp__srv__*``, or server-level ``mcp__srv``)."""
+    tool = str(rule.tool or "")
+    if tool in {"*", "mcp__*"}:
+        return True
+    if not tool.startswith("mcp__"):
+        return False
+    if tool.endswith("__*") or tool.endswith("*"):
+        return True
+    # `mcp__<server>` (only one `__`) matches every tool on that server.
+    return tool.count("__") == 1
+
+
 def rule_matches(
     rule: PermissionRule,
     internal: str,

@@ -462,11 +462,7 @@ class McpTools(McpResourceTools):
                 "Tool 'call_mcp_tool' is not allowed in prompt_only subagent mode.",
                 error_code="PROMPT_ONLY_SUBAGENT",
             )
-        if access_mode == "read_only" or self._read_only_mode:
-            raise AgentToolError(
-                "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
-                error_code="READ_ONLY_SUBAGENT",
-            )
+        is_restricted_ro = access_mode == "read_only" or bool(self._read_only_mode)
 
         if server is not None and not isinstance(server, str):
             raise AgentToolError("'server' must be a string.", error_code="INVALID_ARGUMENTS")
@@ -491,6 +487,11 @@ class McpTools(McpResourceTools):
             )
 
         if self._mcp_provider is None:
+            if is_restricted_ro:
+                raise AgentToolError(
+                    "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
+                    error_code="READ_ONLY_SUBAGENT",
+                )
             raise AgentToolError("No active MCP servers are connected in this conversation.")
 
         parsed_args: dict[str, Any] = {}
@@ -538,7 +539,16 @@ class McpTools(McpResourceTools):
                     if not clean_server_low or slug in matching_slugs:
                         resolved_def = definition
                         break
+        is_restricted_ro = (
+            getattr(self, "_access_mode", "full") == "read_only"
+            or getattr(self, "_read_only_mode", False)
+        )
         if resolved_def is None:
+            if is_restricted_ro:
+                raise AgentToolError(
+                    f"Tool '{clean_tool}' is not allowed in read-only subagent mode.",
+                    error_code="READ_ONLY_SUBAGENT",
+                )
             raise AgentToolError(
                 f"MCP tool '{clean_tool}' was not found on server '{clean_server}'. "
                 "Call search_mcp_tools or inspect_mcp_server to check the exact tool name and schema."
@@ -548,6 +558,14 @@ class McpTools(McpResourceTools):
                 "Recursive or non-MCP invocation via call_mcp_tool is not allowed.",
                 error_code="RECURSIVE_TOOL_CALL",
             )
+        if is_restricted_ro:
+            from agentos.agentic.agent_tools import _is_trusted_read_only_mcp
+
+            if not _is_trusted_read_only_mcp(resolved_def):
+                raise AgentToolError(
+                    f"Tool '{resolved_def.name}' is not allowed in read-only subagent mode.",
+                    error_code="READ_ONLY_SUBAGENT",
+                )
         return resolved_def, parsed_args
 
     @contextmanager
@@ -577,6 +595,18 @@ class McpTools(McpResourceTools):
                 "PROMPT_ONLY_SUBAGENT",
             )
         if getattr(self, "_access_mode", "full") == "read_only" or getattr(self, "_read_only_mode", False):
+            if getattr(self, "_mcp_provider", None) is not None:
+                from agentos.agentic.agent_tools import _is_trusted_read_only_mcp
+
+                self.definitions()
+                by_name = getattr(self, "_by_name", {})
+                if tool_name == "call_mcp_tool":
+                    if "call_mcp_tool" in by_name:
+                        return None
+                elif tool_name.startswith("mcp__"):
+                    defn = by_name.get(tool_name)
+                    if defn is not None and _is_trusted_read_only_mcp(defn):
+                        return None
             return ToolOutcome(
                 "failed",
                 "Bloqueado em subagente somente-leitura",
@@ -664,10 +694,16 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
             error_code="PROMPT_ONLY_SUBAGENT",
         )
     if access_mode == "read_only" or getattr(toolset, "_read_only_mode", False):
-        raise AgentToolError(
-            "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
-            error_code="READ_ONLY_SUBAGENT",
-        )
+        has_ro_dispatch = False
+        if getattr(toolset, "_mcp_provider", None) is not None:
+            defs_fn = getattr(toolset, "definitions", None)
+            if callable(defs_fn):
+                has_ro_dispatch = any(getattr(item, "name", None) == "call_mcp_tool" for item in defs_fn())
+        if not has_ro_dispatch:
+            raise AgentToolError(
+                "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
+                error_code="READ_ONLY_SUBAGENT",
+            )
     policy = getattr(toolset, "_policy", None)
     allows = getattr(policy, "allows", None)
     if callable(allows) and not allows("call_mcp_tool", CALL_MCP_TOOL_POLICY_TAGS):
