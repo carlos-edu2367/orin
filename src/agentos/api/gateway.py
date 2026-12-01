@@ -3520,6 +3520,9 @@ def create_app(services: ApiServices) -> FastAPI:
     register_memory_lint_routes(app, services, principal_for)
     from .memory_consolidation_routes import register_memory_consolidation_routes
     register_memory_consolidation_routes(app, services, principal_for)
+
+    from .onboarding_routes import register_onboarding_routes
+    register_onboarding_routes(app, services, principal_for)
     from .memory_review_routes import register_memory_review_routes
     register_memory_review_routes(app, services, principal_for)
     from .agent_message_routes import register_agent_message_routes

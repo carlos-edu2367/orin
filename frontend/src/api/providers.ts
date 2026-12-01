@@ -410,6 +410,65 @@ export function getAntigravityCliStatus(client: ApiClient, signal?: AbortSignal)
   })
 }
 
+export type ClaudeCliStatus = {
+  installed: boolean
+  version: string | null
+  supported: boolean
+  authenticated: boolean
+  login_command: string
+}
+
+function parseClaudeCliStatus(value: unknown): ClaudeCliStatus {
+  const data = record(value)
+  if (typeof data.installed !== 'boolean') throw invalidResponseError()
+  if (typeof data.supported !== 'boolean') throw invalidResponseError()
+  if (typeof data.authenticated !== 'boolean') throw invalidResponseError()
+  return {
+    installed: data.installed,
+    version: nullableString(data.version),
+    supported: data.supported,
+    authenticated: data.authenticated,
+    login_command:
+      typeof data.login_command === 'string' && data.login_command.length > 0
+        ? data.login_command
+        : 'claude login',
+  }
+}
+
+export function getClaudeCliStatus(client: ApiClient, signal?: AbortSignal): Promise<ClaudeCliStatus> {
+  return client.request({
+    path: '/v1/providers/claude-cli/status',
+    signal,
+    parse: parseClaudeCliStatus,
+  })
+}
+
+export type OnboardingStatus = {
+  has_configured_provider: boolean
+  configured_providers: string[]
+  available_clis: string[]
+}
+
+export function getOnboardingStatus(client: ApiClient, signal?: AbortSignal): Promise<OnboardingStatus> {
+  return client.request({
+    path: '/v1/onboarding/status',
+    signal,
+    parse: (value) => {
+      const data = record(value)
+      if (typeof data.has_configured_provider !== 'boolean') throw invalidResponseError()
+      return {
+        has_configured_provider: data.has_configured_provider,
+        configured_providers: Array.isArray(data.configured_providers)
+          ? data.configured_providers.filter((item): item is string => typeof item === 'string')
+          : [],
+        available_clis: Array.isArray(data.available_clis)
+          ? data.available_clis.filter((item): item is string => typeof item === 'string')
+          : [],
+      }
+    },
+  })
+}
+
 export function inspectProvider(client: ApiClient, provider: ProviderName, signal?: AbortSignal): Promise<ProviderPublicState> {
   return client.request({
     path: providerPath(provider),

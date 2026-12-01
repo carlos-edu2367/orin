@@ -1,9 +1,18 @@
-import { useId, useMemo, useState, type JSX } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type JSX } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
-import { configureProvider, testOllamaConnection, type ProviderName } from '../../api/providers'
+import { updateFriendPersona } from '../../api/conversations'
+import {
+  configureProvider,
+  getAntigravityCliStatus,
+  getClaudeCliStatus,
+  getCodexCliStatus,
+  testOllamaConnection,
+  type ProviderName,
+} from '../../api/providers'
 import { Brand } from '../../components/Brand'
 import { OrinMascot } from '../../components/OrinMascot'
+import { afterOnboarding } from './destination'
 import './onboarding.css'
 
 export type OnboardingStepId = 1 | 2 | 3 | 4
@@ -95,9 +104,28 @@ export function OnboardingWizard({
   const ollamaUrlInputId = useId()
 
   const resolvedInitialStep =
-    initialStep ?? parseStepParam(searchParams.get('step'), 2)
+    initialStep ?? parseStepParam(searchParams.get('step'), 1)
 
   const [currentStep, setCurrentStep] = useState<OnboardingStepId>(resolvedInitialStep)
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
+  const isFirstStepRenderRef = useRef(true)
+  useEffect(() => {
+    if (isFirstStepRenderRef.current) {
+      isFirstStepRenderRef.current = false
+      return
+    }
+    headingRef.current?.focus()
+  }, [currentStep])
+
+  const [cliStatuses, setCliStatuses] = useState<
+    Record<'claude-cli' | 'openai-codex' | 'google-antigravity', { installed: boolean; authenticated: boolean; label: string } | null>
+  >({
+    'claude-cli': null,
+    'openai-codex': null,
+    'google-antigravity': null,
+  })
+  const [selectedCli, setSelectedCli] = useState<'claude-cli' | 'openai-codex' | 'google-antigravity' | null>(null)
+  const [cliProbing, setCliProbing] = useState(false)
   const [displayName, setDisplayName] = useState<string>(() =>
     readStoredString(ONBOARDING_DISPLAY_NAME_KEY, ''),
   )
@@ -150,13 +178,58 @@ export function OnboardingWizard({
     }
   }
 
-  function handleFinishOnboarding() {
+  useEffect(() => {
+    if (currentStep !== 2 || connectionMethod !== 'existing') return
+    let active = true
+    const controller = new AbortController()
+    void Promise.allSettled([
+      getClaudeCliStatus(apiClient, controller.signal),
+      getCodexCliStatus(apiClient, controller.signal),
+      getAntigravityCliStatus(apiClient, controller.signal),
+    ])
+      .then(([claudeRes, codexRes, agyRes]) => {
+        if (!active) return
+        setCliStatuses({
+          'claude-cli':
+            claudeRes.status === 'fulfilled'
+              ? { installed: claudeRes.value.installed, authenticated: claudeRes.value.authenticated, label: 'Claude Code CLI' }
+              : { installed: false, authenticated: false, label: 'Claude Code CLI' },
+          'openai-codex':
+            codexRes.status === 'fulfilled'
+              ? { installed: codexRes.value.installed, authenticated: codexRes.value.authenticated, label: 'OpenAI Codex CLI' }
+              : { installed: false, authenticated: false, label: 'OpenAI Codex CLI' },
+          'google-antigravity':
+            agyRes.status === 'fulfilled'
+              ? { installed: agyRes.value.installed, authenticated: agyRes.value.authenticated, label: 'Google Antigravity CLI' }
+              : { installed: false, authenticated: false, label: 'Google Antigravity CLI' },
+        })
+      })
+      .finally(() => {
+        if (active) setCliProbing(false)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [apiClient, connectionMethod, currentStep])
+
+  async function handleFinishOnboarding() {
     const safeName = sanitizeOnboardingDisplayName(displayName)
+    const safeFriend = sanitizeOnboardingDisplayName(friendName) || 'Orin'
     writeStoredString(ONBOARDING_DISPLAY_NAME_KEY, safeName)
-    writeStoredString(ONBOARDING_FRIEND_NAME_KEY, sanitizeOnboardingDisplayName(friendName) || 'Orin')
+    writeStoredString(ONBOARDING_FRIEND_NAME_KEY, safeFriend)
     writeStoredString(ONBOARDING_FRIEND_TONE_KEY, friendTone)
+    try {
+      await updateFriendPersona(apiClient, {
+        display_name: safeFriend,
+        ...(safeName ? { user_nickname: safeName } : {}),
+        style_notes: [`Tom preferido: ${friendTone}`],
+      })
+    } catch {
+      // Best-effort persistence: never trap the user on the last onboarding step
+    }
     writeStoredString(ONBOARDING_COMPLETED_KEY, 'true')
-    navigate('/')
+    navigate(afterOnboarding(searchParams.get('next')))
   }
 
   async function handleTestProviderConnection() {
@@ -271,7 +344,7 @@ export function OnboardingWizard({
         <div className="onboarding-wizard__stage-inner">
           {currentStep === 1 && (
             <>
-              <h1 className="onboarding-wizard__heading">Bem-vindo ao Orin</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Bem-vindo ao Orin</h1>
               <p className="onboarding-wizard__subtitle">
                 Vamos personalizar seu espaço para que o Orin trabalhe do seu jeito.
               </p>
@@ -298,7 +371,7 @@ export function OnboardingWizard({
 
           {currentStep === 2 && (
             <>
-              <h1 className="onboarding-wizard__heading">Escolha como começar</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Escolha como começar</h1>
               <p className="onboarding-wizard__subtitle">Você pode mudar isso depois.</p>
 
               <div className="onboarding-wizard__cards" role="radiogroup" aria-label="Opções de conexão de IA">
@@ -577,6 +650,7 @@ export function OnboardingWizard({
                     aria-checked={connectionMethod === 'existing'}
                     onClick={() => {
                       setConnectionMethod('existing')
+                      setCliProbing(true)
                       setErrorMessage(null)
                     }}
                   >
@@ -616,11 +690,48 @@ export function OnboardingWizard({
                   </button>
 
                   {connectionMethod === 'existing' && (
-                    <div className="onboarding-card__body">
+                    <div className="onboarding-card__body" data-testid="onboarding-native-clis">
                       <p className="onboarding-card__desc">
-                        Suas credenciais já configuradas no ambiente serão mantidas. Você também pode
-                        gerenciá-las a qualquer momento em Integrações.
+                        Suas credenciais ou CLIs nativos instalados serão detectados automaticamente:
                       </p>
+                      {cliProbing && (
+                        <p className="onboarding-card__desc">Verificando CLIs instalados…</p>
+                      )}
+                      <div className="onboarding-tone-grid" role="group" aria-label="CLIs nativos">
+                        {(['claude-cli', 'openai-codex', 'google-antigravity'] as const).map((cliId) => {
+                          const st = cliStatuses[cliId]
+                          const label =
+                            cliId === 'claude-cli'
+                              ? 'Claude Code'
+                              : cliId === 'openai-codex'
+                                ? 'Codex'
+                                : 'Antigravity'
+                          const statusText = !st
+                            ? 'Verificando...'
+                            : st.installed && st.authenticated
+                              ? 'Pronto'
+                              : st.installed
+                                ? 'Instalado (fazer login)'
+                                : 'Não instalado'
+                          const isSelected = selectedCli === cliId
+                          return (
+                            <button
+                              key={cliId}
+                              type="button"
+                              className={`onboarding-tone-pill${isSelected ? ' onboarding-tone-pill--active' : ''}`}
+                              data-testid={`onboarding-cli-${cliId}`}
+                              onClick={() => {
+                                setSelectedCli(cliId)
+                                if (st?.installed && st?.authenticated) {
+                                  setConnectionVerified(true)
+                                }
+                              }}
+                            >
+                              {label} · {statusText}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -630,7 +741,7 @@ export function OnboardingWizard({
 
           {currentStep === 3 && (
             <>
-              <h1 className="onboarding-wizard__heading">Personalize seu companheiro</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Personalize seu companheiro</h1>
               <p className="onboarding-wizard__subtitle">
                 Escolha o nome e o estilo de comunicação inicial do seu Friend.
               </p>
@@ -672,7 +783,7 @@ export function OnboardingWizard({
 
           {currentStep === 4 && (
             <>
-              <h1 className="onboarding-wizard__heading">Tudo pronto para começar</h1>
+              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Tudo pronto para começar</h1>
               <p className="onboarding-wizard__subtitle">
                 Seu espaço foi preparado para conversar, criar e organizar projetos com o Orin.
               </p>

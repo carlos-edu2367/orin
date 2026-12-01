@@ -4,6 +4,7 @@ import { createBrowserApiClient } from '../api/client'
 import { RouteErrorBoundary } from '../components/AppErrorBoundary'
 import { GlobalWakeWordListener } from '../features/conversations/live/GlobalWakeWordListener'
 import { KeybindingsProvider } from '../features/keybindings/engine'
+import { OnboardingGate } from '../features/onboarding/OnboardingGate'
 import { routes } from './routes'
 import { SessionGate } from './SessionGate'
 import { UpdateBanner } from '../components/UpdateBanner'
@@ -47,21 +48,23 @@ export function App() {
       <UpdateBanner />
       <BrowserRouter>
         <SessionGate>
-          <DesktopDeepLinkListener />
-          <GlobalWakeWordListener client={client} />
-          <Routes>
-            {routes.map((route) => (
+          <OnboardingGate client={client}>
+            <DesktopDeepLinkListener />
+            <GlobalWakeWordListener client={client} />
+            <Routes>
+              {routes.map((route) => (
+                <Route
+                  key={route.path}
+                  path={route.path}
+                  element={<RouteErrorBoundary fallback={route.errorElement}>{route.element}</RouteErrorBoundary>}
+                />
+              ))}
               <Route
-                key={route.path}
-                path={route.path}
-                element={<RouteErrorBoundary fallback={route.errorElement}>{route.element}</RouteErrorBoundary>}
+                path="*"
+                element={<RouteErrorBoundary fallback={routes[0].errorElement}>{routes[0].element}</RouteErrorBoundary>}
               />
-            ))}
-            <Route
-              path="*"
-              element={<RouteErrorBoundary fallback={routes[0].errorElement}>{routes[0].element}</RouteErrorBoundary>}
-            />
-          </Routes>
+            </Routes>
+          </OnboardingGate>
         </SessionGate>
       </BrowserRouter>
     </KeybindingsProvider>

@@ -700,16 +700,6 @@
 [data-theme="light"] .wb-tree__decoration.is-added { color: #15803D; }
 [data-theme="light"] .wb-tree__folder-icon { color: #B7791F; }
 
-@media (prefers-color-scheme: light) {
-  :root[data-theme="system"] .wb-file-icon.is-js,
-  :root[data-theme="system"] .wb-file-icon.is-jsx,
-  :root[data-theme="system"] .wb-file-icon.is-json { color: #A16207; }
-  :root[data-theme="system"] .wb-tree__row.is-modified .wb-tree__label,
-  :root[data-theme="system"] .wb-tree__decoration.is-modified { color: #A16207; }
-  :root[data-theme="system"] .wb-tree__row.is-added .wb-tree__label,
-  :root[data-theme="system"] .wb-tree__decoration.is-added { color: #15803D; }
-}
-
 .code-workbench .code-workbench__file-detail {
   display: flex;
   flex-direction: column;

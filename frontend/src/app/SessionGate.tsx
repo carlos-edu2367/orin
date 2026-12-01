@@ -8,6 +8,7 @@ import { onUnauthenticated, setSessionCsrf } from '../api/session'
 import { ChangePasswordPage } from '../features/auth/ChangePasswordPage'
 import { LoginPage } from '../features/auth/LoginPage'
 import { SetupPage } from '../features/auth/SetupPage'
+import { afterOnboarding } from '../features/onboarding/destination'
 import { SessionContext, type SessionContextValue } from './useSession'
 
 type GateState =
@@ -63,7 +64,7 @@ function ServerSessionGate({ children, client: providedClient }: { children: Rea
     if (state.status === 'setup' && here !== '/setup') navigate('/setup', { replace: true })
     if (state.status === 'ready' && state.session.user.mustChangePassword && here !== '/change-password') navigate('/change-password', { replace: true })
     if (state.status === 'ready' && !state.session.user.mustChangePassword && (here === '/login' || here === '/setup')) {
-      navigate(nextPath && nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/', { replace: true })
+      navigate(afterOnboarding(nextPath), { replace: true })
     }
   }, [state, location.pathname, location.search, navigate, nextPath])
 

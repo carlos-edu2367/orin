@@ -328,7 +328,7 @@ function RepeatedToolFailureGroup({
 
   return (
     <div
-      className="code-tool-failure-group my-1.5 rounded-lg border border-rose-500/30 bg-rose-950/15 px-3 py-2 text-[12px] text-[var(--text-primary)]"
+      className="code-tool-failure-group my-1.5 rounded-lg border border-[color:var(--danger)]/30 bg-[color:var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-primary)]"
       data-testid="code-tool-failure-group"
     >
       <button
@@ -339,29 +339,29 @@ function RepeatedToolFailureGroup({
         className="flex w-full items-center justify-between gap-2 text-left"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 font-mono">
-          <span className="inline-block w-3.5 shrink-0 text-center text-rose-400" aria-hidden="true">
+          <span className="inline-block w-3.5 shrink-0 text-center text-[var(--danger)]" aria-hidden="true">
             ✕
           </span>
-          <span className="font-semibold text-rose-300">
+          <span className="font-semibold text-[var(--danger)]">
             {events.length} falhas de {toolLabel} recolhidas
           </span>
           {firstSig.arg && (
-            <span className="truncate text-[11px] text-[var(--text-muted)]">
+            <span className="truncate text-xs text-[var(--text-muted)]">
               ({firstSig.arg})
             </span>
           )}
           {errorPreview && (
-            <span className="truncate text-[11px] text-rose-300/80">
+            <span className="truncate text-xs text-[var(--danger)] opacity-80">
               · {errorPreview}
             </span>
           )}
         </div>
-        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] text-rose-300 hover:bg-rose-500/15">
+        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-xs text-[var(--danger)] hover:bg-[color:var(--danger)]/15">
           {expanded ? 'Recolher ▴' : 'Expandir ▾'}
         </span>
       </button>
       {expanded && (
-        <div className="mt-2 space-y-1 border-t border-rose-500/20 pt-2">
+        <div className="mt-2 space-y-1 border-t border-[color:var(--danger)]/20 pt-2">
           {events.map((event) => (
             <CodeToolCallBlock
               key={event.originEventId ?? event.eventId}
@@ -1460,7 +1460,7 @@ export const TurnTimeline = memo(function TurnTimeline({
             <div
               role="alert"
               data-testid="rewind-turn-error"
-              className="w-full rounded-md border border-rose-500/30 bg-rose-950/30 px-2.5 py-1 font-mono text-[11px] text-rose-300"
+              className="w-full rounded-md border border-[color:var(--danger)]/30 bg-[color:var(--danger)]/15 px-2.5 py-1 font-mono text-xs text-[var(--danger)]"
             >
               {rewindError}
             </div>
