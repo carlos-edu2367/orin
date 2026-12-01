@@ -12,8 +12,18 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from agentos.agentic.tools.public_names import internal_name
-from agentos.permissions.rules import MatchContext, parse_rule, suggest_rule
-from agentos.permissions.shell import default_shell
+from agentos.permissions.powershell import analyze_for
+from agentos.permissions.rules import (
+    EDIT_FAMILY,
+    SHELL_TOOLS,
+    MatchContext,
+    command_allowed,
+    initiator_clause_matches,
+    parse_rule,
+    rule_matches,
+    suggest_rule,
+)
+from agentos.permissions.shell import default_shell, is_single_simple_command
 
 from .schema import conversation_permission_grants
 
@@ -266,28 +276,58 @@ def match_conversation_grant(
     workspace_root: Path | str | None = None,
     mcp_server: str | None = None,
     shell: str | None = None,
+    analysis: Any = None,
+    ctx: MatchContext | None = None,
+    initiator_kind: str = "person",
 ) -> ConversationGrant | None:
-    """Pure matcher requiring exact 5-field composite key equality (R-22)."""
+    """Match a conversation grant using the PermissionEngine's fail-closed parser and rule matcher (R-22).
+
+    Never uses ``suggest_rule`` to match candidate invocations. For shell tools,
+    requires the fail-closed shell parser to classify the candidate as a single
+    simple command (no compound operators, pipes, redirections, subshells, or
+    substitutions) and evaluates the grant's parsed rule with ``command_allowed``.
+    """
     if not grants:
         return None
-    norm_tool, norm_spec, norm_ws, norm_mcp, _ = normalize_grant_key(
-        tool_name,
-        arguments=arguments or {},
-        workspace_root=workspace_root,
-        mcp_server=mcp_server,
-        shell=shell,
-    )
+    raw_tool = str(tool_name or "").strip()
+    canonical_tool = raw_tool if raw_tool.startswith("mcp__") else internal_name(raw_tool)
+    norm_ws = normalize_workspace_root(workspace_root)
+    norm_mcp = normalize_mcp_server(canonical_tool, mcp_server)
+    args = dict(arguments or {})
+    dialect = "powershell" if canonical_tool == "powershell" else (shell or default_shell())
+    eff_ctx = ctx
+    if eff_ctx is None:
+        ws_path = Path(str(workspace_root)) if workspace_root else Path.cwd()
+        eff_ctx = MatchContext(ws_path, Path.home(), dialect, initiator_kind=initiator_kind)  # type: ignore[arg-type]
+
+    shell_analysis = analysis
+    if canonical_tool in SHELL_TOOLS:
+        if shell_analysis is None:
+            shell_analysis = analyze_for(str(args.get("command") or ""), dialect)
+        if not is_single_simple_command(shell_analysis):
+            return None
+
     for g in grants:
         if g.revoked_at is not None:
             continue
         if conversation_id is not None and g.conversation_id != str(conversation_id):
             continue
-        if (
-            g.tool_name == norm_tool
-            and g.specifier == norm_spec
-            and (g.workspace_root or "") == norm_ws
-            and (g.mcp_server or "") == norm_mcp
-        ):
+        if (g.workspace_root or "") != norm_ws or (g.mcp_server or "") != norm_mcp:
+            continue
+        parsed = parse_rule(g.rule_text, kind="allow", source="allow_conversation")
+        if parsed is None or parsed.tool == "*":
+            continue
+        if not initiator_clause_matches(parsed, initiator_kind):
+            continue
+        if canonical_tool in SHELL_TOOLS:
+            if parsed.tool != canonical_tool or parsed.specifier is None:
+                continue
+            if command_allowed(parsed.specifier, shell_analysis.subcommands[0], shell=dialect):
+                return g
+            continue
+        if parsed.tool in EDIT_FAMILY and parsed.specifier is None:
+            continue
+        if rule_matches(parsed, canonical_tool, args, eff_ctx, analysis=shell_analysis, any_meaning=False):
             return g
     return None
 

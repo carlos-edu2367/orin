@@ -500,6 +500,8 @@ class ToolPermissionBroker:
         ``sensitive`` marks a production action (deploy, publish, DB write, push): the card names what the command
         does, and an approval is for this command only, never a saved allow rule.
         """
+        from agentos.permissions.powershell import analyze_for
+        from agentos.permissions.shell import default_shell, is_single_simple_command
         from agentos.permissions.standing_rule import offers_standing_rule
         from agentos.redaction import redact_text, redact_value
 
@@ -507,9 +509,14 @@ class ToolPermissionBroker:
         args = dict(arguments or {})
         mode = normalize_permission_mode(permission_mode)
         req_id = str(request_id or f"perm_{uuid4().hex[:12]}")
+        shell_is_simple = True
+        if canonical in {"run_command", "powershell"}:
+            dialect = "powershell" if canonical == "powershell" else default_shell()
+            shell_analysis = analyze_for(str(args.get("command") or ""), dialect)
+            shell_is_simple = is_single_simple_command(shell_analysis)
         suggested_rule = (
             None
-            if (sensitive or not allow_rule_suggestion)
+            if (sensitive or not allow_rule_suggestion or not shell_is_simple)
             else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
         )
         if suggested_rule is not None and redact_text(suggested_rule) != suggested_rule:
@@ -521,6 +528,7 @@ class ToolPermissionBroker:
             destructive=bool(destructive),
             interactive=bool(interactive),
             suggested_rule=suggested_rule,
+            shell_is_simple=shell_is_simple,
         )
         if not standing_allowed:
             suggested_rule = None

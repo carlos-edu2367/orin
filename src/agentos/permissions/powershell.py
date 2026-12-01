@@ -58,6 +58,7 @@ def analyze_powershell(command: str) -> ShellAnalysis:
         return ShellAnalysis((), True, ("NUL byte",))
     reasons: list[str] = []
     redirect_targets: list[str] = []
+    has_redirection = False
     subs: list[str] = []
     current: list[str] = []
 
@@ -113,6 +114,7 @@ def analyze_powershell(command: str) -> ShellAnalysis:
             continue
         starts_word = not current or current[-1] in (" ", "\t")
         if ch in ("<", ">") or (ch in "0123456789*" and starts_word and i + 1 < n and command[i + 1] == ">"):
+            has_redirection = True
             j = i
             while j < n and command[j] in "0123456789*<>&":
                 j += 1
@@ -164,7 +166,7 @@ def analyze_powershell(command: str) -> ShellAnalysis:
         if _BOUND_VALUE.search(sub):
             reasons.append("parameter bound to a path or pattern")
     unique = tuple(dict.fromkeys(reasons))
-    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets))
+    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets), has_redirection=has_redirection)
 
 
 def analyze_for(command: str, shell: str) -> ShellAnalysis:

@@ -28,7 +28,7 @@ from .rules import (
     rule_applies_to_tool,
     rule_matches,
 )
-from .shell import default_shell
+from .shell import default_shell, is_single_simple_command
 
 logger = logging.getLogger(__name__)
 
@@ -292,21 +292,29 @@ class PermissionEngine:
                     return False
         return True
 
-    def _bash_allowed(
-        self, analysis, args: Mapping[str, Any], internal: str = "run_command", dialect: str | None = None,
-        extra: tuple[PermissionRule, ...] = (),
+    def _match_bash_rules(
+        self,
+        rules: Sequence[PermissionRule],
+        analysis,
+        internal: str = "run_command",
+        dialect: str | None = None,
+        *,
         initiator_kind: str = "person",
+        allow_unconditional: bool = True,
     ) -> PermissionRule | None:
         shell = dialect or self.ctx.shell
         bash_rules = [
             rule
-            for rule in (*self._allow, *extra)
+            for rule in rules
             if rule.tool in {internal, "*"} and initiator_clause_matches(rule, initiator_kind)
         ]
-        unconditional = next((rule for rule in bash_rules if rule.specifier is None), None)
-        if unconditional is not None:
-            return unconditional
-        if analysis.complex or not analysis.subcommands:
+        if allow_unconditional:
+            unconditional = next((rule for rule in bash_rules if rule.specifier is None), None)
+            if unconditional is not None:
+                return unconditional
+        else:
+            bash_rules = [rule for rule in bash_rules if rule.specifier is not None and rule.tool == internal]
+        if analysis is None or analysis.complex or not analysis.subcommands:
             return None
         matched: PermissionRule | None = None
         for sub in analysis.subcommands:
@@ -315,6 +323,72 @@ class PermissionEngine:
                 return None
             matched = matched or rule
         return matched
+
+    def _bash_allowed(
+        self, analysis, args: Mapping[str, Any], internal: str = "run_command", dialect: str | None = None,
+        extra: tuple[PermissionRule, ...] = (),
+        initiator_kind: str = "person",
+    ) -> PermissionRule | None:
+        return self._match_bash_rules(
+            (*self._allow, *extra),
+            analysis,
+            internal,
+            dialect,
+            initiator_kind=initiator_kind,
+            allow_unconditional=True,
+        )
+
+    def _match_conversation_grant(
+        self,
+        conversation_grants: Sequence[Any],
+        *,
+        conversation_id: str | None,
+        internal: str,
+        args: Mapping[str, Any],
+        analysis: Any,
+        dialect: str,
+        eff_ctx: MatchContext,
+        eff_initiator: InitiatorKind,
+    ) -> Any | None:
+        from agentos.persistence.postgres.conversation_grants import (
+            normalize_mcp_server,
+            normalize_workspace_root,
+        )
+
+        if not conversation_grants:
+            return None
+        if internal in SHELL_TOOLS and not is_single_simple_command(analysis):
+            return None
+        norm_ws = normalize_workspace_root(self.workspace_root)
+        norm_mcp = normalize_mcp_server(internal)
+        for grant in conversation_grants:
+            if getattr(grant, "revoked_at", None) is not None:
+                continue
+            if conversation_id is not None and getattr(grant, "conversation_id", None) != str(conversation_id):
+                continue
+            if (getattr(grant, "workspace_root", None) or "") != norm_ws:
+                continue
+            if (getattr(grant, "mcp_server", None) or "") != norm_mcp:
+                continue
+            parsed = parse_rule(str(getattr(grant, "rule_text", "") or ""), kind="allow", source="allow_conversation")
+            if parsed is None or parsed.tool == "*":
+                continue
+            if internal in SHELL_TOOLS:
+                if self._match_bash_rules(
+                    (parsed,),
+                    analysis,
+                    internal,
+                    dialect,
+                    initiator_kind=eff_initiator,
+                    allow_unconditional=False,
+                ) is not None:
+                    return grant
+                continue
+            if parsed.tool in EDIT_FAMILY and parsed.specifier is None:
+                continue
+            if rule_matches(parsed, internal, args, eff_ctx, analysis=analysis, any_meaning=False):
+                return grant
+        return None
 
     # -- pipeline ----------------------------------------------------------
 
@@ -404,15 +478,15 @@ class PermissionEngine:
             return PermissionDecision("ask", "protected configuration path", requires_human=True, layer="protected_path")
 
         if conversation_grants:
-            from agentos.persistence.postgres.conversation_grants import match_conversation_grant
-
-            matched_grant = match_conversation_grant(
+            matched_grant = self._match_conversation_grant(
                 conversation_grants,
                 conversation_id=conversation_id,
-                tool_name=internal,
-                arguments=args,
-                workspace_root=self.workspace_root,
-                shell=dialect,
+                internal=internal,
+                args=args,
+                analysis=analysis,
+                dialect=dialect,
+                eff_ctx=eff_ctx,
+                eff_initiator=eff_initiator,
             )
             if matched_grant is not None:
                 return PermissionDecision(

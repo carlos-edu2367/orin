@@ -30,6 +30,18 @@ class ShellAnalysis:
     reasons: tuple[str, ...]
     # Words that a non-trivial redirection writes to or reads from (e.g. ".git/hooks/x" in "> .git/hooks/x").
     redirect_targets: tuple[str, ...] = ()
+    has_redirection: bool = False
+
+
+def is_single_simple_command(analysis: ShellAnalysis | None) -> bool:
+    """True iff the fail-closed shell parser classified the input as one simple command with no redirections."""
+    return (
+        analysis is not None
+        and not analysis.complex
+        and len(analysis.subcommands) == 1
+        and not analysis.redirect_targets
+        and not analysis.has_redirection
+    )
 
 
 def default_shell() -> str:
@@ -46,6 +58,7 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
         return ShellAnalysis((), True, ("not a string",))
     reasons: list[str] = []
     redirect_targets: list[str] = []
+    has_redirection = False
     if len(command) > MAX_COMMAND_CHARS:
         return ShellAnalysis((), True, ("command too long",))
     if "\x00" in command:
@@ -121,6 +134,7 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
             continue
         redirect_start = ch in "<>" or (ch == "&" and i + 1 < n and command[i + 1] == ">")
         if redirect_start:
+            has_redirection = True
             prefix = ""
             if ch != "&" and current and current[-1] in "0123456789" and (len(current) == 1 or current[-2] in " \t"):
                 prefix = current.pop()
@@ -188,4 +202,4 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
         if program in _NESTED_SHELLS:
             reasons.append(f"nested shell ({program})")
     unique = tuple(dict.fromkeys(reasons))
-    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets))
+    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets), has_redirection=has_redirection)
