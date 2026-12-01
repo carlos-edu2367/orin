@@ -36,7 +36,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file", "view_file", "transcribe_pdf", "list_files", "search_files", "search_code", "glob_files",
     "project_map", "todo_write", "task_create", "task_update", "task_get", "task_list", "task_claim",
     "enter_plan_mode", "exit_plan_mode", "write_contract", "report_verification", "resolve_findings",
-    "search_skills", "list_skills", "read_skill_resource", "recall", "check_subagent", "read_process_output",
+    "search_skills", "list_skills", "read_skill_resource", "recall", "recall_earlier_results", "check_subagent", "read_process_output",
     "preview_logs", "preview_open", "search_mcp_tools", "inspect_mcp_server", "list_mcp_servers", "list_mcp_catalog",
     "list_plugins", "search_plugin", "list_projects", "read_project_conversation", "cron_list",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",

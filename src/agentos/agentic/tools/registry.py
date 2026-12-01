@@ -26,6 +26,7 @@ from agentos.agentic.tools.shell.tasks import SPECS as _shell_tasks
 from agentos.agentic.tools.git.worktree import SPECS as _git_worktree
 from agentos.agentic.tools.orin.preview import SPECS as _orin_preview
 from agentos.agentic.tools.orin.memory import SPECS as _orin_memory
+from agentos.agentic.tools.orin.recall_results import SPECS as _orin_recall_results
 from agentos.agentic.tools.agents.agent import SPECS as _agents_agent
 from agentos.agentic.tools.agents.team import SPECS as _agents_team
 from agentos.agentic.tools.orin.skills_admin import SPECS as _orin_skills_admin
@@ -68,6 +69,7 @@ def default_registry() -> ToolRegistry:
         *_git_worktree,
         *_orin_preview,
         *_orin_memory,
+        *_orin_recall_results,
         *_agents_agent,
         *_agents_team,
         *_orin_skills_admin,

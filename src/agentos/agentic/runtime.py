@@ -71,7 +71,11 @@ RECENT_UNAGED_TOOL_RESULTS = 8
 MAX_STREAM_KEEPALIVE_STALL_SECONDS = 180.0
 MICROCOMPACT_TOOL_RESULT_CHARS = 3_000
 MICROCOMPACT_THRESHOLD = 0.65
-MICROCOMPACT_KEEP_RECENT = 16
+MICROCOMPACT_KEEP_RECENT = 10
+MICROCOMPACT_CLEAR_AT_LEAST_TOKENS = 20_000
+MICROCOMPACT_NEVER_CLEARED: frozenset[str] = frozenset({"search_mcp_tools", "recall_earlier_results"})
+CHARS_PER_TOKEN = 2.3
+MICROCOMPACT_PRUNING_STAGES: tuple[int, ...] = (10, 3, 1, 0)
 MICROCOMPACT_MIN_CHARS = 200
 AUTOCOMPACT_OUTPUT_RESERVE_TOKENS = 20_000
 AUTOCOMPACT_MARGIN_TOKENS = 13_000
@@ -2024,17 +2028,56 @@ class AgenticTurnRuntime:
             return True
         return callable(getattr(self.toolset, "post_compact_enrichment", None))
 
+    @staticmethod
+    def _tool_call_meta_map(messages: Sequence[Mapping[str, object]]) -> dict[str, tuple[str, str]]:
+        """Map tool_call_id -> (canonical_tool_name, arguments_summary) from prior assistant messages."""
+        from agentos.agentic.tools.public_names import internal_name
+
+        meta: dict[str, tuple[str, str]] = {}
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            tool_calls = msg.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if not isinstance(tc, Mapping):
+                        continue
+                    cid = str(tc.get("id") or "").strip()
+                    fn = tc.get("function")
+                    if not cid or not isinstance(fn, Mapping):
+                        continue
+                    raw_name = str(fn.get("name") or "").strip()
+                    canon = raw_name if raw_name.startswith("mcp__") else internal_name(raw_name)
+                    args_str = str(fn.get("arguments") or "")[:300]
+                    meta[cid] = (canon, args_str)
+            content = msg.get("content")
+            if isinstance(content, list):
+                for blk in content:
+                    if isinstance(blk, Mapping) and blk.get("type") == "tool_use":
+                        cid = str(blk.get("id") or "").strip()
+                        raw_name = str(blk.get("name") or "").strip()
+                        if cid and raw_name:
+                            canon = raw_name if raw_name.startswith("mcp__") else internal_name(raw_name)
+                            args_str = str(blk.get("input") or "")[:300]
+                            meta[cid] = (canon, args_str)
+        return meta
+
     def _microcompact(
         self,
         messages: list[dict[str, object]],
         *,
-        keep_recent: int = RECENT_UNAGED_TOOL_RESULTS,
+        keep_recent: int = MICROCOMPACT_KEEP_RECENT,
         keep_recent_units: int | None = None,
         max_chars: int | None = None,
+        min_tokens_to_clear: int = MICROCOMPACT_CLEAR_AT_LEAST_TOKENS,
     ) -> int:
-        """Level 1, no model call: clear every tool result except the ``keep_recent`` newest."""
+        """Level 1, no model call: reversibly clear old tool results except the ``keep_recent`` newest (R-19)."""
+        from agentos.agentic.compaction import format_microcompact_marker, is_microcompact_marker
+        from agentos.agentic.tools.orin.working_state import persist_pruned_tool_output
+
         keep = max(0, int(keep_recent_units if keep_recent_units is not None else keep_recent))
         floor = int(max_chars) if max_chars is not None else MICROCOMPACT_MIN_CHARS
+        min_tokens = max(0, int(min_tokens_to_clear))
         pinned = getattr(self, "_pinned_index", _PIN_UNSET)
         protected: set[int] = set()
         if isinstance(pinned, int):
@@ -2042,38 +2085,102 @@ class AgenticTurnRuntime:
         indexes = [index for index, message in enumerate(messages) if index not in protected and self._is_tool_result(message)]
         # Results after the last tool-call message are the batch the model has not read yet: never cleared.
         last_call = max((index for index, message in enumerate(messages) if self._is_tool_call_message(message)), default=-1)
-        cleared = 0
+        call_meta = self._tool_call_meta_map(messages)
+
+        # Pass 1: identify eligible targets and estimate freed tokens BEFORE mutating (preserves prompt cache).
+        # Each target: (msg_index, kind, block_index_or_None, call_id, tool_name, args_summary, old_text)
+        targets: list[tuple[int, str, int | None, str, str, str, str]] = []
+        estimated_chars = 0
         for index in indexes[: max(0, len(indexes) - keep)]:
             if index > last_call:
                 continue
             message = messages[index]
             if bool(message.get("_tool_image_result")):
                 if message.get("content") != "[earlier tool image omitted]":
-                    message["content"] = "[earlier tool image omitted]"
-                    message["_content_shrunk"] = True
-                    cleared += 1
+                    targets.append((index, "image", None, str(message.get("tool_call_id") or f"img_{index}"), "", "", ""))
+                    estimated_chars += max(len(str(message.get("content") or "")), 4_000)
                 continue
             content = message.get("content")
             if isinstance(content, str):
-                if content != MICROCOMPACT_MARKER and len(content) > floor:
-                    message["content"] = MICROCOMPACT_MARKER
-                    message["_content_shrunk"] = True
-                    cleared += 1
+                cid = str(message.get("tool_call_id") or f"call_{index}")
+                t_name, t_args = call_meta.get(cid, ("", ""))
+                if t_name in MICROCOMPACT_NEVER_CLEARED:
+                    continue
+                if not is_microcompact_marker(content) and len(content) > floor:
+                    targets.append((index, "str", None, cid, t_name, t_args, content))
+                    estimated_chars += len(content)
             elif isinstance(content, list):
-                changed = False
-                blocks: list[object] = []
-                for block in content:
-                    text = str(block.get("content", "")) if isinstance(block, Mapping) else ""
-                    if isinstance(block, Mapping) and block.get("type") == "tool_result" and text != MICROCOMPACT_MARKER and len(text) > floor:
-                        blocks.append({**block, "content": MICROCOMPACT_MARKER})
-                        changed = True
+                for b_idx, block in enumerate(content):
+                    if not (isinstance(block, Mapping) and block.get("type") == "tool_result"):
+                        continue
+                    cid = str(block.get("tool_use_id") or message.get("tool_call_id") or f"call_{index}_{b_idx}")
+                    t_name, t_args = call_meta.get(cid, ("", ""))
+                    if t_name in MICROCOMPACT_NEVER_CLEARED:
+                        continue
+                    text = str(block.get("content", ""))
+                    if not is_microcompact_marker(text) and len(text) > floor:
+                        targets.append((index, "block", b_idx, cid, t_name, t_args, text))
+                        estimated_chars += len(text)
+
+        if not targets:
+            return 0
+        estimated_tokens = estimated_chars / CHARS_PER_TOKEN
+        if min_tokens > 0 and estimated_tokens < min_tokens:
+            return 0
+
+        ws_obj = getattr(self.toolset, "workspace", None) if self.toolset is not None else None
+        workspace_root = getattr(self.toolset, "workspace_root", None) if self.toolset is not None else None
+        if workspace_root is None and ws_obj is not None:
+            workspace_root = getattr(ws_obj, "root", None)
+        conversation_id = (
+            getattr(self.toolset, "conversation_id", None) if self.toolset is not None else None
+        ) or str(getattr(self, "conversation_id", "") or "")
+
+        cleared_msg_indexes: set[int] = set()
+        block_replacements: dict[int, dict[int, str]] = {}
+        for index, kind, b_idx, cid, t_name, t_args, old_text in targets:
+            message = messages[index]
+            if kind == "image":
+                message["content"] = "[earlier tool image omitted]"
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+                continue
+            saved_path: str | None = None
+            if workspace_root is not None and conversation_id:
+                try:
+                    saved = persist_pruned_tool_output(
+                        workspace_root,
+                        conversation_id,
+                        cid,
+                        t_name,
+                        t_args,
+                        old_text,
+                    )
+                    saved_path = str(saved)
+                except Exception:
+                    saved_path = None
+            marker = format_microcompact_marker(cid, output_path=saved_path)
+            if kind == "str":
+                message["content"] = marker
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+            elif kind == "block" and b_idx is not None:
+                block_replacements.setdefault(index, {})[b_idx] = marker
+
+        for index, repls in block_replacements.items():
+            message = messages[index]
+            content = message.get("content")
+            if isinstance(content, list):
+                new_blocks: list[object] = []
+                for b_idx, block in enumerate(content):
+                    if b_idx in repls and isinstance(block, Mapping):
+                        new_blocks.append({**block, "content": repls[b_idx]})
                     else:
-                        blocks.append(block)
-                if changed:
-                    message["content"] = blocks
-                    message["_content_shrunk"] = True
-                    cleared += 1
-        return cleared
+                        new_blocks.append(block)
+                message["content"] = new_blocks
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+        return len(cleared_msg_indexes)
 
     def _dedupe_stale_reads(self, messages: list[dict[str, object]]) -> int:
         """Elide duplicate or post-mutation stale read_file results in the active window."""
@@ -2098,7 +2205,15 @@ class AgenticTurnRuntime:
     ) -> bool:
         """Level 3 reactive compaction: force immediate microcompaction + summary compaction on context overflow."""
         deduped = self._dedupe_stale_reads(messages)
-        shrunk = self._microcompact(messages, keep_recent_units=1, max_chars=AGED_TOOL_RESULT_CHARS)
+        stage = int(getattr(self, "_pruning_stage", 0))
+        stage_keep = MICROCOMPACT_PRUNING_STAGES[min(stage, len(MICROCOMPACT_PRUNING_STAGES) - 1)]
+        self._pruning_stage = min(stage + 1, len(MICROCOMPACT_PRUNING_STAGES) - 1)
+        shrunk = self._microcompact(
+            messages,
+            keep_recent_units=min(1, stage_keep),
+            max_chars=AGED_TOOL_RESULT_CHARS,
+            min_tokens_to_clear=0,
+        )
         before_len = len(messages)
         self._run_compaction(
             messages,

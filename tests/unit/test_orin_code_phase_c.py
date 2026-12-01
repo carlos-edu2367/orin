@@ -389,10 +389,12 @@ def test_three_tier_compaction_and_top_5_file_rehydration(tmp_path: Path) -> Non
     large_messages.append({"role": "user", "content": "Finish updating module_5"})
     runtime._pinned_index = len(large_messages) - 1
 
-    shrunk_count = runtime._microcompact(large_messages, keep_recent_units=4)
+    from agentos.agentic.compaction import is_microcompact_marker
+
+    shrunk_count = runtime._microcompact(large_messages, keep_recent_units=4, min_tokens_to_clear=0)
     assert shrunk_count == 2
-    assert "[microcompacted:" in str(large_messages[1]["content"])
-    assert "[microcompacted:" in str(large_messages[3]["content"])
+    assert is_microcompact_marker(str(large_messages[1]["content"]))
+    assert is_microcompact_marker(str(large_messages[3]["content"]))
 
     # 2. Test Level 2 (9-section autocompact + <analysis> stripping + Top-5 file rehydration)
     bulky_messages: list[dict[str, object]] = [

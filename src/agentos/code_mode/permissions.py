@@ -37,6 +37,7 @@ class PermissionDecisionNotAllowedError(ValueError):
 
 READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file",
+    "recall_earlier_results",
     "view_file",
     "transcribe_pdf",
     "list_files",

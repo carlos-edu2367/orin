@@ -70,6 +70,7 @@ PUBLIC_NAMES: dict[str, str] = {
     "preview_logs": "PreviewLogs",
     "remember": "Remember",
     "recall": "Recall",
+    "recall_earlier_results": "RecallEarlierResults",
     "create_agent": "CreateAgent",
     "ask_agent": "AskAgent",
     "ask_agents": "AskAgents",

@@ -373,11 +373,11 @@ def test_subagent_lifecycle_sets_failed_state_in_finally_on_unhandled_exception_
     assert cancel_event.is_set() is True
 
 
-def test_microcompact_keep_recent_is_16() -> None:
-    from agentos.agentic.compaction import MICROCOMPACT_MARKER
+def test_microcompact_keep_recent_is_10_and_uses_reversible_marker() -> None:
+    from agentos.agentic.compaction import is_microcompact_marker
     from agentos.agentic.runtime import MICROCOMPACT_KEEP_RECENT, AgenticLimits
 
-    assert MICROCOMPACT_KEEP_RECENT == 16
+    assert MICROCOMPACT_KEEP_RECENT == 10
 
     class _DummyStore:
         def record_compact_boundary(self, *_args: Any, **_kwargs: Any) -> None:
@@ -389,18 +389,21 @@ def test_microcompact_keep_recent_is_16() -> None:
         limits=AgenticLimits(max_context_tokens=4_000),
     )
     messages: list[dict[str, object]] = [{"role": "user", "content": "task"}]
-    for index in range(20):
+    # 14 tool calls with large enough payloads (> 20k tokens across the 4 oldest)
+    for index in range(14):
         messages.append({
             "role": "assistant",
             "content": None,
-            "tool_calls": [{"id": f"c{index}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+            "tool_calls": [{"id": f"c{index}", "type": "function", "function": {"name": "read_file", "arguments": f'{{"path": "f{index}.py"}}'}}],
         })
-        messages.append({"role": "tool", "tool_call_id": f"c{index}", "content": f"r{index} " + "x" * 500})
+        payload_len = 15_000 if index < 4 else 500
+        messages.append({"role": "tool", "tool_call_id": f"c{index}", "content": f"r{index} " + "x" * payload_len})
     runtime._pinned_index = 0
     runtime._maybe_compact(messages, {"turn_id": "t-mc"}, [])
     tool_msgs = [m for m in messages if m.get("role") == "tool"]
-    assert [m["content"] for m in tool_msgs[:4]] == [MICROCOMPACT_MARKER] * 4
-    assert all(m["content"] != MICROCOMPACT_MARKER for m in tool_msgs[4:])
+    assert all(is_microcompact_marker(str(m["content"])) for m in tool_msgs[:4])
+    assert all(f'call_id "c{i}"' in str(tool_msgs[i]["content"]) for i in range(4))
+    assert all(not is_microcompact_marker(str(m["content"])) for m in tool_msgs[4:])
 
 
 def test_file_checkpoint_store_skips_files_larger_than_max_checkpoint_file_bytes(
