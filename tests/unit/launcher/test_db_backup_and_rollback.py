@@ -293,3 +293,86 @@ def test_cli_update_parser_and_interactive_confirmation_for_restore_db(
     )
     assert code == 1
     assert "cancelado" in stream.getvalue().lower()
+
+
+def test_find_matching_backup_requires_exact_alembic_revision_and_restore_preserves_wal_on_mid_swap_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-09: never fall back to incompatible revision; keep -wal/-shm intact and revert fully on mid-swap failure."""
+    import os
+    from agentos.launcher.db_backup import find_matching_backup, restore_verified_backup, revert_pre_restore
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    db_path = data_dir / "orin.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE alembic_version (version_num VARCHAR(64) NOT NULL)")
+    conn.execute("INSERT INTO alembic_version VALUES ('0073_schedule_fatigue_and_runs')")
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)")
+    conn.execute("INSERT INTO items VALUES (1, 'checkpointed')")
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+
+    snap_0073 = create_verified_backup(
+        db_path,
+        previous_version="0.13.9",
+        previous_revision="0073_schedule_fatigue_and_runs",
+    )
+
+    # 1. Requesting a different revision or version returns None (fail-closed)
+    assert find_matching_backup(db_path, target_revision="0069_compaction_telemetry", target_version="0.13.7") is None
+    assert find_matching_backup(db_path, target_revision="0069_compaction_telemetry", target_version="0.13.9") is None
+    assert find_matching_backup(db_path, target_version="0.13.7") is None
+    exact = find_matching_backup(db_path, target_revision="0073_schedule_fatigue_and_runs", target_version="0.13.9")
+    assert exact is not None and exact["path"] == snap_0073
+
+    # 2. Simulate crashed WAL state with an uncheckpointed row in orin.db-wal
+    c_keep = sqlite3.connect(str(db_path))
+    c_keep.execute("SELECT COUNT(*) FROM items").fetchall()
+    c_write = sqlite3.connect(str(db_path))
+    c_write.execute("PRAGMA wal_autocheckpoint=0")
+    c_write.execute("INSERT INTO items VALUES (2, 'uncheckpointed-wal-row')")
+    c_write.commit()
+    wal_path = Path(f"{db_path}-wal")
+    main_bytes = db_path.read_bytes()
+    wal_bytes = wal_path.read_bytes()
+    assert len(wal_bytes) > 0
+    c_write.close()
+    c_keep.close()
+
+    def _restore_crashed_wal_state() -> None:
+        db_path.write_bytes(main_bytes)
+        wal_path.write_bytes(wal_bytes)
+        Path(f"{db_path}-shm").unlink(missing_ok=True)
+
+    # 2a. Failure injected mid-swap during os.replace(staging, db_path) reverts main DB + WAL intact
+    _restore_crashed_wal_state()
+    real_replace = os.replace
+
+    def _fail_on_staging(src, dst):
+        if ".restore-staging." in str(src) and Path(dst) == db_path:
+            raise OSError("injected mid-swap failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(db_backup.os, "replace", _fail_on_staging)
+    with pytest.raises(OSError, match="injected mid-swap failure"):
+        restore_verified_backup(db_path, snap_0073, keep_pre_restore=True)
+    monkeypatch.setattr(db_backup.os, "replace", real_replace)
+
+    assert wal_path.is_file() and wal_path.read_bytes() == wal_bytes
+    c_check1 = sqlite3.connect(str(db_path))
+    rows1 = c_check1.execute("SELECT id, val FROM items ORDER BY id").fetchall()
+    c_check1.close()
+    assert rows1 == [(1, "checkpointed"), (2, "uncheckpointed-wal-row")]
+
+    # 2b. Successful restore with keep_pre_restore=True followed by revert_pre_restore preserves uncheckpointed WAL row
+    _restore_crashed_wal_state()
+    pre = restore_verified_backup(db_path, snap_0073, keep_pre_restore=True)
+    assert pre is not None
+    revert_pre_restore(db_path, pre)
+    c_check2 = sqlite3.connect(str(db_path))
+    rows2 = c_check2.execute("SELECT id, val FROM items ORDER BY id").fetchall()
+    c_check2.close()
+    assert rows2 == [(1, "checkpointed"), (2, "uncheckpointed-wal-row")]

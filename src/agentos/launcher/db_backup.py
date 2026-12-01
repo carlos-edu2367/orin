@@ -282,20 +282,56 @@ def find_matching_backup(
     target_revision: str | None = None,
     target_version: str | None = None,
 ) -> dict[str, Any] | None:
-    """Find the newest snapshot matching ``target_revision`` (or ``target_version``, or newest overall)."""
+    """Find the newest snapshot strictly matching ``target_revision`` (or ``target_version`` when no revision is given).
+
+    Fail-closed (B-09): when ``target_revision`` is provided, only a backup whose
+    recorded Alembic revision (both metadata and SQLite file) equals ``target_revision``
+    is accepted; never falls back to an incompatible snapshot.
+    """
     backups = list_backups(db_path)
     if not backups:
         return None
-    if target_revision:
+    if target_revision is not None and str(target_revision).strip():
+        wanted_rev = str(target_revision).strip()
+        clean_tag = _sanitize_version_tag(target_version) if target_version else None
+        matching: list[dict[str, Any]] = []
         for entry in backups:
-            if entry.get("alembic_revision") == target_revision:
-                return entry
-    if target_version:
+            meta_rev = entry.get("alembic_revision")
+            if meta_rev != wanted_rev:
+                continue
+            snap_path = entry.get("path")
+            if isinstance(snap_path, Path) and snap_path.is_file():
+                actual_rev = current_alembic_revision(snap_path)
+                if actual_rev != wanted_rev:
+                    continue
+            matching.append(entry)
+        if not matching:
+            return None
+        if clean_tag:
+            for entry in matching:
+                if entry.get("version") == clean_tag:
+                    return entry
+        return matching[0]
+    if target_version is not None and str(target_version).strip():
         clean_tag = _sanitize_version_tag(target_version)
         for entry in backups:
             if entry.get("version") == clean_tag:
                 return entry
+        return None
     return backups[0]
+
+
+def _sidecar_paths(base_path: Path) -> tuple[Path, Path]:
+    return Path(f"{base_path}-wal"), Path(f"{base_path}-shm")
+
+
+def cleanup_pre_restore(pre_restore_path: Path) -> None:
+    """Remove ``pre_restore_path`` and its saved ``-wal``/``-shm`` sidecars after swap completion."""
+    for candidate in (pre_restore_path, *_sidecar_paths(pre_restore_path)):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def restore_verified_backup(
@@ -304,7 +340,7 @@ def restore_verified_backup(
     *,
     keep_pre_restore: bool = False,
 ) -> Path | None:
-    """Verify ``snapshot_path`` and atomically swap it into ``db_path``, saving ``db_path.pre-restore``."""
+    """Verify ``snapshot_path`` and atomically swap it into ``db_path``, preserving ``-wal``/``-shm`` until completion."""
     verify_sqlite_integrity(snapshot_path)
 
     staging = db_path.parent / f".{db_path.name}.restore-staging.{os.getpid()}"
@@ -316,42 +352,65 @@ def restore_verified_backup(
         staging.unlink(missing_ok=True)
         raise
 
-    # Clear stale WAL/SHM sidecars before swapping the active SQLite file.
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{db_path}{suffix}")
-        try:
-            sidecar.unlink(missing_ok=True)
-        except OSError:
-            pass
+    cleanup_pre_restore(pre_restore)
 
-    if pre_restore.exists():
-        pre_restore.unlink(missing_ok=True)
+    db_wal, db_shm = _sidecar_paths(db_path)
+    pre_wal, pre_shm = _sidecar_paths(pre_restore)
 
     had_original = db_path.exists()
-    if had_original:
-        os.replace(db_path, pre_restore)
+    moved_main = False
+    moved_wal = False
+    moved_shm = False
     try:
+        if had_original:
+            os.replace(db_path, pre_restore)
+            moved_main = True
+        if db_wal.exists():
+            os.replace(db_wal, pre_wal)
+            moved_wal = True
+        if db_shm.exists():
+            os.replace(db_shm, pre_shm)
+            moved_shm = True
         os.replace(staging, db_path)
     except Exception:
         staging.unlink(missing_ok=True)
-        if had_original and pre_restore.exists():
-            os.replace(pre_restore, db_path)
+        # Revert everything that was moved so original DB + WAL/SHM remain intact
+        if moved_main and pre_restore.exists():
+            try:
+                os.replace(pre_restore, db_path)
+            except OSError:
+                pass
+        if moved_wal and pre_wal.exists():
+            try:
+                os.replace(pre_wal, db_wal)
+            except OSError:
+                pass
+        if moved_shm and pre_shm.exists():
+            try:
+                os.replace(pre_shm, db_shm)
+            except OSError:
+                pass
         raise
 
-    if keep_pre_restore and had_original:
+    if keep_pre_restore and (had_original or moved_wal or moved_shm):
         return pre_restore
-    if pre_restore.exists():
-        pre_restore.unlink(missing_ok=True)
+    cleanup_pre_restore(pre_restore)
     return None
 
 
 def revert_pre_restore(db_path: Path, pre_restore_path: Path) -> None:
-    """Revert an active swap by moving ``pre_restore_path`` back over ``db_path``."""
+    """Revert an active swap by moving ``pre_restore_path`` and its saved ``-wal``/``-shm`` back over ``db_path``."""
     if not pre_restore_path.is_file():
         return
-    for suffix in ("-wal", "-shm"):
-        Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+    db_wal, db_shm = _sidecar_paths(db_path)
+    pre_wal, pre_shm = _sidecar_paths(pre_restore_path)
+    for sidecar in (db_wal, db_shm):
+        sidecar.unlink(missing_ok=True)
     os.replace(pre_restore_path, db_path)
+    if pre_wal.exists():
+        os.replace(pre_wal, db_wal)
+    if pre_shm.exists():
+        os.replace(pre_shm, db_shm)
 
 
 def record_version_revision(versions_root: Path | None, version: str, revision: str) -> None:

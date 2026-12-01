@@ -495,10 +495,9 @@ class Updater:
                     pass
             raise
         if pre_restore is not None:
-            try:
-                pre_restore.unlink(missing_ok=True)
-            except OSError:
-                pass
+            from agentos.launcher.db_backup import cleanup_pre_restore
+
+            cleanup_pre_restore(pre_restore)
 
         self._write_state(previous=active, current=previous)
         self._step("activate", "done", label=f"Voltou para a versão {previous}")
