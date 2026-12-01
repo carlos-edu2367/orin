@@ -116,6 +116,25 @@ function parseScheduleIntoForm(item: ScheduledChat): {
   return { mode: 'repeat', frequencyPreset: 'custom', time: '09:00', customCron: cron || '0 9 * * 1-5', fireAt: '' }
 }
 
+function buildRecurrenceFromParsed(
+  parsed: ReturnType<typeof parseScheduleIntoForm>,
+): ScheduleRecurrence {
+  if (parsed.mode === 'once') {
+    return { kind: 'once', fire_at: parsed.fireAt }
+  }
+  return {
+    kind: 'cron',
+    expression: buildCronExpression(parsed.frequencyPreset, parsed.time, parsed.customCron),
+  }
+}
+
+function recurrencesMatch(a: ScheduleRecurrence, b: ScheduleRecurrence): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'cron' && b.kind === 'cron') return a.expression === b.expression
+  if (a.kind === 'once' && b.kind === 'once') return a.fire_at === b.fire_at
+  return true
+}
+
 function toDatetimeLocalValue(iso: string | null): string {
   if (!iso) return ''
   const date = new Date(iso)
@@ -162,6 +181,8 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
   const [fireAt, setFireAt] = useState('')
   const [time, setTime] = useState('09:00')
   const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE)
+  const [misfireGraceSeconds, setMisfireGraceSeconds] = useState('')
+  const [misfireGraceTouched, setMisfireGraceTouched] = useState(false)
 
   // Interaction feedback states
   const [saving, setSaving] = useState(false)
@@ -284,6 +305,8 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     setFireAt('')
     setTime('09:00')
     setTimezone(DEFAULT_TIMEZONE)
+    setMisfireGraceSeconds('')
+    setMisfireGraceTouched(false)
     setTestFeedback(null)
     setError(null)
   }, [defaultModel])
@@ -302,6 +325,10 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     setCustomCron(parsed.customCron)
     setFireAt(parsed.fireAt)
     setTimezone(item.timezone || DEFAULT_TIMEZONE)
+    setMisfireGraceSeconds(
+      typeof item.misfire_grace_seconds === 'number' ? String(item.misfire_grace_seconds) : '',
+    )
+    setMisfireGraceTouched(false)
     setTestFeedback(null)
     setError(null)
     setConfirmDeleteId(null)
@@ -312,6 +339,9 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     setFrequencyPreset(value)
     if (value === 'friday' && time === '09:00') {
       setTime('18:00')
+    }
+    if (editingId && !misfireGraceTouched) {
+      setMisfireGraceSeconds('')
     }
   }
 
@@ -348,6 +378,37 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
         ? { kind: 'once', fire_at: fireAt }
         : { kind: 'cron', expression: cronExpression }
 
+    const initialRecurrence = editingItem
+      ? buildRecurrenceFromParsed(parseScheduleIntoForm(editingItem))
+      : null
+    const recurrenceChanged = !initialRecurrence || !recurrencesMatch(initialRecurrence, recurrence)
+
+    let parsedGrace: number | null | undefined = undefined
+    if (effectiveMode === 'repeat') {
+      const graceTrimmed = misfireGraceSeconds.trim()
+      if (editingId) {
+        if (misfireGraceTouched) {
+          if (graceTrimmed !== '') {
+            const numeric = Number(graceTrimmed)
+            if (!Number.isInteger(numeric) || numeric < 0 || numeric > 86400) {
+              setError('A tolerância de atraso deve ser um número inteiro entre 0 e 86400 segundos.')
+              return
+            }
+            parsedGrace = numeric
+          } else {
+            parsedGrace = null
+          }
+        }
+      } else if (graceTrimmed !== '') {
+        const numeric = Number(graceTrimmed)
+        if (!Number.isInteger(numeric) || numeric < 0 || numeric > 86400) {
+          setError('A tolerância de atraso deve ser um número inteiro entre 0 e 86400 segundos.')
+          return
+        }
+        parsedGrace = numeric
+      }
+    }
+
     setSaving(true)
     try {
       if (editingId) {
@@ -356,8 +417,9 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           provider: provider as ProviderName,
           model_id: modelId,
           timezone,
-          recurrence,
+          ...(recurrenceChanged ? { recurrence } : {}),
           project_id: projectId || null,
+          ...(parsedGrace !== undefined ? { misfire_grace_seconds: parsedGrace } : {}),
         })
         await reload()
         resetToCreateMode()
@@ -370,9 +432,12 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           timezone,
           recurrence,
           project_id: projectId || null,
+          ...(parsedGrace !== undefined ? { misfire_grace_seconds: parsedGrace } : {}),
         })
         setMessage('')
         setFireAt('')
+        setMisfireGraceSeconds('')
+        setMisfireGraceTouched(false)
         await reload()
         showNotice('Nova ação agendada.')
       }
@@ -767,7 +832,12 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                         type="time"
                         aria-label="Horário"
                         value={time}
-                        onChange={(event) => setTime(event.target.value)}
+                        onChange={(event) => {
+                          setTime(event.target.value)
+                          if (editingId && !misfireGraceTouched) {
+                            setMisfireGraceSeconds('')
+                          }
+                        }}
                       />
                     </label>
                   )}
@@ -782,7 +852,12 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                       aria-label="Expressão cron"
                       placeholder="0 9 * * 1-5"
                       value={customCron}
-                      onChange={(event) => setCustomCron(event.target.value)}
+                      onChange={(event) => {
+                        setCustomCron(event.target.value)
+                        if (editingId && !misfireGraceTouched) {
+                          setMisfireGraceSeconds('')
+                        }
+                      }}
                     />
                   </label>
                 )}
@@ -870,6 +945,27 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                 </label>
               )}
             </div>
+
+            {mode === 'repeat' && (
+              <label className="schedules-drawer__field" htmlFor="schedule-misfire-grace">
+                <span>Tolerância de atraso (seg, opcional)</span>
+                <input
+                  id="schedule-misfire-grace"
+                  type="number"
+                  min={0}
+                  max={86400}
+                  step={1}
+                  placeholder="Padrão automático"
+                  aria-label="Tolerância de atraso em segundos"
+                  data-testid="schedule-misfire-grace-input"
+                  value={misfireGraceSeconds}
+                  onChange={(event) => {
+                    setMisfireGraceSeconds(event.target.value)
+                    setMisfireGraceTouched(true)
+                  }}
+                />
+              </label>
+            )}
 
             {testFeedback && (
               <div
@@ -1006,6 +1102,14 @@ function ApiScheduleTableRow({
             {modelLabel}
           </span>
           {item.byAgent && <span className="schedules-badge schedules-badge--agent">pelo agente</span>}
+          {(item.last_occurrence_state === 'SKIPPED' || item.last_reason_code === 'missed_window') && (
+            <span
+              className="schedules-badge schedules-badge--skipped"
+              data-testid={`schedule-skipped-${item.schedule_id}`}
+            >
+              Pulou por estar desligado
+            </span>
+          )}
           {conversationPath && (
             <Link className="schedules-table__chat-link" to={conversationPath}>
               {item.conversation_title ? `↗ ${item.conversation_title}` : 'Abrir chat'}

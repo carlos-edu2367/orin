@@ -30,6 +30,9 @@ export type ScheduledChat = {
   byAgent: boolean
   timezone?: string
   ends_at?: string | null
+  misfire_grace_seconds?: number | null
+  last_occurrence_state?: string | null
+  last_reason_code?: string | null
   created_at?: string | null
   updated_at?: string | null
   paused?: boolean
@@ -46,6 +49,7 @@ export type UpdateScheduledChatInput = {
   recurrence?: ScheduleRecurrence
   project_id?: string | null
   state?: 'ACTIVE' | 'PAUSED'
+  misfire_grace_seconds?: number | null
 }
 
 const WEEKDAY_CRON_LABELS: Record<string, string> = {
@@ -174,21 +178,26 @@ export function createScheduledChat(
     timezone: string
     recurrence: ScheduleRecurrence
     project_id: string | null
+    misfire_grace_seconds?: number | null
   },
   intent = client.createMutationIntent(),
-): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence'>> {
+): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence' | 'misfire_grace_seconds'>> {
+  const body: Record<string, unknown> = {
+    message: input.message,
+    selection: { provider: input.provider, model_id: input.model_id },
+    timezone: input.timezone,
+    recurrence: input.recurrence,
+    project_id: input.project_id,
+  }
+  if (input.misfire_grace_seconds !== undefined) {
+    body.misfire_grace_seconds = input.misfire_grace_seconds
+  }
   return client.request({
     path: '/v1/schedules',
     method: 'POST',
     expectedStatus: 201,
     intent,
-    body: {
-      message: input.message,
-      selection: { provider: input.provider, model_id: input.model_id },
-      timezone: input.timezone,
-      recurrence: input.recurrence,
-      project_id: input.project_id,
-    },
+    body,
     parse: schedule,
   })
 }
@@ -219,6 +228,7 @@ export function updateScheduledChat(
   if (input.recurrence !== undefined) body.recurrence = input.recurrence
   if (input.project_id !== undefined) body.project_id = input.project_id
   if (input.state !== undefined) body.state = input.state
+  if (input.misfire_grace_seconds !== undefined) body.misfire_grace_seconds = input.misfire_grace_seconds
 
   return client.request({
     path: `/v1/schedules/${encodeURIComponent(scheduleId)}`,
@@ -281,6 +291,9 @@ function schedule(value: unknown): ScheduledChat {
     byAgent: typeof data.source === 'string' && data.source !== 'user',
     timezone: typeof data.timezone === 'string' && data.timezone ? data.timezone : 'America/Sao_Paulo',
     ends_at: nullable(data.ends_at),
+    misfire_grace_seconds: typeof data.misfire_grace_seconds === 'number' ? data.misfire_grace_seconds : null,
+    last_occurrence_state: nullable(data.last_occurrence_state),
+    last_reason_code: nullable(data.last_reason_code),
     created_at: nullable(data.created_at),
     updated_at: nullable(data.updated_at),
   }

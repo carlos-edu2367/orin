@@ -1224,6 +1224,10 @@ export function ChatPage() {
     () => new Map((conversationTurns ?? []).map((t) => [t.turn_id, t])),
     [conversationTurns],
   )
+  const scheduledTurnIds = useMemo(
+    () => new Set((conversationTurns ?? []).filter((t) => Boolean(t.scheduled_by_schedule_id)).map((t) => t.turn_id)),
+    [conversationTurns],
+  )
   const chatModelsByProvider = useMemo(
     () => (effectiveChatProvider ? { [effectiveChatProvider]: chatModels } : undefined),
     [chatModels, effectiveChatProvider],
@@ -3357,6 +3361,7 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                   />
                 )
               })

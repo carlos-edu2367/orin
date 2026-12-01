@@ -141,7 +141,7 @@ def test_a_user_create_still_closes_the_waiting_turn() -> None:
     assert state == "completed"
 
 
-# R8: a recurring schedule that missed fires while Orin was down fires once, then continues from now.
+# R8 / D-06: recurring schedules delayed beyond min(25% of interval, 1h) skip with SKIPPED/missed_window and keep their grid.
 
 def test_a_three_hour_gap_fires_a_cron_schedule_once() -> None:
     now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -157,9 +157,15 @@ def test_a_three_hour_gap_fires_a_cron_schedule_once() -> None:
     clock["now"] = now + timedelta(hours=3)
     fired = sum(len(service.run_due(worker_id="w")) for _ in range(50))
 
-    assert fired == 1
+    assert fired == 0
     assert _occurrences(engine, receipt["schedule_id"]) == 1
-    assert _turn_count(engine, conversation_id) == 2
+    with engine.connect() as connection:
+        occ = connection.execute(
+            select(schedule_occurrences).where(schedule_occurrences.c.schedule_id == receipt["schedule_id"])
+        ).mappings().one()
+    assert occ["state"] == "SKIPPED"
+    assert occ["reason_code"] == "missed_window"
+    assert _turn_count(engine, conversation_id) == 1
     next_fire = _schedule_row(engine, receipt["schedule_id"])["next_fire_at"]
     assert next_fire.replace(tzinfo=UTC) > clock["now"]
 
@@ -174,7 +180,14 @@ def test_a_three_hour_gap_fires_an_hourly_schedule_once_and_stays_on_its_grid() 
     clock["now"] = now + timedelta(hours=3, seconds=20)
     fired = sum(len(service.run_due(worker_id="w")) for _ in range(50))
 
-    assert fired == 1
+    assert fired == 0
+    assert _occurrences(engine, receipt["schedule_id"]) == 1
+    with engine.connect() as connection:
+        occ = connection.execute(
+            select(schedule_occurrences).where(schedule_occurrences.c.schedule_id == receipt["schedule_id"])
+        ).mappings().one()
+    assert occ["state"] == "SKIPPED"
+    assert occ["reason_code"] == "missed_window"
     next_fire = _schedule_row(engine, receipt["schedule_id"])["next_fire_at"].replace(tzinfo=UTC)
     assert next_fire > clock["now"]
     assert next_fire == datetime(2026, 10, 19, 16, 0, tzinfo=UTC)  # the hourly grid anchored at 13:00, not at the poll time

@@ -1546,6 +1546,14 @@ class _MainAgentStore:
             )
         except Exception:
             pass
+        from agentos.scheduler.framing import frame_scheduled_turn_history
+
+        history = frame_scheduled_turn_history(
+            history,
+            schedule_id=str(turn.get("scheduled_by_schedule_id")) if turn.get("scheduled_by_schedule_id") else None,
+            schedule_source=str(turn.get("scheduled_source")) if turn.get("scheduled_source") else None,
+            is_goal_turn=bool(turn.get("is_goal_turn")),
+        )
         return history
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:

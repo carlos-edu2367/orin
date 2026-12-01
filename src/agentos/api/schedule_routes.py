@@ -36,6 +36,7 @@ class CreateScheduledChatRequest(_RequestModel):
     timezone: str = Field(min_length=1, max_length=128)
     recurrence: ScheduleRecurrenceRequest
     project_id: str | None = Field(default=None, min_length=1, max_length=255)
+    misfire_grace_seconds: int | None = Field(default=None, ge=0, le=86400)
 
 
 class UpdateScheduledChatRequest(_RequestModel):
@@ -45,6 +46,7 @@ class UpdateScheduledChatRequest(_RequestModel):
     recurrence: ScheduleRecurrenceRequest | None = None
     project_id: str | None = Field(default=None, max_length=255)
     state: str | None = Field(default=None, pattern="^(ACTIVE|PAUSED)$")
+    misfire_grace_seconds: int | None = Field(default=None, ge=0, le=86400)
 
 
 def register_schedule_routes(
@@ -79,6 +81,7 @@ def register_schedule_routes(
                     weekday=payload.recurrence.weekday,
                     cron=payload.recurrence.expression or payload.recurrence.cron,
                     project_id=payload.project_id,
+                    misfire_grace_seconds=payload.misfire_grace_seconds,
                 ),
                 idempotency_key=idempotency(request),
             )
@@ -122,6 +125,8 @@ def register_schedule_routes(
                     project_id=project_id,
                     project_id_set=project_id_set,
                     state=payload.state,
+                    misfire_grace_seconds=payload.misfire_grace_seconds,
+                    misfire_grace_seconds_set="misfire_grace_seconds" in payload.model_fields_set,
                 ),
             )
         except LookupError as error:

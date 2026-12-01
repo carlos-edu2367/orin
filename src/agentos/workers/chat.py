@@ -114,6 +114,7 @@ from agentos.persistence.postgres.schema import (
     conversation_dispatches,
     conversation_turns,
     media_model_selections,
+    pipeline_runs,
     provider_configurations,
     provider_model_catalog,
     provider_model_favorites,
@@ -1888,6 +1889,7 @@ class ChatWorker:
         if hasattr(skill_library, "_sync_personal_disk_skills"):
             skill_library._sync_personal_disk_skills = bool(self._capabilities.plugin_hooks)
         configured_limits = self._runtime_settings.get(str(turn["user_id"]))
+        turn = self._hydrate_scheduled_turn(turn)
         turn = self._hydrate_code_mode(turn)
         local_root = turn.get("workspace_root_path")
         try:
@@ -2330,6 +2332,42 @@ class ChatWorker:
             )
         except Exception:
             _LOGGER.debug("could not record session watch for %s", target_conversation_id, exc_info=True)
+
+    def _hydrate_scheduled_turn(self, turn: dict[str, object]) -> dict[str, object]:
+        """Attach schedule source and goal-pipeline marker for scheduled turns (Chat and Code)."""
+        schedule_id = turn.get("scheduled_by_schedule_id")
+        if not schedule_id:
+            return turn
+        schedule_source = "user"
+        is_goal_turn = False
+        try:
+            with self.store._engine.connect() as connection:
+                rule = connection.execute(
+                    select(schedules.c.rule).where(
+                        schedules.c.schedule_id == str(schedule_id),
+                        schedules.c.user_id == turn["user_id"],
+                    )
+                ).scalar_one_or_none()
+                if isinstance(rule, dict):
+                    schedule_source = str(rule.get("source") or "user")
+                turn_id = str(turn.get("turn_id") or "")
+                if turn_id:
+                    goal_row = connection.execute(
+                        select(pipeline_runs.c.run_id)
+                        .where(
+                            pipeline_runs.c.pipeline_id == "goal",
+                            pipeline_runs.c.turn_id == turn_id,
+                        )
+                        .limit(1)
+                    ).first()
+                    is_goal_turn = goal_row is not None
+        except Exception:
+            _LOGGER.debug("could not hydrate scheduled turn metadata for %s", turn.get("turn_id"), exc_info=True)
+        return {
+            **turn,
+            "scheduled_source": schedule_source,
+            "is_goal_turn": is_goal_turn,
+        }
 
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach durable Code run policy to the otherwise generic chat turn."""

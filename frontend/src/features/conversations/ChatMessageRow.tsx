@@ -82,6 +82,7 @@ export type ChatMessageRowProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  isScheduled?: boolean
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -130,6 +131,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  isScheduled = false,
 }: ChatMessageRowProps) {
   let bodyContent: ReactNode
   if (timeline) {
@@ -243,6 +245,14 @@ export const ChatMessageRow = memo(function ChatMessageRow({
       {item.role === 'user' && (
         <span className="chat__user-avatar" data-testid="user-message-avatar" aria-hidden="true">
           {userInitial}
+        </span>
+      )}
+      {isScheduled && item.role === 'user' && (
+        <span
+          className="chat-message-row__scheduled-badge inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+          data-testid="scheduled-turn-badge"
+        >
+          Execução agendada
         </span>
       )}
       {isEarliestPartialTurn && (

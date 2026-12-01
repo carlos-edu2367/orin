@@ -6,12 +6,14 @@ worker remain the only code that executes a model turn.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Engine
 
 from agentos.conversations.chat import PostgresChatStore
@@ -28,14 +30,29 @@ RULES = frozenset({"once", "hourly", "daily", "weekly", "cron"})
 BUSY_TURN_STATES = ("waiting_user", "running")
 # W7 (W4): the schedules a tool made (wakeups, monitor wakes) are deleted a week after they finish; the person's are kept.
 TOOL_SCHEDULE_SOURCES = frozenset({"wakeup", "monitor", "subagent"})
+EPHEMERAL_SCHEDULE_SOURCES = TOOL_SCHEDULE_SOURCES
 FINAL_SCHEDULE_STATES = ("EXPIRED", "CANCELLED")
 TOOL_SCHEDULE_RETENTION = timedelta(days=7)
 TOOL_SCHEDULE_PRUNE_EVERY = timedelta(hours=1)
-logger = logging.getLogger(__name__)
+MAX_DISPATCH_ATTEMPTS = 5
+DISPATCH_BACKOFF_SECONDS: tuple[int, ...] = (60, 300, 900, 1800, 3600)
+CLAIM_LEASE_SECONDS = 300
+MISFIRE_GRACE_FRACTION = 0.25
+MISFIRE_GRACE_MAX_SECONDS = 3600
+_LOGGER = logging.getLogger(__name__)
+logger = _LOGGER
 
 
 class _DeferredRun(Exception):
     """The conversation a run is bound to is busy; the claimed occurrence is retried at a later poll."""
+
+
+class _PermanentMaterializeError(Exception):
+    """Materialization error that will not recover on retry; mark the occurrence FAILED immediately."""
+
+    def __init__(self, reason_code: str, message: str = "") -> None:
+        super().__init__(message or reason_code)
+        self.reason_code = reason_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +73,7 @@ class ScheduledChatInput:
     ends_at: datetime | None = None
     source: str = "user"
     wake_on_pid: int | None = None
+    misfire_grace_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +90,8 @@ class ScheduledChatUpdate:
     project_id: str | None = None
     project_id_set: bool = False
     state: str | None = None
+    misfire_grace_seconds: int | None = None
+    misfire_grace_seconds_set: bool = False
 
 
 def _utc(value: datetime) -> datetime:
@@ -246,10 +266,12 @@ class ScheduledChatService:
             raise ValueError("message must be a bounded non-blank string")
         if not request.provider.strip() or not request.model_id.strip():
             raise ValueError("provider and model_id are required")
+        self._validate_misfire_grace_seconds(request.misfire_grace_seconds)
         next_fire = self.next_fire(request)
         now = self._clock()
         schedule_id, task_id = f"schedule_{uuid4().hex}", f"scheduled_chat_{uuid4().hex}"
         rule = self._rule(request, next_fire)
+        misfire_policy = self._build_misfire_policy(rule, request.timezone, next_fire, request.misfire_grace_seconds)
         with self._engine.begin() as connection:
             existing = connection.execute(select(schedules).where(schedules.c.user_id == user_id, schedules.c.idempotency_key == idempotency_key)).mappings().first()
             if existing is not None:
@@ -280,7 +302,7 @@ class ScheduledChatService:
                 agent_id=f"agent:schedule:{schedule_id}", schedule_type="FUTURE_EXECUTION",
                 target={"kind": "TASK", "immutable_ref": task_id, "destination_pool": "AGENT"},
                 rule=rule, timezone=request.timezone,
-                policies={"misfire": {"kind": "FIRE_ONCE_NOW", "grace_seconds": 0, "max_occurrences": 1}, "overlap": {"kind": "SERIALIZE", "max_active": 1}},
+                policies={"misfire": misfire_policy, "overlap": {"kind": "SERIALIZE", "max_active": 1}},
                 state="ACTIVE", version=1, next_fire_at=next_fire, starts_at=now,
                 ends_at=_utc(request.ends_at) if request.ends_at is not None else None,
                 idempotency_key=idempotency_key, created_at=now, updated_at=now,
@@ -290,7 +312,76 @@ class ScheduledChatService:
                 provider=request.provider, model_id=request.model_id, project_id=request.project_id,
                 conversation_id=request.conversation_id, created_at=now, updated_at=now,
             ))
-        return {"schedule_id": schedule_id, "state": "ACTIVE", "next_fire_at": _iso_utc(next_fire), "recurrence": request.recurrence}
+        return {
+            "schedule_id": schedule_id,
+            "state": "ACTIVE",
+            "next_fire_at": _iso_utc(next_fire),
+            "recurrence": request.recurrence,
+            "misfire_grace_seconds": misfire_policy.get("grace_seconds"),
+            "last_occurrence_state": None,
+            "last_reason_code": None,
+        }
+
+    @staticmethod
+    def _validate_misfire_grace_seconds(value: int | None) -> None:
+        if value is None:
+            return
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 86400:
+            raise ValueError("misfire_grace_seconds must be an integer between 0 and 86400")
+
+    def _interval_seconds_for_rule(self, rule: dict[str, object], timezone: str, logical_at: datetime) -> int | None:
+        kind = str(rule.get("kind") or "once")
+        if kind == "once":
+            return None
+        if kind == "hourly":
+            return 3600
+        if kind == "daily":
+            return 86400
+        if kind == "weekly":
+            return 7 * 86400
+        if kind == "cron":
+            parsed = parse_cron(str(rule.get("cron") or ""))
+            logical_at_zone = _stored_utc(logical_at).astimezone(self._zone(timezone))
+            t1 = next_after(parsed, logical_at_zone)
+            t2 = next_after(parsed, t1)
+            return max(60, int((t2 - t1).total_seconds()))
+        return None
+
+    def _default_misfire_grace_seconds(self, rule: dict[str, object], timezone: str, logical_at: datetime) -> int | None:
+        interval = self._interval_seconds_for_rule(rule, timezone, logical_at)
+        if interval is None:
+            return None
+        return min(int(interval * MISFIRE_GRACE_FRACTION), MISFIRE_GRACE_MAX_SECONDS)
+
+    def _build_misfire_policy(
+        self,
+        rule: dict[str, object],
+        timezone: str,
+        logical_at: datetime,
+        explicit_grace: int | None,
+    ) -> dict[str, object]:
+        self._validate_misfire_grace_seconds(explicit_grace)
+        kind = str(rule.get("kind") or "once")
+        source = str(rule.get("source") or "user")
+        if kind == "once" or source in EPHEMERAL_SCHEDULE_SOURCES:
+            return {"kind": "FIRE_ONCE_NOW", "grace_seconds": None, "max_occurrences": 1}
+        grace = explicit_grace if explicit_grace is not None else self._default_misfire_grace_seconds(rule, timezone, logical_at)
+        return {"kind": "SKIP_AFTER_GRACE", "grace_seconds": grace, "max_occurrences": 1}
+
+    def _resolve_misfire_grace_seconds(self, schedule: Mapping[str, Any], logical_at: datetime) -> int | None:
+        rule = dict(schedule.get("rule") or {})
+        kind = str(rule.get("kind") or "once")
+        source = str(rule.get("source") or "user")
+        if kind == "once" or source in EPHEMERAL_SCHEDULE_SOURCES:
+            return None
+        misfire = dict((schedule.get("policies") or {}).get("misfire") or {})
+        misfire_kind = misfire.get("kind")
+        raw_grace = misfire.get("grace_seconds")
+        if misfire_kind == "SKIP_AFTER_GRACE" and isinstance(raw_grace, int) and not isinstance(raw_grace, bool):
+            return int(raw_grace)
+        if misfire_kind == "FIRE_ONCE_NOW" and "grace_seconds" in misfire and raw_grace is None:
+            return None
+        return self._default_misfire_grace_seconds(rule, str(schedule["timezone"]), logical_at)
 
     @staticmethod
     def _rule(request: ScheduledChatInput, next_fire: datetime) -> dict[str, object]:
@@ -301,10 +392,21 @@ class ScheduledChatService:
             **({"wake_on_pid": int(request.wake_on_pid)} if request.wake_on_pid is not None else {}),
         }
 
-    @staticmethod
-    def _public(row) -> dict[str, object]:
+    def _public_misfire_grace_seconds(self, row: Mapping[str, Any]) -> int | None:
+        anchor_raw = row.get("next_fire_at") or row.get("updated_at") or row.get("created_at")
+        anchor_dt = _stored_utc(anchor_raw) if isinstance(anchor_raw, datetime) else _utc(self._clock())
+        return self._resolve_misfire_grace_seconds(row, anchor_dt)
+
+    def _public(self, row) -> dict[str, object]:
         rule = dict(row["rule"] or {})
-        return {"schedule_id": str(row["schedule_id"]), "state": str(row["state"]), "next_fire_at": _iso_utc(row["next_fire_at"]), "recurrence": str(rule.get("kind") or "once"), "project_id": None}
+        return {
+            "schedule_id": str(row["schedule_id"]),
+            "state": str(row["state"]),
+            "next_fire_at": _iso_utc(row["next_fire_at"]),
+            "recurrence": str(rule.get("kind") or "once"),
+            "project_id": None,
+            "misfire_grace_seconds": self._public_misfire_grace_seconds(row),
+        }
 
     def _enrich_rows(self, connection, user_id: str, rows) -> list[dict[str, object]]:
         if not rows:
@@ -327,6 +429,40 @@ class ScheduledChatService:
                 for r in conv_rows
             }
 
+        schedule_ids = [str(r["schedule_id"]) for r in rows]
+        latest_occurrence: dict[str, tuple[str | None, str | None]] = {}
+        if schedule_ids:
+            ranked_occurrences = (
+                select(
+                    schedule_occurrences.c.schedule_id.label("schedule_id"),
+                    schedule_occurrences.c.state.label("state"),
+                    schedule_occurrences.c.reason_code.label("reason_code"),
+                    func.row_number()
+                    .over(
+                        partition_by=schedule_occurrences.c.schedule_id,
+                        order_by=(
+                            schedule_occurrences.c.created_at.desc(),
+                            schedule_occurrences.c.occurrence_id.desc(),
+                        ),
+                    )
+                    .label("rn"),
+                )
+                .where(schedule_occurrences.c.schedule_id.in_(schedule_ids))
+                .subquery()
+            )
+            occ_rows = connection.execute(
+                select(
+                    ranked_occurrences.c.schedule_id,
+                    ranked_occurrences.c.state,
+                    ranked_occurrences.c.reason_code,
+                ).where(ranked_occurrences.c.rn == 1)
+            ).all()
+            for occ in occ_rows:
+                latest_occurrence[str(occ.schedule_id)] = (
+                    str(occ.state) if occ.state else None,
+                    str(occ.reason_code) if occ.reason_code else None,
+                )
+
         items: list[dict[str, object]] = []
         for row in rows:
             rule = dict(row["rule"] or {})
@@ -338,6 +474,7 @@ class ScheduledChatService:
             conv_title, conv_project_id = conv_meta.get(conv_id, (None, None)) if conv_id else (None, None)
             provider = str(row["provider"])
             model_id = str(row["model_id"])
+            last_occ_state, last_reason = latest_occurrence.get(str(row["schedule_id"]), (None, None))
             items.append({
                 **self._public(row),
                 "project_id": row["project_id"],
@@ -355,6 +492,8 @@ class ScheduledChatService:
                 "weekday": rule.get("weekday"),
                 "fire_at": rule.get("fire_at"),
                 "ends_at": _iso_utc(row["ends_at"]),
+                "last_occurrence_state": last_occ_state,
+                "last_reason_code": last_reason,
                 "created_at": _iso_utc(row["created_at"]),
                 "updated_at": _iso_utc(row["updated_at"]),
             })
@@ -369,7 +508,8 @@ class ScheduledChatService:
         return {"items": items}
 
     def update(self, user_id: str, schedule_id: str, patch: ScheduledChatUpdate) -> dict[str, object]:
-        """Update message, model/provider, recurrence, timezone, project, or ACTIVE/PAUSED state."""
+        """Update message, model/provider, recurrence, timezone, project, misfire grace, or ACTIVE/PAUSED state."""
+        self._validate_misfire_grace_seconds(patch.misfire_grace_seconds)
         now = _utc(self._clock())
         with self._engine.begin() as connection:
             row = connection.execute(
@@ -507,6 +647,18 @@ class ScheduledChatService:
                 next_fire = row["next_fire_at"]
                 new_rule = current_rule
 
+            misfire_changed = patch.misfire_grace_seconds is not None or patch.misfire_grace_seconds_set
+            current_policies = dict(row["policies"] or {})
+            if recurrence_changed or misfire_changed:
+                explicit_grace = patch.misfire_grace_seconds if misfire_changed else None
+                anchor_dt = next_fire or (_stored_utc(row["next_fire_at"]) if row["next_fire_at"] else now)
+                new_policies = {
+                    **current_policies,
+                    "misfire": self._build_misfire_policy(new_rule, new_timezone, anchor_dt, explicit_grace),
+                }
+            else:
+                new_policies = current_policies
+
             connection.execute(
                 update(schedules)
                 .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
@@ -514,12 +666,15 @@ class ScheduledChatService:
                     workspace_id=new_workspace_id,
                     rule=new_rule,
                     timezone=new_timezone,
+                    policies=new_policies,
                     state=new_state,
                     next_fire_at=next_fire,
                     version=schedules.c.version + 1,
                     updated_at=now,
                 )
             )
+            if new_state == "PAUSED":
+                self._cancel_claimed_occurrences(connection, schedule_id, now)
             connection.execute(
                 update(scheduled_chat_tasks)
                 .where(scheduled_chat_tasks.c.schedule_id == schedule_id, scheduled_chat_tasks.c.user_id == user_id)
@@ -627,6 +782,26 @@ class ScheduledChatService:
             )).scalars().all()
         return sum(1 for rule in rules if str(dict(rule or {}).get("source") or "user") == source)
 
+    @staticmethod
+    def _cancel_claimed_occurrences(connection, schedule_id: str, now: datetime) -> None:
+        connection.execute(
+            update(schedule_occurrences)
+            .where(
+                schedule_occurrences.c.schedule_id == schedule_id,
+                schedule_occurrences.c.state == "CLAIMED",
+                schedule_occurrences.c.execution_id.is_(None),
+            )
+            .values(
+                state="CANCELLED",
+                reason_code=None,
+                claim_id=None,
+                claim_owner=None,
+                claim_expires_at=None,
+                version=schedule_occurrences.c.version + 1,
+                updated_at=now,
+            )
+        )
+
     def cancel(self, user_id: str, schedule_id: str) -> bool:
         now = self._clock()
         with self._engine.begin() as connection:
@@ -634,6 +809,8 @@ class ScheduledChatService:
                 schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id,
                 schedules.c.state.in_(("ACTIVE", "PAUSED")),
             ).values(state="CANCELLED", version=schedules.c.version + 1, next_fire_at=None, updated_at=now))
+            if result.rowcount:
+                self._cancel_claimed_occurrences(connection, schedule_id, now)
         return bool(result.rowcount)
 
     def delete(self, user_id: str, schedule_id: str) -> bool:
@@ -662,20 +839,60 @@ class ScheduledChatService:
 
     def run_due(self, *, worker_id: str, due_before: datetime | None = None) -> tuple[str, ...]:
         """Claim due occurrences, create one normal chat turn, and advance safely."""
-        due = _utc(due_before or self._clock())
-        claimed: list[tuple[str, str]] = []
+        now = _utc(self._clock())
+        due = _utc(due_before) if due_before is not None else now
+        ref_now = max(now, due)
+        claimed: list[tuple[str, str, int]] = []
         with self._engine.begin() as connection:
-            # A process may die after creating the chat turn but before writing
-            # the occurrence receipt. Replaying the same occurrence is safe:
-            # the chat-store idempotency key is derived from occurrence_id.
-            expired = connection.execute(select(schedule_occurrences.c.schedule_id, schedule_occurrences.c.occurrence_id).where(
-                schedule_occurrences.c.state == "CLAIMED",
-                schedule_occurrences.c.claim_expires_at <= due,
-            )).all()
-            claimed.extend((str(row.schedule_id), str(row.occurrence_id)) for row in expired)
             # A deactivated profile's schedules pause; an owner without an
             # account row (the local install) keeps firing as before.
             inactive_owners = select(users.c.user_id).where(users.c.active.is_(False))
+            # A process may die after creating the chat turn but before writing
+            # the occurrence receipt. Replaying the same occurrence is safe:
+            # the chat-store idempotency key is derived from occurrence_id.
+            # Paused/cancelled schedules and deactivated profiles stop reclaiming
+            # backed-off occurrences, while EXPIRED (once / past ends_at) still
+            # finishes its already-claimed final occurrence.
+            expired = connection.execute(
+                select(
+                    schedule_occurrences.c.schedule_id,
+                    schedule_occurrences.c.occurrence_id,
+                    schedule_occurrences.c.state_fencing_token,
+                )
+                .join(schedules, schedules.c.schedule_id == schedule_occurrences.c.schedule_id)
+                .where(
+                    schedule_occurrences.c.state == "CLAIMED",
+                    schedule_occurrences.c.claim_expires_at <= due,
+                    schedules.c.state.notin_(("PAUSED", "CANCELLED")),
+                    schedules.c.user_id.not_in(inactive_owners),
+                )
+                .with_for_update()
+            ).mappings().all()
+            for item in expired:
+                sched_id = str(item["schedule_id"])
+                occ_id = str(item["occurrence_id"])
+                # W4-R7: preserve busy-conversation deferral without delaying retry by the lease duration.
+                if self._conversation_busy(connection, sched_id):
+                    continue
+                current_fence = int(item["state_fencing_token"] or 0)
+                next_fence = current_fence + 1
+                reclaimed = connection.execute(
+                    update(schedule_occurrences)
+                    .where(
+                        schedule_occurrences.c.occurrence_id == occ_id,
+                        schedule_occurrences.c.state == "CLAIMED",
+                        schedule_occurrences.c.state_fencing_token == current_fence,
+                    )
+                    .values(
+                        claim_id=f"claim:{occ_id}:{next_fence}",
+                        claim_owner=worker_id,
+                        claim_expires_at=ref_now + timedelta(seconds=CLAIM_LEASE_SECONDS),
+                        state_fencing_token=next_fence,
+                        updated_at=ref_now,
+                    )
+                )
+                if reclaimed.rowcount == 1:
+                    claimed.append((sched_id, occ_id, next_fence))
             rows = connection.execute(select(schedules).where(
                 schedules.c.state == "ACTIVE", schedules.c.next_fire_at <= due,
                 schedules.c.user_id.not_in(inactive_owners),
@@ -695,36 +912,129 @@ class ScheduledChatService:
                 existing = connection.execute(select(schedule_occurrences.c.occurrence_id).where(schedule_occurrences.c.occurrence_id == occurrence_id)).scalar_one_or_none()
                 if existing is not None:
                     continue
-                fence, now = 1, self._clock()
+                rule = dict(schedule["rule"] or {})
+                grace = self._resolve_misfire_grace_seconds(schedule, logical_at)
+                lateness = (ref_now - logical_at).total_seconds()
+                if grace is not None and lateness > grace:
+                    connection.execute(insert(schedule_occurrences).values(
+                        occurrence_id=occurrence_id, schedule_id=schedule["schedule_id"], schedule_version=schedule["version"], logical_scheduled_at=logical_at,
+                        state="SKIPPED", version=1, state_fencing_token=0, claim_id=None, claim_owner=None,
+                        claim_expires_at=None, execution_id=None, dispatch_id=None, dispatch_attempt_count=0,
+                        reason_code="missed_window", created_at=ref_now, updated_at=ref_now,
+                    ))
+                    next_at = self._next_after_rule(rule, str(schedule["timezone"]), logical_at, ref_now)
+                    ends_at = schedule.get("ends_at")
+                    if next_at is not None and ends_at is not None and next_at > _stored_utc(ends_at):
+                        next_at = None
+                    values: dict[str, object] = {"next_fire_at": next_at, "updated_at": ref_now}
+                    if next_at is None:
+                        values["state"] = "EXPIRED"
+                    connection.execute(update(schedules).where(schedules.c.schedule_id == schedule["schedule_id"], schedules.c.version == schedule["version"]).values(**values))
+                    continue
+                fence = 1
                 connection.execute(insert(schedule_occurrences).values(
                     occurrence_id=occurrence_id, schedule_id=schedule["schedule_id"], schedule_version=schedule["version"], logical_scheduled_at=logical_at,
                     state="CLAIMED", version=1, state_fencing_token=fence, claim_id=f"claim:{occurrence_id}:{fence}", claim_owner=worker_id,
-                    claim_expires_at=now + timedelta(minutes=5), execution_id=None, dispatch_id=None, dispatch_attempt_count=0, reason_code=None, created_at=now, updated_at=now,
+                    claim_expires_at=ref_now + timedelta(seconds=CLAIM_LEASE_SECONDS), execution_id=None, dispatch_id=None, dispatch_attempt_count=0, reason_code=None, created_at=ref_now, updated_at=ref_now,
                 ))
-                rule = dict(schedule["rule"] or {})
-                next_at = self._next_after_rule(rule, str(schedule["timezone"]), logical_at, now)
+                next_at = self._next_after_rule(rule, str(schedule["timezone"]), logical_at, ref_now)
                 ends_at = schedule.get("ends_at")
                 if next_at is not None and ends_at is not None and next_at > _stored_utc(ends_at):
                     next_at = None  # past its end: this was the last run
-                values = {"next_fire_at": next_at, "updated_at": now}
+                values = {"next_fire_at": next_at, "updated_at": ref_now}
                 if next_at is None:
                     values["state"] = "EXPIRED"
                 connection.execute(update(schedules).where(schedules.c.schedule_id == schedule["schedule_id"], schedules.c.version == schedule["version"]).values(**values))
-                claimed.append((str(schedule["schedule_id"]), occurrence_id))
+                claimed.append((str(schedule["schedule_id"]), occurrence_id, fence))
         completed: list[str] = []
-        for schedule_id, occurrence_id in claimed:
+        for schedule_id, occurrence_id, fence in claimed:
             try:
-                self._materialize(schedule_id, occurrence_id)
-                completed.append(occurrence_id)
+                if self._materialize(schedule_id, occurrence_id, expected_fence=fence):
+                    completed.append(occurrence_id)
             except _DeferredRun:
                 # W4-R7: the claim stays durable and is retried at a later poll; no turn is created.
                 continue
-            except Exception:
-                # The claimed occurrence remains durable and will be recovered
-                # after its lease. Do not create a second turn here.
+            except Exception as error:
+                self._record_materialize_failure(
+                    schedule_id,
+                    occurrence_id,
+                    error,
+                    reference_now=ref_now,
+                    expected_fence=fence,
+                )
                 continue
         self._maybe_prune()
         return tuple(completed)
+
+    def _record_materialize_failure(
+        self,
+        schedule_id: str,
+        occurrence_id: str,
+        error: Exception,
+        *,
+        reference_now: datetime | None = None,
+        expected_fence: int | None = None,
+    ) -> None:
+        clock_now = _utc(self._clock())
+        ref_now = max(clock_now, _utc(reference_now)) if reference_now is not None else clock_now
+        is_permanent = isinstance(error, _PermanentMaterializeError)
+        reason_code = error.reason_code if is_permanent else "materialize_error"
+        with self._engine.begin() as connection:
+            current = connection.execute(
+                select(
+                    schedule_occurrences.c.dispatch_attempt_count,
+                    schedule_occurrences.c.state,
+                    schedule_occurrences.c.state_fencing_token,
+                ).where(schedule_occurrences.c.occurrence_id == occurrence_id)
+            ).mappings().first()
+            if current is None or str(current["state"]) != "CLAIMED":
+                return
+            if expected_fence is not None and int(current["state_fencing_token"] or 0) != expected_fence:
+                return
+            where_clauses = [
+                schedule_occurrences.c.occurrence_id == occurrence_id,
+                schedule_occurrences.c.state == "CLAIMED",
+            ]
+            if expected_fence is not None:
+                where_clauses.append(schedule_occurrences.c.state_fencing_token == expected_fence)
+            next_attempt = int(current["dispatch_attempt_count"] or 0) + 1
+            _LOGGER.warning(
+                "scheduled_chat materialize failed schedule_id=%s occurrence_id=%s attempt=%d permanent=%s reason=%s",
+                schedule_id,
+                occurrence_id,
+                next_attempt,
+                is_permanent,
+                reason_code,
+                exc_info=not is_permanent,
+            )
+            if is_permanent or next_attempt >= MAX_DISPATCH_ATTEMPTS:
+                connection.execute(
+                    update(schedule_occurrences)
+                    .where(*where_clauses)
+                    .values(
+                        state="FAILED",
+                        dispatch_attempt_count=next_attempt,
+                        reason_code=reason_code[:96],
+                        claim_id=None,
+                        claim_owner=None,
+                        claim_expires_at=None,
+                        version=schedule_occurrences.c.version + 1,
+                        updated_at=ref_now,
+                    )
+                )
+            else:
+                backoff = DISPATCH_BACKOFF_SECONDS[min(next_attempt - 1, len(DISPATCH_BACKOFF_SECONDS) - 1)]
+                connection.execute(
+                    update(schedule_occurrences)
+                    .where(*where_clauses)
+                    .values(
+                        dispatch_attempt_count=next_attempt,
+                        reason_code=reason_code[:96],
+                        claim_expires_at=ref_now + timedelta(seconds=backoff),
+                        version=schedule_occurrences.c.version + 1,
+                        updated_at=ref_now,
+                    )
+                )
 
     def _next_after_rule(self, rule: dict[str, object], timezone: str, logical_at: datetime, now: datetime) -> datetime | None:
         """The first run strictly after the later of the logical time and now (W4-R8): missed runs coalesce into one."""
@@ -754,12 +1064,31 @@ class ScheduledChatService:
             conversation_turns.c.state.in_(BUSY_TURN_STATES),
         ).limit(1)).first() is not None
 
-    def _materialize(self, schedule_id: str, occurrence_id: str) -> None:
+    def _materialize(
+        self,
+        schedule_id: str,
+        occurrence_id: str,
+        *,
+        expected_fence: int | None = None,
+    ) -> bool:
         with self._engine.connect() as connection:
-            row = connection.execute(select(scheduled_chat_tasks).where(scheduled_chat_tasks.c.schedule_id == schedule_id)).mappings().one()
-            occurrence = connection.execute(select(schedule_occurrences).where(schedule_occurrences.c.occurrence_id == occurrence_id)).mappings().one()
-            if occurrence["execution_id"]:
-                return
+            occurrence = connection.execute(select(schedule_occurrences).where(schedule_occurrences.c.occurrence_id == occurrence_id)).mappings().first()
+            if occurrence is None or occurrence["execution_id"] or str(occurrence["state"]) != "CLAIMED":
+                return False
+            if expected_fence is not None and int(occurrence["state_fencing_token"] or 0) != expected_fence:
+                return False
+            row = connection.execute(select(scheduled_chat_tasks).where(scheduled_chat_tasks.c.schedule_id == schedule_id)).mappings().first()
+            if row is None:
+                raise _PermanentMaterializeError("task_missing", f"scheduled task missing for schedule {schedule_id}")
+            if row["conversation_id"]:
+                conv_exists = connection.execute(
+                    select(conversations.c.conversation_id).where(
+                        conversations.c.conversation_id == row["conversation_id"],
+                        conversations.c.user_id == row["user_id"],
+                    )
+                ).scalar_one_or_none()
+                if conv_exists is None:
+                    raise _PermanentMaterializeError("conversation_missing", f"conversation {row['conversation_id']} no longer exists")
             if self._conversation_busy(connection, schedule_id):
                 raise _DeferredRun(occurrence_id)
             model_ok = connection.execute(select(provider_model_catalog.c.id).where(
@@ -769,7 +1098,7 @@ class ScheduledChatService:
                 provider_configurations.c.user_id == row["user_id"], provider_configurations.c.provider == row["provider"], provider_configurations.c.enabled.is_(True),
             )).scalar_one_or_none()
             if model_ok is None or provider_ok is None:
-                raise ValueError("scheduled model is no longer authorized")
+                raise _PermanentMaterializeError("model_unauthorized", "scheduled model is no longer authorized")
         # ChatStore's user+idempotency constraint makes this safe across a
         # process crash between the turn write and occurrence update.
         receipt = self._chat.create(
@@ -779,11 +1108,32 @@ class ScheduledChatService:
         )
         now = self._clock()
         with self._engine.begin() as connection:
+            where_clauses = [
+                schedule_occurrences.c.occurrence_id == occurrence_id,
+                schedule_occurrences.c.state == "CLAIMED",
+                schedule_occurrences.c.execution_id.is_(None),
+            ]
+            if expected_fence is not None:
+                where_clauses.append(schedule_occurrences.c.state_fencing_token == expected_fence)
+            dispatched = connection.execute(
+                update(schedule_occurrences)
+                .where(*where_clauses)
+                .values(
+                    state="DISPATCHED",
+                    execution_id=PostgresChatStore.execution_id_for(receipt.turn_id),
+                    dispatch_id=f"chat:{receipt.turn_id}",
+                    reason_code=None,
+                    version=schedule_occurrences.c.version + 1,
+                    claim_id=None,
+                    claim_owner=None,
+                    claim_expires_at=None,
+                    updated_at=now,
+                )
+            )
+            if dispatched.rowcount != 1:
+                return False
             connection.execute(update(scheduled_chat_tasks).where(scheduled_chat_tasks.c.schedule_id == schedule_id, scheduled_chat_tasks.c.conversation_id.is_(None)).values(conversation_id=receipt.conversation_id, updated_at=now))
-            connection.execute(update(schedule_occurrences).where(schedule_occurrences.c.occurrence_id == occurrence_id, schedule_occurrences.c.state == "CLAIMED").values(
-                state="DISPATCHED", execution_id=PostgresChatStore.execution_id_for(receipt.turn_id), dispatch_id=f"chat:{receipt.turn_id}",
-                version=schedule_occurrences.c.version + 1, claim_id=None, claim_owner=None, claim_expires_at=None, updated_at=now,
-            ))
+        return True
 
 
 __all__ = ["ScheduledChatInput", "ScheduledChatService", "ScheduledChatUpdate"]
