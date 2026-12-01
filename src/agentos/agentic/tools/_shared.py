@@ -97,6 +97,8 @@ MAX_TOOL_RESULT_CHARS = 12_000
 # A file over this size is not hashed by the external-change check: a moved (mtime, size) stamp counts as a change.
 EXTERNAL_CHANGE_HASH_LIMIT_BYTES = 8 * 1024 * 1024
 
+from agentos.permissions.outcomes import ALL_PERMISSION_OUTCOME_CODES, PERMISSION_REFUSAL_OUTCOME_CODES
+
 # Error codes that mean the call was refused by policy rather than failing.
 PERMISSION_DENIAL_CODES = frozenset({
     "CODE_PERMISSION_DENIED",
@@ -105,13 +107,13 @@ PERMISSION_DENIAL_CODES = frozenset({
     "CODE_PLAN_APPROVAL_REQUIRED",
     "CODE_DEPLOY_CONFIRMATION_REQUIRED",
     "CODE_PUSH_CONFIRMATION_REQUIRED",
-})
+}) | PERMISSION_REFUSAL_OUTCOME_CODES
 # Failures whose whole text Orin wrote (no file content, no command output): safe to rewrite tool ids.
 _ORIN_AUTHORED_CODES = frozenset({
     "FILE_NOT_READ", "STALE_FILE_READ", "INVALID_ARGUMENTS", "UNKNOWN_TOOL", "CODE_PERMISSION_DENIED",
     "CODE_PLAN_MODE_READONLY", "CODE_PLAN_APPROVAL_REQUIRED", "READ_ONLY_SUBAGENT", "HOOK_DENIED",
     "CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED",
-})
+}) | ALL_PERMISSION_OUTCOME_CODES
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 # How often a running command asks whether the person stopped the turn; the check reads the database.
 CANCEL_CHECK_SECONDS = 0.5

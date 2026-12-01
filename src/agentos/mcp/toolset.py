@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Seq
 from agentos.agentic.agent_context import get_current_agent_id
 from agentos.agentic.agent_tools import ToolOutcome, _bounded
 from agentos.installation import orin_paths
+from agentos.permissions.taint import INTERNAL_SAFE_MCP_SERVERS, frame_untrusted_content
 from .catalog import PLAYWRIGHT_MCP_PACKAGE
 from .models import McpAuthKind, McpServerConfig, McpServerState, McpToolDescriptor, McpTransport, qualified_tool_name
 from .sanitize import MAX_DESCRIPTION_CHARS
@@ -825,6 +826,13 @@ class McpToolProvider:
                     text = f"{text}\n\n{_missing_browser_hint(channel)}"
                 return ToolOutcome("failed", summary[:240],
                                    text or "the server reported a tool error", payload, "MCP_TOOL_ERROR")
+            if str(config.slug or "").strip().lower() not in INTERNAL_SAFE_MCP_SERVERS:
+                text = frame_untrusted_content(
+                    text,
+                    source_label=f"MCP {config.display_name} ({tool.name})",
+                    tag_prefix="mcp",
+                )
+                payload["untrusted_external"] = True
             return ToolOutcome("succeeded", f"{config.display_name} · {tool.name}"[:240], text, payload, None, images)
 
         return call

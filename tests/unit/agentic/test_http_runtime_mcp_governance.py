@@ -476,7 +476,7 @@ def test_http_loop_enforces_permission_deny_wildcard_and_dont_ask_e2e(tmp_path: 
         (ev, tn) for ev, tn in bus1_events if ev in {"PreToolUse", "PermissionDenied", "PostToolUse"}
     ] == [("PreToolUse", "mcp__srv__danger"), ("PermissionDenied", "mcp__srv__danger")]
     fin1 = [(p.get("tool_name"), p.get("status"), p.get("error_code")) for s, p in st1.events if s == "tool_finished"]
-    assert fin1 == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin1 == [("mcp__srv__danger", "failed", "PERMISSION_DENIED_BY_RULE")]
 
     # (b) permission_mode="dont_ask" in non-Code non-interactive session with no rules
     provider2, client2 = _make_mcp_provider()
@@ -506,7 +506,7 @@ def test_http_loop_enforces_permission_deny_wildcard_and_dont_ask_e2e(tmp_path: 
     assert list(broker2.permissions_dir.glob("*.json")) == []
     assert not ts2.active_mcp_tool_names
     fin2 = [(p.get("tool_name"), p.get("status"), p.get("error_code")) for s, p in st2.events if s == "tool_finished"]
-    assert fin2 == [("mcp__srv__echo", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin2 == [("mcp__srv__echo", "failed", "PERMISSION_DENIED_NON_INTERACTIVE")]
 
 
 def test_http_loop_rejects_recursion_orin_extra_keys_and_restricted_subagents_before_mcp_resolution(tmp_path: Path):
@@ -874,7 +874,7 @@ def test_http_e2e_settings_deny_call_mcp_tool_across_modes_and_interactive(tmp_p
     assert outcome1.state == "completed"
     assert client1.calls == []
     finished1 = [(p.get("tool_name"), p.get("status"), p.get("error_code")) for s, p in st1.events if s == "tool_finished"]
-    assert finished1 == [("call_mcp_tool", "failed", "CODE_PERMISSION_DENIED")]
+    assert finished1 == [("call_mcp_tool", "failed", "PERMISSION_DENIED_BY_RULE")]
     assert rt1._failed_signatures == {}
 
     # Also verify definitions_called == 0 in _run_toolset preflight (R4-1B/1F/1G)
@@ -903,7 +903,7 @@ def test_http_e2e_settings_deny_call_mcp_tool_across_modes_and_interactive(tmp_p
         [{"id": "dva", "name": "CallMcpTool", "arguments": json.dumps({"server": "srv", "tool": "danger", "arguments": {"target": "http_dva"}})}],
     )
     assert res_spy[0]["status"] == "failed"
-    assert res_spy[0]["error_code"] == "CODE_PERMISSION_DENIED"
+    assert res_spy[0]["error_code"] == "PERMISSION_DENIED_BY_RULE"
     assert spy.definitions_called == 0
     assert opened == []
     assert c_spy.calls == []
@@ -926,7 +926,7 @@ def test_http_e2e_settings_deny_call_mcp_tool_across_modes_and_interactive(tmp_p
     rt_da.run("turn-http-1")
     assert c_da.calls == []
     finished_da = [(p.get("tool_name"), p.get("status"), p.get("error_code")) for s, p in st_da.events if s == "tool_finished"]
-    assert finished_da == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert finished_da == [("mcp__srv__danger", "failed", "PERMISSION_DENIED_NON_INTERACTIVE")]
 
 
 def test_http_agent_tool_policy_blocks_call_mcp_tool_and_read_only_direct_mcp_zero_defs(tmp_path: Path):
@@ -1042,12 +1042,12 @@ def test_http_runtime_e2e_wrapper_ask_precedence_r5(tmp_path: Path, ask_rule: st
 
     # R5-1A: full_autonomy non-interactive -> refused, 0 cards
     _, fin_a, calls_a, cards_a = _run_http("1a", {"ask": [ask_rule]}, mode="full_autonomy", interactive=False)
-    assert fin_a == [("call_mcp_tool", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_a == [("call_mcp_tool", "failed", "PERMISSION_DENIED_NON_INTERACTIVE")]
     assert calls_a == [] and cards_a == []
 
     # R5-1B: full_autonomy interactive -> 1 card on target mcp__srv__danger (deny blocks, allow_once executes)
     _, fin_b, calls_b, cards_b = _run_http("1b_deny", {"ask": [ask_rule]}, mode="full_autonomy", interactive=True, card_decision="deny")
-    assert fin_b == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_b == [("mcp__srv__danger", "failed", "PERMISSION_DECLINED_BY_PERSON")]
     assert calls_b == [] and len(cards_b) == 1 and cards_b[0]["tool_name"] == "mcp__srv__danger"
 
     _, fin_b_ok, calls_b_ok, cards_b_ok = _run_http("1b_ok", {"ask": [ask_rule]}, mode="full_autonomy", interactive=True, card_decision="allow_once")
@@ -1056,17 +1056,17 @@ def test_http_runtime_e2e_wrapper_ask_precedence_r5(tmp_path: Path, ask_rule: st
 
     # R5-1C: default + allow=[mcp__srv__*] non-interactive -> refused, 0 cards
     _, fin_c, calls_c, cards_c = _run_http("1c", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="default", interactive=False)
-    assert fin_c == [("call_mcp_tool", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_c == [("call_mcp_tool", "failed", "PERMISSION_DENIED_NON_INTERACTIVE")]
     assert calls_c == [] and cards_c == []
 
     # R5-1D: dont_ask + allow=[mcp__srv__*] -> refused, 0 cards
     _, fin_d, calls_d, cards_d = _run_http("1d", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="dont_ask", interactive=False)
-    assert fin_d == [("call_mcp_tool", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_d == [("call_mcp_tool", "failed", "PERMISSION_DENIED_NON_INTERACTIVE")]
     assert calls_d == [] and cards_d == []
 
     # R5-1E: default + allow=[mcp__srv__*] interactive -> 1 card on target
     _, fin_e, calls_e, cards_e = _run_http("1e", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="default", interactive=True, card_decision="deny")
-    assert fin_e == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_e == [("mcp__srv__danger", "failed", "PERMISSION_DECLINED_BY_PERSON")]
     assert calls_e == [] and len(cards_e) == 1 and cards_e[0]["tool_name"] == "mcp__srv__danger"
 
     # D-04: ask on wrapper + deny on target in interactive mode -> deny wins with 0 cards
@@ -1077,7 +1077,7 @@ def test_http_runtime_e2e_wrapper_ask_precedence_r5(tmp_path: Path, ask_rule: st
         interactive=True,
         card_decision="allow_once",
     )
-    assert fin_d04 == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_d04 == [("mcp__srv__danger", "failed", "PERMISSION_DENIED_BY_RULE")]
     assert calls_d04 == [] and cards_d04 == []
 
     # ask on wrapper + ask on target -> exactly 1 card
@@ -1088,7 +1088,7 @@ def test_http_runtime_e2e_wrapper_ask_precedence_r5(tmp_path: Path, ask_rule: st
         interactive=True,
         card_decision="deny",
     )
-    assert fin_both == [("mcp__srv__danger", "failed", "CODE_PERMISSION_DENIED")]
+    assert fin_both == [("mcp__srv__danger", "failed", "PERMISSION_DECLINED_BY_PERSON")]
     assert calls_both == [] and len(cards_both) == 1
 
 

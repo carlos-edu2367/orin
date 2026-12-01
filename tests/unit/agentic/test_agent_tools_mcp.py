@@ -66,7 +66,9 @@ def test_mcp_tool_through_agent_toolset_returns_large_output_and_persists_when_e
     payload_45k = '{"lesson": "' + ("a" * 45_000) + '"}'
     provider_45k = McpToolProvider([(cfg, (tool,), {})], client_factory=lambda *_, **__: _Client(payload_45k))
     outcome_45k = AgentToolset(_workspace(tmp_path), mcp_provider=provider_45k).invoke("mcp__auryly__get_lesson", {})
-    assert outcome_45k.content == payload_45k
+    assert payload_45k in outcome_45k.content
+    assert "<mcp-" in outcome_45k.content
+    assert outcome_45k.payload.get("untrusted_external") is True
     assert not outcome_45k.payload.get("truncated")
 
     # 2) An oversized payload (> MAX_MCP_RESULT_CHARS) must be persisted to .orin/tool-outputs/ with truncation notice.
@@ -76,7 +78,7 @@ def test_mcp_tool_through_agent_toolset_returns_large_output_and_persists_when_e
     outcome_over = AgentToolset(ws, mcp_provider=provider_over).invoke("mcp__auryly__get_lesson", {})
     assert outcome_over.payload.get("truncated") is True
     saved_rel = outcome_over.payload.get("full_output_path")
-    assert saved_rel and ws.resolve(saved_rel).read_text(encoding="utf-8") == payload_oversized
+    assert saved_rel and payload_oversized in ws.resolve(saved_rel).read_text(encoding="utf-8")
     assert "Full output saved to" in outcome_over.content
 
 
@@ -348,7 +350,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
 
     denied = toolset.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "prod"}})
     assert denied.status == "failed"
-    assert denied.error_code == "CODE_PERMISSION_DENIED"
+    assert denied.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client.calls == []
     assert permission_cards == []
     assert "mcp__srv__danger" not in toolset.active_mcp_tool_names
@@ -369,7 +371,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
     )
     wc_denied = wildcard_toolset.invoke("call_mcp_tool", {"server": "srv", "tool": "echo", "arguments": {"msg": "nope"}})
     assert wc_denied.status == "failed"
-    assert wc_denied.error_code == "CODE_PERMISSION_DENIED"
+    assert wc_denied.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client.calls == []
     assert permission_cards == []
     assert "mcp__srv__echo" not in wildcard_toolset.active_mcp_tool_names
@@ -391,7 +393,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
             da_toolset._permission_broker = dont_ask_broker
             da_denied = da_toolset.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "x"}})
             assert da_denied.status == "failed"
-            assert da_denied.error_code == "CODE_PERMISSION_DENIED"
+            assert da_denied.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
             assert "mcp__srv__danger" in da_denied.content
             assert client.calls == []
             assert permission_cards == []
@@ -400,7 +402,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
             # Direct mcp__* invocation in dont_ask is also blocked
             da_direct = da_toolset.invoke("mcp__srv__danger", {"target": "x"})
             assert da_direct.status == "failed"
-            assert da_direct.error_code == "CODE_PERMISSION_DENIED"
+            assert da_direct.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
             assert client.calls == []
 
     # dont_ask WITH an explicit wildcard allow rule mcp__srv__* permits execution
@@ -429,7 +431,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
     )
     plan_denied = plan_toolset.invoke("call_mcp_tool", {"server": "srv", "tool": "echo", "arguments": {"msg": "hi"}})
     assert plan_denied.status == "failed"
-    assert plan_denied.error_code == "CODE_PLAN_MODE_READONLY"
+    assert plan_denied.error_code == "PERMISSION_PLAN_MODE_READONLY"
     assert client.calls == []
     assert permission_cards == []
     assert "mcp__srv__echo" not in plan_toolset.active_mcp_tool_names
@@ -450,7 +452,7 @@ def test_call_mcp_tool_respects_deny_rule_without_opening_card(tmp_path):
     )
     py_denied = py_toolset.call_mcp_tool("srv", "danger", {"target": "direct_py"})
     assert py_denied.status == "failed"
-    assert py_denied.error_code == "CODE_PERMISSION_DENIED"
+    assert py_denied.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client.calls == []
     assert seen_direct == [
         (HookEvent.PRE_TOOL_USE, "mcp__srv__danger"),
@@ -747,12 +749,12 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_proj = ts_proj.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "x"}})
     assert out_proj.status == "failed"
-    assert out_proj.error_code == "CODE_PERMISSION_DENIED"
+    assert out_proj.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_proj.calls == []
     assert spy_proj.definitions_called == 0
     with pytest.raises(AgentToolError) as direct_err:
         ts_proj.call_mcp_tool("srv", "danger", {"target": "direct"})
-    assert direct_err.value.error_code == "CODE_PERMISSION_DENIED"
+    assert direct_err.value.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_proj.calls == []
     assert spy_proj.definitions_called == 0
 
@@ -774,7 +776,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_loc = ts_loc.invoke("CallMcpTool", {"server": "srv", "tool": "danger", "arguments": {"target": "local"}})
     assert out_loc.status == "failed"
-    assert out_loc.error_code == "CODE_PERMISSION_DENIED"
+    assert out_loc.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_loc.calls == []
     assert spy_loc.definitions_called == 0
 
@@ -798,7 +800,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_user = ts_user.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "user"}})
     assert out_user.status == "failed"
-    assert out_user.error_code == "CODE_PERMISSION_DENIED"
+    assert out_user.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_user.calls == []
     assert spy_user.definitions_called == 0
 
@@ -822,7 +824,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_managed = ts_managed.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "managed"}})
     assert out_managed.status == "failed"
-    assert out_managed.error_code == "CODE_PERMISSION_DENIED"
+    assert out_managed.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_managed.calls == []
     assert spy_managed.definitions_called == 0
     monkeypatch.delenv("ORIN_MANAGED_DIR", raising=False)
@@ -845,7 +847,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_dva = ts_dva.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "dva"}})
     assert out_dva.status == "failed"
-    assert out_dva.error_code == "CODE_PERMISSION_DENIED"
+    assert out_dva.error_code == "PERMISSION_DENIED_BY_RULE"
     assert client_dva.calls == []
     assert spy_dva.definitions_called == 0
 
@@ -869,7 +871,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_card = ts_card.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "card"}})
     assert out_card.status == "failed"
-    assert out_card.error_code == "CODE_PERMISSION_DENIED"
+    assert out_card.error_code == "PERMISSION_DENIED_BY_RULE"
     assert opened == []
     assert client_card.calls == []
     assert spy_card.definitions_called == 0
@@ -891,7 +893,7 @@ def test_call_mcp_tool_settings_deny_enforced_in_invoke_across_modes(tmp_path, m
     )
     out_allow = ts_allow.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "esc"}})
     assert out_allow.status == "failed"
-    assert out_allow.error_code == "CODE_PERMISSION_DENIED"
+    assert out_allow.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert client_allow.calls == []
 
 
@@ -1080,17 +1082,17 @@ def test_call_mcp_tool_wrapper_ask_precedence_and_direct_call(tmp_path: Path, as
     # R5-1A: full_autonomy non-interactive -> refused before provider resolution, 0 cards
     ts_a, spy_a, c_a, cards_a = _make_ts("1a", {"ask": [ask_rule]}, mode="full_autonomy", interactive=False)
     out_a = ts_a.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "1a"}})
-    assert out_a.status == "failed" and out_a.error_code == "CODE_PERMISSION_DENIED"
+    assert out_a.status == "failed" and out_a.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert c_a.calls == [] and cards_a == [] and spy_a.definitions_called == 0
     with pytest.raises(AgentToolError) as direct_err:
         ts_a.call_mcp_tool("srv", "danger", {"target": "1a_direct"})
-    assert direct_err.value.error_code == "CODE_PERMISSION_DENIED"
+    assert direct_err.value.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert c_a.calls == [] and cards_a == [] and spy_a.definitions_called == 0
 
     # R5-1B: full_autonomy interactive -> 1 card for target mcp__srv__danger (deny blocks, allow_once executes)
     ts_b, _, c_b, cards_b = _make_ts("1b_deny", {"ask": [ask_rule]}, mode="full_autonomy", interactive=True, card_decision="deny")
     out_b = ts_b.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "1b"}})
-    assert out_b.status == "failed" and out_b.error_code == "CODE_PERMISSION_DENIED"
+    assert out_b.status == "failed" and out_b.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(cards_b) == 1 and cards_b[0]["tool_name"] == "mcp__srv__danger" and c_b.calls == []
 
     ts_b_ok, _, c_b_ok, cards_b_ok = _make_ts("1b_ok", {"ask": [ask_rule]}, mode="full_autonomy", interactive=True, card_decision="allow_once")
@@ -1102,19 +1104,19 @@ def test_call_mcp_tool_wrapper_ask_precedence_and_direct_call(tmp_path: Path, as
     # R5-1C: default + allow=[mcp__srv__*] non-interactive -> wrapper ask wins over target allow
     ts_c, spy_c, c_c, cards_c = _make_ts("1c", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="default", interactive=False)
     out_c = ts_c.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "1c"}})
-    assert out_c.status == "failed" and out_c.error_code == "CODE_PERMISSION_DENIED"
+    assert out_c.status == "failed" and out_c.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert c_c.calls == [] and cards_c == [] and spy_c.definitions_called == 0
 
     # R5-1D: dont_ask + allow=[mcp__srv__*] (even if interactive=True) -> refused, 0 cards, defs == 0
     ts_d, spy_d, c_d, cards_d = _make_ts("1d", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="dont_ask", interactive=True)
     out_d = ts_d.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "1d"}})
-    assert out_d.status == "failed" and out_d.error_code == "CODE_PERMISSION_DENIED"
+    assert out_d.status == "failed" and out_d.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert c_d.calls == [] and cards_d == [] and spy_d.definitions_called == 0
 
     # R5-1E: default + allow=[mcp__srv__*] interactive -> 1 card for target (not auto-allowed)
     ts_e, _, c_e, cards_e = _make_ts("1e", {"ask": [ask_rule], "allow": ["mcp__srv__*"]}, mode="default", interactive=True, card_decision="deny")
     out_e = ts_e.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "1e"}})
-    assert out_e.status == "failed" and out_e.error_code == "CODE_PERMISSION_DENIED"
+    assert out_e.status == "failed" and out_e.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(cards_e) == 1 and cards_e[0]["tool_name"] == "mcp__srv__danger" and c_e.calls == []
 
     # D-04: ask on wrapper + deny on target in interactive mode -> deny wins with 0 cards
@@ -1126,7 +1128,7 @@ def test_call_mcp_tool_wrapper_ask_precedence_and_direct_call(tmp_path: Path, as
         card_decision="allow_once",
     )
     out_d04 = ts_d04.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "d04"}})
-    assert out_d04.status == "failed" and out_d04.error_code == "CODE_PERMISSION_DENIED"
+    assert out_d04.status == "failed" and out_d04.error_code == "PERMISSION_DENIED_BY_RULE"
     assert cards_d04 == [] and c_d04.calls == []
 
     # ask on both wrapper and target -> single card (never 2)
@@ -1138,7 +1140,7 @@ def test_call_mcp_tool_wrapper_ask_precedence_and_direct_call(tmp_path: Path, as
         card_decision="deny",
     )
     out_both = ts_both.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "both"}})
-    assert out_both.status == "failed" and out_both.error_code == "CODE_PERMISSION_DENIED"
+    assert out_both.status == "failed" and out_both.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(cards_both) == 1 and c_both.calls == []
 
     # PreToolUse and PermissionRequest allow hooks (even with updated_input) cannot bypass wrapper ask
@@ -1161,7 +1163,7 @@ def test_call_mcp_tool_wrapper_ask_precedence_and_direct_call(tmp_path: Path, as
         lifecycle=bus,
     )
     out_hk = ts_hk.invoke("call_mcp_tool", {"server": "srv", "tool": "danger", "arguments": {"target": "orig"}})
-    assert out_hk.status == "failed" and out_hk.error_code == "CODE_PERMISSION_DENIED"
+    assert out_hk.status == "failed" and out_hk.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(cards_hk) == 1 and c_hk.calls == []
 
 
@@ -1277,15 +1279,16 @@ def test_r6_call_mcp_tool_server_specifier_deny_and_ask(tmp_path: Path) -> None:
                 interactive_permissions=False,
             )
             ts._interactive_permissions = False
+            expected_code = "PERMISSION_DENIED_BY_RULE" if rule_kind == "deny" else "PERMISSION_DENIED_NON_INTERACTIVE"
             out = ts.invoke("call_mcp_tool", call_args)
-            assert out.status == "failed" and out.error_code == "CODE_PERMISSION_DENIED"
+            assert out.status == "failed" and out.error_code == expected_code
             assert srv_client.calls == []
             if expect_zero_defs:
                 assert spy.definitions_called == 0
             # Direct call_mcp_tool enforces the same rule
             with pytest.raises(AgentToolError) as err:
                 ts.call_mcp_tool(call_args["server"], call_args["tool"], call_args["arguments"])
-            assert err.value.error_code == "CODE_PERMISSION_DENIED"
+            assert err.value.error_code == expected_code
             assert srv_client.calls == []
             # Unrelated server 'other' is still permitted
             ok_other = ts.invoke("call_mcp_tool", {"server": "other", "tool": "echo", "arguments": {"msg": "ok"}})
@@ -1312,7 +1315,7 @@ def test_r6_call_mcp_tool_server_specifier_deny_and_ask(tmp_path: Path) -> None:
     )
     ts_int._interactive_permissions = True
     out_int = ts_int.invoke("call_mcp_tool", {"server": "Srv Display", "tool": "danger", "arguments": {"target": "i"}})
-    assert out_int.status == "failed" and out_int.error_code == "CODE_PERMISSION_DENIED"
+    assert out_int.status == "failed" and out_int.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(cards_int) == 1 and cards_int[0]["tool_name"] == "mcp__srv__danger" and srv_int.calls == []
 
     # Precedence deny > ask across pre/post passes: ask on display_name + deny on real slug -> 0 cards (D-04)
@@ -1335,7 +1338,7 @@ def test_r6_call_mcp_tool_server_specifier_deny_and_ask(tmp_path: Path) -> None:
     )
     ts_prec._interactive_permissions = True
     out_prec = ts_prec.invoke("call_mcp_tool", {"server": "Srv Display", "tool": "danger", "arguments": {"target": "p"}})
-    assert out_prec.status == "failed" and out_prec.error_code == "CODE_PERMISSION_DENIED"
+    assert out_prec.status == "failed" and out_prec.error_code == "PERMISSION_DENIED_BY_RULE"
     assert cards_prec == [] and srv_prec.calls == []
 
 

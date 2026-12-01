@@ -161,7 +161,7 @@ def test_allow_conversation_scope_dedup_revocation_deletion_and_precedence(tmp_p
     # Different command specifier (mkdir) is NOT allowed by Bash(echo:*) grant
     diff_cmd = toolset_a.invoke("run_command", {"command": "mkdir nope_dir"})
     assert diff_cmd.status == "failed"
-    assert diff_cmd.error_code == "CODE_PERMISSION_DENIED"
+    assert diff_cmd.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
     # Conversation B does NOT inherit conversation A's grant
     toolset_b = AgentToolset(
@@ -178,7 +178,7 @@ def test_allow_conversation_scope_dedup_revocation_deletion_and_precedence(tmp_p
     )
     blocked_b = toolset_b.invoke("run_command", {"command": "echo leak"})
     assert blocked_b.status == "failed"
-    assert blocked_b.error_code == "CODE_PERMISSION_DENIED"
+    assert blocked_b.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
     # Deny rule and destructiveHint ALWAYS win over allow_conversation
     orin_user_dir().mkdir(parents=True, exist_ok=True)
@@ -230,7 +230,7 @@ def test_allow_conversation_scope_dedup_revocation_deletion_and_precedence(tmp_p
     assert grant_store.revoke(conv_a, g1.grant_id, user_id="user-a") is True
     after_revoke = toolset_a.invoke("run_command", {"command": "echo after_revoke"})
     assert after_revoke.status == "failed"
-    assert after_revoke.error_code == "CODE_PERMISSION_DENIED"
+    assert after_revoke.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
     # Re-grant and verify delete_conversation wipes all conversation_permission_grants rows (even without FK pragma)
     grant_store.grant(

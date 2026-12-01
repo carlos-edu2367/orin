@@ -248,13 +248,15 @@ class PreviewTools:
                 )
                 decision = str(perm_result.get("decision") or "")
                 if decision not in {"allow_once", "allow_always"}:
-                    reason_text = str(perm_result.get("reason") or "").strip()
-                    msg = (
-                        f"O usuário negou a permissão para executar `preview_start` e orientou: {reason_text}"
-                        if reason_text
-                        else "O usuário negou a permissão para executar `preview_start`."
+                    from agentos.permissions.outcomes import PermissionOutcomeCode, model_message
+
+                    reason_text = str(perm_result.get("reason") or "").strip() or None
+                    msg = model_message(
+                        PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON,
+                        tool_name="preview_start",
+                        reason=reason_text,
                     )
-                    raise AgentToolError(msg, error_code="CODE_PERMISSION_DENIED")
+                    raise AgentToolError(msg, error_code=PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON.value)
             elif self._should_deny_non_interactive_ask(requires_human=gate_requires_human):
                 refusal = self._non_interactive_ask_refusal(
                     "preview_start",

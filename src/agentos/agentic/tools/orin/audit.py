@@ -26,6 +26,11 @@ from agentos.agentic.tools._shared import (
     is_verification_command,
 )
 from agentos.agentic.tools.files import UNREWINDABLE_NOTE
+from agentos.permissions.outcomes import (
+    PermissionOutcomeCode,
+    model_message,
+    person_label,
+)
 
 
 class ToolAuditMixin:
@@ -184,6 +189,62 @@ class ToolAuditMixin:
             return False
         return bool(requires_human) or not self._non_interactive_ask_allowed
 
+    def set_turn_tainted(self, value: bool) -> None:
+        self._turn_tainted = bool(value)
+
+    def _decide_permission(
+        self,
+        broker_tool_name: str,
+        broker_args: Mapping[str, Any],
+        definition: Any,
+    ) -> Any:
+        common = dict(
+            plan_mode_active=self._plan_mode_active,
+            extra_allow=self.skill_grants(),
+            tool_hints=definition.policy_hints,
+            initiator_kind=self._initiator_kind,
+            conversation_grants=self._active_conversation_grants(),
+            conversation_id=self.conversation_id,
+        )
+        try:
+            return self._permission_broker.decide(
+                broker_tool_name,
+                broker_args,
+                self._permission_mode,
+                turn_tainted=self._turn_tainted,
+                taint_policy=self._taint_policy,
+                policy_tags=definition.policy_tags,
+                **common,
+            )
+        except TypeError:
+            return self._permission_broker.decide(
+                broker_tool_name,
+                broker_args,
+                self._permission_mode,
+                **common,
+            )
+
+    def _permission_refusal_outcome(
+        self,
+        code: PermissionOutcomeCode,
+        tool_name: str,
+        tool_kind: str,
+        *,
+        reason: str | None = None,
+        hint: str | None = None,
+        extra_payload: Mapping[str, Any] | None = None,
+    ) -> ToolOutcome:
+        payload: dict[str, Any] = {"tool_kind": tool_kind, "code_mode": bool(self._code_mode_active)}
+        if extra_payload:
+            payload.update(extra_payload)
+        return ToolOutcome(
+            "failed",
+            person_label(code),
+            model_message(code, tool_name=tool_name, reason=reason, hint=hint),
+            payload,
+            code.value,
+        )
+
     def _non_interactive_ask_refusal(
         self,
         tool_name: str,
@@ -192,22 +253,19 @@ class ToolAuditMixin:
         *,
         requires_human: bool = False,
     ) -> ToolOutcome:
-        """Build the canonical immediate-deny ToolOutcome for an 'ask' in a non-interactive turn (R-23)."""
+        """Build the canonical immediate-deny ToolOutcome for an 'ask' in a non-interactive turn (R-23, R-64)."""
         clean_reason = str(reason or "").strip()
-        suffix = f" ({clean_reason})" if clean_reason else ""
-        if requires_human:
-            content = f"`{tool_name}` precisa da confirmação de uma pessoa{suffix}, e esta execução não tem como pedir."
-        else:
-            content = (
-                f"`{tool_name}` needs a person's confirmation{suffix} and this run cannot ask. Allow it with a "
-                'permissions.allow rule, or set permissions.nonInteractiveAsk to "allow" in your user settings.'
-            )
-        return ToolOutcome(
-            "failed",
-            "Confirmação necessária",
-            content,
-            {"tool_kind": tool_kind, "code_mode": bool(self._code_mode_active)},
-            "CODE_PERMISSION_DENIED",
+        hint = (
+            None
+            if requires_human
+            else 'Allow it with a permissions.allow rule, or set permissions.nonInteractiveAsk to "allow" in your user settings.'
+        )
+        return self._permission_refusal_outcome(
+            PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE,
+            tool_name,
+            tool_kind,
+            reason=clean_reason or None,
+            hint=hint,
         )
 
     def _with_file_diagnostic(self, outcome: ToolOutcome, arguments: Mapping[str, Any]) -> ToolOutcome:

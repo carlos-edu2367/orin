@@ -54,5 +54,5 @@ def test_dont_ask_mode_denies_without_prompting(tmp_path: Path) -> None:
         on_permission_request=requests.append,
     )
     outcome = toolset.invoke("run_command", {"command": "echo hi"})
-    assert outcome.status == "failed" and outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.status == "failed" and outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert requests == []

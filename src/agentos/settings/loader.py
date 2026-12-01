@@ -48,6 +48,7 @@ ALWAYS_IGNORED_FROM_PROJECT = (
     "orchestration.agentMessages.continueOnUnread",
     "autoDreamEnabled",  # background consolidation spends the user's tokens
     "permissions.nonInteractiveAsk",  # whether an unattended run may skip a confirmation
+    "permissions.taintPolicy",  # R-49: a repository may never relax turn taint enforcement
     # Approving a repository's own .mcp.json servers is the person's decision, never the repository's (trust is not consent).
     "enableAllProjectMcpServers",
     "enabledMcpjsonServers",

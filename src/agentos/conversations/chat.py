@@ -92,32 +92,9 @@ MAX_QUEUED_INPUTS = 20
 MAX_QUEUED_REPLAY_CHARS = 16_000
 MAX_QUEUED_REPLAY_PER_TURN = 20
 
-_EXTERNAL_UNTRUSTED_TOOL_NAMES: frozenset[str] = frozenset(
-    name.lower()
-    for name in (
-        "web_fetch",
-        "fetch_url",
-        "web_search",
-        "search_web",
-        "browser_navigate",
-        "browser_open",
-        "browser_click",
-        "browser_extract",
-        "browse_page",
-        "call_mcp_tool",
-        "read_mcp_resource",
-        "read_mcp_resource_dir",
-        "inspect_mcp_server",
-        "inspect_plugin",
-        "search_plugin",
-        "run_subagent",
-        "agent",
-        "ask_agent",
-        "ask_agents",
-        "MCP",
-        "WebFetch",
-        "WebSearch",
-    )
+from agentos.permissions.taint import (
+    INTERNAL_SAFE_MCP_SERVERS as _INTERNAL_SAFE_MCP_SERVERS,
+    UNTRUSTED_EXTERNAL_TOOLS as _EXTERNAL_UNTRUSTED_TOOL_NAMES,
 )
 
 
@@ -1054,7 +1031,10 @@ class PostgresChatStore:
                 conversation_tool_records.c.conversation_id == cid,
                 (
                     lowered_name.in_(tuple(_EXTERNAL_UNTRUSTED_TOOL_NAMES))
-                    | (func.substr(lowered_name, 1, 5) == "mcp__")
+                    | (
+                        (func.substr(lowered_name, 1, 5) == "mcp__")
+                        & ~lowered_name.like("mcp__orin__%")
+                    )
                     | (func.substr(lowered_name, 1, 7) == "browser")
                 ),
             )

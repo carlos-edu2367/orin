@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from .rules import (
     rule_matches,
 )
 from .shell import default_shell, is_standing_eligible_shell_command
+from .taint import TAINT_SENSITIVE_TAGS
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,8 @@ class PermissionDecision:
     # path): without an interactive approver such a call is denied, never run.
     requires_human: bool = False
     layer: str = ""
+    taint_hardened: bool = False
+    taint_audit_note: str | None = None
 
 
 def _rules(settings: EffectiveSettings, kind: str) -> list[PermissionRule]:
@@ -392,6 +395,55 @@ class PermissionEngine:
 
     # -- pipeline ----------------------------------------------------------
 
+    def _apply_taint_policy(
+        self,
+        decision: PermissionDecision,
+        *,
+        internal: str,
+        resolved: CodePermissionMode,
+        turn_tainted: bool,
+        taint_policy: str,
+        policy_tags: tuple[str, ...],
+    ) -> PermissionDecision:
+        clean_policy = str(taint_policy or "audit").strip().lower()
+        if decision.behavior != "allow" or not turn_tainted or clean_policy == "off":
+            return decision
+        sensitive = (
+            bool(set(policy_tags) & TAINT_SENSITIVE_TAGS)
+            or internal in SHELL_TOOLS
+            or internal in EDIT_FAMILY
+            or internal in {"fetch_url", "web_search"}
+            or internal.startswith("mcp__")
+        )
+        if not sensitive:
+            return decision
+        # Only explicit operator/user/CLI allow rules exempt a tainted turn (never project/local/skill/bypass).
+        if decision.source in {"user", "managed", "cli"}:
+            return decision
+        if clean_policy == "audit":
+            return replace(decision, taint_audit_note="tainted_turn_would_ask")
+        if clean_policy == "enforce":
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    "tainted turn requires human confirmation and dontAsk denies prompts",
+                    decision.rule,
+                    decision.source,
+                    requires_human=True,
+                    layer="taint",
+                    taint_hardened=True,
+                )
+            return PermissionDecision(
+                "ask",
+                "tainted turn requires human confirmation",
+                decision.rule,
+                decision.source,
+                requires_human=True,
+                layer="taint",
+                taint_hardened=True,
+            )
+        return decision
+
     def decide(
         self,
         internal: str,
@@ -404,11 +456,47 @@ class PermissionEngine:
         initiator_kind: InitiatorKind | str = "person",
         conversation_grants: Sequence[Any] = (),
         conversation_id: str | None = None,
+        turn_tainted: bool = False,
+        taint_policy: str = "audit",
+        policy_tags: tuple[str, ...] = (),
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
-        args = dict(arguments or {})
         resolved = normalize_permission_mode(mode)
+        decision = self._decide_core(
+            internal,
+            arguments,
+            resolved,
+            plan_mode_active=plan_mode_active,
+            extra_allow=extra_allow,
+            tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
+            conversation_grants=conversation_grants,
+            conversation_id=conversation_id,
+        )
+        return self._apply_taint_policy(
+            decision,
+            internal=internal,
+            resolved=resolved,
+            turn_tainted=bool(turn_tainted),
+            taint_policy=taint_policy,
+            policy_tags=tuple(policy_tags or ()),
+        )
+
+    def _decide_core(
+        self,
+        internal: str,
+        arguments: Mapping[str, Any] | None,
+        resolved: CodePermissionMode,
+        *,
+        plan_mode_active: bool = False,
+        extra_allow: tuple[PermissionRule, ...] = (),
+        tool_hints: ToolPolicyHints | None = None,
+        initiator_kind: InitiatorKind | str = "person",
+        conversation_grants: Sequence[Any] = (),
+        conversation_id: str | None = None,
+    ) -> PermissionDecision:
+        args = dict(arguments or {})
         clean_initiator = str(initiator_kind or "person").strip().lower()
         eff_initiator: InitiatorKind = clean_initiator if clean_initiator in VALID_INITIATOR_KINDS else "person"  # type: ignore[assignment]
         eff_ctx = MatchContext(self.ctx.workspace_root, self.ctx.home, self.ctx.shell, initiator_kind=eff_initiator)

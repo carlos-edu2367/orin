@@ -58,8 +58,10 @@ def test_invoking_a_definition_calls_the_remote_tool_with_its_bare_name():
     outcome = provider.definitions()[0].handler(q="roadmap")
     assert client.calls == [("search", {"q": "roadmap"})]
     assert outcome.status == "succeeded"
-    assert outcome.content == "ok"
+    assert "<mcp-" in outcome.content
+    assert "\nok\n</mcp-" in outcome.content
     assert outcome.payload["mcp_server"] == "notion"
+    assert outcome.payload["untrusted_external"] is True
 
 
 def test_a_server_side_tool_error_becomes_a_failed_outcome():
@@ -238,8 +240,9 @@ def test_large_mcp_result_is_not_truncated_at_12k_chars():
     large_json = '{"steps": "' + ("x" * 45_000) + '"}'
     client.result = McpCallResult(content=({"type": "text", "text": large_json},), is_error=False)
     outcome = _provider(client).definitions()[0].handler(q="funnel")
-    assert len(outcome.content) == len(large_json)
-    assert outcome.content.endswith('"}')
+    assert large_json in outcome.content
+    assert len(outcome.content) >= len(large_json)
+    assert outcome.payload["untrusted_external"] is True
 
 
 def test_failed_initialize_closes_the_unregistered_client():

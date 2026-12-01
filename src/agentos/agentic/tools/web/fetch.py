@@ -138,7 +138,13 @@ class FetchTools:
         return {
             "summary": f"Consultou {urlparse(str(page['url'])).netloc}",
             "content": body,
-            "payload": {"url": page["url"], "status": page["status"], "label": str(page["title"])[:120] or page["url"], "cached": cached},
+            "payload": {
+                "url": page["url"],
+                "status": page["status"],
+                "label": str(page["title"])[:120] or page["url"],
+                "cached": cached,
+                "untrusted_external": True,
+            },
             "tool_output": {
                 "bytes": page["bytes"], "code": page["status"], "codeText": page["reason"], "result": result[:MAX_FETCH_RESULT_CHARS],
                 "durationMs": int((time.monotonic() - started) * 1000), "url": page["url"],

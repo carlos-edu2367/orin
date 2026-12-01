@@ -240,7 +240,8 @@ def test_accept_edits_with_bound_workspace_allows_file_mutations_and_safe_comman
     # 4. Destructive / external commands (like unauthorized git push) remain blocked
     push_res = toolset.invoke("run_command", {"command": "git push origin main"})
     assert push_res.status == "failed"
-    assert push_res.error_code == "CODE_PUSH_CONFIRMATION_REQUIRED"
+    assert push_res.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert push_res.payload.get("production_kind") == "push"
 
 
 def test_plan_mode_starts_active_and_blocks_mutations_outside_orin_plans(tmp_path: Path) -> None:
@@ -275,16 +276,16 @@ def test_plan_mode_starts_active_and_blocks_mutations_outside_orin_plans(tmp_pat
     # Mutating production files is blocked in plan_mode
     blocked_write = toolset.invoke("write_file", {"path": "src/main.py", "content": "print(1)\n"})
     assert blocked_write.status == "failed"
-    assert blocked_write.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_write.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     toolset.invoke("read_file", {"path": "app.py"})
     blocked_edit = toolset.invoke("edit_file", {"path": "app.py", "old_text": "x = 1", "new_text": "x = 2"})
     assert blocked_edit.status == "failed"
-    assert blocked_edit.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_edit.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     blocked_cmd = toolset.invoke("run_command", {"command": "echo hello"})
     assert blocked_cmd.status == "failed"
-    assert blocked_cmd.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_cmd.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # Writing inside .orin/plans/ is allowed in plan_mode
     plan_write = toolset.invoke(

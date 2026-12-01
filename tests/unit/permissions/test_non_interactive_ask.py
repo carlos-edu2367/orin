@@ -13,7 +13,7 @@ def test_a_non_interactive_code_toolset_refuses_an_ordinary_ask(tmp_path: Path) 
     workspace = ConversationWorkspace(tmp_path, "conv-ask")
     refusing = AgentToolset(workspace, code_mode_active=True, permission_mode="ask_permissions", non_interactive_ask="deny")
     outcome = refusing.invoke("run_command", {"command": "mkdir made_by_refused"})
-    assert outcome.error_code == "CODE_PERMISSION_DENIED" and "nonInteractiveAsk" in outcome.content
+    assert outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE" and "nonInteractiveAsk" in outcome.content
     assert not (workspace.root / "made_by_refused").exists()
     allowing = AgentToolset(workspace, code_mode_active=True, permission_mode="ask_permissions", non_interactive_ask="allow")
     assert allowing.invoke("run_command", {"command": "mkdir made_by_allowed"}).status == "succeeded"
@@ -99,7 +99,7 @@ def test_non_interactive_chat_and_code_refuse_ask_immediately_even_with_broker_w
         # Mutating tool -> immediate deny without waiting on broker timeout
         refused = toolset.invoke("write_file", {"path": "blocked.txt", "content": "nope"})
         assert refused.status == "failed"
-        assert refused.error_code == "CODE_PERMISSION_DENIED"
+        assert refused.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
         assert not (workspace.root / "blocked.txt").exists()
         # Read-only tool -> still allowed
         ok = toolset.invoke("read_file", {"path": "readme.txt"})
@@ -243,18 +243,18 @@ def test_non_interactive_turn_denies_all_four_ask_origins_immediately(tmp_path: 
         turn_id="turn-1",
     )
     out_pe = ts_pe.invoke("write_file", {"path": "blocked.txt", "content": "nope"})
-    assert out_pe.status == "failed" and out_pe.error_code == "CODE_PERMISSION_DENIED"
+    assert out_pe.status == "failed" and out_pe.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert not (ws_dir / "blocked.txt").exists()
 
-    # 2a. preview_start in untrusted workspace -> immediate deny with CODE_PERMISSION_DENIED
+    # 2a. preview_start in untrusted workspace -> immediate deny with PERMISSION_DENIED_NON_INTERACTIVE
     out_untrusted = ts_pe.invoke("preview_start", {"name": "pwn", "wait_timeout": 1})
-    assert out_untrusted.status == "failed" and out_untrusted.error_code == "CODE_PERMISSION_DENIED"
+    assert out_untrusted.status == "failed" and out_untrusted.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert not (ws_dir / "pwned.txt").exists()
 
     # 2b. preview_start in trusted workspace (Chat comum, code_mode_active=False, ask_permissions) -> immediate deny
     WorkspaceTrustStore().trust("u1", ws_dir)
     out_trusted_preview = ts_pe.invoke("preview_start", {"name": "pwn", "wait_timeout": 1})
-    assert out_trusted_preview.status == "failed" and out_trusted_preview.error_code == "CODE_PERMISSION_DENIED"
+    assert out_trusted_preview.status == "failed" and out_trusted_preview.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert not (ws_dir / "pwned.txt").exists()
 
     # 3. Production confirmation with prior human approval in _approval_dialogue -> NEVER approved in non-interactive turn
@@ -278,7 +278,7 @@ def test_non_interactive_turn_denies_all_four_ask_origins_immediately(tmp_path: 
             handler=lambda **kw: (ran.append(kw), {"content": "RAN", "summary": "ran"})[1],
         )
         out_prod = ts_prod.invoke("run_command", {"command": "vercel --prod"})
-        assert out_prod.status == "failed" and out_prod.error_code == "CODE_PERMISSION_DENIED"
+        assert out_prod.status == "failed" and out_prod.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
         assert ran == []
 
     # 4. MCP wrapper ask rule (permissions.ask: ["CallMcpTool"]) -> immediate deny without calling server
@@ -327,5 +327,5 @@ def test_non_interactive_turn_denies_all_four_ask_origins_immediately(tmp_path: 
         turn_id="turn-mcp",
     )
     out_mcp = ts_mcp.invoke("call_mcp_tool", {"server": "demo", "tool": "ping", "arguments": {}})
-    assert out_mcp.status == "failed" and out_mcp.error_code == "CODE_PERMISSION_DENIED"
+    assert out_mcp.status == "failed" and out_mcp.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert called_mcp == []

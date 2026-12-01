@@ -4962,8 +4962,15 @@ class TurnSession:
                 slot=slot,
             )
             grants = self._inherited_code_grants(caller, sub_permission_mode, read_only=read_only_subagent)
+            from agentos.settings.registry import resolve as resolve_setting
+            parent_tainted = any(
+                bool(getattr(ts, "_turn_tainted", False))
+                for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
+            )
             subagent_tools = self._toolset(
                 subagents=can_delegate,
+                initial_turn_tainted=parent_tainted,
+                taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
                 # Its own model decides whether view_file hands it the picture, not the main agent's.
                 model_sees_images=self._sees_images_for(active_model_id, provider_name),
                 **self._native_media_for(active_model_id, provider_name),
@@ -6993,6 +7000,8 @@ class TurnSession:
         native_media_hears: bool | None = None,
         memory_override: object | None = None,
         workspace_override: Any | None = None,
+        initial_turn_tainted: bool = False,
+        taint_policy: str | None = None,
     ) -> AgentToolset:
         browser = None if read_only_mode else self.browser
         actor_id = browser_agent_key or self.main_agent_id
@@ -7004,6 +7013,12 @@ class TurnSession:
                 return None
             return partial(method, caller=caller) if caller is not None else method
 
+        from agentos.settings.registry import resolve as resolve_setting
+        eff_taint_policy = (
+            str(taint_policy)
+            if taint_policy is not None
+            else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
+        )
         is_main_toolset = subagents and caller is None
         task_board = self._shared_task_board()
         toolset = AgentToolset(
@@ -7105,6 +7120,8 @@ class TurnSession:
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
             initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
+            initial_turn_tainted=bool(initial_turn_tainted),
+            taint_policy=eff_taint_policy,
         )
         # W5: skills and commands read from disk, for the Skill tool of this toolset (subagents' too).
         toolset._disk_skills = getattr(self, "_disk_skills", None)
@@ -8644,8 +8661,11 @@ class TurnSession:
         )
         if not is_live_or_friend or explicit_file_mcp:
             self._load_file_mcp_servers(trusted_workspace)
+        from agentos.permissions.taint import is_turn_tainted
+        from agentos.settings.registry import resolve as resolve_setting
         toolset = self._toolset(
             subagents=self.enable_subagents,
+            taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
             share_read_state=True,
             non_interactive_ask=self._non_interactive_ask(),
             code_mode_active=self.turn.get("code_mode") == "code",
@@ -8703,6 +8723,7 @@ class TurnSession:
         workspace_guidance = self._memory.render() if self._memory is not None else _workspace_guidance(self.workspace.root)
         toolset.memory_tracker = self._memory
         history = self.store.history_for_turn(self.turn)
+        toolset.set_turn_tainted(is_turn_tainted(history, ledger))
         task = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
         turn_start = self._emit_turn_start_events(history, task)
         # W2-R6: a prompt a UserPromptSubmit hook refused is not used for anything else in this turn: no @-mention

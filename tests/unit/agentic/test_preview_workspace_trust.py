@@ -687,7 +687,7 @@ def test_b03_single_prompt_in_ask_and_accept_edits_and_immediate_refusal_in_dont
     )
     out_denied = ts_trusted_ask.invoke("preview_start", {"name": "Dev"})
     assert out_denied.status == "failed"
-    assert out_denied.error_code == "CODE_PERMISSION_DENIED"
+    assert out_denied.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert len(prompts_trusted) == 1
     assert prompts_trusted[0]["command"] == expected_trusted_spec.command_string()
     assert prompts_trusted[0]["suggested_rule"] is None

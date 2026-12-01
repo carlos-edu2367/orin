@@ -285,6 +285,8 @@ class AgentToolset(
         initiator_kind: str = "person",
         on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
         conversation_grant_store: Any | None = None,
+        initial_turn_tainted: bool = False,
+        taint_policy: str = "audit",
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
@@ -328,6 +330,8 @@ class AgentToolset(
         self._agent_id = str(agent_id).strip() or None if agent_id else None
         self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
         self._initiator_kind = str(initiator_kind or "person").strip() or "person"
+        self._turn_tainted: bool = bool(initial_turn_tainted)
+        self._taint_policy: str = str(taint_policy or "audit").strip().lower() or "audit"
         self._on_permission_resolved = on_permission_resolved
         if conversation_grant_store is None and chat_store is not None:
             _cg_engine = getattr(chat_store, "_engine", None)
@@ -1203,13 +1207,14 @@ class AgentToolset(
                 initiator_kind=self._initiator_kind,
             )
             if plan_decision == "deny":
+                from agentos.permissions.outcomes import PermissionOutcomeCode
+
                 return _finish_refused(
-                    ToolOutcome(
-                        "failed",
-                        "Bloqueado no Modo Plano",
-                        "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                        {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                        "CODE_PLAN_MODE_READONLY",
+                    self._permission_refusal_outcome(
+                        PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY,
+                        name,
+                        definition.kind,
+                        extra_payload={"plan_mode": True},
                     ),
                     layer="plan",
                     reason="plan mode is read-only",
@@ -1226,21 +1231,13 @@ class AgentToolset(
             or name.startswith("mcp__")
             or definition.destructive
             or not self._non_interactive_ask_allowed
+            or self._turn_tainted
         ):
-            decision = self._permission_broker.decide(
-                broker_tool_name,
-                broker_args,
-                self._permission_mode,
-                plan_mode_active=self._plan_mode_active,
-                extra_allow=self.skill_grants(),
-                tool_hints=definition.policy_hints,
-                initiator_kind=self._initiator_kind,
-                conversation_grants=self._active_conversation_grants(),
-                conversation_id=self.conversation_id,
-            )
             from agentos.permissions.engine import PermissionDecision
+            from agentos.permissions.outcomes import PermissionOutcomeCode
             from .tools.mcp.admin import apply_wrapper_ask_decision
 
+            decision = self._decide_permission(broker_tool_name, broker_args, definition)
             decision = apply_wrapper_ask_decision(decision, wrapper_ask)
             decision_meta["layer"] = str(getattr(decision, "layer", "") or decision.source or "policy")
             decision_meta["rule"] = decision.rule
@@ -1264,14 +1261,20 @@ class AgentToolset(
                     decision_meta["layer"] == "auto_mode" or decision.rule is not None
                 )
             if perm_decision == "deny":
-                reason_suffix = f" ({decision.reason})" if decision.reason else ""
+                deny_code = (
+                    PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE
+                    if (
+                        self._permission_mode.value == "dont_ask"
+                        and decision_meta["layer"] in {"dont_ask", "ask", "protected_path", "destructive_hint", "taint"}
+                    )
+                    else PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE
+                )
                 return _finish_refused(
-                    ToolOutcome(
-                        "failed",
-                        "Permissão negada por regra do projeto",
-                        f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
-                        {"tool_kind": definition.kind, "code_mode": True},
-                        "CODE_PERMISSION_DENIED",
+                    self._permission_refusal_outcome(
+                        deny_code,
+                        name,
+                        definition.kind,
+                        reason=str(decision.reason or "") or None,
                     ),
                     layer=str(decision_meta["layer"]),
                     reason=str(decision.reason or ""),
@@ -1299,10 +1302,11 @@ class AgentToolset(
                     if request.stop:
                         self.stop_requested = request.stop_reason or request.reason or "stopped by hook"
                         return _finish_refused(
-                            ToolOutcome(
-                                "failed", "Permissão interrompida por hook",
-                                f"Um hook PermissionRequest interrompeu a execução de `{name}`: {request.reason or request.stop_reason or 'sem motivo informado'}",
-                                {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DENIED_BY_HOOK,
+                                name,
+                                definition.kind,
+                                reason=str(request.reason or request.stop_reason or "stopped by hook"),
                             ),
                             layer="hook",
                             reason=str(request.reason or request.stop_reason or "stopped by hook"),
@@ -1310,10 +1314,11 @@ class AgentToolset(
                         )
                     if request.permission_decision == "deny":
                         return _finish_refused(
-                            ToolOutcome(
-                                "failed", "Permissão negada por hook",
-                                f"Um hook PermissionRequest negou `{name}`: {request.reason or 'sem motivo informado'}",
-                                {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DENIED_BY_HOOK,
+                                name,
+                                definition.kind,
+                                reason=str(request.reason or "denied by hook"),
                             ),
                             layer="hook",
                             reason=str(request.reason or "denied by hook"),
@@ -1346,36 +1351,24 @@ class AgentToolset(
                                     initiator_kind=self._initiator_kind,
                                 ) == "deny":
                                     return _finish_refused(
-                                        ToolOutcome(
-                                            "failed",
-                                            "Bloqueado no Modo Plano",
-                                            "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                                            {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                                            "CODE_PLAN_MODE_READONLY",
+                                        self._permission_refusal_outcome(
+                                            PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY,
+                                            name,
+                                            definition.kind,
+                                            extra_payload={"plan_mode": True},
                                         ),
                                         layer="plan",
                                         reason="plan mode is read-only",
                                         channel="hook",
                                     )
-                            recheck = self._permission_broker.decide(
-                                broker_tool_name,
-                                candidate_broker_args,
-                                self._permission_mode,
-                                plan_mode_active=self._plan_mode_active,
-                                extra_allow=self.skill_grants(),
-                                tool_hints=definition.policy_hints,
-                                initiator_kind=self._initiator_kind,
-                                conversation_grants=self._active_conversation_grants(),
-                                conversation_id=self.conversation_id,
-                            )
+                            recheck = self._decide_permission(broker_tool_name, candidate_broker_args, definition)
                             if recheck.behavior == "deny":
                                 return _finish_refused(
-                                    ToolOutcome(
-                                        "failed",
-                                        "Permissão negada por regra do projeto",
-                                        f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
-                                        {"tool_kind": definition.kind, "code_mode": True},
-                                        "CODE_PERMISSION_DENIED",
+                                    self._permission_refusal_outcome(
+                                        PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE,
+                                        name,
+                                        definition.kind,
+                                        reason=str(recheck.reason or "") or None,
                                     ),
                                     layer=str(getattr(recheck, "layer", "") or recheck.source or "deny"),
                                     reason=str(recheck.reason or "denied on hook recheck"),
@@ -1435,23 +1428,16 @@ class AgentToolset(
                                 pass
                     if perm_result.get("decision") not in {"allow_once", "allow_conversation", "allow_always"}:
                         reason_text = str(perm_result.get("reason") or "").strip()
-                        output_text = (
-                            f"O usuário negou a permissão para executar `{name}` e orientou: {reason_text}"
-                            if reason_text
-                            else f"O usuário negou a permissão para executar `{name}`."
-                        )
                         return _finish_refused(
-                            ToolOutcome(
-                                "failed",
-                                "Permissão negada pelo usuário",
-                                output_text,
-                                {
-                                    "tool_kind": definition.kind,
-                                    "code_mode": True,
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON,
+                                name,
+                                definition.kind,
+                                reason=reason_text or None,
+                                extra_payload={
                                     "permission_request_id": perm_result.get("request_id"),
                                     **({"reason": reason_text} if reason_text else {}),
                                 },
-                                "CODE_PERMISSION_DENIED",
                             ),
                             layer="human_approval",
                             reason=reason_text or "denied by user",
@@ -1473,12 +1459,10 @@ class AgentToolset(
                     path = str(arguments.get("path") or arguments.get("notebook_path") or "")
                     if not (name in {"write_file", "edit_file", "notebook_edit"} and path.replace("\\", "/").lstrip("./").startswith(".orin/plans/")):
                         return _finish_refused(
-                            ToolOutcome(
-                                "failed",
-                                "Aguardando aprovação do plano",
-                                "No Modo Code, registre o contrato e aguarde a aprovação do plano antes de alterar código ou executar comandos.",
-                                {"tool_kind": definition.kind, "code_mode": True},
-                                "CODE_PLAN_APPROVAL_REQUIRED",
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_PLAN_APPROVAL_REQUIRED,
+                                name,
+                                definition.kind,
                             ),
                             layer="plan_approval",
                             reason="plan approval required",
@@ -1549,8 +1533,13 @@ class AgentToolset(
                     _PREVIEW_PERMISSION_GATE.reset(preview_gate_token)
             self._touch_task_board_lease()
         except (AgentToolError, WorkspaceError) as error:
+            from agentos.permissions.outcomes import PERMISSION_REFUSAL_OUTCOME_CODES
+
             error_code = getattr(error, "error_code", "TOOL_REFUSED") or "TOOL_REFUSED"
-            audit_outcome_label = "refused" if error_code in {"TOOL_REFUSED", "CODE_PERMISSION_DENIED", "READ_ONLY_SUBAGENT", "PROMPT_ONLY_SUBAGENT"} else "failed"
+            audit_outcome_label = "refused" if (
+                error_code in {"TOOL_REFUSED", "CODE_PERMISSION_DENIED", "READ_ONLY_SUBAGENT", "PROMPT_ONLY_SUBAGENT"}
+                or error_code in PERMISSION_REFUSAL_OUTCOME_CODES
+            ) else "failed"
             audit_error_code = error_code
             audit_summary = str(error)[:240]
             return ToolOutcome("failed", str(error)[:240], str(error), err_payload, error_code)
@@ -1643,6 +1632,11 @@ class AgentToolset(
             if bg_notice and len(outcome.content) + len(bg_notice) <= limit:
                 outcome.content += bg_notice
         self._observe_mutation_outcome(name, arguments, outcome)
+        if outcome.status == "succeeded":
+            from agentos.permissions.taint import is_untrusted_tool_name
+
+            if is_untrusted_tool_name(name) or outcome.payload.get("untrusted_external") is True:
+                self._turn_tainted = True
         outcome.payload.setdefault("attempt_id", attempt_id)
         outcome.payload.setdefault("initiator_kind", self._initiator_kind)
         return outcome

@@ -157,7 +157,7 @@ def test_agent_toolset_interactive_permission_denial_and_approval(tmp_path: Path
     )
     denied = toolset.invoke("write_file", {"path": "hello.txt", "content": "world"})
     assert denied.status == "failed"
-    assert denied.error_code == "CODE_PERMISSION_DENIED"
+    assert denied.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert not (workspace.root / "hello.txt").exists()
 
     # 2. Approved permission executes tool and includes pre-computed structured_patch preview
@@ -241,12 +241,12 @@ def test_enter_and_exit_plan_mode_blocks_mutations_except_plan_files(tmp_path: P
     # Writing regular code file is blocked in Plan Mode
     blocked_write = toolset.invoke("write_file", {"path": "src/feature.py", "content": "x = 1\n"})
     assert blocked_write.status == "failed"
-    assert blocked_write.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_write.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # Running shell command is blocked in Plan Mode
     blocked_cmd = toolset.invoke("run_command", {"command": "echo test"})
     assert blocked_cmd.status == "failed"
-    assert blocked_cmd.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_cmd.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # Writing to .orin/plans/*.md is allowed in Plan Mode
     plan_write = toolset.invoke(

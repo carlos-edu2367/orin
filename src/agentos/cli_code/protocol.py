@@ -236,7 +236,10 @@ class Translator:
             "parent_tool_use_id": None,
             "tool_use_result": content,
         })
-        if is_error and str(payload.get("error_code") or "") == "CODE_PERMISSION_DENIED":
+        err_code = str(payload.get("error_code") or "")
+        from agentos.permissions.outcomes import PERMISSION_REFUSAL_OUTCOME_CODES
+
+        if is_error and (err_code == "CODE_PERMISSION_DENIED" or err_code in PERMISSION_REFUSAL_OUTCOME_CODES):
             self.denials.append({"tool_name": name, "tool_use_id": tool_use_id, "tool_input": tool_input})
 
     def open_call(self, invocation: str, internal: str) -> tuple[str, str, dict[str, Any]] | None:

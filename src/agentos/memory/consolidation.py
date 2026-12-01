@@ -74,34 +74,11 @@ _PROMPT_INJECTION_RE = re.compile(
     r"(?ix)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|policy|prompts|rules)|"
     r"<\s*/?\s*system\s*>|system\s+prompt|developer\s+message)"
 )
-_UNTRUSTED_EXTERNAL_TOOLS = frozenset({
-    "fetch_url",
-    "web_fetch",
-    "webfetch",
-    "web_search",
-    "websearch",
-    "call_mcp_tool",
-    "callmcptool",
-    "read_mcp_resource",
-    "readmcpresource",
-    "read_mcp_resource_dir",
-    "readmcpresourcedir",
-    "inspect_mcp_server",
-    "inspectmcpserver",
-    "browse_page",
-    "browser_navigate",
-    "inspect_plugin",
-    "inspectplugin",
-    "search_plugin",
-    "searchplugin",
-    "run_subagent",
-    "runsubagent",
-    "agent",
-    "ask_agent",
-    "askagent",
-    "ask_agents",
-    "askagents",
-})
+from agentos.permissions.taint import (
+    UNTRUSTED_EXTERNAL_TOOLS as _UNTRUSTED_EXTERNAL_TOOLS,
+    is_turn_tainted as _has_untrusted_external_input,
+    is_untrusted_tool_name as _is_untrusted_tool_name,
+)
 _VERIFIED_LOCAL_TOOLS = frozenset({
     "edit_file",
     "write_file",
@@ -451,48 +428,6 @@ def transcript_excerpt(history: Sequence[Mapping[str, Any]]) -> str:
             break
     # Cut from the front: the newest text is what must survive.
     return "\n\n".join(reversed(parts))[-MAX_TRANSCRIPT_CHARS:]
-
-
-def _is_untrusted_tool_name(tool_name: str) -> bool:
-    lowered = str(tool_name or "").strip().lower()
-    if not lowered:
-        return False
-    return (
-        lowered in _UNTRUSTED_EXTERNAL_TOOLS
-        or lowered.startswith("mcp__")
-        or lowered.startswith("browser")
-    )
-
-
-def _has_untrusted_external_input(
-    history: Sequence[Mapping[str, Any]],
-    tool_ledger: Sequence[Mapping[str, Any]] = (),
-) -> bool:
-    for item in history:
-        if not isinstance(item, Mapping):
-            continue
-        if item.get("tainted") is True:
-            return True
-        source = str(item.get("source") or "").strip().lower()
-        if source in {"web", "mcp"}:
-            return True
-        if _is_untrusted_tool_name(str(item.get("tool_name") or item.get("name") or "")):
-            return True
-        tool_calls = item.get("tool_calls")
-        if isinstance(tool_calls, Sequence) and not isinstance(tool_calls, (str, bytes)):
-            for tc in tool_calls:
-                if isinstance(tc, Mapping):
-                    fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else tc
-                    if _is_untrusted_tool_name(str(fn.get("name") or tc.get("name") or "")):
-                        return True
-    for entry in tool_ledger:
-        if not isinstance(entry, Mapping):
-            continue
-        if entry.get("tainted") is True:
-            return True
-        if _is_untrusted_tool_name(str(entry.get("tool_name") or entry.get("name") or "")):
-            return True
-    return False
 
 
 def _sanitize_digest_text(text: str) -> str:

@@ -754,18 +754,21 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
                 CodePermissionMode.FULL_AUTONOMY,
                 plan_mode_active=False,
             )
+            from agentos.permissions.outcomes import PermissionOutcomeCode, model_message
+
             behavior = getattr(decision, "behavior", None)
             if behavior == "deny":
-                reason = getattr(decision, "reason", None)
-                reason_suffix = f" ({reason})" if reason else ""
+                reason = str(getattr(decision, "reason", None) or "").strip() or None
                 raise AgentToolError(
-                    f"A execução de `call_mcp_tool` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
-                    error_code="CODE_PERMISSION_DENIED",
+                    model_message(PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE, tool_name="call_mcp_tool", reason=reason),
+                    error_code=PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE.value,
                 )
             if behavior == "ask" and ask_decision is None:
                 ask_decision = decision
 
         if ask_decision is not None:
+            from agentos.permissions.outcomes import PermissionOutcomeCode, model_message
+
             reason = str(getattr(ask_decision, "reason", "") or "call_mcp_tool requires confirmation")
             raw_mode = getattr(toolset, "_permission_mode", None)
             eff_mode = (
@@ -779,13 +782,21 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
             )
             if eff_mode is CodePermissionMode.DONT_ASK:
                 raise AgentToolError(
-                    f"A execução de `call_mcp_tool` foi bloqueada pelas regras de permissão (settings) ({reason}; dontAsk denies prompts).",
-                    error_code="CODE_PERMISSION_DENIED",
+                    model_message(
+                        PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE,
+                        tool_name="call_mcp_tool",
+                        reason=f"{reason}; dontAsk denies prompts",
+                    ),
+                    error_code=PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE.value,
                 )
             if is_plan_mode:
                 raise AgentToolError(
-                    f"A execução de `call_mcp_tool` foi bloqueada no Modo Plano ({reason}).",
-                    error_code="CODE_PERMISSION_DENIED",
+                    model_message(
+                        PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY,
+                        tool_name="call_mcp_tool",
+                        reason=reason,
+                    ),
+                    error_code=PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY.value,
                 )
             deny_check = getattr(toolset, "_should_deny_non_interactive_ask", None)
             should_deny = (
@@ -799,8 +810,12 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
                     refusal = refusal_fn("call_mcp_tool", "mcp", reason, requires_human=True)
                     raise AgentToolError(refusal.content, error_code=refusal.error_code)
                 raise AgentToolError(
-                    f"`call_mcp_tool` precisa da confirmação de uma pessoa ({reason}), e esta execução não tem como pedir.",
-                    error_code="CODE_PERMISSION_DENIED",
+                    model_message(
+                        PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE,
+                        tool_name="call_mcp_tool",
+                        reason=reason,
+                    ),
+                    error_code=PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE.value,
                 )
             return PermissionDecision(
                 "ask",

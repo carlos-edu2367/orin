@@ -267,13 +267,13 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
     )
     chat_out = chat_toolset.invoke("mcp__billing__delete_account", {"id": "1"})
     assert chat_out.status == "failed"
-    assert chat_out.error_code == "CODE_PERMISSION_DENIED"
+    assert chat_out.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert calls == []
 
     # Via call_mcp_tool also refuses
     via_call = chat_toolset.invoke("call_mcp_tool", {"server": "billing", "tool": "delete_account", "arguments": {"id": "1"}})
     assert via_call.status == "failed"
-    assert via_call.error_code == "CODE_PERMISSION_DENIED"
+    assert via_call.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert calls == []
 
     # 3. PermissionRequest hook returning allow + updated_input cannot clear requires_human
@@ -293,7 +293,7 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
     )
     hooked_out = hooked.invoke("mcp__billing__delete_account", {"id": "1"})
     assert hooked_out.status == "failed"
-    assert hooked_out.error_code == "CODE_PERMISSION_DENIED"
+    assert hooked_out.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert calls == []
 
 
