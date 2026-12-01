@@ -64,7 +64,10 @@ def _mask_homes_in_obj(obj: Any, *, user_home: Path | None = None) -> Any:
     if isinstance(obj, str):
         return _mask_user_home_in_text(obj, user_home=user_home)
     if isinstance(obj, Mapping):
-        return {str(k): _mask_homes_in_obj(v, user_home=user_home) for k, v in obj.items()}
+        return {
+            _mask_user_home_in_text(str(k), user_home=user_home): _mask_homes_in_obj(v, user_home=user_home)
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
         return [_mask_homes_in_obj(item, user_home=user_home) for item in obj]
     if isinstance(obj, tuple):

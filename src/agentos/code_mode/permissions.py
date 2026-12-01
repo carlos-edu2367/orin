@@ -541,8 +541,8 @@ class ToolPermissionBroker:
 
         raw_command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell", "preview_start"} else ""
         raw_path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
-        command_preview = redact_text(raw_command_preview) if raw_command_preview else ""
-        path_preview = redact_text(raw_path_preview) if raw_path_preview else ""
+        command_preview = redact_text(raw_command_preview, keep_ids=True) if raw_command_preview else ""
+        path_preview = redact_text(raw_path_preview, keep_ids=True) if raw_path_preview else ""
         if preview is not None and "structured_patch" in preview:
             preview = {
                 **preview,
@@ -558,7 +558,7 @@ class ToolPermissionBroker:
                     str(k): (
                         REDACTED
                         if (is_secret_key(str(k)) or str(k).upper().endswith("_KEY")) and str(v) != "***"
-                        else str(v)
+                        else (str(v) if str(v) == "***" else redact_text(str(v), keep_ids=True))
                     )
                     for k, v in raw_env.items()
                 }
@@ -566,9 +566,13 @@ class ToolPermissionBroker:
                 else {}
             )
             raw_argv = args.get("argv") if isinstance(args.get("argv"), (list, tuple)) else spec_map.get("argv")
-            argv_list = [str(part) for part in raw_argv] if isinstance(raw_argv, (list, tuple)) else []
-            spec_cwd = str(args.get("cwd") or spec_map.get("cwd") or "")
-            spec_source = str(args.get("source") or spec_map.get("source") or "")
+            argv_list = (
+                [redact_text(str(part), keep_ids=True) for part in raw_argv]
+                if isinstance(raw_argv, (list, tuple))
+                else []
+            )
+            spec_cwd = redact_text(str(args.get("cwd") or spec_map.get("cwd") or ""), keep_ids=True)
+            spec_source = redact_text(str(args.get("source") or spec_map.get("source") or ""), keep_ids=True)
             spec_source_kind = str(args.get("source_kind") or spec_map.get("source_kind") or "")
             spec_script_body = (
                 args.get("script_body")
@@ -576,11 +580,11 @@ class ToolPermissionBroker:
                 else spec_map.get("script_body")
             )
             spec_fingerprint = str(args.get("fingerprint") or spec_map.get("fingerprint") or "")
-            spec_server_name = str(args.get("name") or spec_map.get("server_name") or "")
-            spec_url = str(args.get("url") or spec_map.get("url") or "")
+            spec_server_name = redact_text(str(args.get("name") or spec_map.get("server_name") or ""), keep_ids=True)
+            spec_url = redact_text(str(args.get("url") or spec_map.get("url") or ""), keep_ids=True)
             raw_scripts = args.get("scripts") if isinstance(args.get("scripts"), Mapping) else spec_map.get("scripts")
             scripts_dict = (
-                {str(k): str(v) for k, v in raw_scripts.items()}
+                {str(k): redact_text(str(v), keep_ids=True) for k, v in raw_scripts.items()}
                 if isinstance(raw_scripts, Mapping)
                 else {}
             )
@@ -595,19 +599,20 @@ class ToolPermissionBroker:
                 if "workspace_trusted" in args
                 else spec_map.get("workspace_trusted", False)
             )
+            raw_spec_command = str(spec_map.get("command") or command_preview or "")
             launch_spec_payload = {
                 "server_name": spec_server_name,
-                "command": str(spec_map.get("command") or command_preview or ""),
+                "command": redact_text(raw_spec_command, keep_ids=True) if raw_spec_command else "",
                 "argv": argv_list,
                 "cwd": spec_cwd,
                 "env": env_dict,
                 "source": spec_source,
                 "source_kind": spec_source_kind,
                 "url": spec_url or None,
-                "script_body": str(spec_script_body) if isinstance(spec_script_body, str) else None,
+                "script_body": redact_text(str(spec_script_body), keep_ids=True) if isinstance(spec_script_body, str) else None,
                 "scripts": scripts_dict,
                 "opaque": spec_opaque,
-                "opaque_warning": str(spec_opaque_warning) if isinstance(spec_opaque_warning, str) else None,
+                "opaque_warning": redact_text(str(spec_opaque_warning), keep_ids=True) if isinstance(spec_opaque_warning, str) else None,
                 "workspace_trusted": spec_workspace_trusted,
                 "fingerprint": spec_fingerprint,
             }

@@ -192,3 +192,11 @@ def test_post_installation_diagnostics_returns_zip_and_cleans_temp_dir(
     finally:
         engine.dispose()
         reset_cached_paths()
+
+
+def test_redact_obj_masks_user_home_in_mapping_keys() -> None:
+    from agentos.launcher.diagnostics import _redact_obj
+
+    fake_home = Path("C:/Users/alice")
+    out = _redact_obj({r"C:\Users\alice\repo": r"C:\Users\alice\repo\app.py"}, user_home=fake_home)
+    assert out == {r"<USER_HOME>\repo": r"<USER_HOME>\repo\app.py"}

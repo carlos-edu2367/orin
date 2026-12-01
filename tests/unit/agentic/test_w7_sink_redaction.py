@@ -170,3 +170,90 @@ def test_permission_request_on_disk_redacts_launch_spec_while_memory_masks_env_b
     assert ui_req["env"]["NODE_ENV"] == "development"
     assert ui_req["env"]["STRIPE_KEY"] == REDACTED
     assert ui_req["offers_workspace_trust"] is True
+
+
+def test_permission_request_in_memory_launch_spec_redacts_secrets_by_value_and_preserves_fingerprint(
+    tmp_path: Path,
+) -> None:
+    """R2-B03: event_emitter, emit_request and returned record redact secrets by value across launch_spec fields while keeping raw fingerprint and non-secret env."""
+    from agentos.code_mode.preview_server import ResolvedLaunchSpec
+
+    tok_ghp = "ghp_1234567890abcdefghij1234567890abcd"
+    tok_sk = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
+    tok_pg = "postgres://admin:S3cr3tP4ss!@db.example.com:5432/prod"
+    tok_short_env = "short_secret_99"
+
+    raw_spec = ResolvedLaunchSpec(
+        name="dev",
+        argv=("node", "app.js", f"--token={tok_ghp}"),
+        cwd=str(tmp_path),
+        env=(
+            ("API_TOKEN", tok_short_env),
+            ("CUSTOM_NONSECRET_NAME", tok_ghp),
+            ("MY_DSN", tok_pg),
+            ("NODE_ENV", "development"),
+            ("PYTHONPATH", "./src"),
+        ),
+        url=f"http://127.0.0.1:3000/?api_key={tok_sk}",
+        script_body=f"export KEY={tok_ghp}\nnpm run dev",
+        scripts=(("dev", f"curl -H 'Authorization: Bearer {tok_sk}' http://localhost"),),
+    )
+    raw_fp = raw_spec.fingerprint
+    details = raw_spec.confirmation_details(tmp_path)
+    details_json = json.dumps(details)
+    for leak in (tok_ghp, tok_sk, "S3cr3tP4ss", tok_short_env):
+        assert leak not in details_json
+    assert details["env"]["NODE_ENV"] == "development"
+    assert details["env"]["PYTHONPATH"] == "./src"
+    assert details["env"]["API_TOKEN"] == "***"
+    assert details["fingerprint"] == raw_fp
+
+    emitted: list[tuple[str, str, dict]] = []
+    emitted_records: list[dict] = []
+    broker = ToolPermissionBroker(
+        tmp_path,
+        event_emitter=lambda event_type, summary, payload: emitted.append((event_type, summary, payload)),
+    )
+    rec = broker.create_permission_request(
+        tool_name="preview_start",
+        arguments={
+            "command": f"node app.js --token={tok_ghp}",
+            "launch_spec": {
+                "command": f"node app.js --token={tok_ghp}",
+                "argv": ["node", "app.js", f"--token={tok_ghp}"],
+                "env": {
+                    "API_TOKEN": tok_short_env,
+                    "CUSTOM_NONSECRET_NAME": tok_ghp,
+                    "MY_DSN": tok_pg,
+                    "NODE_ENV": "development",
+                    "PYTHONPATH": "./src",
+                },
+                "url": f"https://admin:MyPass123@localhost:3000/?api_key={tok_sk}",
+                "script_body": f"export KEY={tok_ghp}\nnpm run dev",
+                "scripts": {"dev": f"curl -H 'Authorization: Bearer {tok_sk}' http://localhost"},
+                "workspace_trusted": False,
+                "fingerprint": raw_fp,
+            },
+        },
+        conversation_id="conv-r2b03",
+        turn_id="turn-r2b03",
+        allow_rule_suggestion=False,
+        allow_always_without_rule=True,
+        emit_request=emitted_records.append,
+    )
+
+    assert emitted and emitted_records
+    for label, blob in (
+        ("disk", broker.request_path(rec["request_id"]).read_text(encoding="utf-8")),
+        ("event_emitter", json.dumps(emitted[-1][2])),
+        ("emit_request", json.dumps(emitted_records[-1])),
+        ("returned_record", json.dumps(rec)),
+    ):
+        for leak in (tok_ghp, tok_sk, "S3cr3tP4ss", "MyPass123", tok_short_env):
+            assert leak not in blob, f"Secret {leak!r} leaked in {label}"
+
+    ui_spec = emitted[-1][2]["permission_request"]["launch_spec"]
+    assert ui_spec["env"]["NODE_ENV"] == "development"
+    assert ui_spec["env"]["PYTHONPATH"] == "./src"
+    assert ui_spec["env"]["API_TOKEN"] == REDACTED
+    assert ui_spec["fingerprint"] == raw_fp

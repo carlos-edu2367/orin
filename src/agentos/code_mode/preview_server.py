@@ -588,24 +588,30 @@ class ResolvedLaunchSpec:
 
     def masked_env(self) -> dict[str, str]:
         from agentos.agentic.tools.shell.env import is_secret_env_name
+        from agentos.redaction import redact_text
 
-        return {k: ("***" if is_secret_env_name(k) else v) for k, v in self.env}
+        return {
+            k: ("***" if is_secret_env_name(k) else redact_text(v, keep_ids=True))
+            for k, v in self.env
+        }
 
     def confirmation_details(self, workspace_root: Path | str, *, detail: str | None = None) -> dict[str, Any]:
+        from agentos.redaction import redact_text
+
         return {
             "detail": detail
             or "Esta pasta ainda não é confiável. Confirme os detalhes exatos antes de iniciar o servidor de preview.",
             "workspace_root": str(workspace_root),
-            "server_name": self.name,
-            "command": self.command_string(),
-            "argv": list(self.argv),
-            "cwd": self.cwd,
+            "server_name": redact_text(self.name, keep_ids=True),
+            "command": redact_text(self.command_string(), keep_ids=True),
+            "argv": [redact_text(part, keep_ids=True) for part in self.argv],
+            "cwd": redact_text(self.cwd, keep_ids=True),
             "env": self.masked_env(),
-            "source": self.source,
+            "source": redact_text(self.source, keep_ids=True),
             "source_kind": self.source_kind,
-            "url": self.target_url(),
-            "script_body": self.script_body,
-            "scripts": {k: v for k, v in self.scripts},
+            "url": redact_text(self.target_url(), keep_ids=True),
+            "script_body": redact_text(self.script_body, keep_ids=True) if isinstance(self.script_body, str) else None,
+            "scripts": {k: redact_text(v, keep_ids=True) for k, v in self.scripts},
             "opaque": self.opaque,
             "opaque_warning": OPAQUE_LAUNCH_WARNING if self.opaque else None,
             "fingerprint": self.fingerprint,
