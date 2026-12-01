@@ -1,0 +1,506 @@
+[
+  {
+    "name": "empty_string",
+    "input": "",
+    "redacted": "",
+    "redacted_keeping_ids": "",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_git_status",
+    "input": "git status",
+    "redacted": "git status",
+    "redacted_keeping_ids": "git status",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_ls",
+    "input": "ls -la src/agentos",
+    "redacted": "ls -la src/agentos",
+    "redacted_keeping_ids": "ls -la src/agentos",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_pytest_auth_rule",
+    "input": "Bash(pytest tests/test_auth.py)",
+    "redacted": "Bash(pytest tests/test_auth.py)",
+    "redacted_keeping_ids": "Bash(pytest tests/test_auth.py)",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_path_assignment",
+    "input": "path=src/a.py",
+    "redacted": "path=src/a.py",
+    "redacted_keeping_ids": "path=src/a.py",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_signal_not_redacted",
+    "input": "signal=ok signature=valid",
+    "redacted": "signal=ok signature=valid",
+    "redacted_keeping_ids": "signal=ok signature=valid",
+    "mask_emails": false
+  },
+  {
+    "name": "plain_sig_outside_url_query",
+    "input": "sig=my_signal_name",
+    "redacted": "sig=my_signal_name",
+    "redacted_keeping_ids": "sig=my_signal_name",
+    "mask_emails": false
+  },
+  {
+    "name": "github_classic_pat",
+    "input": "token ghp_0123456789abcdefghijABCD here",
+    "redacted": "token [REDACTED] here",
+    "redacted_keeping_ids": "token [REDACTED] here",
+    "mask_emails": false
+  },
+  {
+    "name": "github_oauth_token",
+    "input": "gho_0123456789abcdefghijABCD",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "github_fine_grained_pat",
+    "input": "github_pat_11ABCDEF0123456789_abcdef0123456789",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "github_token_env_assignment",
+    "input": "GITHUB_TOKEN=ghp_0123456789abcdefghijABCD curl https://api.github.com",
+    "redacted": "GITHUB_TOKEN=[REDACTED] curl https://api.github.com",
+    "redacted_keeping_ids": "GITHUB_TOKEN=[REDACTED] curl https://api.github.com",
+    "mask_emails": false
+  },
+  {
+    "name": "openai_sk_token",
+    "input": "key sk-proj-0123456789abcdefGHIJ in text",
+    "redacted": "key [REDACTED] in text",
+    "redacted_keeping_ids": "key [REDACTED] in text",
+    "mask_emails": false
+  },
+  {
+    "name": "anthropic_sk_ant_token",
+    "input": "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "slack_bot_token",
+    "input": "xoxb-1234567890-abcdef123456",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "slack_app_token",
+    "input": "xoxa-9876543210-zyxwvut98765",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "aws_access_key_id",
+    "input": "AWS AKIAABCDEFGHIJKLMNOP here",
+    "redacted": "AWS [REDACTED] here",
+    "redacted_keeping_ids": "AWS [REDACTED] here",
+    "mask_emails": false
+  },
+  {
+    "name": "google_api_key",
+    "input": "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "gitlab_pat",
+    "input": "glpat-0123456789abcdefghij",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "jwt_standard_eyj_payload",
+    "input": "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.SflKxwRJSMeKKF2QT4",
+    "redacted": "jwt [REDACTED]",
+    "redacted_keeping_ids": "jwt [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "jwt_short_5_chars_non_eyj_second_segment",
+    "input": "jwt eyJhbGci.abcde.12345",
+    "redacted": "jwt [REDACTED]",
+    "redacted_keeping_ids": "jwt [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "jwt_short_second_segment_custom_payload",
+    "input": "eyJ0eXAi.dGVzdDE.c2lnbmE",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "bearer_header",
+    "input": "curl -H 'Authorization: Bearer abcdefghijklmnop' x",
+    "redacted": "curl -H 'Authorization: [REDACTED] [REDACTED]' x",
+    "redacted_keeping_ids": "curl -H 'Authorization: [REDACTED] [REDACTED]' x",
+    "mask_emails": false
+  },
+  {
+    "name": "basic_auth_header",
+    "input": "Basic dXNlcjpwYXNzMTIzNDU=",
+    "redacted": "Basic [REDACTED]",
+    "redacted_keeping_ids": "Basic [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "token_prefix_header",
+    "input": "Token abcdef1234567890",
+    "redacted": "Token [REDACTED]",
+    "redacted_keeping_ids": "Token [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "db_password_single_quoted",
+    "input": "export DB_PASSWORD='hunter2 two' && run",
+    "redacted": "export DB_PASSWORD=[REDACTED] && run",
+    "redacted_keeping_ids": "export DB_PASSWORD=[REDACTED] && run",
+    "mask_emails": false
+  },
+  {
+    "name": "json_api_key",
+    "input": "{\"api_key\": \"abc123xyz\"}",
+    "redacted": "{\"api_key\": [REDACTED]}",
+    "redacted_keeping_ids": "{\"api_key\": [REDACTED]}",
+    "mask_emails": false
+  },
+  {
+    "name": "json_client_secret",
+    "input": "{\"client_secret\": \"top-secret-99\"}",
+    "redacted": "{\"client_secret\": [REDACTED]}",
+    "redacted_keeping_ids": "{\"client_secret\": [REDACTED]}",
+    "mask_emails": false
+  },
+  {
+    "name": "passphrase_assignment",
+    "input": "passphrase=correct-horse-battery",
+    "redacted": "passphrase=[REDACTED]",
+    "redacted_keeping_ids": "passphrase=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "private_key_assignment",
+    "input": "private_key=abcdef123456",
+    "redacted": "private_key=[REDACTED]",
+    "redacted_keeping_ids": "private_key=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "access_key_assignment",
+    "input": "access_key=mykey12345",
+    "redacted": "access_key=[REDACTED]",
+    "redacted_keeping_ids": "access_key=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "cookie_assignment",
+    "input": "cookie=sid_12345678",
+    "redacted": "cookie=[REDACTED]",
+    "redacted_keeping_ids": "cookie=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "credential_assignment",
+    "input": "credential: mycred_value",
+    "redacted": "credential: [REDACTED]",
+    "redacted_keeping_ids": "credential: [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "flag_password_equals",
+    "input": "mysql --password=s3cr3t -u root",
+    "redacted": "mysql --password=[REDACTED] -u root",
+    "redacted_keeping_ids": "mysql --password=[REDACTED] -u root",
+    "mask_emails": false
+  },
+  {
+    "name": "flag_token_space",
+    "input": "cli --token mysecret123 run",
+    "redacted": "cli --token [REDACTED] run",
+    "redacted_keeping_ids": "cli --token [REDACTED] run",
+    "mask_emails": false
+  },
+  {
+    "name": "flag_api_key_quoted",
+    "input": "tool --api-key \"key with spaces\" --dry-run",
+    "redacted": "tool --api-key [REDACTED] --dry-run",
+    "redacted_keeping_ids": "tool --api-key [REDACTED] --dry-run",
+    "mask_emails": false
+  },
+  {
+    "name": "url_basic_auth_https",
+    "input": "git clone https://carlos:tok3nvalue@github.com/x/y",
+    "redacted": "git clone https://carlos:[REDACTED]@github.com/x/y",
+    "redacted_keeping_ids": "git clone https://carlos:[REDACTED]@github.com/x/y",
+    "mask_emails": false
+  },
+  {
+    "name": "url_basic_auth_postgres",
+    "input": "postgres://admin:superpass@db.internal:5432/orin",
+    "redacted": "postgres://admin:[REDACTED]@db.internal:5432/orin",
+    "redacted_keeping_ids": "postgres://admin:[REDACTED]@db.internal:5432/orin",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_sig",
+    "input": "https://cdn.example.com/file.zip?expires=999&sig=deadbeef1234#top",
+    "redacted": "https://cdn.example.com/file.zip?expires=999&sig=[REDACTED]#top",
+    "redacted_keeping_ids": "https://cdn.example.com/file.zip?expires=999&sig=[REDACTED]#top",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_api_key_and_fragment",
+    "input": "https://api.example.com/v1?api_key=secret_xyz&page=2#sec",
+    "redacted": "https://api.example.com/v1?api_key=[REDACTED]&page=2#sec",
+    "redacted_keeping_ids": "https://api.example.com/v1?api_key=[REDACTED]&page=2#sec",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_access_token",
+    "input": "https://api.example.com/v1?access_token=tok_abc987&lang=pt",
+    "redacted": "https://api.example.com/v1?access_token=[REDACTED]&lang=pt",
+    "redacted_keeping_ids": "https://api.example.com/v1?access_token=[REDACTED]&lang=pt",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_token",
+    "input": "https://api.example.com/hook?token=abc12345",
+    "redacted": "https://api.example.com/hook?token=[REDACTED]",
+    "redacted_keeping_ids": "https://api.example.com/hook?token=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_password",
+    "input": "https://api.example.com/login?password=mySecret99&user=bob",
+    "redacted": "https://api.example.com/login?password=[REDACTED]&user=bob",
+    "redacted_keeping_ids": "https://api.example.com/login?password=[REDACTED]&user=bob",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_passwd",
+    "input": "https://api.example.com/login?passwd=mySecret99",
+    "redacted": "https://api.example.com/login?passwd=[REDACTED]",
+    "redacted_keeping_ids": "https://api.example.com/login?passwd=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_secret",
+    "input": "https://api.example.com/hook?foo=1&secret=shhh999&bar=2",
+    "redacted": "https://api.example.com/hook?foo=1&secret=[REDACTED]&bar=2",
+    "redacted_keeping_ids": "https://api.example.com/hook?foo=1&secret=[REDACTED]&bar=2",
+    "mask_emails": false
+  },
+  {
+    "name": "url_query_non_secret_preserved",
+    "input": "https://api.example.com/search?q=orin&signal=ok&limit=10",
+    "redacted": "https://api.example.com/search?q=orin&signal=ok&limit=10",
+    "redacted_keeping_ids": "https://api.example.com/search?q=orin&signal=ok&limit=10",
+    "mask_emails": false
+  },
+  {
+    "name": "pem_rsa_private_key_full",
+    "input": "-----BEGIN RSA PRIVATE KEY-----\nMIIabc123\n-----END RSA PRIVATE KEY-----",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "pem_ec_private_key_truncated",
+    "input": "key: -----BEGIN EC PRIVATE KEY-----\nMHcCAQEEI",
+    "redacted": "key: [REDACTED]",
+    "redacted_keeping_ids": "key: [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "pem_openssh_private_key",
+    "input": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "card_visa_16_digits_plain",
+    "input": "card 4111111111111111 charged",
+    "redacted": "card [REDACTED] charged",
+    "redacted_keeping_ids": "card [REDACTED] charged",
+    "mask_emails": false
+  },
+  {
+    "name": "card_visa_16_digits_hyphens",
+    "input": "pan: 4111-1111-1111-1111 ok",
+    "redacted": "pan: [REDACTED] ok",
+    "redacted_keeping_ids": "pan: [REDACTED] ok",
+    "mask_emails": false
+  },
+  {
+    "name": "card_visa_16_digits_spaces",
+    "input": "paid with 4111 1111 1111 1111 today",
+    "redacted": "paid with [REDACTED] today",
+    "redacted_keeping_ids": "paid with [REDACTED] today",
+    "mask_emails": false
+  },
+  {
+    "name": "card_mastercard_valid_luhn",
+    "input": "5500-0000-0000-0004",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "card_amex_15_digits_valid_luhn",
+    "input": "amex 3782-822463-10005",
+    "redacted": "amex [REDACTED]",
+    "redacted_keeping_ids": "amex [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "card_13_digits_valid_luhn",
+    "input": "4000000000006",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "card_19_digits_valid_luhn",
+    "input": "4111-1111-1111-1111-110",
+    "redacted": "[REDACTED]",
+    "redacted_keeping_ids": "[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "card_after_year_preserved_prefix",
+    "input": "2026 4111 1111 1111 1111",
+    "redacted": "2026 [REDACTED]",
+    "redacted_keeping_ids": "2026 [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "non_luhn_16_digits_preserved",
+    "input": "id 1234567890123456 kept",
+    "redacted": "id 1234567890123456 kept",
+    "redacted_keeping_ids": "id 1234567890123456 kept",
+    "mask_emails": false
+  },
+  {
+    "name": "non_luhn_hyphenated_16_digits_preserved",
+    "input": "ref 4111-1111-1111-1112 kept",
+    "redacted": "ref 4111-1111-1111-1112 kept",
+    "redacted_keeping_ids": "ref 4111-1111-1111-1112 kept",
+    "mask_emails": false
+  },
+  {
+    "name": "unix_ms_timestamp_preserved",
+    "input": "ts=1700000000000",
+    "redacted": "ts=1700000000000",
+    "redacted_keeping_ids": "ts=1700000000000",
+    "mask_emails": false
+  },
+  {
+    "name": "all_zeros_16_digits_preserved",
+    "input": "zeros 0000000000000000",
+    "redacted": "zeros 0000000000000000",
+    "redacted_keeping_ids": "zeros 0000000000000000",
+    "mask_emails": false
+  },
+  {
+    "name": "short_12_digits_preserved",
+    "input": "order 123456789012",
+    "redacted": "order 123456789012",
+    "redacted_keeping_ids": "order 123456789012",
+    "mask_emails": false
+  },
+  {
+    "name": "date_and_valid_card",
+    "input": "2026-12-01 4111-1111-1111-1111",
+    "redacted": "2026-12-01 [REDACTED]",
+    "redacted_keeping_ids": "2026-12-01 [REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "email_preserved_by_default",
+    "input": "contact carlos@example.com for help",
+    "redacted": "contact carlos@example.com for help",
+    "redacted_keeping_ids": "contact carlos@example.com for help",
+    "mask_emails": false
+  },
+  {
+    "name": "email_masked_when_enabled",
+    "input": "contact carlos.silva+test@sub.example.com for help",
+    "redacted": "contact [email] for help",
+    "redacted_keeping_ids": "contact [email] for help",
+    "mask_emails": true
+  },
+  {
+    "name": "email_and_token_when_mask_emails_true",
+    "input": "user alice@corp.io used sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV",
+    "redacted": "user [email] used [REDACTED]",
+    "redacted_keeping_ids": "user [email] used [REDACTED]",
+    "mask_emails": true
+  },
+  {
+    "name": "keep_ids_preserves_session_id_uuid",
+    "input": "session_id=550e8400-e29b-41d4-a716-446655440000 ok",
+    "redacted": "session_id=[REDACTED] ok",
+    "redacted_keeping_ids": "session_id=550e8400-e29b-41d4-a716-446655440000 ok",
+    "mask_emails": false
+  },
+  {
+    "name": "keep_ids_preserves_session_id_conv_prefix",
+    "input": "session_id=conv_abc12345 turn=turn_98765",
+    "redacted": "session_id=[REDACTED] turn=turn_98765",
+    "redacted_keeping_ids": "session_id=conv_abc12345 turn=turn_98765",
+    "mask_emails": false
+  },
+  {
+    "name": "keep_ids_preserves_session_id_req_perm_short_hash",
+    "input": "session_id=req_deadbeef01 --session-id perm_12345678",
+    "redacted": "session_id=[REDACTED] --session-id [REDACTED]",
+    "redacted_keeping_ids": "session_id=req_deadbeef01 --session-id perm_12345678",
+    "mask_emails": false
+  },
+  {
+    "name": "keep_ids_still_redacts_secret_in_session_id",
+    "input": "session_id=ghp_0123456789abcdefghijABCD",
+    "redacted": "session_id=[REDACTED]",
+    "redacted_keeping_ids": "session_id=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "keep_ids_still_redacts_api_key_uuid",
+    "input": "api_key=550e8400-e29b-41d4-a716-446655440000",
+    "redacted": "api_key=[REDACTED]",
+    "redacted_keeping_ids": "api_key=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "idempotent_already_redacted",
+    "input": "api_key=[REDACTED] https://api.example.com/?sig=[REDACTED]",
+    "redacted": "api_key=[REDACTED] https://api.example.com/?sig=[REDACTED]",
+    "redacted_keeping_ids": "api_key=[REDACTED] https://api.example.com/?sig=[REDACTED]",
+    "mask_emails": false
+  },
+  {
+    "name": "uuid_in_free_text_preserved",
+    "input": "correlation 550e8400-e29b-41d4-a716-446655440000 conv_12345 turn_67890",
+    "redacted": "correlation 550e8400-e29b-41d4-a716-446655440000 conv_12345 turn_67890",
+    "redacted_keeping_ids": "correlation 550e8400-e29b-41d4-a716-446655440000 conv_12345 turn_67890",
+    "mask_emails": false
+  }
+]

@@ -460,6 +460,8 @@ class ToolPermissionBroker:
         ``sensitive`` marks a production action (deploy, publish, DB write, push): the card names what the command
         does, and an approval is for this command only, never a saved allow rule.
         """
+        from agentos.redaction import redact_text, redact_value
+
         canonical = _canonical_tool_name(tool_name)
         args = dict(arguments or {})
         mode = normalize_permission_mode(permission_mode)
@@ -469,14 +471,23 @@ class ToolPermissionBroker:
             if (sensitive or not allow_rule_suggestion)
             else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
         )
+        if suggested_rule is not None and redact_text(suggested_rule) != suggested_rule:
+            suggested_rule = None
         sensitive_info: dict[str, Any] | None = None
         if sensitive:
             labels = [str(label)[:200] for label in list(sensitive.get("labels") or [])[:8]]
             sensitive_info = {"kinds": [str(kind)[:32] for kind in list(sensitive.get("kinds") or [])[:8]], "labels": labels}
         preview = _compute_preview_structured_patch(self.workspace_root, canonical, args)
 
-        command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell", "preview_start"} else ""
-        path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
+        raw_command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell", "preview_start"} else ""
+        raw_path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
+        command_preview = redact_text(raw_command_preview) if raw_command_preview else ""
+        path_preview = redact_text(raw_path_preview) if raw_path_preview else ""
+        if preview is not None and "structured_patch" in preview:
+            preview = {
+                **preview,
+                "structured_patch": redact_value(preview["structured_patch"]),
+            }
         launch_spec_payload: dict[str, Any] | None = None
         if canonical == "preview_start" or isinstance(args.get("launch_spec"), Mapping):
             raw_spec = args.get("launch_spec")

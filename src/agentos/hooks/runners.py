@@ -101,8 +101,9 @@ class CommandHookRunner:
 
 
 _RAW_HOOK_FIELDS = frozenset({
-    "tool_input", "tool_name", "session_id", "transcript_path", "hook_event_name", "cwd", "permission_mode",
+    "tool_name", "session_id", "transcript_path", "hook_event_name", "cwd", "permission_mode",
 })
+_RAW_TOOL_INPUT_SOURCES = frozenset({"managed", "user"})
 
 
 class HttpHookRunner:
@@ -122,11 +123,15 @@ class HttpHookRunner:
         headers.setdefault("Content-Type", "application/json")
         try:
             client = self.client_factory() if self.client_factory else httpx.Client()
-            # W0-R11: an HTTP hook sends the event to another program; its secrets stay here (command hooks get raw values).
-            # W7-R2: the decision fields (what runs and the ids that correlate the hook) are sent raw; the rest is redacted.
+            # W0-R11 / R-20: HTTP hooks receive redacted tool_input by default; managed/user hooks may opt in via rawToolInput.
             raw = dict(payload)
-            redacted = redact_value({key: value for key, value in raw.items() if key not in _RAW_HOOK_FIELDS})
-            body_text = _payload_text({key: (raw[key] if key in _RAW_HOOK_FIELDS else redacted[key]) for key in raw})
+            raw_fields = (
+                _RAW_HOOK_FIELDS | {"tool_input"}
+                if spec.raw_tool_input and spec.source in _RAW_TOOL_INPUT_SOURCES
+                else _RAW_HOOK_FIELDS
+            )
+            redacted = redact_value({key: value for key, value in raw.items() if key not in raw_fields})
+            body_text = _payload_text({key: (raw[key] if key in raw_fields else redacted[key]) for key in raw})
             with client, client.stream(
                 "POST", spec.url, content=body_text.encode("utf-8"), headers=headers,
                 timeout=spec.timeout, follow_redirects=False,

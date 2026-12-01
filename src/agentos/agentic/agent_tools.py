@@ -110,7 +110,6 @@ from agentos.agentic.tools.scheduling.wakeup import WakeupTools
 from agentos.agentic.tools.scheduling.monitor import MonitorTools
 from agentos.agentic.tools.interaction.notify import NotificationBudget, NotifyTools
 from agentos.agentic.tools._shared import (  # noqa: F401 - re-exported for callers and tests
-    _SENSITIVE_NAME, _PRIVATE_KEY_BLOCK, _AUTHORIZATION_VALUE, _SENSITIVE_ASSIGNMENT, _JWT_VALUE,
     _netloc, _safe_display_url, sanitize_page_text, _READ_ORDER, ReadFileRecord, TOOLKITS, _checked,
     VERIFICATION_MODES, ContractError, parse_contract, image_block, logger, MAX_TOOL_RESULT_CHARS,
     EXTERNAL_CHANGE_HASH_LIMIT_BYTES, PERMISSION_DENIAL_CODES, _ORIN_AUTHORED_CODES,

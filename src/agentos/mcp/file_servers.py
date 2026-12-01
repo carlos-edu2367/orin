@@ -137,7 +137,9 @@ def redact_secret_values(
             secrets.extend(item for item in (parts.query, parts.username, parts.password) if item and len(item) >= 3)
     for value in sorted(set(secrets), key=len, reverse=True):
         text = text.replace(value, "***")
-    return text
+    from agentos.redaction import redact_text
+
+    return redact_text(text)
 
 
 def _redacted(text: str, server: FileServer) -> str:

@@ -179,6 +179,21 @@ def _bounded(
                         parent_key=normalized_key,
                     )
                     continue
+            if (
+                parent_key == "permission_request"
+                and normalized_key in {"suggested_rule", "rule_suggestion"}
+            ):
+                result[key] = _bounded(
+                    item,
+                    depth=depth + 1,
+                    count=count,
+                    redact=False,
+                    depth_limit=depth_limit,
+                    item_limit=item_limit,
+                    text_limit=text_limit,
+                    parent_key=normalized_key,
+                )
+                continue
             if redact and _sensitive_key(key):
                 result[key] = REDACTED
                 continue
@@ -254,9 +269,7 @@ def freeze_action_input(value: Mapping[str, object]) -> Mapping[str, object]:
     return result
 
 
-_APPROVAL_RAW_KEYS = frozenset(
-    {"permission_request", "command", "path", "structured_patch", "suggested_rule", "rule_suggestion"}
-)
+_APPROVAL_RAW_KEYS = frozenset({"suggested_rule", "rule_suggestion"})
 
 
 _TEXT_DELTA_RAW_KEYS = frozenset({"content", "delta"})  # W7-R3: the model's own words, not a secret to hide

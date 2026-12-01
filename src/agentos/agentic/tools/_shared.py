@@ -47,11 +47,7 @@ from agentos.agentic.tools.public_names import (
 )
 
 
-_SENSITIVE_NAME = r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization|cookie|credential)"
-_PRIVATE_KEY_BLOCK = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", re.IGNORECASE | re.DOTALL)
-_AUTHORIZATION_VALUE = re.compile(rf"(?i)(\bauthorization\b\s*[:=]\s*)(?:bearer\s+)?[^\r\n,.;!?]+")
-_SENSITIVE_ASSIGNMENT = re.compile(rf"(?i)([\"']?\b{_SENSITIVE_NAME}\b[\"']?\s*[:=]\s*)[^\r\n,.;!?]+")
-_JWT_VALUE = re.compile(r"(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})(?![A-Za-z0-9_-])")
+from agentos.redaction import redact_text as _redact_text
 
 
 def _netloc(parsed) -> str:
@@ -70,10 +66,7 @@ def _safe_display_url(value: str) -> str:
 
 
 def sanitize_page_text(value: str) -> str:
-    value = _PRIVATE_KEY_BLOCK.sub("[REDACTED PRIVATE KEY]", value)
-    value = _AUTHORIZATION_VALUE.sub(r"\1[REDACTED]", value)
-    value = _SENSITIVE_ASSIGNMENT.sub(r"\1[REDACTED]", value)
-    return _JWT_VALUE.sub("[REDACTED TOKEN]", value)
+    return _redact_text(value)
 
 
 # Global read order: a later read always has a larger number, across toolsets sharing one read state.
