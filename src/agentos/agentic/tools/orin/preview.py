@@ -220,6 +220,14 @@ class PreviewTools:
                         f"Workspace não confiável: execução de preview recusada ({spec.command_string()}).",
                         error_code="WORKSPACE_TRUST_REQUIRED",
                     )
+            elif self._should_deny_non_interactive_ask(requires_human=False):
+                refusal = self._non_interactive_ask_refusal(
+                    "preview_start",
+                    "terminal",
+                    f"workspace '{self.workspace.root}' não é confiável ({spec.command_string()})",
+                    requires_human=False,
+                )
+                raise AgentToolError(refusal.content, error_code=refusal.error_code)
             else:
                 raise AgentToolError(
                     f"Workspace '{self.workspace.root}' não é confiável para executar o preview "
@@ -247,12 +255,14 @@ class PreviewTools:
                         else "O usuário negou a permissão para executar `preview_start`."
                     )
                     raise AgentToolError(msg, error_code="CODE_PERMISSION_DENIED")
-            elif gate_requires_human or (self._code_mode_active and not self._non_interactive_ask_allowed):
-                reason_suffix = f" ({gate_reason})" if gate_reason else ""
-                raise AgentToolError(
-                    f"`preview_start` precisa da confirmação de uma pessoa{reason_suffix}, e esta execução não tem como pedir.",
-                    error_code="CODE_PERMISSION_DENIED",
+            elif self._should_deny_non_interactive_ask(requires_human=gate_requires_human):
+                refusal = self._non_interactive_ask_refusal(
+                    "preview_start",
+                    "terminal",
+                    gate_reason,
+                    requires_human=gate_requires_human,
                 )
+                raise AgentToolError(refusal.content, error_code=refusal.error_code)
 
         try:
             result = manager.start_server(spec=spec, wait_timeout=float(wait_timeout))

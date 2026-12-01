@@ -487,6 +487,38 @@ class AgentToolset(
         self._approval_dialogue: Callable[[], list[tuple[str, str]]] | None = None
         self._sensitive_approvals: set[str] = set()
 
+    def _should_deny_non_interactive_ask(self, *, requires_human: bool = False) -> bool:
+        """Single decision point: convert any 'ask' into immediate deny when the turn cannot prompt (R-23)."""
+        if self._interactive_permissions:
+            return False
+        return bool(requires_human) or not self._non_interactive_ask_allowed
+
+    def _non_interactive_ask_refusal(
+        self,
+        tool_name: str,
+        tool_kind: str,
+        reason: str = "",
+        *,
+        requires_human: bool = False,
+    ) -> ToolOutcome:
+        """Build the canonical immediate-deny ToolOutcome for an 'ask' in a non-interactive turn (R-23)."""
+        clean_reason = str(reason or "").strip()
+        suffix = f" ({clean_reason})" if clean_reason else ""
+        if requires_human:
+            content = f"`{tool_name}` precisa da confirmação de uma pessoa{suffix}, e esta execução não tem como pedir."
+        else:
+            content = (
+                f"`{tool_name}` needs a person's confirmation{suffix} and this run cannot ask. Allow it with a "
+                'permissions.allow rule, or set permissions.nonInteractiveAsk to "allow" in your user settings.'
+            )
+        return ToolOutcome(
+            "failed",
+            "Confirmação necessária",
+            content,
+            {"tool_kind": tool_kind, "code_mode": bool(self._code_mode_active)},
+            "CODE_PERMISSION_DENIED",
+        )
+
     def note_user_answer(self, questions_json: str, answer: str) -> None:
         """Record the person's in-turn answer to an AskUserQuestion, so a production action it approves may run."""
         pairs = parse_answer_blocks(answer)
@@ -1279,7 +1311,10 @@ class AgentToolset(
                     channel="auto_mode" if decision_meta["layer"] == "auto_mode" else "policy",
                 )
             if (
-                perm_decision == "ask" and self._code_mode_active and name in {"run_command", "powershell", "monitor"}
+                perm_decision == "ask"
+                and self._code_mode_active
+                and name in {"run_command", "powershell", "monitor"}
+                and not self._should_deny_non_interactive_ask(requires_human=bool(decision.requires_human))
                 and needs_confirmation(self, name, arguments)
             ):
                 # The production guard below asks, naming what the command does; a second, generic prompt is noise.
@@ -1295,16 +1330,26 @@ class AgentToolset(
                 if request is not None:
                     if request.stop:
                         self.stop_requested = request.stop_reason or request.reason or "stopped by hook"
-                        return ToolOutcome(
-                            "failed", "Permissão interrompida por hook",
-                            f"Um hook PermissionRequest interrompeu a execução de `{name}`: {request.reason or request.stop_reason or 'sem motivo informado'}",
-                            {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                        return _finish_refused(
+                            ToolOutcome(
+                                "failed", "Permissão interrompida por hook",
+                                f"Um hook PermissionRequest interrompeu a execução de `{name}`: {request.reason or request.stop_reason or 'sem motivo informado'}",
+                                {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                            ),
+                            layer="hook",
+                            reason=str(request.reason or request.stop_reason or "stopped by hook"),
+                            channel="hook",
                         )
                     if request.permission_decision == "deny":
-                        return ToolOutcome(
-                            "failed", "Permissão negada por hook",
-                            f"Um hook PermissionRequest negou `{name}`: {request.reason or 'sem motivo informado'}",
-                            {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                        return _finish_refused(
+                            ToolOutcome(
+                                "failed", "Permissão negada por hook",
+                                f"Um hook PermissionRequest negou `{name}`: {request.reason or 'sem motivo informado'}",
+                                {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                            ),
+                            layer="hook",
+                            reason=str(request.reason or "denied by hook"),
+                            channel="hook",
                         )
                     if request.permission_decision == "allow":
                         if isinstance(request.updated_input, Mapping):
@@ -1313,9 +1358,14 @@ class AgentToolset(
                             try:
                                 candidate, _ = coerce_tool_arguments(name, _public_arguments_in(name, dict(request.updated_input)))
                             except Exception:  # noqa: BLE001 - a hook's malformed input must never crash the turn
-                                return ToolOutcome(
-                                    "failed", "Argumentos inválidos", f"Invalid arguments for {name}.",
-                                    {"tool_kind": definition.kind, "code_mode": True}, "INVALID_ARGUMENTS",
+                                return _finish_refused(
+                                    ToolOutcome(
+                                        "failed", "Argumentos inválidos", f"Invalid arguments for {name}.",
+                                        {"tool_kind": definition.kind, "code_mode": True}, "INVALID_ARGUMENTS",
+                                    ),
+                                    layer="hook",
+                                    reason="invalid rewritten arguments from hook",
+                                    channel="hook",
                                 )
                             candidate_broker_args = _broker_arguments(name, candidate)
                             if self._plan_mode_active or self._permission_mode.value == "plan_mode":
@@ -1327,12 +1377,17 @@ class AgentToolset(
                                     tool_hints=definition.policy_hints,
                                     initiator_kind=self._initiator_kind,
                                 ) == "deny":
-                                    return ToolOutcome(
-                                        "failed",
-                                        "Bloqueado no Modo Plano",
-                                        "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                                        {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                                        "CODE_PLAN_MODE_READONLY",
+                                    return _finish_refused(
+                                        ToolOutcome(
+                                            "failed",
+                                            "Bloqueado no Modo Plano",
+                                            "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
+                                            {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
+                                            "CODE_PLAN_MODE_READONLY",
+                                        ),
+                                        layer="plan",
+                                        reason="plan mode is read-only",
+                                        channel="hook",
                                     )
                             recheck = self._permission_broker.decide(
                                 broker_tool_name,
@@ -1346,12 +1401,18 @@ class AgentToolset(
                                 conversation_id=self.conversation_id,
                             )
                             if recheck.behavior == "deny":
-                                return ToolOutcome(
-                                    "failed",
-                                    "Permissão negada por regra do projeto",
-                                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
-                                    {"tool_kind": definition.kind, "code_mode": True},
-                                    "CODE_PERMISSION_DENIED",
+                                return _finish_refused(
+                                    ToolOutcome(
+                                        "failed",
+                                        "Permissão negada por regra do projeto",
+                                        f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
+                                        {"tool_kind": definition.kind, "code_mode": True},
+                                        "CODE_PERMISSION_DENIED",
+                                    ),
+                                    layer=str(getattr(recheck, "layer", "") or recheck.source or "deny"),
+                                    reason=str(recheck.reason or "denied on hook recheck"),
+                                    rule=recheck.rule,
+                                    channel="hook",
                                 )
                             arguments = candidate
                             decision = apply_wrapper_ask_decision(recheck, wrapper_ask)
@@ -1429,45 +1490,35 @@ class AgentToolset(
                             channel=str(perm_result.get("channel") or "human"),
                             request_id=perm_result.get("request_id"),
                         )
-                elif decision.requires_human:
+                elif self._should_deny_non_interactive_ask(requires_human=bool(decision.requires_human)):
                     return _finish_refused(
-                        ToolOutcome(
-                            "failed",
-                            "Confirmação necessária",
-                            f"`{name}` precisa da confirmação de uma pessoa ({decision.reason}), e esta execução não tem como pedir.",
-                            {"tool_kind": definition.kind, "code_mode": True},
-                            "CODE_PERMISSION_DENIED",
+                        self._non_interactive_ask_refusal(
+                            name,
+                            definition.kind,
+                            str(decision.reason or ""),
+                            requires_human=bool(decision.requires_human),
                         ),
                         layer=str(decision_meta["layer"]),
-                        reason=str(decision.reason or "requires human confirmation"),
-                    )
-                elif not self._non_interactive_ask_allowed:
-                    return _finish_refused(
-                        ToolOutcome(
-                            "failed",
-                            "Confirmação necessária",
-                            f"`{name}` needs a person's confirmation ({decision.reason}) and this run cannot ask. Allow it with a "
-                            "permissions.allow rule, or set permissions.nonInteractiveAsk to \"allow\" in your user settings.",
-                            {"tool_kind": definition.kind, "code_mode": True},
-                            "CODE_PERMISSION_DENIED",
-                        ),
-                        layer=str(decision_meta["layer"]),
-                        reason=str(decision.reason or "non-interactive ask denied"),
+                        reason=str(decision.reason or ("requires human confirmation" if decision.requires_human else "non-interactive ask denied")),
                     )
                 elif self._code_mode_requires_approval and name in {"write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "verify_project"}:
                     path = str(arguments.get("path") or arguments.get("notebook_path") or "")
                     if not (name in {"write_file", "edit_file", "notebook_edit"} and path.replace("\\", "/").lstrip("./").startswith(".orin/plans/")):
-                        return ToolOutcome(
-                            "failed",
-                            "Aguardando aprovação do plano",
-                            "No Modo Code, registre o contrato e aguarde a aprovação do plano antes de alterar código ou executar comandos.",
-                            {"tool_kind": definition.kind, "code_mode": True},
-                            "CODE_PLAN_APPROVAL_REQUIRED",
+                        return _finish_refused(
+                            ToolOutcome(
+                                "failed",
+                                "Aguardando aprovação do plano",
+                                "No Modo Code, registre o contrato e aguarde a aprovação do plano antes de alterar código ou executar comandos.",
+                                {"tool_kind": definition.kind, "code_mode": True},
+                                "CODE_PLAN_APPROVAL_REQUIRED",
+                            ),
+                            layer="plan_approval",
+                            reason="plan approval required",
                         )
         if self._code_mode_active and name in {"run_command", "powershell", "monitor"}:
             # Decided by what the command does (deploy, publish, production DB write, push, PR), never by a word in it;
             # approvable from the conversation or an approval card (see tools/shell/confirmation.py).
-            sensitive = guard_sensitive_command(self, name, arguments, definition.kind)
+            sensitive = guard_sensitive_command(self, name, arguments, definition.kind, attempt_id=attempt_id)
             if sensitive is not None:
                 return _finish_refused(sensitive, layer="sensitive_guard", reason=sensitive.summary)
         limit = definition.max_result_size_chars

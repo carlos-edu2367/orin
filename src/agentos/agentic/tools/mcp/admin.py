@@ -787,7 +787,17 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
                     f"A execução de `call_mcp_tool` foi bloqueada no Modo Plano ({reason}).",
                     error_code="CODE_PERMISSION_DENIED",
                 )
-            if not bool(getattr(toolset, "_interactive_permissions", False)):
+            deny_check = getattr(toolset, "_should_deny_non_interactive_ask", None)
+            should_deny = (
+                bool(deny_check(requires_human=True))
+                if callable(deny_check)
+                else not bool(getattr(toolset, "_interactive_permissions", False))
+            )
+            if should_deny:
+                refusal_fn = getattr(toolset, "_non_interactive_ask_refusal", None)
+                if callable(refusal_fn):
+                    refusal = refusal_fn("call_mcp_tool", "mcp", reason, requires_human=True)
+                    raise AgentToolError(refusal.content, error_code=refusal.error_code)
                 raise AgentToolError(
                     f"`call_mcp_tool` precisa da confirmação de uma pessoa ({reason}), e esta execução não tem como pedir.",
                     error_code="CODE_PERMISSION_DENIED",

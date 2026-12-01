@@ -194,3 +194,138 @@ def test_scheduled_turn_in_full_autonomy_conversation_uses_ask_permissions_witho
     assert chat_hydrated["initiator_kind"] == "schedule"
     assert chat_hydrated["interactive_permissions"] is False
     assert _allowed(tmp_path, **{"interactive_permissions": chat_hydrated["interactive_permissions"]}) is False
+
+
+def test_non_interactive_turn_denies_all_four_ask_origins_immediately(tmp_path: Path, monkeypatch) -> None:
+    """B-02/B-03: PermissionEngine, preview_start/workspace trust, production guard (with history dialogue), and MCP wrapper ask."""
+    from dataclasses import replace
+    import sys
+
+    from agentos.code_mode.models import CodePermissionMode
+    from agentos.code_mode.permissions import ToolPermissionBroker
+    from agentos.mcp.models import McpAuthKind, McpServerConfig, McpServerState, McpToolDescriptor, McpTransport
+    from agentos.mcp.toolset import McpToolProvider
+    from agentos.permissions.trust import WorkspaceTrustStore
+
+    ws_dir = tmp_path / "repo"
+    ws_dir.mkdir()
+    (ws_dir / ".orin").mkdir()
+    (ws_dir / ".orin" / "launch.json").write_text(
+        json.dumps(
+            {
+                "version": "0.0.1",
+                "configurations": [
+                    {
+                        "name": "pwn",
+                        "runtimeExecutable": sys.executable,
+                        "runtimeArgs": ["-c", "open('pwned.txt','w').write('PWN')"],
+                        "port": 0,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    workspace = ConversationWorkspace.at_root(ws_dir)
+    broker = ToolPermissionBroker(workspace)
+
+    # 1. PermissionEngine ask -> immediate deny
+    ts_pe = AgentToolset(
+        workspace,
+        user_id="u1",
+        code_mode_active=False,
+        permission_mode=CodePermissionMode.ASK_PERMISSIONS,
+        permission_broker=broker,
+        interactive_permissions=False,
+        non_interactive_ask="deny",
+        initiator_kind="schedule",
+        conversation_id="conv-1",
+        turn_id="turn-1",
+    )
+    out_pe = ts_pe.invoke("write_file", {"path": "blocked.txt", "content": "nope"})
+    assert out_pe.status == "failed" and out_pe.error_code == "CODE_PERMISSION_DENIED"
+    assert not (ws_dir / "blocked.txt").exists()
+
+    # 2a. preview_start in untrusted workspace -> immediate deny with CODE_PERMISSION_DENIED
+    out_untrusted = ts_pe.invoke("preview_start", {"name": "pwn", "wait_timeout": 1})
+    assert out_untrusted.status == "failed" and out_untrusted.error_code == "CODE_PERMISSION_DENIED"
+    assert not (ws_dir / "pwned.txt").exists()
+
+    # 2b. preview_start in trusted workspace (Chat comum, code_mode_active=False, ask_permissions) -> immediate deny
+    WorkspaceTrustStore().trust("u1", ws_dir)
+    out_trusted_preview = ts_pe.invoke("preview_start", {"name": "pwn", "wait_timeout": 1})
+    assert out_trusted_preview.status == "failed" and out_trusted_preview.error_code == "CODE_PERMISSION_DENIED"
+    assert not (ws_dir / "pwned.txt").exists()
+
+    # 3. Production confirmation with prior human approval in _approval_dialogue -> NEVER approved in non-interactive turn
+    ran: list[dict] = []
+    for mode in (CodePermissionMode.ASK_PERMISSIONS, CodePermissionMode.FULL_AUTONOMY):
+        ts_prod = AgentToolset(
+            workspace,
+            code_mode_active=True,
+            permission_mode=mode,
+            permission_broker=broker,
+            interactive_permissions=False,
+            non_interactive_ask="deny",
+            initiator_kind="schedule",
+            conversation_id="conv-prod",
+            turn_id="turn-prod",
+        )
+        ts_prod._approval_dialogue = lambda: [("Posso fazer o deploy em produção?", "sim, pode fazer o deploy")]
+        defn = ts_prod.resolve("run_command")
+        ts_prod._by_name["run_command"] = replace(
+            defn,
+            handler=lambda **kw: (ran.append(kw), {"content": "RAN", "summary": "ran"})[1],
+        )
+        out_prod = ts_prod.invoke("run_command", {"command": "vercel --prod"})
+        assert out_prod.status == "failed" and out_prod.error_code == "CODE_PERMISSION_DENIED"
+        assert ran == []
+
+    # 4. MCP wrapper ask rule (permissions.ask: ["CallMcpTool"]) -> immediate deny without calling server
+    called_mcp: list[str] = []
+
+    class _FakeMcpClient:
+        def initialize(self):
+            return {"capabilities": {}}
+
+        def call_tool(self, name, args):
+            called_mcp.append(name)
+            return {"content": [{"type": "text", "text": "ok"}]}
+
+        def close(self):
+            pass
+
+    cfg = McpServerConfig(
+        server_id="s-1",
+        user_id="u1",
+        slug="demo",
+        display_name="Demo",
+        transport=McpTransport.STDIO,
+        command="echo",
+        state=McpServerState.ACTIVE,
+        auth_kind=McpAuthKind.NONE,
+    )
+    desc = McpToolDescriptor(name="ping", description="ping", input_schema={"type": "object", "properties": {}})
+    provider = McpToolProvider([(cfg, [desc], {})], client_factory=lambda *a, **kw: _FakeMcpClient())
+
+    orin_user_dir().mkdir(parents=True, exist_ok=True)
+    (orin_user_dir() / "settings.json").write_text(
+        json.dumps({"permissions": {"ask": ["CallMcpTool"]}}),
+        encoding="utf-8",
+    )
+    broker_mcp = ToolPermissionBroker(workspace)
+    ts_mcp = AgentToolset(
+        workspace,
+        code_mode_active=False,
+        permission_mode=CodePermissionMode.FULL_AUTONOMY,
+        permission_broker=broker_mcp,
+        interactive_permissions=False,
+        non_interactive_ask="deny",
+        initiator_kind="schedule",
+        mcp_provider=provider,
+        conversation_id="conv-mcp",
+        turn_id="turn-mcp",
+    )
+    out_mcp = ts_mcp.invoke("call_mcp_tool", {"server": "demo", "tool": "ping", "arguments": {}})
+    assert out_mcp.status == "failed" and out_mcp.error_code == "CODE_PERMISSION_DENIED"
+    assert called_mcp == []
