@@ -53,6 +53,7 @@ class AuthorizationServerMetadata:
     registration_endpoint: str | None
     revocation_endpoint: str | None
     scopes_supported: tuple[str, ...]
+    authorization_response_iss_parameter_supported: bool = False
 
 
 _CHALLENGE_PARAM = re.compile(r'([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]+))')
@@ -116,6 +117,9 @@ def discover_authorization_server(issuer: str, *, client: httpx.Client) -> Autho
         registration_endpoint=_require_https(registration, "registration_endpoint") if registration else None,
         revocation_endpoint=_require_https(revocation, "revocation_endpoint") if revocation else None,
         scopes_supported=_strings(payload.get("scopes_supported")),
+        authorization_response_iss_parameter_supported=(
+            payload.get("authorization_response_iss_parameter_supported") is True
+        ),
     )
 
 

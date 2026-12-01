@@ -134,7 +134,12 @@ def test_sequential_reuse_and_exclusive_concurrent_checkout(tmp_path: Path) -> N
             r1, r2 = f1.result(), f2.result()
 
         assert len(created) == 2
-        assert {r1.content.split(":")[0], r2.content.split(":")[0]} == {"id=1", "id=2"}
+        import re as _re
+        ids = {
+            _re.search(r"id=\d+", r.content).group(0)  # type: ignore[union-attr]
+            for r in (r1, r2)
+        }
+        assert ids == {"id=1", "id=2"}
         assert all(not c.overlap_detected for c in created)
         assert pool.stats()["idle"] == 2
         assert pool.stats()["checked_out"] == 0

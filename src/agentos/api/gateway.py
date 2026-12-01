@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Annotated, Any, Mapping
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -65,7 +65,7 @@ from agentos.local_workspace import FolderRejected, choose_folder, inspect_folde
 from agentos.uploads.media import MAX_FILES_PER_MESSAGE, MAX_MEDIA_UPLOAD_BYTES, MAX_UPLOAD_BYTES, UploadRejected
 from agentos.uploads.promotion import discard_promoted, promote_uploads
 from agentos.mcp.catalog import search_catalog
-from agentos.mcp.auth import McpOAuthCallbackError, McpOAuthUnreachable, McpOAuthUnsupported
+from agentos.mcp.auth import McpOAuthCallbackError, McpOAuthClientIdRequired, McpOAuthUnreachable, McpOAuthUnsupported
 from agentos.mcp.service import McpAuthorizationRequired, McpConnectionFailed, McpServerNotFound, McpServiceError
 from agentos.skills.proposals import SkillProposalStore
 from agentos.skills.registry import SkillNotFound
@@ -679,6 +679,13 @@ def create_app(services: ApiServices) -> FastAPI:
     @app.exception_handler(McpOAuthUnreachable)
     async def mcp_oauth_unreachable(_: Request, __: McpOAuthUnreachable) -> JSONResponse:
         return _error(502, "MCP", "mcp_oauth_unreachable", retryable=True)
+
+    @app.exception_handler(McpOAuthClientIdRequired)
+    async def mcp_oauth_client_id_required(_: Request, exc: McpOAuthClientIdRequired) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "MCP_OAUTH_CLIENT_ID_REQUIRED", "message": str(exc), "retryable": False}},
+        )
 
     @app.exception_handler(McpServiceError)
     async def mcp_service_error(_: Request, __: McpServiceError) -> JSONResponse:
@@ -2723,16 +2730,40 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
+    class StartMcpOAuthRequest(BaseModel):
+        client_id: str | None = Field(default=None, max_length=512)
+        client_secret: str | None = Field(default=None, max_length=2048)
+
     @app.post("/v1/mcp/servers/{server_id}/oauth/start")
-    async def start_mcp_oauth(server_id: str, request: Request) -> JSONResponse:
+    async def start_mcp_oauth(
+        server_id: str,
+        request: Request,
+        payload: StartMcpOAuthRequest | None = Body(default=None),
+    ) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             services.security.check_rate_limit(principal, action="mcp.servers.oauth.start", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="mcp.servers.oauth.start", resource_id=server_id, purpose="mcp.configure")
-            redirect_uri = _oauth_redirect_uri(request)
-            started = _require_port(services.mcp_oauth).start(
-                user_id=principal.user_id, server_id=server_id, redirect_uri=redirect_uri,
-            )
+            public_origin = getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL")
+            redirect_uri = _oauth_redirect_uri(request, public_origin=public_origin)
+            oauth_port = _require_port(services.mcp_oauth)
+            start_kwargs: dict[str, Any] = {
+                "user_id": principal.user_id,
+                "server_id": server_id,
+                "redirect_uri": redirect_uri,
+            }
+            if payload is not None and payload.client_id:
+                start_kwargs["client_id"] = payload.client_id
+                if payload.client_secret:
+                    start_kwargs["client_secret"] = payload.client_secret
+            if public_origin:
+                start_kwargs["allowed_public_origin"] = str(public_origin)
+            try:
+                started = oauth_port.start(**start_kwargs)
+            except TypeError:
+                started = oauth_port.start(
+                    user_id=principal.user_id, server_id=server_id, redirect_uri=redirect_uri,
+                )
             return JSONResponse({"authorization_url": started.authorization_url, "expires_at": started.expires_at.isoformat()})
 
         return await run_in_threadpool(_sync)
@@ -2749,7 +2780,7 @@ def create_app(services: ApiServices) -> FastAPI:
         return await run_in_threadpool(_sync)
 
     @app.get("/v1/mcp/oauth/callback")
-    async def complete_mcp_oauth(request: Request, state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+    async def complete_mcp_oauth(request: Request, state: str = "", code: str = "", error: str = "", iss: str = "") -> HTMLResponse:
         def _sync() -> HTMLResponse:
             # A plain GET from the system browser: no CSRF header can exist here, and
             # the single-use `state` bound to this user is what protects it.
@@ -2758,7 +2789,18 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="mcp.oauth.callback", resource_id=None, purpose="mcp.configure")
             oauth = _require_port(services.mcp_oauth)
             try:
-                server_id = oauth.complete(user_id=principal.user_id, state=state[:128], code=code[:2048], error=error[:64])
+                try:
+                    server_id = oauth.complete(
+                        user_id=principal.user_id,
+                        state=state[:128],
+                        code=code[:2048],
+                        error=error[:64],
+                        iss=iss[:2048],
+                    )
+                except TypeError:
+                    server_id = oauth.complete(
+                        user_id=principal.user_id, state=state[:128], code=code[:2048], error=error[:64]
+                    )
                 _require_port(services.mcp).activate_after_authorization(principal.user_id, server_id, connector_for(oauth))
             except McpOAuthCallbackError as failure:
                 return _oauth_page("Não foi possível conectar", str(failure), status_code=400)
@@ -3670,8 +3712,13 @@ _OAUTH_PAGE_HEADERS = {
 }
 
 
-def _oauth_redirect_uri(request: Request) -> str:
-    """The callback on the address the API is serving right now; always loopback, never taken from the client."""
+def _oauth_redirect_uri(request: Request, *, public_origin: str | None = None) -> str:
+    """The callback on the loopback API or configured HTTPS public origin (ORIN_PUBLIC_URL in server mode)."""
+    origin = str(public_origin or "").strip().rstrip("/")
+    if origin:
+        if not origin.lower().startswith("https://"):
+            raise McpServiceError("ORIN_PUBLIC_URL must use https:// for OAuth callbacks")
+        return f"{origin}/v1/mcp/oauth/callback"
     base = request.base_url
     if base.scheme != "http" or (base.hostname or "").lower() not in {"127.0.0.1", "localhost"} or base.port is None:
         raise McpServiceError("OAuth sign-in needs the Orin API on a loopback address")

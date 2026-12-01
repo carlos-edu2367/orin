@@ -1297,6 +1297,7 @@ mcp_oauth_clients = Table(
     Column("client_secret_ciphertext", Text()),
     Column("token_endpoint_auth_method", String(32), nullable=False),
     Column("redirect_uri", String(512), nullable=False),
+    Column("iss_required", Boolean(), nullable=False, server_default="0"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["server_id"], ["mcp_servers.server_id"], name="fk_mcp_oauth_clients_server", ondelete="CASCADE"),

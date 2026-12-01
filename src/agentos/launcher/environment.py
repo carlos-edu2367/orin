@@ -59,23 +59,17 @@ def _generated_encryption_key() -> str:
 
 
 def write_default_configuration(path: Path, *, database_url: str = "sqlite+pysqlite:///orin.db") -> Path:
-    """Create a first-run configuration file.
-
-    An installed Orin has no repository to copy an example from, and asking a
-    user to hand-generate a Fernet key before the app will start is not a product.
-    The key is generated locally and never leaves this file.
-    """
+    """Create a first-run configuration file without plaintext encryption secrets (R-63)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "\n".join(
             (
                 "# Orin local configuration. Generated on first run.",
-                "# Provider API keys are NOT stored here; add them in Settings -> Providers,",
-                "# where they are encrypted at rest with the key below.",
+                "# Provider API keys and the master Fernet encryption key are NOT stored here;",
+                "# the master key is stored protected by DPAPI / system keyring.",
                 f"DATABASE_URL={database_url}",
                 "AGENTOS_ENV=local",
                 "LOCALHOST_TRUST_ENABLED=true",
-                f"AGENTOS_PROVIDER_ENCRYPTION_KEY={_generated_encryption_key()}",
                 "",
             )
         ),
@@ -136,8 +130,23 @@ def load_environment(paths: OrinPaths, profile: RuntimeProfile) -> RuntimeEnviro
         files = (created,)
 
     values: dict[str, str] = dict(os.environ)
+    explicitly_blank_key = False
     for path in files:
-        values.update(parse_env_file(path))
+        parsed = parse_env_file(path)
+        if "AGENTOS_PROVIDER_ENCRYPTION_KEY" in parsed and not parsed["AGENTOS_PROVIDER_ENCRYPTION_KEY"].strip():
+            explicitly_blank_key = True
+        values.update(parsed)
+
+    from agentos.persistence.master_key import load_or_migrate_master_key
+
+    master_key = load_or_migrate_master_key(
+        paths,
+        values,
+        env_files=tuple(files),
+        generate_if_missing=not explicitly_blank_key,
+    )
+    if master_key:
+        values["AGENTOS_PROVIDER_ENCRYPTION_KEY"] = master_key
 
     # A personal install is deliberately self-contained. Ignore legacy
     # Postgres values left in a checkout/config rather than making Docker an
@@ -177,8 +186,18 @@ def load_server_environment(paths: OrinPaths, profile: RuntimeProfile) -> Runtim
     for path in files:
         values.update(parse_env_file(path))
     # Exported variables win over files: a container is configured through its
-    # environment, the file only carries the generated encryption key.
+    # environment, the file only carries local defaults.
     values.update(os.environ)
+    from agentos.persistence.master_key import load_or_migrate_master_key
+
+    master_key = load_or_migrate_master_key(
+        paths,
+        values,
+        env_files=tuple(files),
+        generate_if_missing=True,
+    )
+    if master_key and not values.get("AGENTOS_PROVIDER_ENCRYPTION_KEY", "").strip():
+        values["AGENTOS_PROVIDER_ENCRYPTION_KEY"] = master_key
     values.setdefault("DATABASE_URL", default_database_url)
     values["ORIN_MODE"] = "server"
     values["LOCALHOST_TRUST_ENABLED"] = "false"

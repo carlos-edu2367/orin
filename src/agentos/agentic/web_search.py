@@ -126,7 +126,7 @@ def _env_endpoint(env: Mapping[str, str] | None = None) -> str:
 def _resolve_cipher(cipher: ProviderSecretCipher | None = None) -> ProviderSecretCipher:
     if cipher is not None:
         return cipher
-    return ProviderSecretCipher.from_environment(required=False)
+    return ProviderSecretCipher.from_environment(required=True)
 
 
 class PostgresWebSearchSettingsStore:
