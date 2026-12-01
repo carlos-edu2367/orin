@@ -282,6 +282,7 @@ class AgentToolset(
         correlation_id: str | None = None,
         initiator_kind: str = "person",
         on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
+        conversation_grant_store: Any | None = None,
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
@@ -320,6 +321,13 @@ class AgentToolset(
         self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
         self._initiator_kind = str(initiator_kind or "person").strip() or "person"
         self._on_permission_resolved = on_permission_resolved
+        if conversation_grant_store is None and chat_store is not None:
+            _cg_engine = getattr(chat_store, "_engine", None)
+            if _cg_engine is not None:
+                from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+                conversation_grant_store = PostgresConversationGrantStore(_cg_engine)
+        self._conversation_grant_store = conversation_grant_store
         self._default_provider = str(default_provider).strip() or None if default_provider is not None else None
         self._default_model_id = str(default_model_id).strip() or None if default_model_id is not None else None
         self._default_workspace_path = str(default_workspace_path).strip() or None if default_workspace_path is not None else None
@@ -1049,6 +1057,15 @@ class AgentToolset(
         finally:
             self._active_invocation_id = prev_inv_id
 
+    def _active_conversation_grants(self) -> tuple[Any, ...]:
+        store = getattr(self, "_conversation_grant_store", None)
+        if store is None or not self.conversation_id or not hasattr(store, "list_for_conversation"):
+            return ()
+        try:
+            return tuple(store.list_for_conversation(self.conversation_id))
+        except Exception:
+            return ()
+
     def _record_attempt_decision(
         self,
         *,
@@ -1339,6 +1356,8 @@ class AgentToolset(
                 extra_allow=self.skill_grants(),
                 tool_hints=definition.policy_hints,
                 initiator_kind=self._initiator_kind,
+                conversation_grants=self._active_conversation_grants(),
+                conversation_id=self.conversation_id,
             )
             from agentos.permissions.engine import PermissionDecision
             from .tools.mcp.admin import apply_wrapper_ask_decision
@@ -1444,6 +1463,8 @@ class AgentToolset(
                                 extra_allow=self.skill_grants(),
                                 tool_hints=definition.policy_hints,
                                 initiator_kind=self._initiator_kind,
+                                conversation_grants=self._active_conversation_grants(),
+                                conversation_id=self.conversation_id,
                             )
                             if recheck.behavior == "deny":
                                 return ToolOutcome(
@@ -1478,6 +1499,10 @@ class AgentToolset(
                         allow_rule_suggestion=not definition.destructive,
                         attempt_id=attempt_id,
                         initiator_kind=self._initiator_kind,
+                        requires_human=bool(decision.requires_human),
+                        protected_path=(decision_meta["layer"] == "protected_path"),
+                        destructive=bool(definition.destructive),
+                        interactive=bool(self._interactive_permissions),
                     )
                     decision_meta["request_id"] = perm_result.get("request_id")
                     decision_meta["channel"] = str(perm_result.get("channel") or "human")
@@ -1485,7 +1510,22 @@ class AgentToolset(
                     decision_meta["rule"] = perm_result.get("persisted_rule") or perm_result.get("rule") or decision_meta["rule"]
                     decision_meta["decision"] = str(perm_result.get("decision") or "deny")
                     decision_meta["emit_resolved"] = False
-                    if perm_result.get("decision") not in {"allow_once", "allow_always"}:
+                    if perm_result.get("decision") == "allow_conversation":
+                        decision_meta["layer"] = "allow_conversation"
+                        cg_store = getattr(self, "_conversation_grant_store", None)
+                        if cg_store is not None and self.conversation_id and hasattr(cg_store, "grant"):
+                            try:
+                                cg_store.grant(
+                                    user_id=self._user_id or "local-user",
+                                    conversation_id=self.conversation_id,
+                                    tool_name=name,
+                                    rule_text=perm_result.get("persisted_rule") or perm_result.get("suggested_rule"),
+                                    arguments=arguments,
+                                    workspace_root=self.workspace.root,
+                                )
+                            except Exception:
+                                pass
+                    if perm_result.get("decision") not in {"allow_once", "allow_conversation", "allow_always"}:
                         reason_text = str(perm_result.get("reason") or "").strip()
                         output_text = (
                             f"O usuário negou a permissão para executar `{name}` e orientou: {reason_text}"

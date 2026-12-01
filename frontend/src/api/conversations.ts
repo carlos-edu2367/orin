@@ -744,14 +744,78 @@ export function submitToolPermission(
     body: { request_id: requestId, decision, ...(reason ? { reason } : {}) },
     parse: (value) => {
       const data = record(value)
-      const parsedDecision = data.decision === 'allow_once' || data.decision === 'allow_always' || data.decision === 'deny'
-        ? data.decision
-        : decision
+      const parsedDecision =
+        data.decision === 'allow_once' ||
+        data.decision === 'allow_conversation' ||
+        data.decision === 'allow_always' ||
+        data.decision === 'deny'
+          ? data.decision
+          : decision
       return {
         request_id: typeof data.request_id === 'string' ? data.request_id : requestId,
         decision: parsedDecision,
         allowed: data.allowed === true,
         persisted_rule: typeof data.persisted_rule === 'string' ? data.persisted_rule : null,
+      }
+    },
+  })
+}
+
+export type ConversationPermissionGrant = {
+  grant_id: string
+  tool_name: string
+  specifier: string
+  rule_text: string
+  workspace_root: string
+  mcp_server: string
+  created_at: string
+}
+
+export function listConversationPermissionGrants(
+  client: ApiClient,
+  conversationId: string,
+): Promise<{ grants: ConversationPermissionGrant[] }> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/permission-grants`,
+    method: 'GET',
+    parse: (value) => {
+      const data = record(value)
+      const rawGrants = Array.isArray(data.grants) ? data.grants : []
+      const grants: ConversationPermissionGrant[] = []
+      for (const item of rawGrants) {
+        if (!item || typeof item !== 'object') continue
+        const row = item as Record<string, unknown>
+        if (typeof row.grant_id !== 'string' || !row.grant_id) continue
+        grants.push({
+          grant_id: row.grant_id,
+          tool_name: typeof row.tool_name === 'string' ? row.tool_name : '',
+          specifier: typeof row.specifier === 'string' ? row.specifier : '',
+          rule_text: typeof row.rule_text === 'string' ? row.rule_text : '',
+          workspace_root: typeof row.workspace_root === 'string' ? row.workspace_root : '',
+          mcp_server: typeof row.mcp_server === 'string' ? row.mcp_server : '',
+          created_at: typeof row.created_at === 'string' ? row.created_at : '',
+        })
+      }
+      return { grants }
+    },
+  })
+}
+
+export function revokeConversationPermissionGrant(
+  client: ApiClient,
+  conversationId: string,
+  grantId: string,
+  intent = client.createMutationIntent(),
+): Promise<{ revoked: boolean; grant_id: string }> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/permission-grants/${encodeURIComponent(grantId)}`,
+    method: 'DELETE',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        revoked: data.revoked === true,
+        grant_id: typeof data.grant_id === 'string' ? data.grant_id : grantId,
       }
     },
   })
@@ -1619,6 +1683,8 @@ function parseToolPermissionRequest(
         ...(specFingerprint ? { fingerprint: specFingerprint } : {}),
       }
     : undefined
+  const rawOffersStanding = source.offers_standing_rule ?? payload.offers_standing_rule
+  const offersStandingRule = typeof rawOffersStanding === 'boolean' ? rawOffersStanding : undefined
   return {
     requestId,
     turnId: optionalText(source.turn_id, 255) ?? fallbackTurnId,
@@ -1632,6 +1698,7 @@ function parseToolPermissionRequest(
     structuredPatch,
     addedLines,
     removedLines,
+    ...(offersStandingRule !== undefined ? { offersStandingRule } : {}),
     ...(planApproval ? { planApproval } : {}),
     ...(sensitive && sensitive.labels.length > 0 ? { sensitive } : {}),
     ...(launchSpec ? { launchSpec } : {}),

@@ -312,7 +312,7 @@ export type ConversationActivityEvent = {
 export type ActivityEvent = ConversationActivityEvent
 export type ActivityToolCall = ConversationActivityEvent
 
-export type ToolPermissionDecision = 'allow_once' | 'allow_always' | 'deny'
+export type ToolPermissionDecision = 'allow_once' | 'allow_conversation' | 'allow_always' | 'deny'
 
 export const OPAQUE_LAUNCH_WARNING =
   'Este comando executa scripts do repositório que o Orin não conseguiu exibir por inteiro. Só confirme se você confia neste repositório.'
@@ -350,6 +350,8 @@ export type ToolPermissionRequest = {
   planApproval?: ActivityPlanApproval
   /** A production action (deploy, publish, DB write, push): approved for this command only, never saved as a rule. */
   sensitive?: { kinds: string[]; labels: string[] }
+  /** Single-source predicate from backend: whether standing grants (allow_conversation / allow_always) are offered. */
+  offersStandingRule?: boolean
   /** Full resolved launch specification for preview_start permission prompts. */
   launchSpec?: LaunchSpecPreview
 }

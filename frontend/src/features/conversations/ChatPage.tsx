@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, createConversation, getConversation, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
-  type Conversation, type ConversationMessage, type ConversationMode, type ConversationTurn,
+  cancelConversation, createConversation, getConversation, listConversationPermissionGrants, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, revokeConversationPermissionGrant, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
+  type Conversation, type ConversationMessage, type ConversationMode, type ConversationPermissionGrant, type ConversationTurn,
   getFriendPersona, updateFriendPersona, syncFriendSoul, listFriendMemories, deleteFriendMemory,
   type FriendPersonaState, type FriendMemoryEntry,
 } from '../../api/conversations'
@@ -32,6 +32,7 @@ import {
   rewindMessage, runShell, TOO_LARGE_TO_BACK_UP, type CatalogCommand, type FileHistoryItem, type QueuedInput,
 } from '../../api/sessionTools'
 import { QueuePanel } from './QueuePanel'
+import { ConversationGrantsBar } from './ConversationGrantsBar'
 import { RewindPicker, type RewindMode } from './RewindPicker'
 import {
   CodeWorkbenchPanel,
@@ -1987,6 +1988,38 @@ export function ChatPage() {
     }
   }, [loadSnapshot, running, sendChatMessage])
 
+  const [conversationGrants, setConversationGrants] = useState<ConversationPermissionGrant[]>([])
+
+  const refreshConversationGrants = useCallback(async () => {
+    if (!conversationId) return
+    try {
+      const result = await listConversationPermissionGrants(client, conversationId)
+      setConversationGrants(result.grants)
+    } catch {
+      // Older backends or mocked test clients without /permission-grants stay quiet.
+    }
+  }, [client, conversationId])
+
+  useEffect(() => {
+    let active = true
+    if (!conversationId) return
+    void listConversationPermissionGrants(client, conversationId)
+      .then((result) => {
+        if (active) setConversationGrants(result.grants)
+      })
+      .catch(() => {
+        if (active) setConversationGrants([])
+      })
+    return () => {
+      active = false
+    }
+  }, [client, conversationId])
+
+  const handleRevokeConversationGrant = useCallback(async (grantId: string) => {
+    await revokeConversationPermissionGrant(client, conversationId, grantId)
+    setConversationGrants((current) => current.filter((item) => item.grant_id !== grantId))
+  }, [client, conversationId])
+
   const submitToolPermissionDecision = useCallback(async (event: ConversationActivityEvent, decision: ToolPermissionDecision) => {
     const request = event.toolPermission
     const turnId = request?.turnId ?? event.turnId
@@ -1999,7 +2032,10 @@ export function ChatPage() {
       return next
     })
     await submitToolPermission(client, conversationId, turnId, request.requestId, decision)
-  }, [client, conversationId, openQuestionTurnIds])
+    if (decision === 'allow_conversation') {
+      void refreshConversationGrants()
+    }
+  }, [client, conversationId, openQuestionTurnIds, refreshConversationGrants])
 
   const handleResolveDockPermission = useCallback(async (
     requestId: string,
@@ -3762,6 +3798,10 @@ export function ChatPage() {
         <CodePermissionDock
           requests={pendingToolPermissions}
           onResolve={(requestId, decision) => { void handleResolveDockPermission(requestId, decision) }}
+        />
+        <ConversationGrantsBar
+          grants={conversationGrants}
+          onRevoke={handleRevokeConversationGrant}
         />
         {commandNotice && <p className="chat__command-notice" role="status">{commandNotice}</p>}
         <GoalBanner client={client} conversationId={conversationId} refreshKey={goalRefreshKey} />

@@ -523,4 +523,41 @@ describe('Fase B: ToolPermissionCard, 4 Permission Modes & Rewind UI', () => {
     expect(envEl).toHaveTextContent('PYTHONPATH=sk_live_payload123456')
     expect(envEl).toHaveTextContent('MY_API_TOKEN=***')
   })
+
+  it('R-22: renders allow_conversation and allow_always only when offersStandingRule is not false', () => {
+    const onDecision = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <ToolPermissionCard
+        request={{
+          requestId: 'req-stand-1',
+          toolName: 'run_command',
+          command: 'pytest -q',
+          ruleSuggestion: 'Bash(pytest:*)',
+          offersStandingRule: true,
+        }}
+        onDecision={onDecision}
+      />,
+    )
+    expect(screen.getByTestId('tool-permission-allow-conversation')).toHaveTextContent('Permitir nesta conversa')
+    expect(screen.getByText('Sempre permitir no projeto')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('tool-permission-allow-conversation'))
+    expect(onDecision).toHaveBeenCalledWith('allow_conversation')
+
+    rerender(
+      <ToolPermissionCard
+        request={{
+          requestId: 'req-stand-2',
+          toolName: 'mcp__billing__delete',
+          reason: 'destructive',
+          offersStandingRule: false,
+        }}
+        onDecision={onDecision}
+      />,
+    )
+    expect(screen.queryByTestId('tool-permission-allow-conversation')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sempre permitir no projeto')).not.toBeInTheDocument()
+    expect(screen.getByText('Negar')).toBeInTheDocument()
+    expect(screen.getByText('Permitir')).toBeInTheDocument()
+  })
 })

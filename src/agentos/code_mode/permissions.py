@@ -23,13 +23,17 @@ from agentos.settings.writer import add_permission_rule
 from .models import CodeAutonomy, CodePermissionMode, normalize_permission_mode
 
 PermissionEvaluation = Literal["allow", "ask", "deny"]
-PermissionReplyDecision = Literal["allow_once", "allow_always", "deny"]
+PermissionReplyDecision = Literal["allow_once", "allow_conversation", "allow_always", "deny"]
 
 RESOLVED_REQUEST_TTL_SECONDS: float = 300.0
 
 
 class PermissionRequestScopeError(LookupError):
     """Raised when a permission request belongs to another conversation or turn (R-21)."""
+
+
+class PermissionDecisionNotAllowedError(ValueError):
+    """Raised when a standing decision is submitted for a single-use-only permission request (R-22)."""
 
 READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file",
@@ -422,6 +426,8 @@ class ToolPermissionBroker:
         extra_allow: tuple = (),
         tool_hints: Any = None,
         initiator_kind: str = "person",
+        conversation_grants: tuple = (),
+        conversation_id: str | None = None,
     ) -> PermissionDecision:
         effective = mode if mode is not None else permission_mode
         return self.engine().decide(
@@ -432,6 +438,8 @@ class ToolPermissionBroker:
             extra_allow=tuple(extra_allow or ()),
             tool_hints=tool_hints,
             initiator_kind=initiator_kind,
+            conversation_grants=tuple(conversation_grants or ()),
+            conversation_id=conversation_id,
         )
 
     def evaluate(
@@ -444,6 +452,8 @@ class ToolPermissionBroker:
         plan_mode_active: bool = False,
         tool_hints: Any = None,
         initiator_kind: str = "person",
+        conversation_grants: tuple = (),
+        conversation_id: str | None = None,
     ) -> PermissionEvaluation:
         """Evaluate ``(tool_name, arguments, permission_mode)`` -> ``'allow' | 'ask' | 'deny'``."""
         return self.decide(
@@ -454,6 +464,8 @@ class ToolPermissionBroker:
             plan_mode_active=plan_mode_active,
             tool_hints=tool_hints,
             initiator_kind=initiator_kind,
+            conversation_grants=conversation_grants,
+            conversation_id=conversation_id,
         ).behavior  # type: ignore[return-value]
 
     def request_path(self, request_id: str) -> Path:
@@ -476,12 +488,17 @@ class ToolPermissionBroker:
         allow_rule_suggestion: bool = True,
         attempt_id: str | None = None,
         initiator_kind: str | None = None,
+        requires_human: bool = False,
+        protected_path: bool = False,
+        destructive: bool = False,
+        interactive: bool = True,
     ) -> dict[str, Any]:
         """Persist a pending permission request in ``.orin/permissions/<request_id>.json`` and emit an event.
 
         ``sensitive`` marks a production action (deploy, publish, DB write, push): the card names what the command
         does, and an approval is for this command only, never a saved allow rule.
         """
+        from agentos.permissions.standing_rule import offers_standing_rule
         from agentos.redaction import redact_text, redact_value
 
         canonical = _canonical_tool_name(tool_name)
@@ -494,6 +511,16 @@ class ToolPermissionBroker:
             else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
         )
         if suggested_rule is not None and redact_text(suggested_rule) != suggested_rule:
+            suggested_rule = None
+        standing_allowed = offers_standing_rule(
+            requires_human=bool(requires_human),
+            protected_path=bool(protected_path),
+            production=bool(sensitive),
+            destructive=bool(destructive),
+            interactive=bool(interactive),
+            suggested_rule=suggested_rule,
+        )
+        if not standing_allowed:
             suggested_rule = None
         sensitive_info: dict[str, Any] | None = None
         if sensitive:
@@ -577,6 +604,7 @@ class ToolPermissionBroker:
             "path": path_preview,
             "suggested_rule": suggested_rule,
             "rule_suggestion": suggested_rule,
+            "offers_standing_rule": standing_allowed,
             "permission_mode": mode.value,
             "turn_id": turn_id,
             "conversation_id": conversation_id,
@@ -645,6 +673,7 @@ class ToolPermissionBroker:
                     "path": path_preview,
                     "suggested_rule": suggested_rule,
                     "rule_suggestion": suggested_rule,
+                    "offers_standing_rule": standing_allowed,
                     "permission_mode": mode.value,
                     "turn_id": turn_id,
                     "invocation_id": record["invocation_id"],
@@ -751,7 +780,7 @@ class ToolPermissionBroker:
         become a grant. A ``rule`` argument cannot widen it, and a request without a
         suggested rule is treated as ``allow_once``.
         """
-        if decision not in {"allow_once", "allow_always", "deny"}:
+        if decision not in {"allow_once", "allow_conversation", "allow_always", "deny"}:
             raise ValueError(f"Invalid permission decision: {decision}")
         self._cleanup_resolved_requests()
         path = self.request_path(request_id)
@@ -775,13 +804,22 @@ class ToolPermissionBroker:
                 )
 
         suggested = str(record.get("suggested_rule") or "").strip()
+        offers_standing = record.get("offers_standing_rule")
+        if offers_standing is None:
+            offers_standing = bool(suggested and not record.get("sensitive"))
+        if decision in {"allow_conversation", "allow_always"} and not offers_standing:
+            raise PermissionDecisionNotAllowedError(
+                f"Decision '{decision}' is not allowed for this request; only allow_once or deny are permitted."
+            )
         persisted_rule = None
         if decision == "allow_always" and suggested:
             self.add_allow_rule(suggested)
             persisted_rule = suggested
+        elif decision == "allow_conversation" and suggested:
+            persisted_rule = suggested
         record["status"] = "resolved"
         record["decision"] = decision
-        record["allowed"] = decision in {"allow_once", "allow_always"}
+        record["allowed"] = decision in {"allow_once", "allow_conversation", "allow_always"}
         record["rule"] = persisted_rule
         record["persisted_rule"] = persisted_rule
         if reason is not None:
@@ -812,6 +850,10 @@ class ToolPermissionBroker:
         allow_rule_suggestion: bool = True,
         attempt_id: str | None = None,
         initiator_kind: str | None = None,
+        requires_human: bool = False,
+        protected_path: bool = False,
+        destructive: bool = False,
+        interactive: bool = True,
     ) -> dict[str, Any]:
         """Create a pending request and poll until resolved, cancelled, or timed out."""
         record = self.create_permission_request(
@@ -826,6 +868,10 @@ class ToolPermissionBroker:
             allow_rule_suggestion=allow_rule_suggestion,
             attempt_id=attempt_id,
             initiator_kind=initiator_kind,
+            requires_human=requires_human,
+            protected_path=protected_path,
+            destructive=destructive,
+            interactive=interactive,
         )
         req_id = str(record["request_id"])
         check_cancelled = cancelled or self.cancelled
@@ -844,7 +890,7 @@ class ToolPermissionBroker:
                 if current is not None:
                     decision = current.get("decision")
                     status = current.get("status")
-                    if decision in {"allow_once", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
+                    if decision in {"allow_once", "allow_conversation", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
                         if decision == "allow_always":
                             # The grant is the rule this request was created with, never one the reply file names.
                             suggested = str(record.get("suggested_rule") or "").strip()
@@ -852,7 +898,7 @@ class ToolPermissionBroker:
                                 self.add_allow_rule(suggested)
                         if status != "resolved":
                             current["status"] = "resolved"
-                        current["allowed"] = decision in {"allow_once", "allow_always"}
+                        current["allowed"] = decision in {"allow_once", "allow_conversation", "allow_always"}
                         return current
 
                 if time.monotonic() >= deadline:
@@ -869,6 +915,7 @@ class ToolPermissionBroker:
 __all__ = [
     "EXECUTION_TOOLS",
     "FILE_EDIT_TOOLS",
+    "PermissionDecisionNotAllowedError",
     "PermissionEvaluation",
     "PermissionReplyDecision",
     "PermissionRequestScopeError",

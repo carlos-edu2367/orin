@@ -419,7 +419,7 @@ class CodeModeSettingsRequest(_RequestModel):
 
 class ToolPermissionDecisionRequest(_RequestModel):
     request_id: str = Field(min_length=1, max_length=128)
-    decision: str = Field(pattern="^(allow_once|allow_always|deny)$")
+    decision: str = Field(pattern="^(allow_once|allow_conversation|allow_always|deny)$")
     reason: str | None = Field(default=None, max_length=512)
 
 
@@ -2030,7 +2030,10 @@ def create_app(services: ApiServices) -> FastAPI:
                 resource_id=conversation_id,
                 purpose="conversation.tool_permission",
             )
-            from agentos.code_mode.permissions import PermissionRequestScopeError
+            from agentos.code_mode.permissions import (
+                PermissionDecisionNotAllowedError,
+                PermissionRequestScopeError,
+            )
 
             workspace = conversation_workspace(conversation_id, principal)
             broker = ToolPermissionBroker(workspace)
@@ -2042,9 +2045,26 @@ def create_app(services: ApiServices) -> FastAPI:
                     expected_conversation_id=conversation_id,
                     expected_turn_id=turn_id,
                 )
+            except PermissionDecisionNotAllowedError as err:
+                return _error(400, "VALIDATION", str(err), retryable=False)
             except (PermissionRequestScopeError, LookupError):
                 return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
             chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            if payload.decision == "allow_conversation":
+                _grant_engine = getattr(chat_store, "_engine", None)
+                if _grant_engine is not None:
+                    from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+                    try:
+                        PostgresConversationGrantStore(_grant_engine).grant(
+                            user_id=principal.user_id,
+                            conversation_id=conversation_id,
+                            tool_name=str(result.get("tool_name") or ""),
+                            rule_text=result.get("persisted_rule") or result.get("suggested_rule"),
+                            workspace_root=workspace.root,
+                        )
+                    except Exception:
+                        pass
             if hasattr(chat_store, "record_permission_resolved"):
                 try:
                     chat_store.record_permission_resolved(
@@ -2066,6 +2086,79 @@ def create_app(services: ApiServices) -> FastAPI:
                 except Exception:
                     pass
             return JSONResponse(_jsonable({**result, "turn_id": turn_id}))
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/permission-grants")
+    async def list_conversation_permission_grants(
+        conversation_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="conversation.read",
+                resource_id=conversation_id,
+                purpose="conversation.permission_grants.list",
+            )
+            conversation_header(conversation_id, principal)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            engine = getattr(chat_store, "_engine", None)
+            if engine is None:
+                return JSONResponse({"grants": []})
+            from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+            grants = PostgresConversationGrantStore(engine).list_for_conversation(
+                conversation_id,
+                user_id=principal.user_id,
+            )
+            return JSONResponse(_jsonable({
+                "grants": [
+                    {
+                        "grant_id": g.grant_id,
+                        "tool_name": g.tool_name,
+                        "specifier": g.specifier,
+                        "rule_text": g.rule_text,
+                        "workspace_root": g.workspace_root,
+                        "mcp_server": g.mcp_server,
+                        "created_at": g.created_at.isoformat() if hasattr(g.created_at, "isoformat") else str(g.created_at),
+                    }
+                    for g in grants
+                ]
+            }))
+
+        return await run_in_threadpool(_sync)
+
+    @app.delete("/v1/conversations/{conversation_id}/permission-grants/{grant_id}")
+    async def revoke_conversation_permission_grant(
+        conversation_id: str,
+        grant_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="conversation.send",
+                resource_id=conversation_id,
+                purpose="conversation.permission_grants.revoke",
+            )
+            conversation_header(conversation_id, principal)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            engine = getattr(chat_store, "_engine", None)
+            if engine is None:
+                return _error(404, "NOT_FOUND", "Permission grant not found", retryable=False)
+            from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+            revoked = PostgresConversationGrantStore(engine).revoke(
+                conversation_id,
+                grant_id,
+                user_id=principal.user_id,
+            )
+            if not revoked:
+                return _error(404, "NOT_FOUND", "Permission grant not found", retryable=False)
+            return JSONResponse({"revoked": True, "grant_id": grant_id})
 
         return await run_in_threadpool(_sync)
 

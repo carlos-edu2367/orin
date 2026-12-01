@@ -637,6 +637,32 @@ conversation_turns = Table(
 Index("ix_conversation_turns_conversation", conversation_turns.c.conversation_id, conversation_turns.c.created_at)
 Index("ix_conversation_turns_schedule", conversation_turns.c.scheduled_by_schedule_id, conversation_turns.c.created_at)
 
+conversation_permission_grants = Table(
+    "conversation_permission_grants", metadata,
+    Column("grant_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("conversation_id", String(255), nullable=False),
+    Column("tool_name", String(128), nullable=False),
+    Column("specifier", String(512), nullable=False),
+    Column("workspace_root", String(512), nullable=False, server_default=""),
+    Column("mcp_server", String(128), nullable=False, server_default=""),
+    Column("rule_text", String(640), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+)
+Index("ix_conv_perm_grants_conv", conversation_permission_grants.c.conversation_id, conversation_permission_grants.c.revoked_at)
+Index(
+    "uq_conv_perm_grant_active",
+    conversation_permission_grants.c.conversation_id,
+    conversation_permission_grants.c.tool_name,
+    conversation_permission_grants.c.specifier,
+    conversation_permission_grants.c.workspace_root,
+    conversation_permission_grants.c.mcp_server,
+    unique=True,
+    sqlite_where=conversation_permission_grants.c.revoked_at.is_(None),
+    postgresql_where=conversation_permission_grants.c.revoked_at.is_(None),
+)
+
 code_mode_runs = Table(
     "code_mode_runs", metadata,
     Column("run_id", String(255), primary_key=True), Column("execution_id", String(255), nullable=False, unique=True),

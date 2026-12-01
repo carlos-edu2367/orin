@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -328,6 +328,8 @@ class PermissionEngine:
         extra_allow: tuple[PermissionRule, ...] = (),
         tool_hints: ToolPolicyHints | None = None,
         initiator_kind: InitiatorKind | str = "person",
+        conversation_grants: Sequence[Any] = (),
+        conversation_id: str | None = None,
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
@@ -400,6 +402,26 @@ class PermissionEngine:
             if resolved is CodePermissionMode.DONT_ASK:
                 return PermissionDecision("deny", "protected path and dontAsk denies prompts", layer="protected_path")
             return PermissionDecision("ask", "protected configuration path", requires_human=True, layer="protected_path")
+
+        if conversation_grants:
+            from agentos.persistence.postgres.conversation_grants import match_conversation_grant
+
+            matched_grant = match_conversation_grant(
+                conversation_grants,
+                conversation_id=conversation_id,
+                tool_name=internal,
+                arguments=args,
+                workspace_root=self.workspace_root,
+                shell=dialect,
+            )
+            if matched_grant is not None:
+                return PermissionDecision(
+                    "allow",
+                    "Allowed for this conversation",
+                    rule=matched_grant.rule_text,
+                    source="allow_conversation",
+                    layer="allow_conversation",
+                )
 
         if internal in SHELL_TOOLS and analysis is not None:
             allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow), initiator_kind=eff_initiator)

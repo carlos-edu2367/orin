@@ -156,6 +156,7 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
         {resolved && (
           <p className="approval-card__hint" role="status">
             {resolved === 'allow_once' && (sensitive ? 'Aprovado. O comando vai rodar agora.' : 'Permissão concedida para esta ação.')}
+            {resolved === 'allow_conversation' && `Permitido nesta conversa${request.ruleSuggestion ? ` (${request.ruleSuggestion})` : ''}.`}
             {resolved === 'allow_always' && `Sempre permitido neste projeto${request.ruleSuggestion ? ` (${request.ruleSuggestion})` : ''}.`}
             {resolved === 'deny' && (sensitive ? 'Negado. Nada foi executado.' : 'Ação negada.')}
           </p>
@@ -171,25 +172,39 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
             >
               {busy === 'deny' ? 'Negando…' : 'Negar'}
             </button>
-            {!sensitive &&
+            {request.offersStandingRule !== false &&
+              !sensitive &&
               !(
                 ((request.toolName || '').toLowerCase() === 'preview_start' || Boolean(request.launchSpec)) &&
                 request.launchSpec?.workspaceTrusted === true &&
                 !request.ruleSuggestion
               ) && (
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => void decide('allow_always')}
-                disabled={busy !== null}
-              >
-                {busy === 'allow_always'
-                  ? 'Salvando…'
-                  : (request.toolName || '').toLowerCase() === 'preview_start' ||
-                      (Boolean(request.launchSpec) && !request.ruleSuggestion)
-                    ? 'Confiar neste workspace (permanente)'
-                    : 'Sempre permitir no projeto'}
-              </button>
+              <>
+                {!((request.toolName || '').toLowerCase() === 'preview_start' && !request.ruleSuggestion) && (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    data-testid="tool-permission-allow-conversation"
+                    onClick={() => void decide('allow_conversation')}
+                    disabled={busy !== null}
+                  >
+                    {busy === 'allow_conversation' ? 'Salvando…' : 'Permitir nesta conversa'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => void decide('allow_always')}
+                  disabled={busy !== null}
+                >
+                  {busy === 'allow_always'
+                    ? 'Salvando…'
+                    : (request.toolName || '').toLowerCase() === 'preview_start' ||
+                        (Boolean(request.launchSpec) && !request.ruleSuggestion)
+                      ? 'Confiar neste workspace (permanente)'
+                      : 'Sempre permitir no projeto'}
+                </button>
+              </>
             )}
             <button
               type="button"

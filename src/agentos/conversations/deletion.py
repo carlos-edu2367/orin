@@ -23,7 +23,7 @@ from agentos.persistence.postgres.schema import (
     agent_mailbox, agent_memories, code_mode_checks, code_mode_runs, conversation_activity_events, conversation_agent_usage,
     conversation_agents, conversation_compact_boundaries, conversation_directories, conversation_dispatches, conversation_events,
     conversation_hook_context, conversation_input_queue, conversation_message_attachments, conversation_message_commands,
-    conversation_messages, conversation_prompt_snapshots, conversation_sessions, conversation_tool_records, conversation_turn_steps,
+    conversation_messages, conversation_permission_grants, conversation_prompt_snapshots, conversation_sessions, conversation_tool_records, conversation_turn_steps,
     conversation_turns, conversations, execution_checkpoints, execution_effects, execution_skills, multi_agent_events,
     scheduled_chat_tasks, schedules, tool_activity_events, tool_invocations, turn_quality_metrics,
 )
@@ -38,7 +38,7 @@ FRIEND_MESSAGE = "A conversa do Orin Friend não pode ser apagada."
 # Tables whose rows carry the conversation id (and the user id) and mean nothing without the conversation.
 _BY_CONVERSATION = (
     conversation_messages, conversation_message_commands, conversation_hook_context, code_mode_runs, conversation_tool_records,
-    conversation_message_attachments, conversation_input_queue, conversation_prompt_snapshots, conversation_compact_boundaries,
+    conversation_message_attachments, conversation_input_queue, conversation_permission_grants, conversation_prompt_snapshots, conversation_compact_boundaries,
     conversation_sessions, conversation_directories, agent_mailbox, turn_quality_metrics, conversation_turn_steps,
     conversation_events, conversation_activity_events, conversation_agents, conversation_agent_usage, conversation_turns,
 )

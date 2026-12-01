@@ -72,6 +72,8 @@ OWNED = {
     ("GET", "/v1/conversations/{conversation_id}/context"), ("POST", "/v1/conversations/{conversation_id}/compact"),
     ("GET", "/v1/conversations/{conversation_id}/workspace-trust"), ("POST", "/v1/conversations/{conversation_id}/workspace-trust"),
     ("POST", "/v1/conversations/{conversation_id}/turns/{turn_id}/tool-permission"),
+    ("GET", "/v1/conversations/{conversation_id}/permission-grants"),
+    ("DELETE", "/v1/conversations/{conversation_id}/permission-grants/{grant_id}"),
     ("POST", "/v1/conversations/{conversation_id}/turns/{turn_id}/cli-lease"),
     ("GET", "/v1/conversations/{conversation_id}/transcript/{entry_id}"),
     ("POST", "/v1/conversations/{conversation_id}/host-requests/{request_id}"),

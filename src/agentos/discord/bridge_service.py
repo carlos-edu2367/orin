@@ -2853,43 +2853,54 @@ class DiscordBridgeService:
         decision: str,
         workspace_root_hint: str | None = None,
     ) -> dict[str, Any]:
-        eff_decision = decision if decision in {"allow_once", "allow_always", "deny"} else "deny"
+        from agentos.code_mode.permissions import PermissionDecisionNotAllowedError
+
+        eff_decision = decision if decision in {"allow_once", "allow_conversation", "allow_always", "deny"} else "deny"
         conv = self.chat_store.get(conversation_id, user_id)
         candidate_roots = self._candidate_workspace_roots(user_id, conversation_id, conv, workspace_root_hint)
 
         resolved: dict[str, Any] | None = None
         # Find the request file across candidate roots
-        for root in candidate_roots:
-            broker = ToolPermissionBroker(root)
-            if request_id:
-                req = broker.get_request(request_id)
-                if req is not None:
-                    resolved = broker.resolve_request(
-                        request_id,
-                        decision=eff_decision,  # type: ignore[arg-type]
-                        expected_conversation_id=conversation_id,
-                    )
-                    break
-            else:
-                pending = self._scan_pending_permissions_in_root(root, conversation_id)
-                if pending:
-                    target_id = str(pending[-1].get("request_id") or "")
-                    if target_id:
+        try:
+            for root in candidate_roots:
+                broker = ToolPermissionBroker(root)
+                if request_id:
+                    req = broker.get_request(request_id)
+                    if req is not None:
                         resolved = broker.resolve_request(
-                            target_id,
+                            request_id,
                             decision=eff_decision,  # type: ignore[arg-type]
                             expected_conversation_id=conversation_id,
                         )
                         break
+                else:
+                    pending = self._scan_pending_permissions_in_root(root, conversation_id)
+                    if pending:
+                        target_id = str(pending[-1].get("request_id") or "")
+                        if target_id:
+                            resolved = broker.resolve_request(
+                                target_id,
+                                decision=eff_decision,  # type: ignore[arg-type]
+                                expected_conversation_id=conversation_id,
+                            )
+                            break
 
-        # Fallback: if request_id was given and the first candidate root exists, try resolving directly
-        if resolved is None and candidate_roots and request_id:
-            broker = ToolPermissionBroker(candidate_roots[0])
-            resolved = broker.resolve_request(
-                request_id,
-                decision=eff_decision,  # type: ignore[arg-type]
-                expected_conversation_id=conversation_id,
-            )
+            # Fallback: if request_id was given and the first candidate root exists, try resolving directly
+            if resolved is None and candidate_roots and request_id:
+                broker = ToolPermissionBroker(candidate_roots[0])
+                resolved = broker.resolve_request(
+                    request_id,
+                    decision=eff_decision,  # type: ignore[arg-type]
+                    expected_conversation_id=conversation_id,
+                )
+        except PermissionDecisionNotAllowedError:
+            return {
+                "status": "rejected",
+                "decision": eff_decision,
+                "allowed": False,
+                "error_code": "STANDING_RULE_NOT_ALLOWED",
+                "message": "Esta ação aceita apenas permitir uma vez (allow_once) ou negar (deny).",
+            }
 
         if resolved is None:
             raise LookupError(f"Permission request '{request_id}' not found for conversation '{conversation_id}'")
