@@ -23,7 +23,7 @@ from agentos.permissions.rules import (
     rule_matches,
     suggest_rule,
 )
-from agentos.permissions.shell import default_shell, is_single_simple_command
+from agentos.permissions.shell import default_shell, is_standing_eligible_shell_command
 
 from .schema import conversation_permission_grants
 
@@ -302,9 +302,10 @@ def match_conversation_grant(
 
     shell_analysis = analysis
     if canonical_tool in SHELL_TOOLS:
+        raw_cmd = str(args.get("command") or "")
         if shell_analysis is None:
-            shell_analysis = analyze_for(str(args.get("command") or ""), dialect)
-        if not is_single_simple_command(shell_analysis):
+            shell_analysis = analyze_for(raw_cmd, dialect)
+        if not is_standing_eligible_shell_command(raw_cmd, shell_analysis):
             return None
 
     for g in grants:

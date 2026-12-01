@@ -501,7 +501,7 @@ class ToolPermissionBroker:
         does, and an approval is for this command only, never a saved allow rule.
         """
         from agentos.permissions.powershell import analyze_for
-        from agentos.permissions.shell import default_shell, is_single_simple_command
+        from agentos.permissions.shell import default_shell, is_standing_eligible_shell_command
         from agentos.permissions.standing_rule import offers_standing_rule
         from agentos.redaction import REDACTED, is_secret_key, redact_text, redact_value
 
@@ -511,9 +511,10 @@ class ToolPermissionBroker:
         req_id = str(request_id or f"perm_{uuid4().hex[:12]}")
         shell_is_simple = True
         if canonical in {"run_command", "powershell"}:
+            raw_cmd = str(args.get("command") or "")
             dialect = "powershell" if canonical == "powershell" else default_shell()
-            shell_analysis = analyze_for(str(args.get("command") or ""), dialect)
-            shell_is_simple = is_single_simple_command(shell_analysis)
+            shell_analysis = analyze_for(raw_cmd, dialect)
+            shell_is_simple = is_standing_eligible_shell_command(raw_cmd, shell_analysis)
         suggested_rule = (
             None
             if (sensitive or not allow_rule_suggestion or not shell_is_simple)

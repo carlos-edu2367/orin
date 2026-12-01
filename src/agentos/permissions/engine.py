@@ -28,7 +28,7 @@ from .rules import (
     rule_applies_to_tool,
     rule_matches,
 )
-from .shell import default_shell, is_single_simple_command
+from .shell import default_shell, is_standing_eligible_shell_command
 
 logger = logging.getLogger(__name__)
 
@@ -357,7 +357,7 @@ class PermissionEngine:
 
         if not conversation_grants:
             return None
-        if internal in SHELL_TOOLS and not is_single_simple_command(analysis):
+        if internal in SHELL_TOOLS and not is_standing_eligible_shell_command(str(args.get("command") or ""), analysis):
             return None
         norm_ws = normalize_workspace_root(self.workspace_root)
         norm_mcp = normalize_mcp_server(internal)

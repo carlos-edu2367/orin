@@ -511,3 +511,154 @@ def test_allow_conversation_rejects_compound_pipe_redirect_subshell_subst_and_un
         assert req_out["offers_standing_rule"] is False
     finally:
         engine_db.dispose()
+
+
+def test_allow_conversation_and_standing_rule_require_strict_ascii_allowlist_for_all_shells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2-B01: allow_conversation and offers_standing_rule only apply to strictly ASCII simple commands."""
+    from agentos.persistence.postgres.conversation_grants import match_conversation_grant
+
+    db_path = tmp_path / "grants_r2_b01.db"
+    engine_db = create_local_engine(f"sqlite:///{db_path.as_posix()}")
+    metadata.create_all(engine_db)
+    try:
+        grant_store = PostgresConversationGrantStore(engine_db)
+        ws = tmp_path / "ws"
+        ws.mkdir()
+
+        grant_store.grant(
+            user_id="u1",
+            conversation_id="conv-1",
+            tool_name="run_command",
+            rule_text="Bash(git status:*)",
+            workspace_root=ws,
+        )
+        grant_store.grant(
+            user_id="u1",
+            conversation_id="conv-1",
+            tool_name="powershell",
+            rule_text="PowerShell(git:*)",
+            workspace_root=ws,
+        )
+        grants = grant_store.list_for_conversation("conv-1", user_id="u1")
+        pe = PermissionEngine(ws, load_effective_settings(ws, trusted=False))
+        broker = ToolPermissionBroker(ws)
+
+        # Strict ASCII simple commands remain allowed and eligible for standing rules
+        for tool, cmd, dialect in (
+            ("run_command", "git status --short", "posix"),
+            ("run_command", "git status ./src/app.py", "cmd"),
+            ("powershell", "git status --porcelain=v1", "powershell"),
+        ):
+            assert (
+                match_conversation_grant(
+                    grants,
+                    conversation_id="conv-1",
+                    tool_name=tool,
+                    arguments={"command": cmd},
+                    workspace_root=ws,
+                    shell=dialect,
+                )
+                is not None
+            )
+            req_ok = broker.create_permission_request(
+                tool_name=tool,
+                arguments={"command": cmd},
+                conversation_id="conv-1",
+                turn_id="turn-ok",
+            )
+            assert req_ok["offers_standing_rule"] is True
+
+        # PowerShell typographic quotes inside ASCII quotes, trailing operators, quotes, Unicode, control chars
+        ps_rejected = [
+            "git status 'a\u2019 ; echo PWNED ; echo \u2018b'",
+            'git status "a\u201d ; echo PWNED ; echo \u201cb"',
+            "git status 'a\u2019 | iex ; echo \u2018b'",
+            "git status 'a\u2019 > pwned.txt ; echo \u2018b'",
+            "git status 'a\u2019 ; $(whoami) ; echo \u2018b'",
+            "git status 'a\u201a ; echo PWNED ; echo \u201bb'",
+            'git status "a\u201e ; echo PWNED ; echo \u201cb"',
+            "git status ;",
+            "git status |",
+            "git status &",
+            "git status 'plain-quoted'",
+            'git status "plain-double"',
+            "git status café",
+            "git status\t--short",
+            "git status\n",
+        ]
+        for cmd in ps_rejected:
+            dec = pe.decide(
+                "powershell",
+                {"command": cmd},
+                CodePermissionMode.ASK_PERMISSIONS,
+                conversation_grants=grants,
+                conversation_id="conv-1",
+            )
+            assert dec.behavior == "ask" and dec.layer != "allow_conversation", f"PowerShell bypass for {cmd!r}: {dec}"
+            assert (
+                match_conversation_grant(
+                    grants,
+                    conversation_id="conv-1",
+                    tool_name="powershell",
+                    arguments={"command": cmd},
+                    workspace_root=ws,
+                    shell="powershell",
+                )
+                is None
+            )
+            req = broker.create_permission_request(
+                tool_name="powershell",
+                arguments={"command": cmd},
+                conversation_id="conv-1",
+                turn_id="turn-ps",
+            )
+            assert req["offers_standing_rule"] is False and req["suggested_rule"] is None, f"Offered rule for {cmd!r}"
+
+        # POSIX and cmd trailing operators, quotes, Unicode, control chars, cmd metacharacters
+        bash_cmd_rejected = [
+            ("git status &", "posix"),
+            ("git status ;", "posix"),
+            ("git status |", "posix"),
+            ("git status\n", "posix"),
+            ("git status 'hello'", "posix"),
+            ('git status "hello"', "posix"),
+            ("git status café", "posix"),
+            ("git status &", "cmd"),
+            ("git status %COMSPEC%", "cmd"),
+            ("git status 'a & calc.exe'", "cmd"),
+            ('git status "hello"', "cmd"),
+        ]
+        for cmd, dialect in bash_cmd_rejected:
+            monkeypatch.setattr("agentos.permissions.shell.default_shell", lambda d=dialect: d)
+            pe_d = PermissionEngine(ws, load_effective_settings(ws, trusted=False), shell=dialect)
+            dec = pe_d.decide(
+                "run_command",
+                {"command": cmd},
+                CodePermissionMode.ASK_PERMISSIONS,
+                conversation_grants=grants,
+                conversation_id="conv-1",
+            )
+            assert dec.behavior == "ask" and dec.layer != "allow_conversation", f"{dialect} bypass for {cmd!r}: {dec}"
+            assert (
+                match_conversation_grant(
+                    grants,
+                    conversation_id="conv-1",
+                    tool_name="run_command",
+                    arguments={"command": cmd},
+                    workspace_root=ws,
+                    shell=dialect,
+                )
+                is None
+            )
+            req = broker.create_permission_request(
+                tool_name="run_command",
+                arguments={"command": cmd},
+                conversation_id="conv-1",
+                turn_id="turn-sh",
+            )
+            assert req["offers_standing_rule"] is False and req["suggested_rule"] is None, f"Offered rule for {cmd!r}"
+    finally:
+        engine_db.dispose()

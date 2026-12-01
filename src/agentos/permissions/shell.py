@@ -21,6 +21,10 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Programs that run a command string of their own; that inner command is not analysed, so it is complex (W4-R4).
 _NESTED_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
 _WORD_END = " \t;&|<>\r\n"
+# R2-B01: allow_conversation and standing-rule suggestions for shell tools require strictly ASCII
+# safe characters (no quotes of any kind, no operators, no control chars or Unicode) in addition to
+# the fail-closed parser classifying the line as a single simple command.
+STANDING_SHELL_COMMAND_RE = re.compile(r"\A[A-Za-z0-9 _./:=@,+%-]+\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,16 +35,28 @@ class ShellAnalysis:
     # Words that a non-trivial redirection writes to or reads from (e.g. ".git/hooks/x" in "> .git/hooks/x").
     redirect_targets: tuple[str, ...] = ()
     has_redirection: bool = False
+    has_control_operator: bool = False
 
 
 def is_single_simple_command(analysis: ShellAnalysis | None) -> bool:
-    """True iff the fail-closed shell parser classified the input as one simple command with no redirections."""
+    """True iff the fail-closed shell parser classified the input as one simple command with no redirections or control operators."""
     return (
         analysis is not None
         and not analysis.complex
         and len(analysis.subcommands) == 1
         and not analysis.redirect_targets
         and not analysis.has_redirection
+        and not analysis.has_control_operator
+    )
+
+
+def is_standing_eligible_shell_command(command: str, analysis: ShellAnalysis | None) -> bool:
+    """True iff ``command`` matches the strict ASCII allowlist AND is one simple command per the fail-closed parser (R2-B01)."""
+    return (
+        isinstance(command, str)
+        and bool(command.strip())
+        and STANDING_SHELL_COMMAND_RE.fullmatch(command) is not None
+        and is_single_simple_command(analysis)
     )
 
 
@@ -59,6 +75,7 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
     reasons: list[str] = []
     redirect_targets: list[str] = []
     has_redirection = False
+    has_control_operator = False
     if len(command) > MAX_COMMAND_CHARS:
         return ShellAnalysis((), True, ("command too long",))
     if "\x00" in command:
@@ -120,15 +137,18 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
             i += 1
             continue
         if ch in "\r\n":
+            has_control_operator = True
             flush()
             i += 1
             continue
         two = command[i:i + 2]
         if two in ("&&", "||"):
+            has_control_operator = True
             flush()
             i += 2
             continue
         if dialect == "posix" and two == "|&":
+            has_control_operator = True
             flush()
             i += 2
             continue
@@ -159,6 +179,7 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
             i = m
             continue
         if ch in ";|&":
+            has_control_operator = True
             flush()
             i += 1
             continue
@@ -198,8 +219,15 @@ def analyze_command(command: str, *, shell: str | None = None) -> ShellAnalysis:
         first = sub.split(" ", 1)[0]
         if _ASSIGNMENT.match(first):
             reasons.append("environment assignment")
-        program = first.replace('"', "").replace("'", "").lower().removesuffix(".exe").rsplit("/", 1)[-1]
+        program = first.replace('"', "").replace("'", "").replace("\\", "/").lower().removesuffix(".exe").rsplit("/", 1)[-1]
         if program in _NESTED_SHELLS:
             reasons.append(f"nested shell ({program})")
     unique = tuple(dict.fromkeys(reasons))
-    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets), has_redirection=has_redirection)
+    return ShellAnalysis(
+        tuple(subs),
+        bool(unique),
+        unique,
+        tuple(redirect_targets),
+        has_redirection=has_redirection,
+        has_control_operator=has_control_operator,
+    )

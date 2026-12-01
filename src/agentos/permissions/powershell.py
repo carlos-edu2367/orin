@@ -45,7 +45,7 @@ _BOUND_VALUE = re.compile(r"(?:^|\s)-[A-Za-z]\w*:(?![A-Za-z0-9_-]+(?:\s|$))")
 
 def canonical_cmdlet(word: str) -> str:
     """The cmdlet a word names (an alias resolved), lower case."""
-    lowered = word.strip("\"'").lower()
+    lowered = word.strip("\"'").replace("\\", "/").lower().rsplit("/", 1)[-1]
     return POWERSHELL_ALIASES.get(lowered, lowered)
 
 
@@ -59,6 +59,7 @@ def analyze_powershell(command: str) -> ShellAnalysis:
     reasons: list[str] = []
     redirect_targets: list[str] = []
     has_redirection = False
+    has_control_operator = False
     subs: list[str] = []
     current: list[str] = []
 
@@ -72,6 +73,9 @@ def analyze_powershell(command: str) -> ShellAnalysis:
     quote: str | None = None
     while i < n:
         ch = command[i]
+        if ch in _TYPOGRAPHIC_QUOTES:
+            # PowerShell delimits strings with curly quotes even when opened with ASCII quotes; never guess how they pair.
+            reasons.append("typographic quote")
         if quote == "'":
             current.append(ch)
             if ch == "'":
@@ -90,9 +94,6 @@ def analyze_powershell(command: str) -> ShellAnalysis:
                 quote = None
             i += 1
             continue
-        if ch in _TYPOGRAPHIC_QUOTES:
-            # PowerShell also delimits strings with curly quotes; never guess how they pair.
-            reasons.append("typographic quote")
         if ch in ("'", '"'):
             quote = ch
             current.append(ch)
@@ -101,14 +102,17 @@ def analyze_powershell(command: str) -> ShellAnalysis:
         if ch == "@" and i + 1 < n and command[i + 1] in ("'", '"', "(", "{"):
             reasons.append("here-string or array/hash expression")
         if ch in _SEPARATORS:
+            has_control_operator = True
             flush()
             i += 1
             continue
         if command[i:i + 2] in ("&&", "||"):
+            has_control_operator = True
             flush()
             i += 2
             continue
         if ch == "|":
+            has_control_operator = True
             flush()
             i += 1
             continue
@@ -166,7 +170,14 @@ def analyze_powershell(command: str) -> ShellAnalysis:
         if _BOUND_VALUE.search(sub):
             reasons.append("parameter bound to a path or pattern")
     unique = tuple(dict.fromkeys(reasons))
-    return ShellAnalysis(tuple(subs), bool(unique), unique, tuple(redirect_targets), has_redirection=has_redirection)
+    return ShellAnalysis(
+        tuple(subs),
+        bool(unique),
+        unique,
+        tuple(redirect_targets),
+        has_redirection=has_redirection,
+        has_control_operator=has_control_operator,
+    )
 
 
 def analyze_for(command: str, shell: str) -> ShellAnalysis:
