@@ -11,16 +11,18 @@ Notes:
 - Do NOT use ``dumps_bytes`` / ``dumps_str`` to produce canonical ASCII bytes
   for HMAC cursor signatures; keep stdlib ``json.dumps(..., separators=(",", ":"),
   sort_keys=True)`` there so signatures remain byte-for-byte stable.
-- On the ``orjson`` fast path, non-finite floats (``NaN``, ``Infinity``,
-  ``-Infinity``) are serialized as RFC 8259 ``null``. When stdlib fallback is
-  triggered (e.g. a payload also containing a >64-bit integer), stdlib
-  ``json.dumps`` preserves its default ``allow_nan=True`` semantics so
-  serialization never raises where stdlib ``json.dumps`` would not.
+- Both the ``orjson`` fast path and the stdlib fallback serialize non-finite
+  floats (``NaN``, ``Infinity``, ``-Infinity``) as RFC 8259 ``null`` and
+  serialize ``@dataclass`` instances as JSON objects (omitting ``_``-prefixed
+  fields), so responses stay valid for ``JSON.parse`` and consistent across
+  paths.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import math
 import re
 from collections.abc import Mapping
 from datetime import date, datetime, time
@@ -44,7 +46,14 @@ def _default(obj: Any) -> Any:
     if isinstance(obj, int):
         return int(obj)
     if isinstance(obj, float):
-        return float(obj)
+        val = float(obj)
+        return None if not math.isfinite(val) else val
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return {
+            field.name: getattr(obj, field.name)
+            for field in dataclasses.fields(obj)
+            if not field.name.startswith("_")
+        }
     if isinstance(obj, Path):
         return str(obj)
     if isinstance(obj, Decimal):
@@ -85,31 +94,102 @@ def _coerce_non_str_keys(obj: Any) -> Any:
         return [_coerce_non_str_keys(item) for item in obj]
     if isinstance(obj, (set, frozenset)):
         return [_coerce_non_str_keys(item) for item in obj]
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return {
+            field.name: _coerce_non_str_keys(getattr(obj, field.name))
+            for field in dataclasses.fields(obj)
+            if not field.name.startswith("_")
+        }
+    return obj
+
+
+def _sanitize_non_finite_floats(obj: Any, _seen: set[int] | None = None) -> Any:
+    if isinstance(obj, float):
+        return None if not math.isfinite(obj) else obj
+    if isinstance(obj, (str, bytes, int, bool)) or obj is None:
+        return obj
+    if isinstance(obj, dict):
+        if _seen is None:
+            _seen = set()
+        oid = id(obj)
+        if oid in _seen:
+            raise ValueError("Circular reference detected")
+        _seen.add(oid)
+        try:
+            return {k: _sanitize_non_finite_floats(v, _seen) for k, v in obj.items()}
+        finally:
+            _seen.discard(oid)
+    if isinstance(obj, list):
+        if _seen is None:
+            _seen = set()
+        oid = id(obj)
+        if oid in _seen:
+            raise ValueError("Circular reference detected")
+        _seen.add(oid)
+        try:
+            return [_sanitize_non_finite_floats(item, _seen) for item in obj]
+        finally:
+            _seen.discard(oid)
+    if isinstance(obj, tuple):
+        return [_sanitize_non_finite_floats(item, _seen) for item in obj]
+    if isinstance(obj, (set, frozenset)):
+        return [_sanitize_non_finite_floats(item, _seen) for item in obj]
+    if isinstance(obj, Mapping):
+        if _seen is None:
+            _seen = set()
+        oid = id(obj)
+        if oid in _seen:
+            raise ValueError("Circular reference detected")
+        _seen.add(oid)
+        try:
+            return {k: _sanitize_non_finite_floats(v, _seen) for k, v in obj.items()}
+        finally:
+            _seen.discard(oid)
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        if _seen is None:
+            _seen = set()
+        oid = id(obj)
+        if oid in _seen:
+            raise ValueError("Circular reference detected")
+        _seen.add(oid)
+        try:
+            return {
+                field.name: _sanitize_non_finite_floats(getattr(obj, field.name), _seen)
+                for field in dataclasses.fields(obj)
+                if not field.name.startswith("_")
+            }
+        finally:
+            _seen.discard(oid)
     return obj
 
 
 def _stdlib_dumps_bytes(value: Any, *, sort_keys: bool = False) -> bytes:
+    def _dump_strict(target: Any, *, ensure_ascii: bool) -> bytes:
+        text = json.dumps(
+            target,
+            default=_default,
+            separators=(",", ":"),
+            sort_keys=sort_keys,
+            ensure_ascii=ensure_ascii,
+            allow_nan=False,
+        )
+        return text.encode("ascii" if ensure_ascii else "utf-8")
+
     def _encode(target: Any) -> bytes:
         try:
-            text = json.dumps(
-                target,
-                default=_default,
-                separators=(",", ":"),
-                sort_keys=sort_keys,
-                ensure_ascii=False,
-            )
-            return text.encode("utf-8")
+            return _dump_strict(target, ensure_ascii=False)
         except UnicodeEncodeError:
             # Lone surrogates (\ud800..\udfff) cannot be encoded as raw UTF-8;
             # fall back to stdlib ensure_ascii=True escaping so bytes are valid UTF-8.
-            text = json.dumps(
-                target,
-                default=_default,
-                separators=(",", ":"),
-                sort_keys=sort_keys,
-                ensure_ascii=True,
-            )
-            return text.encode("ascii")
+            return _dump_strict(target, ensure_ascii=True)
+        except ValueError as exc:
+            if "Out of range float" not in str(exc):
+                raise
+            sanitized = _sanitize_non_finite_floats(target)
+            try:
+                return _dump_strict(sanitized, ensure_ascii=False)
+            except UnicodeEncodeError:
+                return _dump_strict(sanitized, ensure_ascii=True)
 
     try:
         return _encode(value)

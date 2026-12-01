@@ -208,6 +208,7 @@ def test_ripgrep_scripts_workflow_and_metadata_pin_version_and_sha256() -> None:
     assert "chmod +x scripts/build-linux.sh scripts/package-release.sh scripts/fetch-ripgrep.sh" in release_yml
     assert "rg.exe" in release_yml
     assert "*/bin/rg" in release_yml
+    assert "-print -quit" in release_yml
 
 
 def test_ripgrep_binary_resolves_bundled_meipass_copy(
@@ -501,5 +502,169 @@ def test_fetch_ripgrep_ps1_fail_closed_and_corrupt_cache_recovery(tmp_path: Path
         assert rc.returncode != 0
         assert srv.hits.get("/bad_exe.zip", 0) == before_hits + 1
         assert "SHA-256 mismatch" in rc.stderr
+    finally:
+        srv.close()
+
+
+def _available_powershell_shells() -> list[str]:
+    shells: list[str] = []
+    seen: set[str] = set()
+    for candidate in ("powershell", "pwsh"):
+        resolved = shutil.which(candidate)
+        if not resolved:
+            continue
+        key = os.path.normcase(os.path.realpath(resolved))
+        if key not in seen:
+            seen.add(key)
+            shells.append(resolved)
+    return shells
+
+
+def _build_fake_windows_rg_exe(work_dir: Path, version_line: str) -> bytes:
+    """Compile a tiny native Windows console .exe that prints ``version_line``."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    escaped = version_line.replace("\\", "\\\\").replace('"', '\\"')
+    cs_source = f'public static class P {{ public static void Main() {{ System.Console.WriteLine("{escaped}"); }} }}\n'
+    cs_path = work_dir / "fake_rg.cs"
+    exe_path = work_dir / "fake_rg.exe"
+    cs_path.write_text(cs_source, encoding="utf-8")
+
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    csc_candidates = [
+        windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    csc = next((p for p in csc_candidates if p.is_file()), None)
+    if csc is not None:
+        res = subprocess.run(
+            [str(csc), "/nologo", "/optimize+", f"/out:{exe_path}", str(cs_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res.returncode == 0, f"csc.exe failed: {res.stdout} {res.stderr}"
+        return exe_path.read_bytes()
+
+    ps = shutil.which("powershell")
+    if ps is None:
+        pytest.skip("Neither csc.exe nor Windows PowerShell available to build test PE binary")
+    res = subprocess.run(
+        [
+            ps,
+            "-NoProfile",
+            "-Command",
+            f"Add-Type -Path '{cs_path}' -OutputAssembly '{exe_path}' -OutputType ConsoleApplication",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert res.returncode == 0, f"Add-Type failed: {res.stdout} {res.stderr}"
+    return exe_path.read_bytes()
+
+
+def test_fetch_ripgrep_ps1_atomic_replacement_on_existing_destination(tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows-only fetch-ripgrep.ps1 atomic PE replacement test")
+    shells = _available_powershell_shells()
+    if not shells:
+        pytest.skip("PowerShell not available on PATH")
+
+    canonical = f"ripgrep-{RIPGREP_VERSION}-x86_64-pc-windows-msvc/rg.exe"
+    rg_v1 = _build_fake_windows_rg_exe(tmp_path / "build_v1", f"ripgrep {RIPGREP_VERSION} (fake-v1)")
+    rg_v2 = _build_fake_windows_rg_exe(tmp_path / "build_v2", f"ripgrep {RIPGREP_VERSION} (fake-v2)")
+    assert rg_v1 != rg_v2
+
+    zip_v1 = _build_zip([(canonical, rg_v1, None)])
+    zip_v2 = _build_zip([(canonical, rg_v2, None)])
+    sha_v1 = _sha256(zip_v1)
+    sha_v2 = _sha256(zip_v2)
+
+    srv = _LocalArchiveServer({"/v1.zip": zip_v1, "/v2.zip": zip_v2})
+    try:
+        for idx, shell in enumerate(shells):
+            repo = tmp_path / f"ps1_replace_{idx}"
+            vdir = repo / "packaging" / "vendor" / "ripgrep"
+            rg_path = vdir / "rg.exe"
+            ver_path = vdir / ".version"
+
+            # 1. Clean initial install
+            script_v1 = _prepare_ps1_copy(repo, f"{srv.base_url}/v1.zip", sha=sha_v1)
+            r1 = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v1)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert r1.returncode == 0, f"{shell} initial install failed: {r1.stdout}\n{r1.stderr}"
+            assert rg_path.read_bytes() == rg_v1
+            assert ver_path.read_text(encoding="ascii").strip() == f"{RIPGREP_VERSION} {sha_v1} {_sha256(rg_v1)}"
+            hits_after_install = srv.hits["/v1.zip"]
+
+            # 2. Valid cache hit -> must not redownload
+            r_hit = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v1)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert r_hit.returncode == 0, f"{shell} cache hit failed: {r_hit.stdout}\n{r_hit.stderr}"
+            assert srv.hits["/v1.zip"] == hits_after_install
+
+            # 3. -Force over existing rg.exe and .version (replaces with v2 atomically)
+            script_v2 = _prepare_ps1_copy(repo, f"{srv.base_url}/v2.zip", sha=sha_v2)
+            r_force = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v2), "-Force"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert r_force.returncode == 0, f"{shell} -Force failed: {r_force.stdout}\n{r_force.stderr}"
+            assert rg_path.read_bytes() == rg_v2
+            assert ver_path.read_text(encoding="ascii").strip() == f"{RIPGREP_VERSION} {sha_v2} {_sha256(rg_v2)}"
+            assert not any(".tmp." in p.name for p in vdir.iterdir())
+
+            # 4. Corrupt cached rg.exe recovery over existing destination
+            rg_path.write_bytes(b"NOT_A_VALID_PE_BINARY")
+            r_corrupt = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v2)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert r_corrupt.returncode == 0, f"{shell} corrupt recovery failed: {r_corrupt.stdout}\n{r_corrupt.stderr}"
+            assert rg_path.read_bytes() == rg_v2
+            assert ver_path.read_text(encoding="ascii").strip() == f"{RIPGREP_VERSION} {sha_v2} {_sha256(rg_v2)}"
+            assert not any(".tmp." in p.name for p in vdir.iterdir())
+
+            # 5. Legacy 2-field .version upgrade over existing destination
+            ver_path.write_text(f"{RIPGREP_VERSION} {sha_v2}", encoding="ascii")
+            r_upgrade = subprocess.run(
+                [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v2)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert r_upgrade.returncode == 0, f"{shell} .version upgrade failed: {r_upgrade.stdout}\n{r_upgrade.stderr}"
+            assert rg_path.read_bytes() == rg_v2
+            assert ver_path.read_text(encoding="ascii").strip() == f"{RIPGREP_VERSION} {sha_v2} {_sha256(rg_v2)}"
+            assert not any(".tmp." in p.name for p in vdir.iterdir())
+
+            # 6. ReadOnly existing destination replaced cleanly with -Force (switching back to v1)
+            script_v1_again = _prepare_ps1_copy(repo, f"{srv.base_url}/v1.zip", sha=sha_v1)
+            os.chmod(rg_path, 0o444)
+            try:
+                r_ro = subprocess.run(
+                    [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_v1_again), "-Force"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                assert r_ro.returncode == 0, f"{shell} readonly -Force failed: {r_ro.stdout}\n{r_ro.stderr}"
+                assert rg_path.read_bytes() == rg_v1
+                assert ver_path.read_text(encoding="ascii").strip() == f"{RIPGREP_VERSION} {sha_v1} {_sha256(rg_v1)}"
+            finally:
+                if rg_path.exists():
+                    os.chmod(rg_path, 0o666)
     finally:
         srv.close()

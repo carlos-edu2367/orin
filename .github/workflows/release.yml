@@ -131,7 +131,7 @@ jobs:
           SKIP_TESTS=1 scripts/build-linux.sh "$ORIN_RELEASE_VERSION"
       - name: Verify bundled ripgrep
         run: |
-          rg_bin="$(find dist/runtime -type f -path '*/bin/rg' | head -n 1)"
+          rg_bin="$(find dist/runtime -type f -path '*/bin/rg' -print -quit)"
           if [ -z "$rg_bin" ] || [ ! -x "$rg_bin" ]; then
             echo "Packaged Linux runtime is missing executable bin/rg." >&2
             exit 1

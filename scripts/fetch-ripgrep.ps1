@@ -58,9 +58,28 @@ function Move-AtomicFile {
         [Parameter(Mandatory)][string]$DestinationPath
     )
     if (Test-Path -LiteralPath $DestinationPath) {
-        [System.IO.File]::Replace($SourcePath, $DestinationPath, $null)
+        $existing = Get-Item -LiteralPath $DestinationPath -Force
+        if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Remove-Item -LiteralPath $DestinationPath -Force
+            [System.IO.File]::Move($SourcePath, $DestinationPath)
+            return
+        }
+        if (($existing.Attributes -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+            $existing.Attributes = $existing.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+        }
+        [System.IO.File]::Replace($SourcePath, $DestinationPath, [NullString]::Value)
     }
     else {
+        # Broken symlinks return $false from Test-Path; remove reparse entry safely before Move.
+        try {
+            $existing = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction Stop
+            if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                Remove-Item -LiteralPath $DestinationPath -Force
+            }
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            # Destination genuinely does not exist.
+        }
         [System.IO.File]::Move($SourcePath, $DestinationPath)
     }
 }

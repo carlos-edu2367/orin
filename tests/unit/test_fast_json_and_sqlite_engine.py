@@ -455,3 +455,56 @@ def test_legacy_sqlite_json_rows_with_nan_bigints_and_surrogates(tmp_path: Path)
             assert type(row4["big"]) is int
     finally:
         engine.dispose()
+
+
+def test_fast_json_fallback_consistent_nan_and_dataclass() -> None:
+    import dataclasses
+
+    @dataclasses.dataclass
+    class _Item:
+        name: str
+        score: float
+        _secret: str = "hidden"
+
+    def _reject_nonstandard_constant(token: str) -> None:
+        raise ValueError(f"Non-RFC8259 JSON token emitted: {token}")
+
+    fast_payload = {"item": _Item("ok", float("nan")), "inf": float("inf"), "ninf": float("-inf")}
+    fallback_big = {"item": _Item("big", float("nan")), "inf": float("inf"), "ninf": float("-inf"), "big": 2**65}
+    fallback_sur = {"item": _Item("sur", float("nan")), "inf": float("inf"), "s": "a\ud800b"}
+
+    for payload in (fast_payload, fallback_big, fallback_sur):
+        raw = fast_json.dumps_str(payload)
+        parsed = json.loads(raw, parse_constant=_reject_nonstandard_constant)
+        assert parsed["item"] == {"name": payload["item"].name, "score": None}
+        assert parsed["inf"] is None
+
+    app = FastAPI(default_response_class=OrinORJSONResponse)
+
+    @app.get("/mixed")
+    def _mixed():
+        return OrinORJSONResponse(fallback_big)
+
+    @app.get("/mixed-dict")
+    def _mixed_dict():
+        return {"v": float("nan"), "inf": float("inf"), "big": 2**65}
+
+    client = TestClient(app)
+    resp = client.get("/mixed")
+    assert resp.status_code == 200
+    parsed_resp = json.loads(resp.text, parse_constant=_reject_nonstandard_constant)
+    assert parsed_resp == {"item": {"name": "big", "score": None}, "inf": None, "ninf": None, "big": 2**65}
+
+    resp2 = client.get("/mixed-dict")
+    assert resp2.status_code == 200
+    assert json.loads(resp2.text, parse_constant=_reject_nonstandard_constant) == {
+        "v": None,
+        "inf": None,
+        "big": 2**65,
+    }
+
+    # Circular references must still raise ValueError rather than looping infinitely
+    cyc: dict[str, object] = {}
+    cyc["self"] = cyc
+    with pytest.raises(ValueError, match="Circular"):
+        fast_json.dumps_bytes(cyc)
