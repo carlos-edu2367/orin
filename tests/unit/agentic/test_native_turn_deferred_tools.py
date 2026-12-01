@@ -143,3 +143,41 @@ def test_withheld_and_offered_tools_cannot_be_bypassed_via_deferred_or_tool_sear
     assert payload2["count"] == 0
     assert set(payload2["not_found"]) == {"Write", "NotebookEdit"}
 
+
+def test_memory_and_skill_core_tools_are_eager_while_skill_management_stays_deferred(
+    tmp_path: Path,
+) -> None:
+    toolset = AgentToolset(
+        ConversationWorkspace(tmp_path, "c1"),
+        code_mode_active=True,
+        public_tool_names=True,
+        run_subagent=lambda **_: ToolOutcome("succeeded", "ok", "ok", {}),
+        check_subagent=lambda **_: ToolOutcome("succeeded", "ok", "ok", {}),
+        retrieval=object(),
+        memory=object(),
+        skills=object(),
+        skill_library=object(),
+        skill_user_id="u1",
+    )
+    rt = AgenticTurnRuntime(
+        store=object(),  # type: ignore[arg-type]
+        provider=object(),  # type: ignore[arg-type]
+        actions=object(),  # type: ignore[arg-type]
+        limits=AgenticLimits(
+            deadline=timedelta(minutes=5),
+            max_iterations=5,
+            max_actions=10,
+        ),
+        toolset=toolset,
+    )
+    turn: dict[str, object] = {
+        "turn_id": "t1",
+        "conversation_mode": "code",
+        "code_mode": "code",
+    }
+    ex = RuntimeToolExecutor(rt, turn, allow_deferral=True)
+    initial = {s.name for s in ex.list_tools()}
+    assert {"Remember", "Recall", "Skill", "SearchSkills"} <= initial
+    assert {"create_skill", "edit_skill", "list_skills", "read_skill_resource"} <= toolset.deferred_tool_names
+    assert not ({"remember", "recall", "use_skill", "search_skills"} & toolset.deferred_tool_names)
+

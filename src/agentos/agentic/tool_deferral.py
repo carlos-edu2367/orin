@@ -39,6 +39,10 @@ ALWAYS_LOADED_CODE_TOOLS: frozenset[str] = frozenset({
     "preview_start",
     "preview_stop",
     "search_mcp_tools",
+    "remember",
+    "recall",
+    "use_skill",
+    "search_skills",
 })
 
 FOLLOW_UP_TOOLS: Mapping[str, tuple[str, ...]] = {

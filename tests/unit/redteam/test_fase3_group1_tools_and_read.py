@@ -110,7 +110,7 @@ def _make_runtime(
 
 
 def test_r3_1_always_loaded_code_tools_exact_15_literal() -> None:
-    """Spec R3.1 / Task 1: ALWAYS_LOADED_CODE_TOOLS must match the exact 15 core tools."""
+    """Spec R3.1 / Task 1 + Onda 1 R-09: ALWAYS_LOADED_CODE_TOOLS has the 15 core tools + 4 memory/skill tools."""
     expected_internal = {
         "read_file",
         "write_file",
@@ -127,9 +127,13 @@ def test_r3_1_always_loaded_code_tools_exact_15_literal() -> None:
         "preview_start",
         "preview_stop",
         "search_mcp_tools",
+        "remember",
+        "recall",
+        "use_skill",
+        "search_skills",
     }
     assert ALWAYS_LOADED_CODE_TOOLS == expected_internal
-    assert len(ALWAYS_LOADED_CODE_TOOLS) == 15
+    assert len(ALWAYS_LOADED_CODE_TOOLS) == 19
     assert ALWAYS_LOADED_CODE_TOOLS <= CODE_MODE_CORE_TOOLS
 
 

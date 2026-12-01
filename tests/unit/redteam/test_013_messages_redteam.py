@@ -763,10 +763,16 @@ def test_redteam_09_build_initial_user_content_preserves_reminders_on_85_pre_com
         reminders=reminders,
         on_reminder_ack=acked.append,
     )
-    compacted_calls: list[int] = []
+    compacted_calls: list[tuple[str, int | None]] = []
 
-    def _fake_compact(messages: list[dict[str, object]], turn: dict[str, object]) -> None:
-        compacted_calls.append(1)
+    def _fake_compact(
+        messages: list[dict[str, object]],
+        turn: dict[str, object],
+        *,
+        trigger: str = "auto",
+        char_cap: int | None = None,
+    ) -> None:
+        compacted_calls.append((trigger, char_cap))
         # Shrink prior messages so recursive call fits easily
         messages[:] = [{"role": "user", "content": "Pergunta atual"}]
 
@@ -789,7 +795,9 @@ def test_redteam_09_build_initial_user_content_preserves_reminders_on_85_pre_com
     )
 
     blocks = runner._build_initial_user_content(tool_schemas=[])
-    assert compacted_calls == [1], "Expected 85% pre-compaction to trigger recursion"
+    assert len(compacted_calls) == 1, "Expected 85% pre-compaction to trigger recursion"
+    assert compacted_calls[0][0] == "pre85"
+    assert compacted_calls[0][1] == runner._prior_history_char_cap()
     combined_text = "\n".join(str(b.get("text") or "") for b in blocks)
     assert "Diretriz crítica do usuário" in combined_text, combined_text
     assert acked == ["ctrl-precompact-1"], acked

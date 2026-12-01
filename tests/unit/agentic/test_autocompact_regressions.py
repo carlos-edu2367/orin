@@ -130,3 +130,99 @@ def test_repaired_prompt_count_does_not_include_memory_twice() -> None:
         "skills_tokens": 0, "mcps_tokens": 0, "memory_tokens": 150,
     })
     assert repaired["system_prompt_tokens"] == 250
+
+
+def test_pre_compact_respects_autocompact_false_above_85_percent() -> None:
+    """R-10: pre-spawn compaction in NativeTurnRunner must not run when autocompact=False even above 85% window."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from agentos.agentic.native_turn import NativeTurnRunner
+
+    store = Store()
+    provider = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=None, history_in_system_prompt=False)),
+    )
+    runtime = AgenticTurnRuntime(
+        store=store,
+        provider=provider,
+        autocompact=False,
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=10_000, context_window_tokens=10_000),
+    )
+    # > 85% of 10_000 context_window_tokens (~11_000+ tokens)
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": f"old {index} " + "x" * 5_000, "_sequence": index + 1} for index in range(9)
+    ]
+    messages.append({"role": "user", "content": "current request", "_sequence": 10})
+    runtime._pinned_index = len(messages) - 1
+
+    calls: list[dict[str, object]] = []
+    runtime._compact_keeping_recent = lambda *args, **kwargs: calls.append(dict(kwargs)) or True  # type: ignore[method-assign]
+
+    runner = NativeTurnRunner(
+        runtime,
+        provider,
+        store.turn,
+        turn_id=str(store.turn["turn_id"]),
+        messages=messages,
+        deadline=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    assert runtime._estimated_tokens({"messages": messages, "tools": []}) > int(10_000 * 0.85)
+    runner._build_initial_user_content([])
+    assert calls == []
+    assert runtime._compaction_count == 0
+
+
+def test_pre_compact_uses_autocompact_threshold_when_enabled() -> None:
+    """R-10: pre-spawn compaction uses runtime._autocompact_threshold() and passes trigger='pre85'."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from agentos.agentic.native_turn import NativeTurnRunner
+
+    store = Store()
+    provider = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=40_000, history_in_system_prompt=False)),
+    )
+    # Explicit threshold 4_000 on a 100_000 window: 5_000 tokens is far below 85% of 100_000 (85_000)
+    # yet crosses _autocompact_threshold() (max(100_000 // 4, 4_000) -> 4_000 when max_context_tokens=12_000).
+    runtime = AgenticTurnRuntime(
+        store=store,
+        provider=provider,
+        autocompact=4_000,
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=12_000, context_window_tokens=100_000),
+    )
+    assert runtime._autocompact_threshold() == 4_000
+    messages: list[dict[str, object]] = [
+        {"role": "user", "content": f"old {index} " + "x" * 2_500, "_sequence": index + 1} for index in range(8)
+    ]
+    messages.append({"role": "user", "content": "current request", "_sequence": 9})
+    runtime._pinned_index = len(messages) - 1
+
+    captured: list[dict[str, object]] = []
+    orig_compact = runtime._compact_keeping_recent
+
+    def _spy_compact(msgs, turn, **kwargs):
+        captured.append(dict(kwargs))
+        return orig_compact(msgs, turn, **kwargs)
+
+    runtime._compact_keeping_recent = _spy_compact  # type: ignore[method-assign]
+    runner = NativeTurnRunner(
+        runtime,
+        provider,
+        store.turn,
+        turn_id=str(store.turn["turn_id"]),
+        messages=messages,
+        deadline=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    runner._build_initial_user_content([])
+    assert captured == [{"trigger": "pre85", "char_cap": runner._prior_history_char_cap()}]
+    assert runtime._compaction_count == 1
+    compacted_events = [payload for state, payload in store.states if state == "context_compacted"]
+    assert compacted_events and compacted_events[-1]["trigger"] == "pre85"
+    assert compacted_events[-1]["context_window_tokens"] == 100_000
+    assert compacted_events[-1]["max_context_tokens"] == 12_000

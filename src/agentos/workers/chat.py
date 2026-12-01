@@ -217,6 +217,9 @@ class _RuntimeStore:
         if callable(excluder):
             excluder(turn)
 
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        self._worker._refresh_heartbeat_if_due()
+
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
         self._worker._refresh_heartbeat_if_due()
         # Public activity is published by the session before this is called;

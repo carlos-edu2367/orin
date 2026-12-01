@@ -77,6 +77,7 @@ AUTOCOMPACT_OUTPUT_RESERVE_TOKENS = 20_000
 AUTOCOMPACT_MARGIN_TOKENS = 13_000
 AUTOCOMPACT_WINDOW_FRACTION = 0.90
 AUTOCOMPACT_MAX_TOKENS = 400_000
+COMPACTION_TRIGGERS = frozenset({"char_cap", "threshold", "pre85", "overflow", "manual", "cli", "auto"})
 
 #
 PREFIX_CACHING_PROVIDERS = frozenset({"anthropic"})
@@ -450,6 +451,7 @@ class AgenticTurnRuntime:
         self._last_status_nudge_at: datetime | None = None
         self._max_tokens_recoveries = 0
         self._stream_resumes_used = 0
+        self._last_lifecycle_state: str | None = None
         self._tool_effects_lock = threading.Lock()
         self._in_flight_tool_effects: dict[str, str] = {}
         self._unknown_tool_effects: dict[str, str] = {}
@@ -2098,7 +2100,14 @@ class AgenticTurnRuntime:
         deduped = self._dedupe_stale_reads(messages)
         shrunk = self._microcompact(messages, keep_recent_units=1, max_chars=AGED_TOOL_RESULT_CHARS)
         before_len = len(messages)
-        self._run_compaction(messages, turn, keep_units=min(2, CONTEXT_COMPACTION_KEEP_UNITS), allow_block=False)
+        self._run_compaction(
+            messages,
+            turn,
+            keep_units=min(2, CONTEXT_COMPACTION_KEEP_UNITS),
+            allow_block=False,
+            trigger="overflow",
+            char_cap=None,
+        )
         self._age_tool_results(messages, keep_recent=1)
         self._release_read_stubs(messages)
         return deduped > 0 or shrunk > 0 or len(messages) < before_len
@@ -2121,25 +2130,47 @@ class AgenticTurnRuntime:
             if self._microcompact(messages, keep_recent=MICROCOMPACT_KEEP_RECENT):
                 self._release_read_stubs(messages)
                 estimate = self._estimated_tokens({"messages": messages, "tools": tool_schemas}) + overhead
-                self._persist_compact_boundary(turn, kind="microcompact", trigger="auto", pre_tokens=before, post_tokens=estimate)
+                self._persist_compact_boundary(
+                    turn,
+                    kind="microcompact",
+                    trigger="threshold",
+                    pre_tokens=before,
+                    post_tokens=estimate,
+                    context_window_tokens=self.limits.context_window_tokens,
+                    max_context_tokens=self.limits.max_context_tokens,
+                    char_cap=None,
+                )
                 if self.context_reporting:
                     self._life(turn, "context_microcompacted", pre_tokens=before, post_tokens=estimate)
         if threshold is None or estimate < threshold:
             return
-        self._compact_keeping_recent(messages, turn)
+        self._compact_keeping_recent(messages, turn, trigger="threshold", char_cap=None)
 
-    def _compact_keeping_recent(self, messages: list[dict[str, object]], turn: Mapping[str, object]) -> bool:
+    def _compact_keeping_recent(
+        self,
+        messages: list[dict[str, object]],
+        turn: Mapping[str, object],
+        *,
+        trigger: str = "threshold",
+        char_cap: int | None = None,
+    ) -> bool:
         """Summarize keeping the usual recent units; with too few units for that, keep only the last two.
 
         A window filled by a handful of large units (big tool results, a small local model) has no more
         than ``CONTEXT_COMPACTION_KEEP_UNITS`` units, so the first attempt folds nothing and the old units
         would only be dropped by the trim, with no summary.
         """
-        if self._run_compaction(messages, turn, keep_units=CONTEXT_COMPACTION_KEEP_UNITS):
+        if self._run_compaction(
+            messages,
+            turn,
+            keep_units=CONTEXT_COMPACTION_KEEP_UNITS,
+            trigger=trigger,
+            char_cap=char_cap,
+        ):
             return True
         if self._last_compaction_block is not None:
             return False
-        return self._run_compaction(messages, turn, keep_units=2)
+        return self._run_compaction(messages, turn, keep_units=2, trigger=trigger, char_cap=char_cap)
 
     def _prompt_overhead_tokens(self) -> int:
         """Tokens every request carries outside ``messages``: system prompt, volatile prompt, contract, first-user context."""
@@ -2191,6 +2222,7 @@ class AgenticTurnRuntime:
         allow_block: bool = True,
         trigger: str = "auto",
         custom_instructions: str = "",
+        char_cap: int | None = None,
     ) -> bool:
         self._last_compaction = None
         self._last_compaction_block = None
@@ -2273,18 +2305,39 @@ class AgenticTurnRuntime:
         self._compaction_count += 1
         post_tokens = self._estimated_tokens({"messages": messages})
         self._last_compaction = {"pre_tokens": pre_tokens, "post_tokens": post_tokens}
+        window_tokens = self.limits.context_window_tokens
+        max_ctx = self.limits.max_context_tokens
         if folded_through is not None:
             # No sequenced message was folded (only this turn's own steps): nothing
             # in the stored history is summarized, so no boundary is written.
             self._persist_compact_boundary(
-                turn, kind="compact", trigger=trigger, pre_tokens=pre_tokens, post_tokens=post_tokens,
-                summary=body, through_sequence=folded_through,
+                turn,
+                kind="compact",
+                trigger=trigger,
+                pre_tokens=pre_tokens,
+                post_tokens=post_tokens,
+                summary=body,
+                through_sequence=folded_through,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
             )
         if self.context_reporting:
             self._life(
-                turn, "context_compacted", removed_messages=len(compact_indices),
-                summary_tokens=self._estimated_tokens(replacement), compaction_count=self._compaction_count,
-                boundary="compact", trigger=trigger, pre_tokens=pre_tokens, post_tokens=post_tokens,
+                turn,
+                "context_compacted",
+                removed_messages=len(compact_indices),
+                summary_tokens=self._estimated_tokens(replacement),
+                compaction_count=self._compaction_count,
+                boundary="compact",
+                trigger=trigger,
+                pre_tokens=pre_tokens,
+                post_tokens=post_tokens,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
+                provider=turn.get("provider"),
+                model_id=turn.get("model_id"),
             )
         self._hooks(turn, "PostCompact", compaction_count=self._compaction_count)
         self._emit(HookEvent.POST_COMPACT, trigger=trigger, compaction_count=self._compaction_count, pre_tokens=pre_tokens, post_tokens=post_tokens)
@@ -3606,7 +3659,47 @@ class AgenticTurnRuntime:
                 pass
         self._life(turn, event_type.value, summary=summary, **payload)
 
+    _TRANSITION_LIFECYCLE_STATES = frozenset({
+        "waiting_tool",
+        "waiting_model",
+        "waiting_subagents",
+        "waiting_user",
+        "waiting_user_in_turn",
+        "retrying",
+        "provider_waiting",
+        "thinking",
+        "finalizing",
+        "completed",
+        "failed",
+        "cancelled",
+    })
+
+    @staticmethod
+    def _call_turn_heartbeat(store: object, turn: dict[str, object]) -> bool:
+        hb = getattr(store, "heartbeat", None)
+        if not callable(hb):
+            return False
+        # Avoid calling PostgresChatStore.heartbeat(component: str) or proxies wrapping it.
+        code = getattr(hb, "__code__", None)
+        if code is not None:
+            arg_names = code.co_varnames[: code.co_argcount]
+            param_names = arg_names[1:] if getattr(hb, "__self__", None) is not None else arg_names
+            if param_names and param_names[0] == "component":
+                return False
+        hb(turn)
+        return True
+
     def _life(self, turn: dict[str, object], state: str, **payload: object) -> None:
+        last_state = getattr(self, "_last_lifecycle_state", None)
+        if state == "running" and not payload:
+            if last_state == "running":
+                self._call_turn_heartbeat(self.store, turn)
+                return
+            self._last_lifecycle_state = "running"
+        elif state == "running":
+            self._last_lifecycle_state = "running"
+        elif state in self._TRANSITION_LIFECYCLE_STATES:
+            self._last_lifecycle_state = state
         if hasattr(self.store, "lifecycle"):
             self.store.lifecycle(turn, state, **payload)
 

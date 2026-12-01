@@ -1452,7 +1452,12 @@ class _SubagentStore:
                     self._on_tool_activity(state, name)
                 except Exception:
                     pass
+        if state == "waiting_model":
+            self.heartbeat(turn)
         self._session.emit_lifecycle(turn, state, agent_id=self.agent_id, agent_name=self.name, **payload)
+
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        AgenticTurnRuntime._call_turn_heartbeat(self._session.store, turn)
 
     def record_step(self, turn: dict[str, object], **values: object) -> None:
         payload = values.get("payload")
@@ -1555,6 +1560,13 @@ class _MainAgentStore:
             is_goal_turn=bool(turn.get("is_goal_turn")),
         )
         return history
+
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        if AgenticTurnRuntime._call_turn_heartbeat(self._inner, turn):
+            return
+        forward = getattr(self._inner, "lifecycle", None)
+        if callable(forward):
+            forward(turn, "waiting_model")
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
         self._session.emit_lifecycle(turn, state, **payload)
@@ -1764,6 +1776,8 @@ class TurnSession:
             self.turn["live_mode"] = True
         self._built_system_prompt: str | None = None
         self._built_volatile_prompt: str | None = None
+        self._actor_lifecycle_state: dict[str, str] = {}
+        self._actor_lifecycle_key: dict[str, tuple[str, str]] = {}
         self.lifecycle: LifecycleBus | None = lifecycle
         # The turn model's catalog prices; the cost estimator uses them when the provider reports no cost.
         self.catalog_pricing = dict(catalog_pricing) if catalog_pricing else None
@@ -2086,6 +2100,39 @@ class TurnSession:
             )
             if char_name:
                 base["character_name"] = char_name
+        actor_states = self.__dict__.setdefault("_actor_lifecycle_state", {})
+        actor_keys = self.__dict__.setdefault("_actor_lifecycle_key", {})
+        actor_running_active = self.__dict__.setdefault("_actor_running_active", set())
+        _non_phase_states = {
+            "waiting_model",
+            "provider_waiting",
+            "retrying",
+            "waiting_subagents",
+            "running",
+            "context_updated",
+            "context_compacting",
+            "context_microcompacted",
+            "context_compacted",
+            "code_verification",
+            "plugin_hook",
+            "model_switched",
+            "queued_input",
+            "completed_with_caveats",
+            AgentActivityEventType.SPEAK_BLOCK_STARTED.value,
+            AgentActivityEventType.SPEAK_DELTA.value,
+            AgentActivityEventType.SPEAK_CHUNK_READY.value,
+            AgentActivityEventType.SPEAK_FILLER_TRIGGERED.value,
+            AgentActivityEventType.SPEAK_INTERRUPTED.value,
+            AgentActivityEventType.SPEAK_FINISHED.value,
+            AgentActivityEventType.CODE_SESSION_PROGRESS.value,
+        }
+        if state not in _non_phase_states and not (
+            state == "thinking_delta" and not str(payload.get("delta") or "").strip()
+        ):
+            actor_states[actor] = state
+            actor_keys.pop(actor, None)
+            if state in {"waiting_user", "waiting_user_in_turn", "completed", "failed", "cancelled"}:
+                actor_running_active.discard(actor)
         if state == "thinking_delta":
             delta_text = str(payload.get("delta") or "")
             if not delta_text.strip():
@@ -2419,6 +2466,12 @@ class TurnSession:
                 "waiting_for_slot": True,
                 "queue_position": position,
             }
+            dedup_key = (state, wait_summary)
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             if is_subagent:
                 self._record(
                     AgentActivityEventType.TOOL_PROGRESSED,
@@ -2436,16 +2489,24 @@ class TurnSession:
                 )
             return
         if state == "retrying":
+            attempt = payload.get("attempt")
+            retry_summary = f"{agent_name or 'Subagente'} tentando novamente" if is_subagent else "Tentando novamente"
+            dedup_key = (state, f"{retry_summary}:{attempt}")
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             if is_subagent:
                 self._record(
                     AgentActivityEventType.TOOL_PROGRESSED,
-                    f"{agent_name or 'Subagente'} tentando novamente",
-                    {**base, "attempt": payload.get("attempt")},
+                    retry_summary,
+                    {**base, "attempt": attempt},
                     agent_id=actor,
                     parent_agent_id=self._parent_of(actor),
                 )
             else:
-                self._record(AgentActivityEventType.TURN_STARTED, "Tentando novamente", {**base, "attempt": payload.get("attempt")}, agent_id=actor)
+                self._record(AgentActivityEventType.TURN_STARTED, retry_summary, {**base, "attempt": attempt}, agent_id=actor)
             return
         if state == "queued_input":
             queued_payload: dict[str, object] = {
@@ -2472,14 +2533,30 @@ class TurnSession:
         if state == "waiting_subagents":
             agents_list = [str(a) for a in (payload.get("agents") or ()) if str(a).strip()]
             names_str = ", ".join(agents_list) or "subagentes"
+            summary = f"Aguardando {names_str}"
+            dedup_key = (state, summary)
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             self._record(
                 AgentActivityEventType.TURN_STARTED,
-                f"Aguardando {names_str}",
+                summary,
                 {**base, "waiting_subagents": True, "agents": agents_list},
                 agent_id=actor,
             )
             return
         if state == "waiting_model":
+            # Main-agent liveness stays on the worker heartbeat and writes 0 rows to conversation_activity_events (D-11).
+            if not is_subagent:
+                actor_states[actor] = "waiting_model"
+                actor_keys.pop(actor, None)
+                return
+            if actor_states.get(actor) == "waiting_model":
+                return
+            actor_states[actor] = "waiting_model"
+            actor_keys.pop(actor, None)
             seconds = int(payload.get("seconds") or 0)
             wait_summary = f"pensando há {seconds} s" if seconds > 0 else "pensando"
             wait_payload = {
@@ -2489,21 +2566,13 @@ class TurnSession:
                 "phase": "waiting_model",
                 "waiting_model": True,
             }
-            if is_subagent:
-                self._record(
-                    AgentActivityEventType.TOOL_PROGRESSED,
-                    wait_summary,
-                    wait_payload,
-                    agent_id=actor,
-                    parent_agent_id=self._parent_of(actor),
-                )
-            else:
-                self._record(
-                    AgentActivityEventType.TURN_STARTED,
-                    wait_summary,
-                    wait_payload,
-                    agent_id=actor,
-                )
+            self._record(
+                AgentActivityEventType.TOOL_PROGRESSED,
+                wait_summary,
+                wait_payload,
+                agent_id=actor,
+                parent_agent_id=self._parent_of(actor),
+            )
             return
         if state == "model_switched":
             self._record(
@@ -2528,14 +2597,21 @@ class TurnSession:
                 **base, "hook_id": hook_id, "hook_event": payload.get("hook_event"), "status": payload.get("status"),
             }, agent_id=actor)
             return
-        if state == "running" and agent_id is not None:
-            self._record(
-                AgentActivityEventType.TURN_STARTED,
-                f"{agent_name or 'Subagente'} trabalhando",
-                base,
-                agent_id=actor,
-                parent_agent_id=self._parent_of(actor) if is_subagent else None,
-            )
+        if state == "running":
+            actor_states[actor] = "running"
+            actor_keys.pop(actor, None)
+            if agent_id is not None:
+                if actor not in actor_running_active:
+                    actor_running_active.add(actor)
+                    self._record(
+                        AgentActivityEventType.TURN_STARTED,
+                        f"{agent_name or 'Subagente'} trabalhando",
+                        base,
+                        agent_id=actor,
+                        parent_agent_id=self._parent_of(actor) if is_subagent else None,
+                    )
+            else:
+                actor_running_active.add(actor)
             return
         if state == "completed_with_caveats":
             summary_text = str(payload.get("summary") or "Concluído com pendências")[:240]

@@ -746,6 +746,9 @@ conversation_compact_boundaries = Table(
     Column("compact_trigger", String(16), nullable=False), Column("pre_tokens", Integer, nullable=False),
     Column("post_tokens", Integer, nullable=True), Column("cumulative_dropped_tokens", Integer, nullable=True),
     Column("summary", Text(), nullable=True), Column("through_sequence", Integer, nullable=True),
+    Column("context_window_tokens", Integer, nullable=True),
+    Column("max_context_tokens", Integer, nullable=True),
+    Column("char_cap", Integer, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 Index("ix_conversation_compact_boundaries_conversation", conversation_compact_boundaries.c.conversation_id, conversation_compact_boundaries.c.id)

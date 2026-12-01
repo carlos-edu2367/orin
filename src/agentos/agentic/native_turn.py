@@ -2746,24 +2746,55 @@ class _RunnerSink:
         )
 
     def on_compacted(self) -> None:
-        self._runner.runtime._compaction_count += 1
-        if self._runner.runtime.context_reporting:
+        runtime = self._runner.runtime
+        runtime._compaction_count += 1
+        char_cap = self._runner._prior_history_char_cap()
+        window_tokens = runtime.limits.context_window_tokens
+        max_ctx = runtime.limits.max_context_tokens
+        try:
+            estimated_pre_tokens = max(
+                0, int(runtime._estimated_tokens({"messages": self._runner.messages}))
+            )
+            runtime._persist_compact_boundary(
+                self._runner.turn,
+                kind="compact",
+                trigger="cli",
+                pre_tokens=estimated_pre_tokens,
+                post_tokens=None,
+                summary=None,
+                through_sequence=None,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
+            )
+        except Exception:  # noqa: BLE001 - telemetry never breaks the turn
+            pass
+        if runtime.context_reporting:
             # The CLI folded its own session: tell the UI (the next usage report brings the new size).
             try:
-                self._runner.runtime._life(
-                    self._runner.turn, "context_compacted", boundary="compact", trigger="auto",
-                    source="cli", compaction_count=self._runner.runtime._compaction_count,
+                runtime._life(
+                    self._runner.turn,
+                    "context_compacted",
+                    boundary="compact",
+                    trigger="cli",
+                    source="cli",
+                    compaction_count=runtime._compaction_count,
+                    context_window_tokens=window_tokens,
+                    max_context_tokens=max_ctx,
+                    char_cap=char_cap,
+                    provider=self._runner.turn.get("provider"),
+                    model_id=self._runner.turn.get("model_id"),
                 )
             except Exception:  # noqa: BLE001 - a notice never breaks the turn
                 pass
         try:
-            self._runner.runtime._release_read_stubs(
+            runtime._release_read_stubs(
                 self._runner.messages, folded=True
             )
         except Exception:
             pass
         try:
-            self._runner.runtime._succeeded_reads.clear()
+            runtime._succeeded_reads.clear()
         except Exception:
             pass
 
@@ -3017,14 +3048,13 @@ class NativeTurnRunner:
             total_prior_chars = sum(
                 len(str(b.get("text") or "")) for b in prior_blocks
             )
-            eff_window = self.runtime.limits.context_window_tokens
+            threshold = self.runtime._autocompact_threshold()
             if (
                 _allow_pre_compact
-                and eff_window is not None
-                and eff_window > 0
+                and threshold is not None
+                and threshold > 0
                 and self.runtime._compaction_count < 8
             ):
-                threshold_85 = int(eff_window * 0.85)
                 est_blocks_tokens = (
                     (total_prior_chars + reserved_tail_chars) // 4
                     + len(cur_images) * 1200
@@ -3034,13 +3064,18 @@ class NativeTurnRunner:
                     self.runtime._estimated_tokens({"messages": source_msgs, "tools": tool_schemas})
                     + self.runtime._prompt_overhead_tokens()
                 )
-                if max(est_blocks_tokens, est_msgs_tokens) > threshold_85:
+                if max(est_blocks_tokens, est_msgs_tokens) >= threshold:
                     self.runtime._age_tool_results(self.messages, keep_recent=0)
                     self.runtime._release_read_stubs(self.messages)
                     try:
-                        self.runtime._compact_keeping_recent(self.messages, self.turn)
+                        self.runtime._compact_keeping_recent(
+                            self.messages,
+                            self.turn,
+                            trigger="pre85",
+                            char_cap=self._prior_history_char_cap(),
+                        )
                     except Exception:  # noqa: BLE001 - safety truncation below still bounds the prompt
-                        _LOGGER.warning("native turn: pre-spawn 85%% compaction failed", exc_info=True)
+                        _LOGGER.warning("native turn: pre-spawn compaction failed", exc_info=True)
                     refreshed_window: list[dict[str, object]] | None = None
                     if window is not None:
                         refreshed_window = self.runtime._request_messages(self.messages)
@@ -3379,12 +3414,16 @@ class NativeTurnRunner:
         char_cap = self._prior_history_char_cap()
         pinned = runtime._pinned_index if isinstance(runtime._pinned_index, int) else len(self.messages)
 
-        def _over() -> bool:
+        def _measure() -> tuple[int, int]:
             prior_chars = sum(runtime._estimated_tokens(item) * 4 for item in self.messages[:pinned])
             estimate = (
                 runtime._estimated_tokens({"messages": self.messages, "tools": tool_schemas})
                 + runtime._prompt_overhead_tokens()
             )
+            return prior_chars, estimate
+
+        def _over() -> bool:
+            prior_chars, estimate = _measure()
             return estimate >= trigger or (char_cap is not None and prior_chars > char_cap)
 
         if not _over():
@@ -3392,10 +3431,21 @@ class NativeTurnRunner:
         # First step, no model call: earlier turns' tool results shrink to AGED_TOOL_RESULT_CHARS.
         runtime._age_tool_results(self.messages, keep_recent=0)
         runtime._release_read_stubs(self.messages)
-        if threshold is None or not _over():
+        if threshold is None:
             return False
+        prior_chars, estimate = _measure()
+        over_tokens = estimate >= trigger
+        over_char_cap = char_cap is not None and prior_chars > char_cap
+        if not (over_tokens or over_char_cap):
+            return False
+        real_trigger = "char_cap" if (over_char_cap and not over_tokens) else "threshold"
         try:
-            return runtime._compact_keeping_recent(self.messages, self.turn)
+            return runtime._compact_keeping_recent(
+                self.messages,
+                self.turn,
+                trigger=real_trigger,
+                char_cap=char_cap,
+            )
         except Exception:  # noqa: BLE001 - the cap below still bounds the prompt
             _LOGGER.warning("native turn: prior-history compaction failed", exc_info=True)
             return False
@@ -4785,7 +4835,14 @@ class NativeTurnRunner:
         self.runtime._age_tool_results(self.messages, keep_recent=0)
         self.runtime._release_read_stubs(self.messages)
         try:
-            compacted = bool(self.runtime._compact_keeping_recent(self.messages, self.turn))
+            compacted = bool(
+                self.runtime._compact_keeping_recent(
+                    self.messages,
+                    self.turn,
+                    trigger="overflow",
+                    char_cap=self._prior_history_char_cap(),
+                )
+            )
         except Exception:  # noqa: BLE001 - reactive compaction failure becomes a clean CONTEXT_LENGTH_EXCEEDED
             _LOGGER.warning("native turn: reactive context-overflow compaction failed", exc_info=True)
             return False

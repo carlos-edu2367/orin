@@ -652,6 +652,9 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
         ("conversation_agent_controls", "sender_kind", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_agent_controls", "sender_agent_id", "VARCHAR(64)"),
         ("conversation_agent_controls", "delivered_at", timestamp),
+        ("conversation_compact_boundaries", "context_window_tokens", "INTEGER"),
+        ("conversation_compact_boundaries", "max_context_tokens", "INTEGER"),
+        ("conversation_compact_boundaries", "char_cap", "INTEGER"),
     ):
         try:
             inspector = sa_inspect(engine)
@@ -2823,6 +2826,9 @@ class PostgresChatStore:
         post_tokens: int | None = None,
         summary: str | None = None,
         through_sequence: int | None | object = _UNSET,
+        context_window_tokens: int | None = None,
+        max_context_tokens: int | None = None,
+        char_cap: int | None = None,
     ) -> dict[str, object] | None:
         """Persist a compaction.
 
@@ -2834,6 +2840,9 @@ class PostgresChatStore:
             raise ValueError("unknown boundary kind")
         now = datetime.now(UTC)
         conversation_id = str(turn["conversation_id"])
+        win_tokens = None if context_window_tokens is None else int(context_window_tokens)
+        max_ctx_tokens = None if max_context_tokens is None else int(max_context_tokens)
+        cap_chars = None if char_cap is None else int(char_cap)
         with self._engine.begin() as c:
             through: int | None = None
             if kind == "compact" and through_sequence is not _UNSET:
@@ -2854,11 +2863,18 @@ class PostgresChatStore:
                 turn_id=str(turn.get("turn_id") or ""), kind=kind, compact_trigger=str(trigger or "auto")[:16],
                 pre_tokens=max(0, int(pre_tokens)), post_tokens=None if post_tokens is None else max(0, int(post_tokens)),
                 cumulative_dropped_tokens=cumulative, summary=(summary[:200_000] if summary else None),
-                through_sequence=through, created_at=now,
+                through_sequence=through,
+                context_window_tokens=win_tokens,
+                max_context_tokens=max_ctx_tokens,
+                char_cap=cap_chars,
+                created_at=now,
             ))
         return {
             "boundary_id": boundary_id, "kind": kind, "trigger": trigger, "pre_tokens": int(pre_tokens),
             "post_tokens": post_tokens, "cumulative_dropped_tokens": cumulative,
+            "context_window_tokens": win_tokens,
+            "max_context_tokens": max_ctx_tokens,
+            "char_cap": cap_chars,
         }
 
     def context_usage(self, conversation_id: str, user_id: str) -> dict[str, object]:
