@@ -216,6 +216,27 @@ def test_broker_scope_validation_ttl_cleanup_and_finally_removal(tmp_path: Path)
     # Wrong turn_id raises PermissionRequestScopeError
     with pytest.raises(PermissionRequestScopeError):
         broker.resolve_request(req_id, decision="allow_once", expected_conversation_id="conv-A", expected_turn_id="turn-B")
+    # Missing expected_conversation_id or expected_turn_id fails closed (B-06)
+    with pytest.raises(PermissionRequestScopeError):
+        broker.resolve_request(req_id, decision="allow_once")
+    with pytest.raises(PermissionRequestScopeError):
+        broker.resolve_request(req_id, decision="allow_once", expected_conversation_id="conv-A")
+    with pytest.raises(PermissionRequestScopeError):
+        broker.resolve_request(req_id, decision="allow_once", expected_turn_id="turn-A")
+    # Unscoped request on disk cannot be resolved by an arbitrary conversation/turn (B-06)
+    unscoped = broker.create_permission_request(
+        tool_name="run_command",
+        arguments={"command": "echo unscoped"},
+        conversation_id=None,
+        turn_id=None,
+    )
+    with pytest.raises(PermissionRequestScopeError):
+        broker.resolve_request(
+            unscoped["request_id"],
+            decision="allow_once",
+            expected_conversation_id="conv-attacker",
+            expected_turn_id="turn-attacker",
+        )
     # Matching scope succeeds
     resolved = broker.resolve_request(req_id, decision="allow_once", expected_conversation_id="conv-A", expected_turn_id="turn-A")
     assert resolved["decision"] == "allow_once"

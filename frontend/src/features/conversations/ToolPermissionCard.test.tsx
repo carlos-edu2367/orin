@@ -560,4 +560,29 @@ describe('Fase B: ToolPermissionCard, 4 Permission Modes & Rewind UI', () => {
     expect(screen.getByText('Negar')).toBeInTheDocument()
     expect(screen.getByText('Permitir')).toBeInTheDocument()
   })
+
+  it('B-07: renders permanent workspace trust button for untrusted preview_start even when offersStandingRule is false', () => {
+    const onDecision = vi.fn().mockResolvedValue(undefined)
+    render(
+      <ToolPermissionCard
+        request={{
+          requestId: 'req-preview-trust-1',
+          toolName: 'preview_start',
+          command: 'npm run dev',
+          offersStandingRule: false,
+          offersWorkspaceTrust: true,
+          launchSpec: {
+            command: 'npm run dev',
+            workspaceTrusted: false,
+          },
+        }}
+        onDecision={onDecision}
+      />,
+    )
+    expect(screen.queryByTestId('tool-permission-allow-conversation')).not.toBeInTheDocument()
+    const trustBtn = screen.getByText('Confiar neste workspace (permanente)')
+    expect(trustBtn).toBeInTheDocument()
+    fireEvent.click(trustBtn)
+    expect(onDecision).toHaveBeenCalledWith('allow_always')
+  })
 })

@@ -451,7 +451,12 @@ def test_b01_toctou_blocked_on_tool_and_http_without_rereading_launch_json(
         # Mutate launch.json while user is reviewing the permission card
         launch1.write_text(json.dumps(evil_cfg), encoding="utf-8")
         threading.Thread(
-            target=lambda: broker1.resolve_request(str(rec["request_id"]), decision="allow_once"),
+            target=lambda: broker1.resolve_request(
+                str(rec["request_id"]),
+                decision="allow_once",
+                expected_conversation_id=str(rec.get("conversation_id") or ""),
+                expected_turn_id=str(rec.get("turn_id") or ""),
+            ),
             daemon=True,
         ).start()
 
@@ -464,6 +469,8 @@ def test_b01_toctou_blocked_on_tool_and_http_without_rereading_launch_json(
         interactive_permissions=True,
         on_permission_request=on_req,
         user_id="user-toctou",
+        conversation_id="conv-toctou",
+        turn_id="turn-toctou",
     )
     try:
         out = ts1.invoke("preview_start", {"name": "WebApp", "wait_timeout": 0.6})
@@ -588,7 +595,12 @@ def test_b03_single_prompt_in_ask_and_accept_edits_and_immediate_refusal_in_dont
         def on_req(rec: dict[str, Any], _b: ToolPermissionBroker = broker, _p: list[dict[str, Any]] = prompts) -> None:
             _p.append(dict(rec))
             threading.Thread(
-                target=lambda: _b.resolve_request(str(rec["request_id"]), decision="allow_once"),
+                target=lambda: _b.resolve_request(
+                    str(rec["request_id"]),
+                    decision="allow_once",
+                    expected_conversation_id=str(rec.get("conversation_id") or ""),
+                    expected_turn_id=str(rec.get("turn_id") or ""),
+                ),
                 daemon=True,
             ).start()
 
@@ -601,6 +613,8 @@ def test_b03_single_prompt_in_ask_and_accept_edits_and_immediate_refusal_in_dont
             interactive_permissions=True,
             on_permission_request=on_req,
             user_id="user-b03",
+            conversation_id="conv-b03",
+            turn_id="turn-b03",
         )
         out = ts.invoke("preview_start", {"name": "Dev"})
         assert out.status == "succeeded", f"{mode.value}: {out.content}"
@@ -650,7 +664,12 @@ def test_b03_single_prompt_in_ask_and_accept_edits_and_immediate_refusal_in_dont
     def on_req_deny(rec: dict[str, Any]) -> None:
         prompts_trusted.append(dict(rec))
         threading.Thread(
-            target=lambda: broker_trusted.resolve_request(str(rec["request_id"]), decision="deny"),
+            target=lambda: broker_trusted.resolve_request(
+                str(rec["request_id"]),
+                decision="deny",
+                expected_conversation_id=str(rec.get("conversation_id") or ""),
+                expected_turn_id=str(rec.get("turn_id") or ""),
+            ),
             daemon=True,
         ).start()
 
@@ -663,6 +682,8 @@ def test_b03_single_prompt_in_ask_and_accept_edits_and_immediate_refusal_in_dont
         interactive_permissions=True,
         on_permission_request=on_req_deny,
         user_id="user-b03",
+        conversation_id="conv-b03-trusted",
+        turn_id="turn-b03-trusted",
     )
     out_denied = ts_trusted_ask.invoke("preview_start", {"name": "Dev"})
     assert out_denied.status == "failed"
@@ -897,7 +918,12 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
         def on_req(rec: dict[str, Any]) -> None:
             observed_records.append(dict(rec))
             threading.Thread(
-                target=lambda: broker.resolve_request(str(rec["request_id"]), decision=decision_to_submit),
+                target=lambda: broker.resolve_request(
+                    str(rec["request_id"]),
+                    decision=decision_to_submit,
+                    expected_conversation_id=str(rec.get("conversation_id") or ""),
+                    expected_turn_id=str(rec.get("turn_id") or ""),
+                ),
                 daemon=True,
             ).start()
 
@@ -910,6 +936,8 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
             interactive_permissions=True,
             on_permission_request=on_req,
             user_id="user-tool",
+            conversation_id="conv-tool",
+            turn_id="turn-tool",
         )
         return ts.invoke("preview_start", {"name": "DevServer"})
 
@@ -1492,7 +1520,12 @@ def test_r4_b02_non_parsing_opaque_bom_hyphen_env_and_http_path(
 
         def _deny_and_record(rec: dict[str, Any]) -> None:
             prompts.append(rec)
-            broker.resolve_request(rec["request_id"], decision="deny")
+            broker.resolve_request(
+                rec["request_id"],
+                decision="deny",
+                expected_conversation_id=str(rec.get("conversation_id") or ""),
+                expected_turn_id=str(rec.get("turn_id") or ""),
+            )
 
         toolset = AgentToolset(
             ConversationWorkspace.at_root(ws_hyphen.root),
@@ -1503,6 +1536,8 @@ def test_r4_b02_non_parsing_opaque_bom_hyphen_env_and_http_path(
             interactive_permissions=True,
             on_permission_request=_deny_and_record,
             user_id="user-r4-hyphen",
+            conversation_id="conv-r4-hyphen",
+            turn_id="turn-r4-hyphen",
         )
         out = toolset.invoke("preview_start", {"name": "dev", "wait_timeout": 1.0})
         assert out.status == "failed"
@@ -1654,7 +1689,12 @@ def test_r5_b02_any_launch_env_marks_opaque_and_masked_env_uses_name_only(
 
         def _deny_and_record(rec: dict[str, Any]) -> None:
             prompts.append(rec)
-            broker.resolve_request(rec["request_id"], decision="deny")
+            broker.resolve_request(
+                rec["request_id"],
+                decision="deny",
+                expected_conversation_id=str(rec.get("conversation_id") or ""),
+                expected_turn_id=str(rec.get("turn_id") or ""),
+            )
 
         toolset = AgentToolset(
             ConversationWorkspace.at_root(ws.root),
@@ -1665,6 +1705,8 @@ def test_r5_b02_any_launch_env_marks_opaque_and_masked_env_uses_name_only(
             interactive_permissions=True,
             on_permission_request=_deny_and_record,
             user_id="user-r5-b02",
+            conversation_id="conv-r5-b02",
+            turn_id="turn-r5-b02",
         )
         out = toolset.invoke("preview_start", {"name": "py_masked_bypass", "wait_timeout": 1.0})
         assert out.status == "failed"

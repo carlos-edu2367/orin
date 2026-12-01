@@ -2879,31 +2879,37 @@ class DiscordBridgeService:
                 if request_id:
                     req = broker.get_request(request_id)
                     if req is not None:
+                        req_turn_id = str(req.get("turn_id") or "").strip()
                         resolved = broker.resolve_request(
                             request_id,
                             decision=eff_decision,  # type: ignore[arg-type]
                             expected_conversation_id=conversation_id,
+                            expected_turn_id=req_turn_id,
                         )
                         break
                 else:
                     pending = self._scan_pending_permissions_in_root(root, conversation_id)
                     if pending:
                         target_id = str(pending[-1].get("request_id") or "")
+                        target_turn_id = str(pending[-1].get("turn_id") or "").strip()
                         if target_id:
                             resolved = broker.resolve_request(
                                 target_id,
                                 decision=eff_decision,  # type: ignore[arg-type]
                                 expected_conversation_id=conversation_id,
+                                expected_turn_id=target_turn_id,
                             )
                             break
 
             # Fallback: if request_id was given and the first candidate root exists, try resolving directly
             if resolved is None and candidate_roots and request_id:
                 broker = ToolPermissionBroker(candidate_roots[0])
+                req = broker.get_request(request_id) or {}
                 resolved = broker.resolve_request(
                     request_id,
                     decision=eff_decision,  # type: ignore[arg-type]
                     expected_conversation_id=conversation_id,
+                    expected_turn_id=str(req.get("turn_id") or "").strip(),
                 )
         except PermissionDecisionNotAllowedError:
             return {

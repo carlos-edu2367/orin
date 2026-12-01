@@ -1704,6 +1704,9 @@ function parseToolPermissionRequest(
     : undefined
   const rawOffersStanding = source.offers_standing_rule ?? payload.offers_standing_rule
   const offersStandingRule = typeof rawOffersStanding === 'boolean' ? rawOffersStanding : undefined
+  const rawOffersWorkspaceTrust = source.offers_workspace_trust ?? payload.offers_workspace_trust
+  const offersWorkspaceTrust =
+    typeof rawOffersWorkspaceTrust === 'boolean' ? rawOffersWorkspaceTrust : undefined
   return {
     requestId,
     turnId: optionalText(source.turn_id, 255) ?? fallbackTurnId,
@@ -1718,6 +1721,7 @@ function parseToolPermissionRequest(
     addedLines,
     removedLines,
     ...(offersStandingRule !== undefined ? { offersStandingRule } : {}),
+    ...(offersWorkspaceTrust !== undefined ? { offersWorkspaceTrust } : {}),
     ...(planApproval ? { planApproval } : {}),
     ...(sensitive && sensitive.labels.length > 0 ? { sensitive } : {}),
     ...(launchSpec ? { launchSpec } : {}),

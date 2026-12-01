@@ -125,3 +125,48 @@ def test_approval_event_redacts_inline_secrets_while_preserving_clean_suggested_
     _, _, emitted_payload = emitted[-1]
     assert TOKEN not in emitted_payload["command"]
     assert emitted_payload["permission_request"]["suggested_rule"] is None
+
+
+def test_permission_request_on_disk_redacts_launch_spec_while_memory_masks_env_by_key_name(tmp_path: Path) -> None:
+    """B-05: .orin/permissions/<id>.json passes through unified redaction; UI memory payload masks env by secret key name."""
+    secret_tok = "sk-ant-api03-SUPERSECRET1234567890abcdef"
+    secret_env = "ghp_1234567890abcdefghijklmnopqrstuv"
+    emitted: list[tuple[str, str, dict]] = []
+    broker = ToolPermissionBroker(
+        tmp_path,
+        event_emitter=lambda event_type, summary, payload: emitted.append((event_type, summary, payload)),
+    )
+    rec = broker.create_permission_request(
+        tool_name="preview_start",
+        arguments={
+            "name": "web",
+            "command": f"npm run dev -- --token={secret_tok}",
+            "argv": ["npm", "run", "dev", f"--token={secret_tok}"],
+            "cwd": str(tmp_path),
+            "env": {"STRIPE_KEY": secret_env, "NODE_ENV": "development"},
+            "url": f"http://localhost:3000/?api_key={secret_tok}",
+            "script_body": f"API_KEY={secret_tok} vite",
+            "scripts": {"dev": f"TOKEN={secret_tok} vite"},
+            "launch_spec": {
+                "command": f"npm run dev -- --token={secret_tok}",
+                "env": {"STRIPE_KEY": secret_env, "NODE_ENV": "development"},
+                "url": f"http://localhost:3000/?api_key={secret_tok}",
+                "script_body": f"API_KEY={secret_tok} vite",
+            },
+        },
+        conversation_id="conv-b05",
+        turn_id="turn-b05",
+        allow_rule_suggestion=False,
+        allow_always_without_rule=True,
+    )
+    disk_text = broker.request_path(rec["request_id"]).read_text(encoding="utf-8")
+    assert secret_tok not in disk_text
+    assert secret_env not in disk_text
+    assert REDACTED in disk_text
+
+    # In-memory UI event keeps non-secret env var visible while masking secret key name
+    assert emitted
+    ui_req = emitted[-1][2]["permission_request"]
+    assert ui_req["env"]["NODE_ENV"] == "development"
+    assert ui_req["env"]["STRIPE_KEY"] == REDACTED
+    assert ui_req["offers_workspace_trust"] is True

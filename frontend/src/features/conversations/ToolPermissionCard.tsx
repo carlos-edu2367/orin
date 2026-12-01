@@ -162,62 +162,72 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
           </p>
         )}
 
-        {canAct && (
-          <footer className="approval-card__actions">
-            <button
-              type="button"
-              className="approval-card__decline"
-              onClick={() => void decide('deny')}
-              disabled={busy !== null}
-            >
-              {busy === 'deny' ? 'Negando…' : 'Negar'}
-            </button>
-            {request.offersStandingRule !== false &&
-              !sensitive &&
-              !(
-                ((request.toolName || '').toLowerCase() === 'preview_start' || Boolean(request.launchSpec)) &&
-                request.launchSpec?.workspaceTrusted === true &&
-                !request.ruleSuggestion
-              ) && (
-              <>
-                {!((request.toolName || '').toLowerCase() === 'preview_start' && !request.ruleSuggestion) && (
-                  <button
-                    type="button"
-                    className="ghost-button"
-                    data-testid="tool-permission-allow-conversation"
-                    onClick={() => void decide('allow_conversation')}
-                    disabled={busy !== null}
-                  >
-                    {busy === 'allow_conversation' ? 'Salvando…' : 'Permitir nesta conversa'}
-                  </button>
-                )}
+        {canAct && (() => {
+          const isPreviewTool = (request.toolName || '').toLowerCase() === 'preview_start'
+          const isPreviewPrompt = isPreviewTool || Boolean(request.launchSpec)
+          const isUntrustedPreviewTrust =
+            !sensitive &&
+            (request.offersWorkspaceTrust === true ||
+              (isPreviewPrompt && request.launchSpec?.workspaceTrusted !== true && !request.ruleSuggestion))
+          const canOfferAllowConversation =
+            request.offersStandingRule !== false &&
+            !sensitive &&
+            !(isPreviewTool && !request.ruleSuggestion) &&
+            !(isPreviewPrompt && request.launchSpec?.workspaceTrusted === true && !request.ruleSuggestion)
+          const canOfferAllowAlways =
+            !sensitive &&
+            (isUntrustedPreviewTrust ||
+              (request.offersStandingRule !== false &&
+                !(isPreviewPrompt && request.launchSpec?.workspaceTrusted === true && !request.ruleSuggestion)))
+          const allowAlwaysLabel =
+            isUntrustedPreviewTrust || isPreviewTool || (Boolean(request.launchSpec) && !request.ruleSuggestion)
+              ? 'Confiar neste workspace (permanente)'
+              : 'Sempre permitir no projeto'
+
+          return (
+            <footer className="approval-card__actions">
+              <button
+                type="button"
+                className="approval-card__decline"
+                onClick={() => void decide('deny')}
+                disabled={busy !== null}
+              >
+                {busy === 'deny' ? 'Negando…' : 'Negar'}
+              </button>
+              {canOfferAllowConversation && (
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="tool-permission-allow-conversation"
+                  onClick={() => void decide('allow_conversation')}
+                  disabled={busy !== null}
+                >
+                  {busy === 'allow_conversation' ? 'Salvando…' : 'Permitir nesta conversa'}
+                </button>
+              )}
+              {canOfferAllowAlways && (
                 <button
                   type="button"
                   className="ghost-button"
                   onClick={() => void decide('allow_always')}
                   disabled={busy !== null}
                 >
-                  {busy === 'allow_always'
-                    ? 'Salvando…'
-                    : (request.toolName || '').toLowerCase() === 'preview_start' ||
-                        (Boolean(request.launchSpec) && !request.ruleSuggestion)
-                      ? 'Confiar neste workspace (permanente)'
-                      : 'Sempre permitir no projeto'}
+                  {busy === 'allow_always' ? 'Salvando…' : allowAlwaysLabel}
                 </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="approval-card__submit"
-              onClick={() => void decide('allow_once')}
-              disabled={busy !== null}
-            >
-              {busy === 'allow_once'
-                ? (sensitive ? 'Aprovando…' : 'Permitindo…')
-                : (sensitive ? 'Aprovar e executar' : 'Permitir')}
-            </button>
-          </footer>
-        )}
+              )}
+              <button
+                type="button"
+                className="approval-card__submit"
+                onClick={() => void decide('allow_once')}
+                disabled={busy !== null}
+              >
+                {busy === 'allow_once'
+                  ? (sensitive ? 'Aprovando…' : 'Permitindo…')
+                  : (sensitive ? 'Aprovar e executar' : 'Permitir')}
+              </button>
+            </footer>
+          )
+        })()}
 
         {error && <p className="approval-card__error" role="alert">{error}</p>}
       </div>

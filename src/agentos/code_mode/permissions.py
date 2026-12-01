@@ -503,7 +503,7 @@ class ToolPermissionBroker:
         from agentos.permissions.powershell import analyze_for
         from agentos.permissions.shell import default_shell, is_single_simple_command
         from agentos.permissions.standing_rule import offers_standing_rule
-        from agentos.redaction import redact_text, redact_value
+        from agentos.redaction import REDACTED, is_secret_key, redact_text, redact_value
 
         canonical = _canonical_tool_name(tool_name)
         args = dict(arguments or {})
@@ -553,7 +553,14 @@ class ToolPermissionBroker:
             spec_map = dict(raw_spec) if isinstance(raw_spec, Mapping) else {}
             raw_env = args.get("env") if isinstance(args.get("env"), Mapping) else spec_map.get("env")
             env_dict = (
-                {str(k): str(v) for k, v in raw_env.items()}
+                {
+                    str(k): (
+                        REDACTED
+                        if (is_secret_key(str(k)) or str(k).upper().endswith("_KEY")) and str(v) != "***"
+                        else str(v)
+                    )
+                    for k, v in raw_env.items()
+                }
                 if isinstance(raw_env, Mapping)
                 else {}
             )
@@ -615,7 +622,7 @@ class ToolPermissionBroker:
             "suggested_rule": suggested_rule,
             "rule_suggestion": suggested_rule,
             "offers_standing_rule": standing_allowed,
-            "allow_always_without_rule": bool(allow_always_without_rule),
+            "offers_workspace_trust": bool(allow_always_without_rule),
             "permission_mode": mode.value,
             "turn_id": turn_id,
             "conversation_id": conversation_id,
@@ -652,8 +659,14 @@ class ToolPermissionBroker:
         self._cleanup_resolved_requests()
         path = self.request_path(req_id)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        # B-05: everything written to .orin/permissions/<id>.json passes through the unified redactor.
+        disk_record = redact_value(record, keep_ids=True)
+        if isinstance(disk_record, dict):
+            for _ctrl_key in ("request_id", "conversation_id", "turn_id", "attempt_id", "invocation_id"):
+                if _ctrl_key in record:
+                    disk_record[_ctrl_key] = record[_ctrl_key]
+        tmp.write_text(json.dumps(disk_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self._atomic_replace(tmp, path)
 
         if callable(self.event_emitter):
             summary = (
@@ -685,6 +698,7 @@ class ToolPermissionBroker:
                     "suggested_rule": suggested_rule,
                     "rule_suggestion": suggested_rule,
                     "offers_standing_rule": standing_allowed,
+                    "offers_workspace_trust": bool(allow_always_without_rule),
                     "permission_mode": mode.value,
                     "turn_id": turn_id,
                     "invocation_id": record["invocation_id"],
@@ -769,6 +783,17 @@ class ToolPermissionBroker:
                 continue
         return removed
 
+    @staticmethod
+    def _atomic_replace(src: Path, dst: Path) -> None:
+        for attempt in range(8):
+            try:
+                src.replace(dst)
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+
     def _remove_request_file(self, request_id: str) -> None:
         try:
             self.request_path(request_id).unlink(missing_ok=True)
@@ -801,24 +826,26 @@ class ToolPermissionBroker:
         if not isinstance(record, dict):
             raise LookupError(f"Permission request '{request_id}' is corrupted")
 
-        if expected_conversation_id is not None:
-            actual_conv = str(record.get("conversation_id") or "").strip()
-            if actual_conv and actual_conv != str(expected_conversation_id).strip():
-                raise PermissionRequestScopeError(
-                    f"Permission request '{request_id}' does not belong to conversation '{expected_conversation_id}'"
-                )
-        if expected_turn_id is not None:
-            actual_turn = str(record.get("turn_id") or "").strip()
-            if actual_turn and actual_turn != str(expected_turn_id).strip():
-                raise PermissionRequestScopeError(
-                    f"Permission request '{request_id}' does not belong to turn '{expected_turn_id}'"
-                )
+        exp_conv = str(expected_conversation_id or "").strip() if expected_conversation_id is not None else ""
+        actual_conv = str(record.get("conversation_id") or "").strip()
+        if not exp_conv or not actual_conv or actual_conv != exp_conv:
+            raise PermissionRequestScopeError(
+                f"Permission request '{request_id}' does not belong to conversation '{expected_conversation_id}'"
+            )
+        exp_turn = str(expected_turn_id or "").strip() if expected_turn_id is not None else ""
+        actual_turn = str(record.get("turn_id") or "").strip()
+        if not exp_turn or not actual_turn or actual_turn != exp_turn:
+            raise PermissionRequestScopeError(
+                f"Permission request '{request_id}' does not belong to turn '{expected_turn_id}'"
+            )
 
         suggested = str(record.get("suggested_rule") or "").strip()
         offers_standing = record.get("offers_standing_rule")
         if offers_standing is None:
             offers_standing = bool(suggested and not record.get("sensitive"))
-        allow_trust_always = decision == "allow_always" and bool(record.get("allow_always_without_rule"))
+        allow_trust_always = decision == "allow_always" and bool(
+            record.get("offers_workspace_trust") or record.get("allow_always_without_rule")
+        )
         if decision in {"allow_conversation", "allow_always"} and not offers_standing and not allow_trust_always:
             raise PermissionDecisionNotAllowedError(
                 f"Decision '{decision}' is not allowed for this request; only allow_once or deny are permitted."
@@ -835,12 +862,14 @@ class ToolPermissionBroker:
         record["rule"] = persisted_rule
         record["persisted_rule"] = persisted_rule
         if reason is not None:
-            record["reason"] = str(reason)
+            from agentos.redaction import redact_text
+
+            record["reason"] = redact_text(str(reason))
         record["resolved_at"] = datetime.now(UTC).isoformat()
 
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        self._atomic_replace(tmp, path)
         return record
 
     submit_decision = resolve_request

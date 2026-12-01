@@ -356,6 +356,8 @@ export type ToolPermissionRequest = {
   sensitive?: { kinds: string[]; labels: string[] }
   /** Single-source predicate from backend: whether standing grants (allow_conversation / allow_always) are offered. */
   offersStandingRule?: boolean
+  /** Preview workspace-trust prompt: allows permanent workspace trust (allow_always) without a PermissionEngine rule. */
+  offersWorkspaceTrust?: boolean
   /** Full resolved launch specification for preview_start permission prompts. */
   launchSpec?: LaunchSpecPreview
 }

@@ -240,12 +240,23 @@ def test_a_sensitive_permission_request_never_becomes_a_rule(tmp_path: Path) -> 
     broker = ToolPermissionBroker(ConversationWorkspace.at_root(tmp_path))
     record = broker.create_permission_request(
         tool_name="run_command", arguments={"command": "vercel --prod"},
+        conversation_id="conv-prod", turn_id="turn-prod",
         sensitive={"kinds": ["deploy"], "labels": ["Deploy em produção (vercel)"]},
     )
     assert record["suggested_rule"] is None
     assert record["offers_standing_rule"] is False
     assert record["sensitive"]["labels"] == ["Deploy em produção (vercel)"]
     with pytest.raises(PermissionDecisionNotAllowedError):
-        broker.resolve_request(record["request_id"], decision="allow_always")
-    resolved = broker.resolve_request(record["request_id"], decision="allow_once")
+        broker.resolve_request(
+            record["request_id"],
+            decision="allow_always",
+            expected_conversation_id="conv-prod",
+            expected_turn_id="turn-prod",
+        )
+    resolved = broker.resolve_request(
+        record["request_id"],
+        decision="allow_once",
+        expected_conversation_id="conv-prod",
+        expected_turn_id="turn-prod",
+    )
     assert resolved["persisted_rule"] is None
