@@ -3525,6 +3525,45 @@ def create_app(services: ApiServices) -> FastAPI:
     register_onboarding_routes(app, services, principal_for)
     from .web_browser_routes import register_web_browser_routes
     register_web_browser_routes(app, services, principal_for, _error)
+
+    @app.post("/v1/installation/diagnostics")
+    async def export_installation_diagnostics(request: Request):
+        from datetime import UTC, datetime
+        import shutil
+        import tempfile
+        from starlette.background import BackgroundTask
+        from starlette.responses import FileResponse
+        from agentos.installation import orin_paths, runtime_profile
+        from agentos.launcher.diagnostics import collect_diagnostics, export_diagnostics_zip
+
+        services.capabilities.require("host_folders")
+        principal = principal_for(request, mutable=False)
+        services.security.authorize(
+            principal,
+            action="installation.inspect",
+            resource_id=None,
+            purpose="installation.diagnostics",
+        )
+        accept = str(request.headers.get("accept") or "").lower()
+        paths = orin_paths()
+        profile = runtime_profile()
+        if "application/json" in accept and "application/zip" not in accept and "*/*" not in accept:
+            bundle = await run_in_threadpool(collect_diagnostics, paths, profile)
+            return JSONResponse(bundle["summary"])
+        temp_dir = Path(tempfile.mkdtemp(prefix="orin-diag-"))
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        zip_path = temp_dir / f"orin-diagnostics-{ts}.zip"
+        try:
+            await run_in_threadpool(export_diagnostics_zip, zip_path, paths, profile)
+        except Exception:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
+        return FileResponse(
+            zip_path,
+            media_type="application/zip",
+            filename=zip_path.name,
+            background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+        )
     from .memory_review_routes import register_memory_review_routes
     register_memory_review_routes(app, services, principal_for)
     from .agent_message_routes import register_agent_message_routes

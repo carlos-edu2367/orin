@@ -17,6 +17,8 @@ const waitLabel = document.querySelector('#wait-label')
 const failure = document.querySelector('#failure')
 const details = document.querySelector('#details')
 const toggle = document.querySelector('#toggle-details')
+const exportBtn = document.querySelector('#export-diagnostics')
+const exportStatus = document.querySelector('#export-status')
 let loaded = false
 
 document.querySelector('#retry').addEventListener('click', async () => {
@@ -26,6 +28,33 @@ document.querySelector('#retry').addEventListener('click', async () => {
   await window.orinDesktop.retry()
 })
 document.querySelector('#open-logs').addEventListener('click', () => window.orinDesktop.openLogs())
+if (exportBtn) {
+  exportBtn.addEventListener('click', async () => {
+    exportBtn.disabled = true
+    exportBtn.textContent = 'Exportando…'
+    if (exportStatus) {
+      exportStatus.hidden = false
+      exportStatus.textContent = 'Coletando diagnóstico…'
+    }
+    try {
+      const result = await window.orinDesktop.exportDiagnostics()
+      if (exportStatus) {
+        exportStatus.hidden = false
+        exportStatus.textContent = result && result.ok
+          ? `Diagnóstico salvo em ${result.path}`
+          : (result && result.error) || 'Não foi possível exportar o diagnóstico.'
+      }
+    } catch {
+      if (exportStatus) {
+        exportStatus.hidden = false
+        exportStatus.textContent = 'Não foi possível exportar o diagnóstico.'
+      }
+    } finally {
+      exportBtn.disabled = false
+      exportBtn.textContent = 'Exportar diagnóstico'
+    }
+  })
+}
 document.querySelector('#close').addEventListener('click', () => window.orinDesktop.close())
 toggle.addEventListener('click', () => {
   const open = details.hidden

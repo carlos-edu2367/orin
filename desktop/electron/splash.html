@@ -40,9 +40,11 @@
           <h1 id="title">Não foi possível iniciar o Orin</h1>
           <div id="failure-actions" class="failure-actions">
             <button id="retry" class="button button-primary" type="button">Tentar novamente</button>
+            <button id="export-diagnostics" class="button" type="button">Exportar diagnóstico</button>
             <button id="open-logs" class="button" type="button">Abrir logs</button>
             <button id="close" class="button button-quiet" type="button">Fechar</button>
           </div>
+          <p id="export-status" class="export-status" role="status" hidden></p>
           <button id="toggle-details" class="details-toggle" type="button" aria-expanded="false" aria-controls="details">Ver detalhes</button>
           <pre id="details" class="details" hidden></pre>
         </section>

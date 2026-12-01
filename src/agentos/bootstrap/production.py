@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import deque
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -9,6 +11,7 @@ import secrets
 import os
 import sys
 import threading
+import time
 from typing import Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -437,6 +440,67 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
     )
 
 
+class _EventLoopLagMonitor:
+    """Periodic lightweight monitor measuring asyncio event-loop scheduling lag (Onda 2 / R-30)."""
+
+    def __init__(self, *, interval_seconds: float = 1.0, window_seconds: float = 60.0) -> None:
+        self._interval = max(0.05, float(interval_seconds))
+        self._window = max(self._interval, float(window_seconds))
+        self._task: asyncio.Task[None] | None = None
+        self._samples: deque[tuple[float, float]] = deque()
+        self.last_loop_lag_ms: float = 0.0
+        self.max_loop_lag_ms_60s: float = 0.0
+        self.last_tick_at: float | None = None
+
+    def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self.last_tick_at = time.perf_counter()
+        self._task = asyncio.create_task(self._run(), name="orin-event-loop-lag-monitor")
+
+    async def stop(self) -> None:
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    def record_sample(self, lag_ms: float, *, now: float | None = None) -> None:
+        ts = time.perf_counter() if now is None else float(now)
+        clamped = max(0.0, float(lag_ms))
+        self.last_loop_lag_ms = clamped
+        self.last_tick_at = ts
+        self._samples.append((ts, clamped))
+        cutoff = ts - self._window
+        while self._samples and self._samples[0][0] < cutoff:
+            self._samples.popleft()
+        self.max_loop_lag_ms_60s = max((v for _, v in self._samples), default=clamped)
+
+    async def _run(self) -> None:
+        expected = time.perf_counter() + self._interval
+        while True:
+            await asyncio.sleep(self._interval)
+            now = time.perf_counter()
+            lag_ms = max(0.0, (now - expected) * 1000.0)
+            self.record_sample(lag_ms, now=now)
+            expected = now + self._interval
+
+    def snapshot(self) -> tuple[bool, dict[str, object]]:
+        now = time.perf_counter()
+        stale = self.last_tick_at is not None and (now - self.last_tick_at) > 5.0
+        overloaded = self.last_loop_lag_ms > 2000.0
+        ok = not stale and not overloaded
+        return ok, {
+            "status": "ok" if ok else "degraded",
+            "loop_lag_ms": round(self.last_loop_lag_ms, 2),
+            "max_loop_lag_ms_60s": round(self.max_loop_lag_ms_60s, 2),
+        }
+
+
 def create_production_app(settings: ProductionSettings, *, services: ApiServices | None = None, probe: DependencyProbe | None = None) -> FastAPI:
     """Create production HTTP surface with real ports supplied by composition.
 
@@ -452,10 +516,21 @@ def create_production_app(settings: ProductionSettings, *, services: ApiServices
         raise ValueError("production composition cannot use in-memory security or event adapters")
     app = create_app(services or unavailable_production_services())
     dependency_probe = probe or DependencyProbe.from_settings(settings)
+    lag_monitor = _EventLoopLagMonitor()
+    app.state.event_loop_lag_monitor = lag_monitor
+
+    @app.on_event("startup")
+    async def _start_event_loop_lag_monitor() -> None:
+        lag_monitor.start()
+
+    @app.on_event("shutdown")
+    async def _stop_event_loop_lag_monitor() -> None:
+        await lag_monitor.stop()
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> JSONResponse:
-        return JSONResponse({"status": "ok"})
+        ok, payload = lag_monitor.snapshot()
+        return JSONResponse(payload, status_code=200 if ok else 503)
 
     @app.get("/readyz", include_in_schema=False)
     async def readyz() -> JSONResponse:

@@ -117,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("-n", "--lines", type=int, default=50, help="how many lines to show (default 50)")
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new lines until interrupted")
 
+    doctor = commands.add_parser("doctor", help="collect redacted diagnostics for troubleshooting")
+    doctor.add_argument("--output", dest="output", metavar="PATH", default=None, help="write diagnostics .zip to PATH")
+    doctor.add_argument("--json", action="store_true", help="print summary JSON to stdout")
+    doctor.add_argument("--timeout", type=float, default=20.0, help="collection deadline in seconds (default 20)")
+
     # No `help=`: that is what keeps this verb out of the public command list.
     # It is a contract between the launcher and the children it spawns.
     internal = commands.add_parser("internal-service")
@@ -704,6 +709,46 @@ def command_uninstall(
 # -- entry point --------------------------------------------------------
 
 
+def command_doctor(
+    paths: OrinPaths,
+    profile: RuntimeProfile,
+    console: Console,
+    options: argparse.Namespace,
+) -> int:
+    from .diagnostics import collect_diagnostics, export_diagnostics_zip
+
+    timeout = float(getattr(options, "timeout", 20.0) or 20.0)
+    output_arg = getattr(options, "output", None)
+    as_json = bool(getattr(options, "json", False))
+    if output_arg:
+        out_path = Path(str(output_arg))
+        zip_path, summary = export_diagnostics_zip(out_path, paths, profile, deadline_seconds=timeout)
+        if as_json:
+            sys.stdout.write(json.dumps({"path": str(zip_path), "summary": summary}, ensure_ascii=False) + "\n")
+        else:
+            console.line(f"Diagnóstico salvo em: {zip_path}")
+            for warn in summary.get("warnings") or []:
+                console.line(f"Aviso: {warn}")
+        return 0
+    bundle = collect_diagnostics(paths, profile, deadline_seconds=timeout)
+    summary = bundle["summary"]
+    if as_json:
+        sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    else:
+        console.line(f"Orin doctor — versão {profile.version} ({profile.kind})")
+        db_stats = summary.get("sections", {}).get("database_stats", {})
+        if isinstance(db_stats, dict) and db_stats.get("exists"):
+            mb = (db_stats.get("total_bytes") or 0) / (1024 * 1024)
+            console.line(f"Banco SQLite: {mb:.1f} MB (revisão {db_stats.get('alembic_revision')})")
+        for warn in summary.get("warnings") or []:
+            console.line(f"Aviso: {warn}")
+        if summary.get("not_collected"):
+            console.line(f"Não coletados ({len(summary['not_collected'])}):")
+            for item in summary["not_collected"]:
+                console.line(f"  - {item['name']}: {item['reason']}")
+    return 0
+
+
 def _invoked_as_orin_code() -> bool:
     """A frozen build ships one binary; a copy named ``orin-code`` is ``orin code`` (what an SDK's ``cli_path`` runs)."""
     return Path(sys.argv[0]).stem.lower() == "orin-code"
@@ -766,6 +811,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_uninstall(paths, profile, console, arguments)
         if command == "status":
             return command_status(paths, profile, console)
+        if command == "doctor":
+            return command_doctor(paths, profile, console, arguments)
         if command == "logs":
             return command_logs(arguments, paths, console)
     except KeyboardInterrupt:

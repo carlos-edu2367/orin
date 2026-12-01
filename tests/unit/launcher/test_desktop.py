@@ -165,3 +165,20 @@ def test_electron_main_and_preload_support_deep_link_and_renderer_recovery() -> 
     assert "'desktop:open-conversation'" in preload_cjs
 
 
+def test_electron_preserves_error_mode_and_supports_offline_diagnostics_export() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    main_cjs = (repo_root / "desktop" / "electron" / "main.cjs").read_text(encoding="utf-8")
+    preload_cjs = (repo_root / "desktop" / "electron" / "preload.cjs").read_text(encoding="utf-8")
+    splash_html = (repo_root / "desktop" / "electron" / "splash.html").read_text(encoding="utf-8")
+    splash_js = (repo_root / "desktop" / "electron" / "splash.js").read_text(encoding="utf-8")
+
+    assert "status.mode === 'error'" in main_cjs
+    assert "'desktop:export-diagnostics'" in main_cjs
+    assert "'doctor', '--output', destPath" in main_cjs
+    assert "exportDiagnostics" in preload_cjs
+    assert "'desktop:export-diagnostics'" in preload_cjs
+    assert 'id="export-diagnostics"' in splash_html
+    assert "window.orinDesktop.exportDiagnostics()" in splash_js
+
+
+

@@ -8,6 +8,8 @@ interface OrinDesktopBridge {
   applyUpdate?: () => Promise<boolean>
   /** Opens the launcher logs folder in the OS file explorer. */
   openLogs?: () => Promise<string>
+  /** Exports redacted diagnostics bundle via local CLI even if backend is stopped. */
+  exportDiagnostics?: () => Promise<{ ok: boolean; path?: string; error?: string }>
   /** What closing the window does: ask, keep running in the tray, or quit. */
   getPreferences?: () => Promise<{ closeBehavior: 'ask' | 'background' | 'quit' } | null>
   setPreferences?: (preferences: { closeBehavior: 'ask' | 'background' | 'quit' }) => Promise<{ closeBehavior: 'ask' | 'background' | 'quit' } | null>

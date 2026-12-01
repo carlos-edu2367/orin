@@ -1,6 +1,7 @@
 const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, session, shell, Tray } = require('electron')
-const { spawn } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
 const fs = require('node:fs/promises')
+const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const {
@@ -169,6 +170,10 @@ function registerIpc() {
   ipcMain.handle('desktop:open-logs', async (event) => {
     if (!fromSplash(event) && !fromApp(event)) return ''
     return openLogsDirectory()
+  })
+  ipcMain.handle('desktop:export-diagnostics', async (event) => {
+    if (!fromSplash(event) && !fromApp(event)) return { ok: false, error: 'origem não autorizada' }
+    return exportDiagnostics()
   })
   ipcMain.handle('desktop:retry', (event) => fromSplash(event) ? retryStartup() : false)
   ipcMain.handle('desktop:apply-update', (event) => fromApp(event) ? applyUpdate() : false)
@@ -728,12 +733,64 @@ function stopLauncherLifecycle() {
   }
 }
 
+async function exportDiagnostics() {
+  const status = await readStatus()
+  let command = null
+  if (status && Array.isArray(status.restart_command) && status.restart_command.length > 0 && status.restart_command.every((p) => typeof p === 'string' && p.length > 0)) {
+    command = status.restart_command
+  } else if (process.env.ORIN_CLI_EXE) {
+    command = [process.env.ORIN_CLI_EXE]
+  }
+  if (!command) {
+    return { ok: false, error: 'Executável do Orin indisponível para gerar o diagnóstico.' }
+  }
+  const [executable, ...baseArgs] = command
+  let targetDir = os.tmpdir()
+  try {
+    targetDir = app.getPath('downloads') || targetDir
+  } catch {}
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const destPath = path.join(targetDir, `orin-diagnostics-${stamp}.zip`)
+  return new Promise((resolve) => {
+    execFile(
+      executable,
+      [...baseArgs, 'doctor', '--output', destPath],
+      { timeout: 25_000, windowsHide: true },
+      (error) => {
+        if (error) {
+          resolve({ ok: false, error: 'Falha ao executar `orin doctor` para gerar o diagnóstico.' })
+          return
+        }
+        try {
+          shell.showItemInFolder(destPath)
+        } catch {}
+        resolve({ ok: true, path: destPath })
+      },
+    )
+  })
+}
+
+let showedErrorSplash = false
+
 function watchLauncherLifecycle() {
   if (lifecycleTimer) return
   lifecycleTimer = setInterval(async () => {
     try {
       const status = await readStatus()
-      if (!status || status.mode !== 'stopped' || closing) return
+      if (!status || closing) return
+      if (status.mode === 'error') {
+        if (!showedErrorSplash && mainWindow && !mainWindow.isDestroyed()) {
+          showedErrorSplash = true
+          appUrl = null
+          showWindow()
+          await mainWindow.loadFile(path.join(__dirname, 'splash.html'))
+        }
+        return
+      }
+      if (status.mode !== 'stopped') {
+        showedErrorSplash = false
+        return
+      }
       closing = true
       stopLauncherLifecycle()
       clearUnresponsiveTimer()

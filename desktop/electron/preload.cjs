@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   startupStatus: () => ipcRenderer.invoke('desktop:startup-status'),
   loadApp: (url) => ipcRenderer.invoke('desktop:load-app', url),
   openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+  exportDiagnostics: () => ipcRenderer.invoke('desktop:export-diagnostics'),
   retry: () => ipcRenderer.invoke('desktop:retry'),
   close: () => ipcRenderer.invoke('desktop:close'),
   onUpdateAvailable: (callback) => {

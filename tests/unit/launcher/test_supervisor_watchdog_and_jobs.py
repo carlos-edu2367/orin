@@ -386,3 +386,132 @@ async def test_backend_shutdown_preserves_omniroute_during_supervisor_auto_heal_
         await handler()
     fake_manager.stop.assert_called_once()
 
+
+def test_watchdog_restarts_backend_after_three_consecutive_readyz_failures(tmp_path: Path) -> None:
+    paths, profile = _make_paths_and_profile(tmp_path)
+    console = Console(io.StringIO(), quiet=True, colour=False)
+    sup = Supervisor(paths, profile, console, options=LaunchOptions(open_browser=False))
+    sup.choice = PortChoice(port=49201, requested=49201, moved=False)
+
+    backend = MagicMock()
+    backend.name = "backend"
+    backend.pid = 2001
+    backend.exited.return_value = None
+    backend.log_path = paths.service_log("backend")
+    sup.children = [backend]
+
+    restarts: list[tuple[str, str]] = []
+
+    def fake_restart(service: str, reason: str) -> bool:
+        restarts.append((service, reason))
+        sup._stop.set()
+        return True
+
+    tick = {"now": 100.0}
+
+    def advance_monotonic() -> float:
+        tick["now"] += 10.0
+        return tick["now"]
+
+    lock = MagicMock()
+    with (
+        patch("agentos.launcher.supervisor.monotonic", side_effect=advance_monotonic),
+        patch("agentos.launcher.supervisor.http_probe", return_value=ProbeResult(True, "200 ok")),
+        patch("agentos.launcher.supervisor.readyz_probe", return_value=ProbeResult(False, "503 unavailable")),
+        patch.object(sup, "_restart_child", side_effect=fake_restart),
+        patch.object(sup, "shutdown"),
+        patch.object(sup._stop, "wait", side_effect=lambda _t: None),
+    ):
+        sup._supervise(lock)
+
+    assert len(restarts) == 1
+    assert restarts[0][0] == "backend"
+    assert "/readyz" in restarts[0][1]
+
+
+def test_watchdog_restarts_worker_after_three_stale_heartbeats_and_preserves_error_mode(tmp_path: Path) -> None:
+    paths, profile = _make_paths_and_profile(tmp_path)
+    console = Console(io.StringIO(), quiet=True, colour=False)
+    sup = Supervisor(paths, profile, console, options=LaunchOptions(open_browser=False, desktop=True))
+    sup.choice = PortChoice(port=49202, requested=49202, moved=False)
+    sup.environment = MagicMock(database_url=f"sqlite+pysqlite:///{(paths.data / 'orin.db').as_posix()}")
+    sup.desktop_status = DesktopStatusWriter(paths, restart_command=(sys.executable, "-m", "agentos.launcher"))
+
+    worker = MagicMock()
+    worker.name = "worker"
+    worker.pid = 3001
+    worker.exited.return_value = None
+    worker.log_path = paths.service_log("worker")
+    sup.children = [worker]
+
+    # Case 1: 3 stale heartbeats trigger restart of 'worker'
+    restarts: list[tuple[str, str]] = []
+
+    def fake_restart_once(service: str, reason: str) -> bool:
+        restarts.append((service, reason))
+        sup._stop.set()
+        return True
+
+    tick = {"now": 100.0}
+
+    def advance_monotonic() -> float:
+        tick["now"] += 20.0
+        return tick["now"]
+
+    lock = MagicMock()
+    with (
+        patch("agentos.launcher.supervisor.monotonic", side_effect=advance_monotonic),
+        patch("agentos.launcher.supervisor.http_probe", return_value=ProbeResult(True, "ok")),
+        patch("agentos.launcher.supervisor.readyz_probe", return_value=ProbeResult(True, "ok")),
+        patch("agentos.launcher.supervisor.heartbeat_probe", return_value=ProbeResult(False, "chat-worker last reported 45s ago")),
+        patch.object(sup, "_restart_child", side_effect=fake_restart_once),
+        patch.object(sup, "shutdown"),
+        patch.object(sup._stop, "wait", side_effect=lambda _t: None),
+    ):
+        sup._supervise(lock)
+
+    assert len(restarts) == 1
+    assert restarts[0][0] == "worker"
+    assert "chat-worker" in restarts[0][1]
+
+    # Case 2: circuit breaker trips -> real shutdown() preserves mode == "error" and restart_command
+    sup._stop.clear()
+    sup.children = [worker]
+    with (
+        patch("agentos.launcher.supervisor.monotonic", side_effect=advance_monotonic),
+        patch("agentos.launcher.supervisor.http_probe", return_value=ProbeResult(True, "ok")),
+        patch("agentos.launcher.supervisor.readyz_probe", return_value=ProbeResult(True, "ok")),
+        patch("agentos.launcher.supervisor.heartbeat_probe", return_value=ProbeResult(False, "chat-worker stale")),
+        patch.object(sup, "_restart_child", return_value=False),
+        patch.object(sup._stop, "wait", side_effect=lambda _t: None),
+    ):
+        exit_code = sup._supervise(lock)
+
+    assert exit_code == 1
+    import json
+
+    written = json.loads(sup.desktop_status.path.read_text(encoding="utf-8"))
+    assert written["mode"] == "error"
+    assert written["restart_command"] == [sys.executable, "-m", "agentos.launcher"]
+
+
+@pytest.mark.anyio
+async def test_event_loop_lag_monitor_reports_real_lag_after_blocking_stall() -> None:
+    import asyncio
+    import time
+    from agentos.bootstrap.production import _EventLoopLagMonitor
+
+    monitor = _EventLoopLagMonitor(interval_seconds=0.05, window_seconds=5.0)
+    monitor.start()
+    try:
+        await asyncio.sleep(0.06)
+        # Simulate a synchronous event-loop stall of ~120ms
+        time.sleep(0.12)
+        await asyncio.sleep(0.08)
+        ok, snap = monitor.snapshot()
+        assert ok is True
+        assert snap["max_loop_lag_ms_60s"] >= 50.0
+    finally:
+        await monitor.stop()
+
+

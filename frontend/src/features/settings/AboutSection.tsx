@@ -18,6 +18,9 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
   const [error, setError] = useState(false)
   const [removeError, setRemoveError] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [exportingDiag, setExportingDiag] = useState(false)
+  const [diagStatus, setDiagStatus] = useState<string | null>(null)
+  const [diagError, setDiagError] = useState<string | null>(null)
   const job = useUpdateJob(client, capabilities.ui_updater)
   const [restarting, setRestarting] = useState(false)
   const load = () => { setError(false); setRemoveError(false); void getInstallationStatus(client).then(setStatus).catch(() => setError(true)) }
@@ -37,8 +40,52 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
     setRestarting(true)
     if (!(await window.orinDesktop?.applyUpdate?.())) setRestarting(false)
   }
+  async function handleExportDiagnostics() {
+    if (exportingDiag) return
+    setExportingDiag(true)
+    setDiagStatus(null)
+    setDiagError(null)
+    try {
+      if (window.orinDesktop?.exportDiagnostics) {
+        const res = await window.orinDesktop.exportDiagnostics()
+        if (res.ok) {
+          setDiagStatus(res.path ? `Diagnóstico salvo em ${res.path}` : 'Diagnóstico exportado.')
+        } else {
+          setDiagError(res.error ?? 'Não foi possível exportar o diagnóstico.')
+        }
+        return
+      }
+      const headers: Record<string, string> = { Accept: 'application/zip' }
+      const csrf = typeof document !== 'undefined'
+        ? document.cookie.split(';').map((c) => c.trim()).find((c) => c.startsWith('agentos_csrf='))?.split('=').slice(1).join('=')
+        : undefined
+      if (csrf) headers['X-CSRF-Token'] = decodeURIComponent(csrf)
+      const response = await fetch('/v1/installation/diagnostics', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+      })
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`)
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'orin-diagnostics.zip'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setDiagStatus('Pacote de diagnóstico exportado.')
+    } catch {
+      setDiagError('Não foi possível exportar o diagnóstico.')
+    } finally {
+      setExportingDiag(false)
+    }
+  }
   const canInstall = status?.installation_kind === 'installed' && status?.update_available === true
-  return <SettingsSection eyebrow="SISTEMA / INSTALAÇÃO"><section className="installation-status" aria-labelledby="about-installation-title"><div className="installation-status__heading"><div><p className="eyebrow">SOBRE</p><h2 id="about-installation-title">Estado do Orin</h2></div><button type="button" className="button button--quiet" onClick={load} disabled={busy}>Verificar release</button></div>{error && <p role="alert">Não foi possível consultar a instalação.</p>}{removeError && <p role="alert">Não foi possível excluir essa versão.</p>}{status && <><dl className="installation-status__summary"><div><dt>Versão atual</dt><dd><code>v{status.current_version}</code></dd></div><div><dt>Release mais recente</dt><dd>{status.latest_release ? <a href={status.latest_release.url} target="_blank" rel="noreferrer"><code>v{status.latest_release.version}</code></a> : 'Indisponível no momento'}</dd></div></dl>{!capabilities.ui_updater && <p className="installation-status__managed">A atualização desta instância é feita por quem administra o servidor.</p>}{capabilities.ui_updater && <UpdatePanel job={job} canInstall={canInstall} latest={status.latest_release?.version} desktop={Boolean(window.orinDesktop?.applyUpdate)} restarting={restarting} onRestart={() => void restart()} />}<div className="installation-status__versions"><h3>Versões instaladas</h3>{status.installed_versions.map((item) => <div className={`installation-version${item.is_current ? ' is-current' : ''}`} key={item.version}><code>v{item.version}</code>{item.removable && capabilities.ui_updater ? <button type="button" onClick={() => void remove(item.version)} disabled={busy}>Excluir versão antiga</button> : <span className="installation-version__protected">Protegida</span>}</div>)}</div></>}</section></SettingsSection>
+  return <SettingsSection eyebrow="SISTEMA / INSTALAÇÃO"><section className="installation-status" aria-labelledby="about-installation-title"><div className="installation-status__heading"><div><p className="eyebrow">SOBRE</p><h2 id="about-installation-title">Estado do Orin</h2></div><div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}><button type="button" className="button button--quiet" onClick={() => void handleExportDiagnostics()} disabled={exportingDiag}>{exportingDiag ? 'Exportando…' : 'Exportar diagnóstico'}</button><button type="button" className="button button--quiet" onClick={load} disabled={busy}>Verificar release</button></div></div>{diagStatus && <p role="status">{diagStatus}</p>}{diagError && <p role="alert">{diagError}</p>}{error && <p role="alert">Não foi possível consultar a instalação.</p>}{removeError && <p role="alert">Não foi possível excluir essa versão.</p>}{status && <><dl className="installation-status__summary"><div><dt>Versão atual</dt><dd><code>v{status.current_version}</code></dd></div><div><dt>Release mais recente</dt><dd>{status.latest_release ? <a href={status.latest_release.url} target="_blank" rel="noreferrer"><code>v{status.latest_release.version}</code></a> : 'Indisponível no momento'}</dd></div></dl>{!capabilities.ui_updater && <p className="installation-status__managed">A atualização desta instância é feita por quem administra o servidor.</p>}{capabilities.ui_updater && <UpdatePanel job={job} canInstall={canInstall} latest={status.latest_release?.version} desktop={Boolean(window.orinDesktop?.applyUpdate)} restarting={restarting} onRestart={() => void restart()} />}<div className="installation-status__versions"><h3>Versões instaladas</h3>{status.installed_versions.map((item) => <div className={`installation-version${item.is_current ? ' is-current' : ''}`} key={item.version}><code>v{item.version}</code>{item.removable && capabilities.ui_updater ? <button type="button" onClick={() => void remove(item.version)} disabled={busy}>Excluir versão antiga</button> : <span className="installation-version__protected">Protegida</span>}</div>)}</div></>}</section></SettingsSection>
 }
 
 
