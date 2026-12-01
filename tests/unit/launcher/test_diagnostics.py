@@ -87,6 +87,23 @@ def test_export_diagnostics_zip_redacts_logs_warns_large_db_and_excludes_db_and_
         "line2 path=C:\\Users\\Carlos\\AppData\\Local\\Orin\n",
         encoding="utf-8",
     )
+    # B-11: structured JSON with short/plain values under secret keys and env/headers containers
+    (paths.run / "desktop-startup.json").write_text(
+        json.dumps(
+            {
+                "mode": "error",
+                "api_key": "plain_short_secret_999",
+                "token": "short_tok_123",
+                "password": "plain_pw_val",
+                "authorization": "raw_auth_val",
+                "cookie": "sid=plain_cookie_val",
+                "env": {"CUSTOM_SECRET": "hunter2_plain", "APP_ENV": "prod_val_hidden"},
+                "headers": {"X-Api-Key": "hdr_secret_val", "X-Other": "hdr_other_val"},
+                "conversation_id": "conv_keep999",
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(diagnostics, "database_total_bytes", lambda _p: DB_SIZE_WARNING_BYTES + 1024)
 
     out_zip = tmp_path / "out" / "diag.zip"
@@ -105,6 +122,20 @@ def test_export_diagnostics_zip_redacts_logs_warns_large_db_and_excludes_db_and_
         assert "sk-ant-api03-" not in log_text
         assert "alice@example.com" not in log_text
         assert "C:\\Users\\Carlos" not in log_text
+        summary_text = zf.read("summary.json").decode("utf-8")
+        for leaked in (
+            "plain_short_secret_999",
+            "short_tok_123",
+            "plain_pw_val",
+            "raw_auth_val",
+            "plain_cookie_val",
+            "hunter2_plain",
+            "prod_val_hidden",
+            "hdr_secret_val",
+            "hdr_other_val",
+        ):
+            assert leaked not in summary_text, f"{leaked!r} leaked into summary.json"
+        assert "conv_keep999" in summary_text
 
 
 def test_orin_doctor_cli_creates_zip_and_exits_zero(tmp_path: Path) -> None:

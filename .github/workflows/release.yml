@@ -80,12 +80,13 @@ jobs:
         shell: bash
         run: |
           if [ "$SKIP_CI_GATE" = "true" ]; then
-            reason_len="${#SKIP_CI_GATE_REASON}"
+            trimmed_reason="$(printf '%s' "$SKIP_CI_GATE_REASON" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            reason_len="${#trimmed_reason}"
             if [ "$reason_len" -lt 10 ]; then
-              echo "skip_ci_gate=true requires skip_ci_gate_reason with at least 10 characters." >&2
+              echo "skip_ci_gate=true requires skip_ci_gate_reason with at least 10 non-whitespace characters." >&2
               exit 1
             fi
-            echo "WARNING: CI gate bypassed via workflow_dispatch (D-03): $SKIP_CI_GATE_REASON"
+            echo "WARNING: CI gate bypassed via workflow_dispatch (D-03): $trimmed_reason"
             exit 0
           fi
           sha="${GITHUB_SHA}"

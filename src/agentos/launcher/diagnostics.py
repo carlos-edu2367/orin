@@ -16,7 +16,7 @@ import zipfile
 
 from agentos.installation.paths import OrinPaths
 from agentos.installation.profile import RuntimeProfile
-from agentos.redaction import redact_text
+from agentos.redaction import redact_text, redact_value
 
 from .db_backup import current_alembic_revision, database_total_bytes
 from .log_rotation import tail_file
@@ -31,11 +31,10 @@ _POSIX_USER_HOME_RE = re.compile(r"/(?:home|Users)/[^/\s\"'<>|]+")
 _FORBIDDEN_ARCHIVE_SUFFIXES = (".db", ".sqlite", ".sqlite3", "-wal", "-shm", ".env")
 
 
-def redact_diagnostic_text(text: str, *, user_home: Path | None = None) -> str:
-    """Redact secrets and user home paths while preserving correlation IDs (UUID, conv_*, turn_*)."""
-    if not text:
+def _mask_user_home_in_text(text: str, *, user_home: Path | None = None) -> str:
+    value = str(text or "")
+    if not value:
         return ""
-    value = redact_text(str(text), keep_ids=True, mask_emails=True)
     homes: list[str] = []
     if user_home is not None:
         homes.append(str(user_home))
@@ -53,16 +52,30 @@ def redact_diagnostic_text(text: str, *, user_home: Path | None = None) -> str:
     return value
 
 
-def _redact_obj(obj: Any, *, user_home: Path | None = None) -> Any:
+def redact_diagnostic_text(text: str, *, user_home: Path | None = None) -> str:
+    """Redact secrets and user home paths while preserving correlation IDs (UUID, conv_*, turn_*)."""
+    if not text:
+        return ""
+    value = redact_text(str(text), keep_ids=True, mask_emails=True)
+    return _mask_user_home_in_text(value, user_home=user_home)
+
+
+def _mask_homes_in_obj(obj: Any, *, user_home: Path | None = None) -> Any:
     if isinstance(obj, str):
-        return redact_diagnostic_text(obj, user_home=user_home)
+        return _mask_user_home_in_text(obj, user_home=user_home)
     if isinstance(obj, Mapping):
-        return {str(k): _redact_obj(v, user_home=user_home) for k, v in obj.items()}
+        return {str(k): _mask_homes_in_obj(v, user_home=user_home) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [_redact_obj(item, user_home=user_home) for item in obj]
+        return [_mask_homes_in_obj(item, user_home=user_home) for item in obj]
     if isinstance(obj, tuple):
-        return [_redact_obj(item, user_home=user_home) for item in obj]
+        return [_mask_homes_in_obj(item, user_home=user_home) for item in obj]
     return obj
+
+
+def _redact_obj(obj: Any, *, user_home: Path | None = None) -> Any:
+    """Redact structured diagnostic payloads via unified redaction (secret keys + env/headers containers) and mask home paths (B-11)."""
+    redacted = redact_value(obj, keep_ids=True, mask_emails=True)
+    return _mask_homes_in_obj(redacted, user_home=user_home)
 
 
 def _collect_system_info(paths: OrinPaths, profile: RuntimeProfile | None) -> dict[str, Any]:

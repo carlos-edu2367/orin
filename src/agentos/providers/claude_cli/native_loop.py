@@ -1315,7 +1315,10 @@ class NativeTurnHandle:
                     pass
             for agy_dir in agy_home_dirs:
                 try:
-                    agy_dir.rmdir()
+                    if agy_dir.is_dir() and not agy_dir.is_symlink():
+                        import shutil
+
+                        shutil.rmtree(agy_dir, ignore_errors=True)
                 except OSError:
                     pass
 
