@@ -125,5 +125,11 @@ def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
     assert create_search_client_for_user(engine, "u1", env={}, cipher=cipher) is None
     fallback_client = create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher)
     assert isinstance(fallback_client, BraveSearchClient)
+
+    # Explicitly saving enabled=False without a stored key disables even env fallback
+    disabled = store.save("u1", provider="brave", enabled=False, api_key=None, env={"AGENTOS_SEARCH_API_KEY": "env-key"})
+    assert disabled["enabled"] is False
+    assert disabled["effective_active"] is False
+    assert create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher) is None
     engine.dispose()
 

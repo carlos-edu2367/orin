@@ -162,8 +162,8 @@ class PostgresWebSearchSettingsStore:
         provider = str(row.get("provider") or DEFAULT_PROVIDER)
         enabled = bool(row.get("enabled", False))
         has_stored = bool(row.get("api_key_ciphertext"))
-        # Effective activation: opt-in stored key when enabled, or env fallback when not disabled with a stored key.
-        effective_active = (enabled and has_stored) or (has_env and (enabled or not has_stored))
+        # Effective activation: honor explicit enabled=False persisted by user over env fallback.
+        effective_active = enabled and (has_stored or has_env)
         return {
             "provider": provider,
             "enabled": enabled,
@@ -245,8 +245,8 @@ class PostgresWebSearchSettingsStore:
                     secret = ""
                 if secret.strip():
                     return provider, secret.strip()
-            if not enabled and ciphertext:
-                # User stored a key and explicitly disabled web search.
+            if not enabled:
+                # User explicitly saved enabled=False; honor it even when AGENTOS_SEARCH_API_KEY is set.
                 return None
         env_key = _env_api_key(env)
         if env_key:

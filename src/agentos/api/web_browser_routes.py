@@ -142,8 +142,15 @@ def register_web_browser_routes(
             raise RuntimeError("web search storage is unavailable")
         return PostgresWebSearchSettingsStore(engine)
 
-    def _host_browser_owner(request: Request, *, mutable: bool, purpose: str) -> AuthenticatedPrincipal:
-        services.capabilities.require("host_folders")
+    def _settings_owner(
+        request: Request,
+        *,
+        mutable: bool,
+        purpose: str,
+        require_host_folders: bool = False,
+    ) -> AuthenticatedPrincipal:
+        if require_host_folders:
+            services.capabilities.require("host_folders")
         principal = principal_for(request, mutable=mutable)
         services.security.authorize(
             principal,
@@ -151,14 +158,20 @@ def register_web_browser_routes(
             resource_id=None,
             purpose=purpose,
         )
+        rate_limit = getattr(services.security, "check_rate_limit", None)
+        if callable(rate_limit):
+            rate_limit(principal, action=purpose, origin=request.headers.get("origin"))
         if mutable and principal.credential_kind == "cli_token":
-            raise AuthorizationError("orin code does not change browser settings through the interface's API")
+            raise AuthorizationError("orin code does not change settings through the interface's API")
         return principal
+
+    def _host_browser_owner(request: Request, *, mutable: bool, purpose: str) -> AuthenticatedPrincipal:
+        return _settings_owner(request, mutable=mutable, purpose=purpose, require_host_folders=True)
 
     @app.get("/v1/settings/web-search")
     async def get_web_search_settings(request: Request) -> JSONResponse:
         def _sync() -> JSONResponse:
-            principal = principal_for(request, mutable=False)
+            principal = _settings_owner(request, mutable=False, purpose="web_search.read")
             store = _web_search_store()
             return JSONResponse(store.get_status(principal.user_id))
 
@@ -167,7 +180,7 @@ def register_web_browser_routes(
     @app.put("/v1/settings/web-search")
     async def put_web_search_settings(request: Request, body: WebSearchUpdatePayload) -> JSONResponse:
         def _sync() -> JSONResponse:
-            principal = principal_for(request, mutable=True)
+            principal = _settings_owner(request, mutable=True, purpose="web_search.write")
             store = _web_search_store()
             try:
                 payload = store.save(
@@ -185,7 +198,7 @@ def register_web_browser_routes(
     @app.delete("/v1/settings/web-search/key")
     async def delete_web_search_key(request: Request) -> JSONResponse:
         def _sync() -> JSONResponse:
-            principal = principal_for(request, mutable=True)
+            principal = _settings_owner(request, mutable=True, purpose="web_search.delete_key")
             store = _web_search_store()
             return JSONResponse(store.delete_key(principal.user_id))
 

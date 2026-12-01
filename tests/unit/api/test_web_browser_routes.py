@@ -193,3 +193,76 @@ def test_migration_0074_upgrade_and_downgrade(tmp_path: Path) -> None:
         assert not sa.inspect(engine2).has_table("web_search_settings")
     finally:
         engine2.dispose()
+
+
+def test_web_search_routes_enforce_authorize_and_reject_cli_token(tmp_path: Path) -> None:
+    """B-04: /v1/settings/web-search* must enforce authorize() and reject cli_token mutations like neighbor routes."""
+    from agentos.api.gateway import create_app
+    from agentos.api.security import InMemorySecurityService
+    from agentos.bootstrap.production import compose_production_services
+    from agentos.persistence.sqlite import create_local_engine
+
+    db_url = f"sqlite+pysqlite:///{(tmp_path / 'auth_ws.db').as_posix()}"
+    engine = create_local_engine(db_url)
+    try:
+        metadata.create_all(engine)
+        services = compose_production_services(engine, localhost_trust_enabled=False)
+        sec = InMemorySecurityService()
+        sec.add_pat(
+            "pat-conv-readonly",
+            AuthenticatedPrincipal(
+                user_id="local-user",
+                credential_kind="pat",
+                credential_ref="pat:ro",
+                scopes=frozenset({"conversation.read"}),
+            ),
+        )
+        sec.add_pat(
+            "pat-cli-token",
+            AuthenticatedPrincipal(
+                user_id="local-user",
+                credential_kind="cli_token",
+                credential_ref="cli:1",
+                scopes=frozenset({"*"}),
+            ),
+        )
+        sec.add_pat(
+            "pat-full-api",
+            AuthenticatedPrincipal(
+                user_id="local-user",
+                credential_kind="pat",
+                credential_ref="pat:full",
+                scopes=frozenset({"api"}),
+            ),
+        )
+        services.security = sec
+        app = create_app(services)
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            ro_headers = {"Authorization": "Bearer pat-conv-readonly"}
+            assert client.get("/v1/settings/web-search", headers=ro_headers).status_code == 403
+            assert (
+                client.put(
+                    "/v1/settings/web-search",
+                    headers=ro_headers,
+                    json={"provider": "brave", "enabled": True, "api_key": "BSA_123456"},
+                ).status_code
+                == 403
+            )
+            assert client.delete("/v1/settings/web-search/key", headers=ro_headers).status_code == 403
+
+            cli_headers = {"Authorization": "Bearer pat-cli-token"}
+            assert client.get("/v1/settings/web-search", headers=cli_headers).status_code == 403
+            assert (
+                client.put(
+                    "/v1/settings/web-search",
+                    headers=cli_headers,
+                    json={"provider": "brave", "enabled": True, "api_key": "BSA_123456"},
+                ).status_code
+                == 403
+            )
+            assert client.delete("/v1/settings/web-search/key", headers=cli_headers).status_code == 403
+
+            ok_headers = {"Authorization": "Bearer pat-full-api"}
+            assert client.get("/v1/settings/web-search", headers=ok_headers).status_code == 200
+    finally:
+        engine.dispose()
