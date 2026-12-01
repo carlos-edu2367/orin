@@ -749,6 +749,76 @@ class PostgresChatStore:
         except Exception:
             pass
 
+    def record_permission_resolved(
+        self,
+        *,
+        conversation_id: str,
+        turn_id: str | None = None,
+        request_id: str | None = None,
+        tool_name: str = "",
+        decision: str = "",
+        channel: str = "policy",
+        actor_id: str | None = None,
+        actor_kind: str = "user",
+        rule: str | None = None,
+        layer: str = "",
+        attempt_id: str | None = None,
+        initiator_kind: str = "person",
+        reason: str | None = None,
+        user_id: str | None = None,
+        execution_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> None:
+        """Persist a durable ``tool.permission_resolved`` activity event for audit and UI replay (R-21)."""
+        from agentos.redaction import redact_value
+
+        turn_dict: dict[str, object] | None = None
+        try:
+            with self._engine.connect() as conn:
+                stmt = select(conversation_turns).where(
+                    conversation_turns.c.conversation_id == str(conversation_id)
+                )
+                if turn_id:
+                    stmt = stmt.where(conversation_turns.c.turn_id == str(turn_id))
+                stmt = stmt.order_by(conversation_turns.c.id.desc()).limit(1)
+                row = conn.execute(stmt).mappings().first()
+                if row is not None:
+                    turn_dict = dict(row)
+        except Exception:
+            turn_dict = None
+
+        if turn_dict is None:
+            resolved_turn_id = str(turn_id or f"turn:{conversation_id}")
+            turn_dict = {
+                "conversation_id": str(conversation_id),
+                "turn_id": resolved_turn_id,
+                "execution_id": str(execution_id or resolved_turn_id),
+                "user_id": str(user_id or actor_id or "local-user"),
+                "initiator_kind": str(initiator_kind or "person"),
+            }
+        effective_initiator = str(turn_dict.get("initiator_kind") or initiator_kind or "person")
+        payload = redact_value({
+            "request_id": request_id,
+            "tool_name": str(tool_name or ""),
+            "decision": str(decision or ""),
+            "channel": str(channel or "policy"),
+            "actor_id": actor_id,
+            "actor_kind": str(actor_kind or ("user" if channel in {"web", "discord"} else "system")),
+            "rule": rule,
+            "layer": str(layer or ""),
+            "attempt_id": attempt_id,
+            "initiator_kind": effective_initiator,
+            "reason": str(reason or ""),
+        })
+        summary = f"Permissão resolvida ({decision or 'decided'}) para {tool_name or 'ferramenta'}"
+        self._activity(
+            turn_dict,
+            AgentActivityEventType.TOOL_PERMISSION_RESOLVED,
+            summary,
+            payload if isinstance(payload, dict) else {},
+            agent_id=agent_id,
+        )
+
     def _activity(
         self,
         turn: dict[str, object] | None,
@@ -763,7 +833,7 @@ class PostgresChatStore:
             return
         event_type_str = str(getattr(event_type, "value", event_type) or "")
         should_bump_conv = event_type_str in _INTERACTIVE_ACTIVITY_EVENT_TYPES
-        if self.activity_store is None or event_type_str == "tool.permission_resolved":
+        if self.activity_store is None:
             if should_bump_conv and turn.get("conversation_id"):
                 self._bump_conversation_updated_at(str(turn["conversation_id"]), datetime.now(UTC))
             return

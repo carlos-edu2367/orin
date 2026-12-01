@@ -2857,26 +2857,64 @@ class DiscordBridgeService:
         conv = self.chat_store.get(conversation_id, user_id)
         candidate_roots = self._candidate_workspace_roots(user_id, conversation_id, conv, workspace_root_hint)
 
+        resolved: dict[str, Any] | None = None
         # Find the request file across candidate roots
         for root in candidate_roots:
             broker = ToolPermissionBroker(root)
             if request_id:
                 req = broker.get_request(request_id)
                 if req is not None:
-                    return broker.resolve_request(request_id, decision=eff_decision)  # type: ignore[arg-type]
+                    resolved = broker.resolve_request(
+                        request_id,
+                        decision=eff_decision,  # type: ignore[arg-type]
+                        expected_conversation_id=conversation_id,
+                    )
+                    break
             else:
                 pending = self._scan_pending_permissions_in_root(root, conversation_id)
                 if pending:
                     target_id = str(pending[-1].get("request_id") or "")
                     if target_id:
-                        return broker.resolve_request(target_id, decision=eff_decision)  # type: ignore[arg-type]
+                        resolved = broker.resolve_request(
+                            target_id,
+                            decision=eff_decision,  # type: ignore[arg-type]
+                            expected_conversation_id=conversation_id,
+                        )
+                        break
 
         # Fallback: if request_id was given and the first candidate root exists, try resolving directly
-        if candidate_roots and request_id:
+        if resolved is None and candidate_roots and request_id:
             broker = ToolPermissionBroker(candidate_roots[0])
-            return broker.resolve_request(request_id, decision=eff_decision)  # type: ignore[arg-type]
+            resolved = broker.resolve_request(
+                request_id,
+                decision=eff_decision,  # type: ignore[arg-type]
+                expected_conversation_id=conversation_id,
+            )
 
-        raise LookupError(f"Permission request '{request_id}' not found for conversation '{conversation_id}'")
+        if resolved is None:
+            raise LookupError(f"Permission request '{request_id}' not found for conversation '{conversation_id}'")
+
+        if hasattr(self.chat_store, "record_permission_resolved"):
+            try:
+                self.chat_store.record_permission_resolved(
+                    conversation_id=conversation_id,
+                    turn_id=str(resolved.get("turn_id") or "") or None,
+                    request_id=str(resolved.get("request_id") or request_id),
+                    tool_name=str(resolved.get("tool_name") or ""),
+                    decision=str(resolved.get("decision") or eff_decision),
+                    channel="discord",
+                    actor_id=user_id,
+                    actor_kind="user",
+                    rule=resolved.get("persisted_rule") or resolved.get("rule"),
+                    layer="human_approval",
+                    attempt_id=resolved.get("attempt_id"),
+                    initiator_kind=str(resolved.get("initiator_kind") or "person"),
+                    reason=resolved.get("reason"),
+                    user_id=user_id,
+                )
+            except Exception:
+                pass
+        return resolved
 
     def _submit_plan_decision(
         self,

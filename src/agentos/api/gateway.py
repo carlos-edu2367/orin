@@ -2030,13 +2030,41 @@ def create_app(services: ApiServices) -> FastAPI:
                 resource_id=conversation_id,
                 purpose="conversation.tool_permission",
             )
+            from agentos.code_mode.permissions import PermissionRequestScopeError
+
             workspace = conversation_workspace(conversation_id, principal)
             broker = ToolPermissionBroker(workspace)
-            result = broker.submit_decision(
-                payload.request_id,
-                decision=payload.decision,
-                reason=payload.reason,
-            )
+            try:
+                result = broker.submit_decision(
+                    payload.request_id,
+                    decision=payload.decision,
+                    reason=payload.reason,
+                    expected_conversation_id=conversation_id,
+                    expected_turn_id=turn_id,
+                )
+            except (PermissionRequestScopeError, LookupError):
+                return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            if hasattr(chat_store, "record_permission_resolved"):
+                try:
+                    chat_store.record_permission_resolved(
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                        request_id=str(result.get("request_id") or payload.request_id),
+                        tool_name=str(result.get("tool_name") or ""),
+                        decision=str(result.get("decision") or payload.decision),
+                        channel="web",
+                        actor_id=principal.user_id,
+                        actor_kind="user",
+                        rule=result.get("persisted_rule") or result.get("rule"),
+                        layer="human_approval",
+                        attempt_id=result.get("attempt_id"),
+                        initiator_kind=str(result.get("initiator_kind") or "person"),
+                        reason=payload.reason or result.get("reason"),
+                        user_id=principal.user_id,
+                    )
+                except Exception:
+                    pass
             return JSONResponse(_jsonable({**result, "turn_id": turn_id}))
 
         return await run_in_threadpool(_sync)

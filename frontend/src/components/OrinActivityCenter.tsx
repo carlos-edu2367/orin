@@ -18,6 +18,7 @@ import {
   OPAQUE_LAUNCH_WARNING,
   type LaunchSpecPreview,
 } from '../features/conversations/activityTypes'
+import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -222,6 +223,96 @@ async function fetchConversationWithRawActivities(
   return { snapshot, rawActivities }
 }
 
+interface ActivityCenterAuditRow extends AuditAttemptRow {
+  conversationId: string
+  conversationTitle: string
+  projectId: string | null
+}
+
+function extractAuditRowsFromConversation(
+  rawActivities: Array<Record<string, unknown>>,
+  conversationId: string,
+  conversationTitle: string,
+  projectId: string | null,
+): ActivityCenterAuditRow[] {
+  const rows: ActivityCenterAuditRow[] = []
+  for (let i = 0; i < rawActivities.length; i += 1) {
+    const rawEvent = rawActivities[i]
+    const eventType = typeof rawEvent.event_type === 'string' ? rawEvent.event_type : ''
+    const payload =
+      rawEvent.payload && typeof rawEvent.payload === 'object'
+        ? (rawEvent.payload as Record<string, unknown>)
+        : null
+    if (!payload) continue
+
+    const attemptId =
+      typeof payload.attempt_id === 'string' && payload.attempt_id.trim()
+        ? payload.attempt_id.trim()
+        : null
+    if (
+      eventType !== 'tool.permission_resolved' &&
+      eventType !== 'tool.attempt_decided' &&
+      eventType !== 'tool.attempt_finished' &&
+      !(attemptId && (eventType === 'tool.started' || eventType === 'tool.finished'))
+    ) {
+      continue
+    }
+
+    const eventId =
+      typeof rawEvent.event_id === 'string' && rawEvent.event_id.trim()
+        ? rawEvent.event_id.trim()
+        : `${conversationId}:audit:${i}`
+    const toolName =
+      typeof payload.tool_name === 'string' && payload.tool_name.trim()
+        ? payload.tool_name.trim()
+        : typeof payload.tool === 'string'
+          ? payload.tool
+          : 'ferramenta'
+    const decision = typeof payload.decision === 'string' ? payload.decision : null
+    const channel = typeof payload.channel === 'string' ? payload.channel : null
+    const layer = typeof payload.layer === 'string' ? payload.layer : null
+    const initiatorKind = typeof payload.initiator_kind === 'string' ? payload.initiator_kind : null
+    const summary =
+      typeof rawEvent.summary === 'string' && rawEvent.summary.trim()
+        ? rawEvent.summary.trim()
+        : `${toolName} (${decision ?? eventType})`
+    const timestamp = typeof rawEvent.created_at === 'string' ? rawEvent.created_at : null
+
+    const isDecision =
+      eventType === 'tool.permission_resolved' ||
+      eventType === 'tool.attempt_decided' ||
+      eventType === 'tool.started'
+    const status =
+      typeof payload.outcome === 'string' && payload.outcome.trim()
+        ? payload.outcome.trim()
+        : typeof payload.status === 'string' && payload.status.trim()
+          ? payload.status.trim()
+          : eventType === 'tool.finished'
+            ? 'succeeded'
+            : decision === 'deny'
+              ? 'refused'
+              : 'allowed'
+
+    rows.push({
+      id: eventId,
+      attemptId,
+      phase: isDecision ? 'decision' : 'outcome',
+      status,
+      toolName,
+      initiatorKind,
+      channel,
+      decision,
+      layer,
+      summary,
+      timestamp,
+      conversationId,
+      conversationTitle,
+      projectId,
+    })
+  }
+  return oneRowPerAttempt(rows)
+}
+
 function extractPendingApprovalsFromConversation(
   snapshot: Conversation,
   rawActivities: Array<Record<string, unknown>>,
@@ -423,6 +514,7 @@ export function OrinActivityCenter({
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
   const [unreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
+  const [auditRows, setAuditRows] = useState<ActivityCenterAuditRow[]>([])
   const [inFlightKeys, setInFlightKeys] = useState<Record<string, boolean>>({})
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -668,6 +760,7 @@ export function OrinActivityCenter({
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
 
     const nextApprovals: PendingApprovalItem[] = []
+    const nextAuditRows: ActivityCenterAuditRow[] = []
     const conversationsWithPendingApprovals = new Set<string>()
 
     for (const detail of detailResults) {
@@ -681,6 +774,15 @@ export function OrinActivityCenter({
       if (extracted.length > 0) {
         conversationsWithPendingApprovals.add(detail.entry.conversationId)
         nextApprovals.push(...extracted)
+      }
+      const extractedAudit = extractAuditRowsFromConversation(
+        detail.rawActivities,
+        detail.entry.conversationId,
+        detail.snapshot.title || detail.entry.title || 'Conversa sem título',
+        detail.entry.projectId,
+      )
+      if (extractedAudit.length > 0) {
+        nextAuditRows.push(...extractedAudit)
       }
     }
 
@@ -719,6 +821,7 @@ export function OrinActivityCenter({
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
     setApprovals(nextApprovals)
     setUnreadUpdates(nextUnread)
+    setAuditRows(oneRowPerAttempt(nextAuditRows).slice(-20))
   }, [apiClient, activeConversationId])
 
   useEffect(() => {
@@ -967,7 +1070,7 @@ export function OrinActivityCenter({
             </p>
           )}
 
-          {totalCount === 0 ? (
+          {totalCount === 0 && auditRows.length === 0 ? (
             <div className="orin-activity-center__empty" data-testid="orin-activity-center-empty">
               <p className="orin-activity-center__empty-text">
                 Nenhuma aprovação pendente ou novidade no momento.
@@ -1272,6 +1375,35 @@ export function OrinActivityCenter({
                                 : 'Aguardando atenção'}
                           </span>
                         </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {auditRows.length > 0 && (
+                <div
+                  className="orin-activity-center__section"
+                  data-testid="orin-activity-center-audit"
+                >
+                  <h3 className="orin-activity-center__section-title">
+                    Decisões recentes ({auditRows.length})
+                  </h3>
+                  <ul className="orin-activity-center__list">
+                    {auditRows.map((row) => (
+                      <li key={row.id} className="orin-activity-center__card">
+                        <div className="orin-activity-center__card-head">
+                          <span className="orin-activity-center__kind-pill">
+                            {row.toolName ?? 'ferramenta'}
+                          </span>
+                          <span className="orin-activity-center__update-meta">
+                            {[row.initiatorKind, row.channel, row.decision ?? row.status]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                        {row.summary && (
+                          <p className="orin-activity-center__summary">{row.summary}</p>
+                        )}
                       </li>
                     ))}
                   </ul>

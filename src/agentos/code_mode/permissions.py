@@ -25,6 +25,12 @@ from .models import CodeAutonomy, CodePermissionMode, normalize_permission_mode
 PermissionEvaluation = Literal["allow", "ask", "deny"]
 PermissionReplyDecision = Literal["allow_once", "allow_always", "deny"]
 
+RESOLVED_REQUEST_TTL_SECONDS: float = 300.0
+
+
+class PermissionRequestScopeError(LookupError):
+    """Raised when a permission request belongs to another conversation or turn (R-21)."""
+
 READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file",
     "view_file",
@@ -464,6 +470,8 @@ class ToolPermissionBroker:
         emit_request: Callable[[dict[str, Any]], None] | None = None,
         sensitive: Mapping[str, Any] | None = None,
         allow_rule_suggestion: bool = True,
+        attempt_id: str | None = None,
+        initiator_kind: str | None = None,
     ) -> dict[str, Any]:
         """Persist a pending permission request in ``.orin/permissions/<request_id>.json`` and emit an event.
 
@@ -568,6 +576,8 @@ class ToolPermissionBroker:
             "permission_mode": mode.value,
             "turn_id": turn_id,
             "conversation_id": conversation_id,
+            "attempt_id": attempt_id,
+            "initiator_kind": initiator_kind or "person",
             "created_at": datetime.now(UTC).isoformat(),
             "resolved_at": None,
             # The call the request is for, when the caller runs in a toolset's thread (W6-R1).
@@ -596,6 +606,7 @@ class ToolPermissionBroker:
             record["removed_lines"] = preview["removed_lines"]
 
         self.permissions_dir.mkdir(parents=True, exist_ok=True)
+        self._cleanup_resolved_requests()
         path = self.request_path(req_id)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -685,6 +696,41 @@ class ToolPermissionBroker:
         except Exception:
             return None
 
+    def _cleanup_resolved_requests(self, *, ttl_seconds: float | None = None) -> int:
+        """Delete resolved permission request files older than ``RESOLVED_REQUEST_TTL_SECONDS``."""
+        if not self.permissions_dir.exists():
+            return 0
+        ttl = RESOLVED_REQUEST_TTL_SECONDS if ttl_seconds is None else max(0.0, float(ttl_seconds))
+        now_ts = datetime.now(UTC).timestamp()
+        removed = 0
+        for candidate in self.permissions_dir.glob("*.json"):
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                if not isinstance(loaded, Mapping) or loaded.get("status") != "resolved":
+                    continue
+                resolved_at_raw = loaded.get("resolved_at")
+                ref_ts: float | None = None
+                if isinstance(resolved_at_raw, str) and resolved_at_raw.strip():
+                    try:
+                        parsed = datetime.fromisoformat(resolved_at_raw.replace("Z", "+00:00"))
+                        ref_ts = parsed.timestamp()
+                    except ValueError:
+                        ref_ts = None
+                if ref_ts is None:
+                    ref_ts = candidate.stat().st_mtime
+                if (now_ts - ref_ts) >= ttl:
+                    candidate.unlink(missing_ok=True)
+                    removed += 1
+            except Exception:
+                continue
+        return removed
+
+    def _remove_request_file(self, request_id: str) -> None:
+        try:
+            self.request_path(request_id).unlink(missing_ok=True)
+        except Exception:
+            pass
+
     def resolve_request(
         self,
         request_id: str,
@@ -692,6 +738,8 @@ class ToolPermissionBroker:
         decision: PermissionReplyDecision,
         reason: str | None = None,
         rule: str | None = None,
+        expected_conversation_id: str | None = None,
+        expected_turn_id: str | None = None,
     ) -> dict[str, Any]:
         """Record the user's decision and persist ``allow_always`` rules when requested.
 
@@ -701,12 +749,26 @@ class ToolPermissionBroker:
         """
         if decision not in {"allow_once", "allow_always", "deny"}:
             raise ValueError(f"Invalid permission decision: {decision}")
+        self._cleanup_resolved_requests()
         path = self.request_path(request_id)
         if not path.exists():
             raise LookupError(f"Permission request '{request_id}' not found")
         record = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(record, dict):
             raise LookupError(f"Permission request '{request_id}' is corrupted")
+
+        if expected_conversation_id is not None:
+            actual_conv = str(record.get("conversation_id") or "").strip()
+            if actual_conv != str(expected_conversation_id).strip():
+                raise PermissionRequestScopeError(
+                    f"Permission request '{request_id}' does not belong to conversation '{expected_conversation_id}'"
+                )
+        if expected_turn_id is not None:
+            actual_turn = str(record.get("turn_id") or "").strip()
+            if actual_turn != str(expected_turn_id).strip():
+                raise PermissionRequestScopeError(
+                    f"Permission request '{request_id}' does not belong to turn '{expected_turn_id}'"
+                )
 
         suggested = str(record.get("suggested_rule") or "").strip()
         persisted_rule = None
@@ -744,6 +806,8 @@ class ToolPermissionBroker:
         poll_interval_seconds: float | None = None,
         sensitive: Mapping[str, Any] | None = None,
         allow_rule_suggestion: bool = True,
+        attempt_id: str | None = None,
+        initiator_kind: str | None = None,
     ) -> dict[str, Any]:
         """Create a pending request and poll until resolved, cancelled, or timed out."""
         record = self.create_permission_request(
@@ -756,41 +820,46 @@ class ToolPermissionBroker:
             emit_request=emit_request,
             sensitive=sensitive,
             allow_rule_suggestion=allow_rule_suggestion,
+            attempt_id=attempt_id,
+            initiator_kind=initiator_kind,
         )
         req_id = str(record["request_id"])
         check_cancelled = cancelled or self.cancelled
         poll_interval = max(0.01, float(poll_interval_seconds)) if poll_interval_seconds is not None else self.poll_interval_seconds
         deadline = time.monotonic() + (float(timeout_seconds) if timeout_seconds is not None else self.timeout_seconds)
 
-        while True:
-            if callable(check_cancelled) and check_cancelled():
-                record["status"] = "cancelled"
-                record["decision"] = "deny"
-                record["allowed"] = False
-                return record
+        try:
+            while True:
+                if callable(check_cancelled) and check_cancelled():
+                    record["status"] = "cancelled"
+                    record["decision"] = "deny"
+                    record["allowed"] = False
+                    return record
 
-            current = self.get_request(req_id)
-            if current is not None:
-                decision = current.get("decision")
-                status = current.get("status")
-                if decision in {"allow_once", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
-                    if decision == "allow_always":
-                        # The grant is the rule this request was created with, never one the reply file names.
-                        suggested = str(record.get("suggested_rule") or "").strip()
-                        if suggested:
-                            self.add_allow_rule(suggested)
-                    if status != "resolved":
-                        current["status"] = "resolved"
-                    current["allowed"] = decision in {"allow_once", "allow_always"}
-                    return current
+                current = self.get_request(req_id)
+                if current is not None:
+                    decision = current.get("decision")
+                    status = current.get("status")
+                    if decision in {"allow_once", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
+                        if decision == "allow_always":
+                            # The grant is the rule this request was created with, never one the reply file names.
+                            suggested = str(record.get("suggested_rule") or "").strip()
+                            if suggested:
+                                self.add_allow_rule(suggested)
+                        if status != "resolved":
+                            current["status"] = "resolved"
+                        current["allowed"] = decision in {"allow_once", "allow_always"}
+                        return current
 
-            if time.monotonic() >= deadline:
-                record["status"] = "timed_out"
-                record["decision"] = "deny"
-                record["allowed"] = False
-                return record
+                if time.monotonic() >= deadline:
+                    record["status"] = "timed_out"
+                    record["decision"] = "deny"
+                    record["allowed"] = False
+                    return record
 
-            time.sleep(poll_interval)
+                time.sleep(poll_interval)
+        finally:
+            self._remove_request_file(req_id)
 
 
 __all__ = [
@@ -798,7 +867,9 @@ __all__ = [
     "FILE_EDIT_TOOLS",
     "PermissionEvaluation",
     "PermissionReplyDecision",
+    "PermissionRequestScopeError",
     "READ_ONLY_TOOLS",
+    "RESOLVED_REQUEST_TTL_SECONDS",
     "ToolPermissionBroker",
     "is_plan_file_path",
     "load_workspace_permission_rules",

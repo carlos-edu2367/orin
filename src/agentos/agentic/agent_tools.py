@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from uuid import uuid4
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
@@ -275,6 +276,12 @@ class AgentToolset(
         on_notification: Callable[[str], None] | None = None,
         notification_budget: NotificationBudget | None = None,
         max_tool_call_seconds: int | float | None = None,
+        tool_activity_sink: Any | None = None,
+        execution_id: str | None = None,
+        agent_id: str | None = None,
+        correlation_id: str | None = None,
+        initiator_kind: str = "person",
+        on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
@@ -307,6 +314,12 @@ class AgentToolset(
         self.conversation_id = str(conversation_id) if conversation_id else None
         self._conversation_id = self.conversation_id
         self._user_id = str(user_id).strip() or None if user_id is not None else None
+        self._tool_activity_sink = tool_activity_sink
+        self._execution_id = str(execution_id).strip() or None if execution_id else None
+        self._agent_id = str(agent_id).strip() or None if agent_id else None
+        self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
+        self._initiator_kind = str(initiator_kind or "person").strip() or "person"
+        self._on_permission_resolved = on_permission_resolved
         self._default_provider = str(default_provider).strip() or None if default_provider is not None else None
         self._default_model_id = str(default_model_id).strip() or None if default_model_id is not None else None
         self._default_workspace_path = str(default_workspace_path).strip() or None if default_workspace_path is not None else None
@@ -1032,6 +1045,144 @@ class AgentToolset(
         finally:
             self._active_invocation_id = prev_inv_id
 
+    def _record_attempt_decision(
+        self,
+        *,
+        attempt_id: str,
+        tool_name: str,
+        decision: str,
+        layer: str = "",
+        rule: str | None = None,
+        reason: str = "",
+        channel: str | None = None,
+        actor_id: str | None = None,
+        actor_kind: str | None = None,
+        request_id: str | None = None,
+        invocation_id: str | None = None,
+    ) -> None:
+        sink = getattr(self, "_tool_activity_sink", None)
+        if sink is None or not hasattr(sink, "record_attempt_decision"):
+            return
+        try:
+            ctx_agent = self._agent_id or str(self._lifecycle_context.get("agent_id") or "").strip() or "main"
+            sink.record_attempt_decision(
+                attempt_id=attempt_id,
+                tool_name=tool_name,
+                decision=decision,
+                layer=layer,
+                rule=rule,
+                reason=reason,
+                channel=channel,
+                actor_id=actor_id,
+                actor_kind=actor_kind,
+                request_id=request_id,
+                conversation_id=self.conversation_id,
+                turn_id=self.turn_id,
+                initiator_kind=self._initiator_kind,
+                user_id=self._user_id,
+                workspace_id=str(getattr(self.workspace, "workspace_id", None) or "") or None,
+                agent_id=ctx_agent,
+                execution_id=self._execution_id,
+                correlation_id=self._correlation_id,
+                invocation_id=invocation_id,
+            )
+        except Exception:
+            pass
+
+    def _record_attempt_outcome(
+        self,
+        *,
+        attempt_id: str,
+        tool_name: str,
+        outcome: str,
+        error_code: str | None = None,
+        summary: str | None = None,
+        duration_ms: int | None = None,
+        invocation_id: str | None = None,
+    ) -> None:
+        sink = getattr(self, "_tool_activity_sink", None)
+        if sink is None or not hasattr(sink, "record_attempt_outcome"):
+            return
+        try:
+            ctx_agent = self._agent_id or str(self._lifecycle_context.get("agent_id") or "").strip() or "main"
+            sink.record_attempt_outcome(
+                attempt_id=attempt_id,
+                tool_name=tool_name,
+                outcome=outcome,
+                error_code=error_code,
+                summary=summary,
+                duration_ms=duration_ms,
+                conversation_id=self.conversation_id,
+                turn_id=self.turn_id,
+                initiator_kind=self._initiator_kind,
+                user_id=self._user_id,
+                workspace_id=str(getattr(self.workspace, "workspace_id", None) or "") or None,
+                agent_id=ctx_agent,
+                execution_id=self._execution_id,
+                correlation_id=self._correlation_id,
+                invocation_id=invocation_id,
+            )
+        except Exception:
+            pass
+
+    def _emit_permission_resolved(
+        self,
+        *,
+        attempt_id: str,
+        tool_name: str,
+        decision: str,
+        channel: str,
+        layer: str = "",
+        rule: str | None = None,
+        reason: str = "",
+        actor_id: str | None = None,
+        actor_kind: str = "system",
+        request_id: str | None = None,
+    ) -> None:
+        payload = {
+            "request_id": request_id,
+            "tool_name": tool_name,
+            "decision": decision,
+            "channel": channel,
+            "actor_id": actor_id,
+            "actor_kind": actor_kind,
+            "rule": rule,
+            "layer": layer,
+            "attempt_id": attempt_id,
+            "initiator_kind": self._initiator_kind,
+            "reason": reason,
+        }
+        cb = getattr(self, "_on_permission_resolved", None)
+        if callable(cb):
+            try:
+                cb(payload)
+                return
+            except Exception:
+                pass
+        chat_store = getattr(self, "_chat_store", None)
+        if chat_store is not None and hasattr(chat_store, "record_permission_resolved") and self.conversation_id:
+            try:
+                chat_store.record_permission_resolved(
+                    conversation_id=self.conversation_id,
+                    turn_id=self.turn_id,
+                    request_id=request_id,
+                    tool_name=tool_name,
+                    decision=decision,
+                    channel=channel,
+                    actor_id=actor_id,
+                    actor_kind=actor_kind,
+                    rule=rule,
+                    layer=layer,
+                    attempt_id=attempt_id,
+                    initiator_kind=self._initiator_kind,
+                    reason=reason,
+                    user_id=self._user_id,
+                    execution_id=self._execution_id,
+                    agent_id=self._agent_id,
+                )
+            except Exception:
+                pass
+
     def _invoke_unobserved_inner(
         self,
         name: str,
@@ -1041,6 +1192,46 @@ class AgentToolset(
         invocation_id: str | None = None,
         hook_permission: str | None = None,
     ) -> ToolOutcome:
+        attempt_id = f"att_{uuid4().hex[:16]}"
+        attempt_started = time.monotonic()
+        inv_id = str(invocation_id or call_id or getattr(self, "_active_invocation_id", None) or attempt_id)
+        decision_meta: dict[str, Any] = {
+            "decision": "allow",
+            "layer": "policy",
+            "rule": None,
+            "reason": "",
+            "channel": "policy",
+            "actor_id": None,
+            "actor_kind": "system",
+            "request_id": None,
+            "emit_resolved": False,
+        }
+
+        def _finish_refused(outcome: ToolOutcome, *, layer: str = "", reason: str = "", rule: str | None = None, channel: str = "policy", request_id: str | None = None) -> ToolOutcome:
+            outcome.payload.setdefault("attempt_id", attempt_id)
+            outcome.payload.setdefault("initiator_kind", self._initiator_kind)
+            self._record_attempt_decision(
+                attempt_id=attempt_id,
+                tool_name=name,
+                decision="deny",
+                layer=layer or str(decision_meta["layer"] or "policy"),
+                rule=rule if rule is not None else decision_meta["rule"],
+                reason=reason or str(decision_meta["reason"] or outcome.summary),
+                channel=channel,
+                request_id=request_id or decision_meta["request_id"],
+                invocation_id=inv_id,
+            )
+            self._record_attempt_outcome(
+                attempt_id=attempt_id,
+                tool_name=name,
+                outcome="refused",
+                error_code=outcome.error_code,
+                summary=outcome.summary,
+                duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                invocation_id=inv_id,
+            )
+            return outcome
+
         requested_name = name
         name = self.key_for(name)
         try:
@@ -1111,12 +1302,16 @@ class AgentToolset(
                 tool_hints=definition.policy_hints,
             )
             if plan_decision == "deny":
-                return ToolOutcome(
-                    "failed",
-                    "Bloqueado no Modo Plano",
-                    "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                    {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                    "CODE_PLAN_MODE_READONLY",
+                return _finish_refused(
+                    ToolOutcome(
+                        "failed",
+                        "Bloqueado no Modo Plano",
+                        "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
+                        {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
+                        "CODE_PLAN_MODE_READONLY",
+                    ),
+                    layer="plan",
+                    reason="plan mode is read-only",
                 )
         wrapper_ask = self._current_wrapper_ask() if name.startswith("mcp__") else None
         preview_gate_info: dict[str, Any] | None = None
@@ -1142,21 +1337,41 @@ class AgentToolset(
             from .tools.mcp.admin import apply_wrapper_ask_decision
 
             decision = apply_wrapper_ask_decision(decision, wrapper_ask)
+            decision_meta["layer"] = str(getattr(decision, "layer", "") or decision.source or "policy")
+            decision_meta["rule"] = decision.rule
+            decision_meta["reason"] = str(decision.reason or "")
             # A PreToolUse hook's verdict wins over the engine's ask/allow; deny rules still stand.
             # W2-R5: a hook may skip an ordinary prompt, never one that only a person may approve (protected paths, ask rules).
             if hook_permission == "allow" and decision.behavior == "ask" and not decision.requires_human:
-                decision = PermissionDecision("allow", "approved by a PreToolUse hook")
+                decision = PermissionDecision("allow", "approved by a PreToolUse hook", layer="hook")
+                decision_meta["layer"] = "hook"
+                decision_meta["reason"] = decision.reason
             elif hook_permission == "ask" and decision.behavior == "allow":
-                decision = PermissionDecision("ask", "a PreToolUse hook asked for confirmation", requires_human=True)
+                decision = PermissionDecision("ask", "a PreToolUse hook asked for confirmation", requires_human=True, layer="hook")
+                decision_meta["layer"] = "hook"
+                decision_meta["reason"] = decision.reason
             perm_decision = decision.behavior
+            if perm_decision == "allow":
+                decision_meta["decision"] = "allow"
+                decision_meta["channel"] = "auto_mode" if decision_meta["layer"] == "auto_mode" else "policy"
+                decision_meta["actor_kind"] = "classifier" if decision_meta["layer"] == "auto_mode" else "policy"
+                decision_meta["emit_resolved"] = bool(
+                    decision_meta["layer"] == "auto_mode" or decision.rule is not None
+                )
             if perm_decision == "deny":
                 reason_suffix = f" ({decision.reason})" if decision.reason else ""
-                return ToolOutcome(
-                    "failed",
-                    "Permissão negada por regra do projeto",
-                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
-                    {"tool_kind": definition.kind, "code_mode": True},
-                    "CODE_PERMISSION_DENIED",
+                return _finish_refused(
+                    ToolOutcome(
+                        "failed",
+                        "Permissão negada por regra do projeto",
+                        f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
+                        {"tool_kind": definition.kind, "code_mode": True},
+                        "CODE_PERMISSION_DENIED",
+                    ),
+                    layer=str(decision_meta["layer"]),
+                    reason=str(decision.reason or ""),
+                    rule=decision.rule,
+                    channel="auto_mode" if decision_meta["layer"] == "auto_mode" else "policy",
                 )
             if (
                 perm_decision == "ask" and self._code_mode_active and name in {"run_command", "powershell", "monitor"}
@@ -1252,7 +1467,15 @@ class AgentToolset(
                         permission_mode=self._permission_mode,
                         emit_request=self._on_permission_request,
                         allow_rule_suggestion=not definition.destructive,
+                        attempt_id=attempt_id,
+                        initiator_kind=self._initiator_kind,
                     )
+                    decision_meta["request_id"] = perm_result.get("request_id")
+                    decision_meta["channel"] = str(perm_result.get("channel") or "human")
+                    decision_meta["actor_kind"] = "user"
+                    decision_meta["rule"] = perm_result.get("persisted_rule") or perm_result.get("rule") or decision_meta["rule"]
+                    decision_meta["decision"] = str(perm_result.get("decision") or "deny")
+                    decision_meta["emit_resolved"] = False
                     if perm_result.get("decision") not in {"allow_once", "allow_always"}:
                         reason_text = str(perm_result.get("reason") or "").strip()
                         output_text = (
@@ -1260,34 +1483,48 @@ class AgentToolset(
                             if reason_text
                             else f"O usuário negou a permissão para executar `{name}`."
                         )
-                        return ToolOutcome(
-                            "failed",
-                            "Permissão negada pelo usuário",
-                            output_text,
-                            {
-                                "tool_kind": definition.kind,
-                                "code_mode": True,
-                                "permission_request_id": perm_result.get("request_id"),
-                                **({"reason": reason_text} if reason_text else {}),
-                            },
-                            "CODE_PERMISSION_DENIED",
+                        return _finish_refused(
+                            ToolOutcome(
+                                "failed",
+                                "Permissão negada pelo usuário",
+                                output_text,
+                                {
+                                    "tool_kind": definition.kind,
+                                    "code_mode": True,
+                                    "permission_request_id": perm_result.get("request_id"),
+                                    **({"reason": reason_text} if reason_text else {}),
+                                },
+                                "CODE_PERMISSION_DENIED",
+                            ),
+                            layer="human_approval",
+                            reason=reason_text or "denied by user",
+                            channel=str(perm_result.get("channel") or "human"),
+                            request_id=perm_result.get("request_id"),
                         )
                 elif decision.requires_human:
-                    return ToolOutcome(
-                        "failed",
-                        "Confirmação necessária",
-                        f"`{name}` precisa da confirmação de uma pessoa ({decision.reason}), e esta execução não tem como pedir.",
-                        {"tool_kind": definition.kind, "code_mode": True},
-                        "CODE_PERMISSION_DENIED",
+                    return _finish_refused(
+                        ToolOutcome(
+                            "failed",
+                            "Confirmação necessária",
+                            f"`{name}` precisa da confirmação de uma pessoa ({decision.reason}), e esta execução não tem como pedir.",
+                            {"tool_kind": definition.kind, "code_mode": True},
+                            "CODE_PERMISSION_DENIED",
+                        ),
+                        layer=str(decision_meta["layer"]),
+                        reason=str(decision.reason or "requires human confirmation"),
                     )
                 elif self._code_mode_active and not self._non_interactive_ask_allowed:
-                    return ToolOutcome(
-                        "failed",
-                        "Confirmação necessária",
-                        f"`{name}` needs a person's confirmation ({decision.reason}) and this run cannot ask. Allow it with a "
-                        "permissions.allow rule, or set permissions.nonInteractiveAsk to \"allow\" in your user settings.",
-                        {"tool_kind": definition.kind, "code_mode": True},
-                        "CODE_PERMISSION_DENIED",
+                    return _finish_refused(
+                        ToolOutcome(
+                            "failed",
+                            "Confirmação necessária",
+                            f"`{name}` needs a person's confirmation ({decision.reason}) and this run cannot ask. Allow it with a "
+                            "permissions.allow rule, or set permissions.nonInteractiveAsk to \"allow\" in your user settings.",
+                            {"tool_kind": definition.kind, "code_mode": True},
+                            "CODE_PERMISSION_DENIED",
+                        ),
+                        layer=str(decision_meta["layer"]),
+                        reason=str(decision.reason or "non-interactive ask denied"),
                     )
                 elif self._code_mode_requires_approval and name in {"write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "verify_project"}:
                     path = str(arguments.get("path") or arguments.get("notebook_path") or "")
@@ -1304,13 +1541,49 @@ class AgentToolset(
             # approvable from the conversation or an approval card (see tools/shell/confirmation.py).
             sensitive = guard_sensitive_command(self, name, arguments, definition.kind)
             if sensitive is not None:
-                return sensitive
+                return _finish_refused(sensitive, layer="sensitive_guard", reason=sensitive.summary)
         limit = definition.max_result_size_chars
-        err_payload: dict[str, Any] = {"tool_kind": definition.kind}
+        err_payload: dict[str, Any] = {
+            "tool_kind": definition.kind,
+            "attempt_id": attempt_id,
+            "initiator_kind": self._initiator_kind,
+        }
         if name in {"run_command", "powershell", "monitor"}:
             cmd_arg = str(arguments.get("command") or "")[:400]
             if cmd_arg:
                 err_payload["command"] = cmd_arg
+
+        # Line 1 of durable two-line audit: persisted BEFORE running the handler (R-21).
+        self._record_attempt_decision(
+            attempt_id=attempt_id,
+            tool_name=name,
+            decision=str(decision_meta["decision"] or "allow"),
+            layer=str(decision_meta["layer"] or "policy"),
+            rule=decision_meta["rule"],
+            reason=str(decision_meta["reason"] or ""),
+            channel=str(decision_meta["channel"] or "policy"),
+            actor_id=decision_meta["actor_id"],
+            actor_kind=str(decision_meta["actor_kind"] or "system"),
+            request_id=decision_meta["request_id"],
+            invocation_id=inv_id,
+        )
+        if decision_meta.get("emit_resolved"):
+            self._emit_permission_resolved(
+                attempt_id=attempt_id,
+                tool_name=name,
+                decision=str(decision_meta["decision"] or "allow"),
+                channel=str(decision_meta["channel"] or "policy"),
+                layer=str(decision_meta["layer"] or "policy"),
+                rule=decision_meta["rule"],
+                reason=str(decision_meta["reason"] or ""),
+                actor_id=decision_meta["actor_id"],
+                actor_kind=str(decision_meta["actor_kind"] or "system"),
+                request_id=decision_meta["request_id"],
+            )
+
+        audit_outcome_label = "failed"
+        audit_error_code: str | None = None
+        audit_summary: str | None = None
         try:
             from .tools.orin.preview import _PREVIEW_PERMISSION_GATE
 
@@ -1330,6 +1603,9 @@ class AgentToolset(
             self._touch_task_board_lease()
         except (AgentToolError, WorkspaceError) as error:
             error_code = getattr(error, "error_code", "TOOL_REFUSED") or "TOOL_REFUSED"
+            audit_outcome_label = "refused" if error_code in {"TOOL_REFUSED", "CODE_PERMISSION_DENIED", "READ_ONLY_SUBAGENT", "PROMPT_ONLY_SUBAGENT"} else "failed"
+            audit_error_code = error_code
+            audit_summary = str(error)[:240]
             return ToolOutcome("failed", str(error)[:240], str(error), err_payload, error_code)
         except TypeError as error:
             message = f"Invalid arguments for {name}: {error}"
@@ -1339,10 +1615,40 @@ class AgentToolset(
                     "your output may have been truncated at max_tokens — write smaller modular "
                     "files or use edit_file in chunks."
                 )
+            audit_outcome_label = "failed"
+            audit_error_code = "INVALID_ARGUMENTS"
+            audit_summary = message[:240]
             return ToolOutcome("failed", message[:240], message, err_payload, "INVALID_ARGUMENTS")
         except Exception as error:  # noqa: BLE001 - the model must see why a tool failed
             message = f"{type(error).__name__}: {error}"
+            audit_outcome_label = "failed"
+            audit_error_code = "TOOL_FAILED"
+            audit_summary = f"{name} falhou"
             return ToolOutcome("failed", f"{name} falhou", message[:limit], err_payload, "TOOL_FAILED")
+        except BaseException as error:
+            audit_outcome_label = "stopped"
+            audit_error_code = type(error).__name__
+            audit_summary = f"{name} interrompido"
+            raise
+        else:
+            if isinstance(result, ToolOutcome):
+                audit_outcome_label = "succeeded" if result.status == "succeeded" else "failed"
+                audit_error_code = result.error_code
+                audit_summary = result.summary
+            else:
+                audit_outcome_label = "succeeded"
+                audit_summary = str(result.get("summary", f"{name} concluído"))[:240] if isinstance(result, Mapping) else f"{name} concluído"
+        finally:
+            # Line 2 of durable two-line audit: persisted AFTER handler finishes or aborts (R-21).
+            self._record_attempt_outcome(
+                attempt_id=attempt_id,
+                tool_name=name,
+                outcome=audit_outcome_label,
+                error_code=audit_error_code,
+                summary=audit_summary,
+                duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                invocation_id=inv_id,
+            )
         if isinstance(result, ToolOutcome):
             outcome = self._finalize_outcome(result, definition.kind, limit=limit, tool_name=name)
         else:
@@ -1390,6 +1696,8 @@ class AgentToolset(
             if bg_notice and len(outcome.content) + len(bg_notice) <= limit:
                 outcome.content += bg_notice
         self._observe_mutation_outcome(name, arguments, outcome)
+        outcome.payload.setdefault("attempt_id", attempt_id)
+        outcome.payload.setdefault("initiator_kind", self._initiator_kind)
         return outcome
 
     def _with_file_diagnostic(self, outcome: ToolOutcome, arguments: Mapping[str, Any]) -> ToolOutcome:

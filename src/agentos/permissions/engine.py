@@ -89,6 +89,7 @@ class PermissionDecision:
     # True when only a person may approve (an explicit ask rule or a protected
     # path): without an interactive approver such a call is denied, never run.
     requires_human: bool = False
+    layer: str = ""
 
 
 def _rules(settings: EffectiveSettings, kind: str) -> list[PermissionRule]:
@@ -319,18 +320,18 @@ class PermissionEngine:
 
         denied = self._first(self._deny, internal, args, analysis, any_meaning=True)
         if denied is not None:
-            return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source)
+            return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source, layer="deny")
 
         if plan_mode_active or resolved is CodePermissionMode.PLAN_MODE:
             if internal in READ_ONLY_TOOLS or internal in PLAN_MODE_NO_PROMPT_TOOLS or trusted_ro_mcp:
-                return PermissionDecision("allow", "read-only tool in plan mode")
+                return PermissionDecision("allow", "read-only tool in plan mode", layer="plan")
             if internal in {"run_subagent", "ask_agent"}:
                 kind = str(args.get("subagent_type") or args.get("name") or "").strip().lower()
                 if kind in _PLAN_SUBAGENTS:
-                    return PermissionDecision("allow", "read-only subagent in plan mode")
+                    return PermissionDecision("allow", "read-only subagent in plan mode", layer="plan")
             if internal in EDIT_FAMILY and self._is_plan_file(args):
-                return PermissionDecision("allow", "plan file")
-            return PermissionDecision("deny", "plan mode is read-only")
+                return PermissionDecision("allow", "plan file", layer="plan")
+            return PermissionDecision("deny", "plan mode is read-only", layer="plan")
 
         if tool_hints is not None and tool_hints.destructive:
             if resolved is CodePermissionMode.DONT_ASK:
@@ -338,22 +339,24 @@ class PermissionEngine:
                     "deny",
                     "Destructive MCP tool denied in dont_ask mode",
                     source="destructive_hint",
+                    layer="destructive_hint",
                 )
             return PermissionDecision(
                 "ask",
                 "Destructive MCP tool requires explicit human approval",
                 source="destructive_hint",
                 requires_human=True,
+                layer="destructive_hint",
             )
 
         asked = self._first(self._ask, internal, args, analysis, any_meaning=True)
         if asked is not None:
             if resolved is CodePermissionMode.DONT_ASK:
-                return PermissionDecision("deny", f"rule {asked.raw} requires a prompt and dontAsk denies prompts", asked.raw, asked.source)
-            return PermissionDecision("ask", f"rule {asked.raw} requires confirmation", asked.raw, asked.source, requires_human=True)
+                return PermissionDecision("deny", f"rule {asked.raw} requires a prompt and dontAsk denies prompts", asked.raw, asked.source, layer="ask")
+            return PermissionDecision("ask", f"rule {asked.raw} requires confirmation", asked.raw, asked.source, requires_human=True, layer="ask")
         # A deny or ask rule for this tool must hold even for a command the analysis cannot read: a person decides (W4-R4).
         if analysis is not None and analysis.complex and any(rule_applies_to_tool(rule, internal) for rule in (*self._deny, *self._ask)):
-            return PermissionDecision("ask", "a deny rule applies and the command is too complex to check", requires_human=True)
+            return PermissionDecision("ask", "a deny rule applies and the command is too complex to check", requires_human=True, layer="ask")
 
         protected = False
         if internal in EDIT_FAMILY:
@@ -363,48 +366,57 @@ class PermissionEngine:
             protected = self._mentions_protected(analysis)
         if protected:
             if resolved is CodePermissionMode.FULL_AUTONOMY:
-                return PermissionDecision("allow", "protected path, bypass mode")
+                return PermissionDecision("allow", "protected path, bypass mode", layer="protected_path")
             if resolved is CodePermissionMode.DONT_ASK:
-                return PermissionDecision("deny", "protected path and dontAsk denies prompts")
-            return PermissionDecision("ask", "protected configuration path", requires_human=True)
+                return PermissionDecision("deny", "protected path and dontAsk denies prompts", layer="protected_path")
+            return PermissionDecision("ask", "protected configuration path", requires_human=True, layer="protected_path")
 
         if internal in SHELL_TOOLS and analysis is not None:
             allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow))
         else:
             allowed = self._first([*self._allow, *extra_allow], internal, args, analysis)
         if allowed is not None:
-            return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source)
+            return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source, layer="allow")
 
         if internal in READ_ONLY_TOOLS or internal in DELEGATION_TOOLS or trusted_ro_mcp:
-            return PermissionDecision("allow", "read-only or delegation tool")
+            return PermissionDecision("allow", "read-only or delegation tool", layer="read_only")
         if internal in NO_PROMPT_TOOLS:
-            return PermissionDecision("allow", "a tool that never prompts")
+            return PermissionDecision("allow", "a tool that never prompts", layer="read_only")
         if internal in EDIT_FAMILY and self._is_plan_file(args):
-            return PermissionDecision("allow", "plan file")
+            return PermissionDecision("allow", "plan file", layer="plan")
 
         if resolved is CodePermissionMode.FULL_AUTONOMY:
-            return PermissionDecision("allow", "bypass mode")
+            return PermissionDecision("allow", "bypass mode", layer="full_autonomy")
         if resolved is CodePermissionMode.ACCEPT_EDITS:
             if internal in EDIT_FAMILY:
                 target = self._target(args)
                 if target is not None and self._inside(target):
-                    return PermissionDecision("allow", "acceptEdits: edit inside the workspace")
+                    return PermissionDecision("allow", "acceptEdits: edit inside the workspace", layer="accept_edits")
             if internal == "run_command" and analysis is not None and self._safe_file_command(analysis):
-                return PermissionDecision("allow", "acceptEdits: file command inside the workspace")
+                return PermissionDecision("allow", "acceptEdits: file command inside the workspace", layer="accept_edits")
             if internal == "git_commit":
-                return PermissionDecision("allow", "acceptEdits: local commit")
-            return PermissionDecision("ask", "acceptEdits asks for this tool")
+                return PermissionDecision("allow", "acceptEdits: local commit", layer="accept_edits")
+            return PermissionDecision("ask", "acceptEdits asks for this tool", layer="accept_edits")
         if resolved is CodePermissionMode.AUTO:
             if self.classifier is None:
-                return PermissionDecision("ask", "auto mode classifier unavailable")
+                return PermissionDecision("ask", "auto mode classifier unavailable", layer="auto_mode")
             try:
                 verdict = self.classifier(internal, args)
             except Exception:  # noqa: BLE001 - classifier failure means a person decides
                 logger.warning("auto mode classifier failed", exc_info=True)
-                return PermissionDecision("ask", "auto mode classifier failed")
+                return PermissionDecision("ask", "auto mode classifier failed", layer="auto_mode")
             if isinstance(verdict, PermissionDecision) and verdict.behavior in {"allow", "ask", "deny"}:
+                if not verdict.layer:
+                    return PermissionDecision(
+                        verdict.behavior,
+                        verdict.reason,
+                        verdict.rule,
+                        verdict.source or "auto_mode",
+                        requires_human=verdict.requires_human,
+                        layer="auto_mode",
+                    )
                 return verdict
-            return PermissionDecision("ask", "auto mode classifier returned no decision")
+            return PermissionDecision("ask", "auto mode classifier returned no decision", layer="auto_mode")
         if resolved is CodePermissionMode.DONT_ASK:
-            return PermissionDecision("deny", "dontAsk denies anything that would prompt")
-        return PermissionDecision("ask", "default mode asks before side effects")
+            return PermissionDecision("deny", "dontAsk denies anything that would prompt", layer="dont_ask")
+        return PermissionDecision("ask", "default mode asks before side effects", layer="default_ask")

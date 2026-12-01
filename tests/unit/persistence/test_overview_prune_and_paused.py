@@ -1007,7 +1007,7 @@ def test_adversarial_permission_resolved_bump_and_missing_execution_paused_expir
             .values(updated_at=old_ts)
         )
 
-    # Even with activity_store=None and string event_type "tool.permission_resolved", updated_at bumps
+    # With activity_store=None and string event_type "tool.permission_resolved", updated_at bumps
     store._activity(turn, "tool.permission_resolved", "Permission resolved", {})
     with engine.begin() as c:
         bumped = c.execute(
@@ -1017,6 +1017,34 @@ def test_adversarial_permission_resolved_bump_and_missing_execution_paused_expir
         ).scalar_one()
     bumped_aware = bumped if bumped.tzinfo else bumped.replace(tzinfo=timezone.utc)
     assert bumped_aware > old_ts
+
+    # R-21: when activity_store IS present, tool.permission_resolved is durably persisted
+    from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
+    from agentos.persistence.postgres.schema import conversation_activity_events
+
+    durable_store = PostgresChatStore(engine, activity_store=PostgresAgenticActivityStore(engine, "test-secret"))
+    durable_store.record_permission_resolved(
+        conversation_id=cid,
+        turn_id=r1.turn_id,
+        request_id="req-persist-1",
+        tool_name="run_command",
+        decision="allow_once",
+        channel="web",
+        actor_id="u1",
+        attempt_id="att_persist_1",
+        initiator_kind="person",
+    )
+    with engine.begin() as c:
+        rows = c.execute(
+            select(conversation_activity_events).where(
+                conversation_activity_events.c.conversation_id == cid,
+                conversation_activity_events.c.event_type == "tool.permission_resolved",
+            )
+        ).mappings().all()
+    assert len(rows) == 1
+    assert rows[0]["payload"]["request_id"] == "req-persist-1"
+    assert rows[0]["payload"]["attempt_id"] == "att_persist_1"
+    assert rows[0]["payload"]["channel"] == "web"
 
     # Pause turn and corrupt execution_id so ExecutionQueryAdapter raises LookupError/NotFound
     store.pause_for_reconciliation(turn, code="PROCESS_RECONCILE_LOST")

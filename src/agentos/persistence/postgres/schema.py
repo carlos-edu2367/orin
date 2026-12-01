@@ -389,11 +389,16 @@ tool_activity_events = Table(
     Column("execution_id", String(255), nullable=False),
     Column("correlation_id", String(255), nullable=False),
     Column("invocation_id", String(255), nullable=False),
+    Column("conversation_id", String(255), nullable=True),
+    Column("turn_id", String(255), nullable=True),
+    Column("attempt_id", String(64), nullable=True),
+    Column("initiator_kind", String(32), nullable=True),
     Column("event", JSON, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("event_id", name="uq_tool_activity_events_event_id"),
 )
 Index("ix_tool_activity_events_scope", tool_activity_events.c.user_id, tool_activity_events.c.execution_id)
+Index("ix_tool_activity_attempt", tool_activity_events.c.conversation_id, tool_activity_events.c.attempt_id)
 
 tool_invocations = Table(
     "tool_invocations", metadata,
@@ -620,6 +625,7 @@ conversation_turns = Table(
     Column("provider", String(32), nullable=False), Column("model_id", String(512), nullable=False), Column("state", String(32), nullable=False),
     Column("idempotency_key", String(255), nullable=False), Column("created_at", DateTime(timezone=True), nullable=False),
     Column("scheduled_by_schedule_id", String(255), nullable=True),
+    Column("initiator_kind", String(32), nullable=False, server_default="person"),
     Column("code_mode", String(16), nullable=True),
     Column("turn_kind", String(16), nullable=True),
     # W6: the options `orin code` attached to the turn (agentos.code_mode.cli_options), as JSON; NULL otherwise.

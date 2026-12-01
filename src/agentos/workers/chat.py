@@ -2003,6 +2003,11 @@ class ChatWorker:
             plugin_hooks=self._capabilities.plugin_hooks,
             project_store=PostgresProjectStore(engine),
             chat_store=self.store,
+            tool_activity_sink=(
+                __import__("agentos.persistence.postgres.tool_activity", fromlist=["PostgresToolActivitySink"]).PostgresToolActivitySink(engine)
+                if engine is not None
+                else None
+            ),
             local_workspaces=PostgresLocalWorkspaceStore(engine),
             provider_catalog=PostgresProviderCatalogRepository(engine),
             on_session_watch=self._record_session_watch,

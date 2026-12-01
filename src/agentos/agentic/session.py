@@ -1737,6 +1737,7 @@ class TurnSession:
         quota_service: object | None = None,
         review_recorder: object | None = None,
         effort_escalator: object | None = None,
+        tool_activity_sink: object | None = None,
     ) -> None:
         self.turn = turn
         self.conversation_id = str(turn.get("conversation_id") or "")
@@ -1841,6 +1842,12 @@ class TurnSession:
         self._memory = None
         self.project_store = project_store
         self.chat_store = chat_store
+        if tool_activity_sink is None:
+            _sink_engine = getattr(chat_store, "_engine", None)
+            if _sink_engine is not None:
+                from agentos.persistence.postgres.tool_activity import PostgresToolActivitySink
+                tool_activity_sink = PostgresToolActivitySink(_sink_engine)
+        self.tool_activity_sink = tool_activity_sink
         self.local_workspaces = local_workspaces
         self.provider_catalog = provider_catalog
         self.on_session_watch = on_session_watch
@@ -7081,6 +7088,11 @@ class TurnSession:
             schedule_context=self._schedule_context(),
             on_notification=self._push_notification if code_mode_active and not read_only_mode else None,
             notification_budget=self._notification_budget,
+            tool_activity_sink=self.tool_activity_sink,
+            execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
+            agent_id=str(actor_id or self.main_agent_id or "main"),
+            correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
+            initiator_kind=str(self.turn.get("initiator_kind") or ("subagent" if not is_main_toolset else "person")),
         )
         # W5: skills and commands read from disk, for the Skill tool of this toolset (subagents' too).
         toolset._disk_skills = getattr(self, "_disk_skills", None)
