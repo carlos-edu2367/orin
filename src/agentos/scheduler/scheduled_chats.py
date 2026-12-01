@@ -9,14 +9,16 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from agentos.conversations.chat import PostgresChatStore
+from agentos.redaction import redact_text
 from agentos.scheduler.cron import next_after, parse_cron
 from agentos.persistence.postgres.schema import (
     conversation_turns, conversations, provider_configurations, provider_model_catalog,
@@ -31,6 +33,10 @@ BUSY_TURN_STATES = ("waiting_user", "running")
 # W7 (W4): the schedules a tool made (wakeups, monitor wakes) are deleted a week after they finish; the person's are kept.
 TOOL_SCHEDULE_SOURCES = frozenset({"wakeup", "monitor", "subagent"})
 EPHEMERAL_SCHEDULE_SOURCES = TOOL_SCHEDULE_SOURCES
+FATIGUE_NOTIFY_FIRST_FAILURE = 1
+FATIGUE_AUTO_PAUSE_THRESHOLD = 10
+AUTO_PAUSE_REASON_FAILURES = "auto_paused_failures"
+FATIGUE_EXEMPT_SOURCES = TOOL_SCHEDULE_SOURCES
 FINAL_SCHEDULE_STATES = ("EXPIRED", "CANCELLED")
 TOOL_SCHEDULE_RETENTION = timedelta(days=7)
 TOOL_SCHEDULE_PRUNE_EVERY = timedelta(hours=1)
@@ -41,6 +47,14 @@ MISFIRE_GRACE_FRACTION = 0.25
 MISFIRE_GRACE_MAX_SECONDS = 3600
 _LOGGER = logging.getLogger(__name__)
 logger = _LOGGER
+
+
+class ScheduleConflictError(RuntimeError):
+    """Domain conflict for schedule operations such as run-now on paused or active-running schedules."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        super().__init__(message or code)
+        self.code = code
 
 
 class _DeferredRun(Exception):
@@ -431,6 +445,7 @@ class ScheduledChatService:
 
         schedule_ids = [str(r["schedule_id"]) for r in rows]
         latest_occurrence: dict[str, tuple[str | None, str | None]] = {}
+        running_schedule_ids: set[str] = set()
         if schedule_ids:
             ranked_occurrences = (
                 select(
@@ -462,6 +477,34 @@ class ScheduledChatService:
                     str(occ.state) if occ.state else None,
                     str(occ.reason_code) if occ.reason_code else None,
                 )
+            open_occ_rows = connection.execute(
+                select(
+                    schedule_occurrences.c.schedule_id,
+                    schedule_occurrences.c.state,
+                    schedule_occurrences.c.dispatch_id,
+                ).where(
+                    schedule_occurrences.c.schedule_id.in_(schedule_ids),
+                    schedule_occurrences.c.state.in_(("CLAIMED", "DISPATCHED")),
+                )
+            ).all()
+            dispatched_turns: dict[str, str] = {}
+            for occ in open_occ_rows:
+                sid = str(occ.schedule_id)
+                if str(occ.state) == "CLAIMED":
+                    running_schedule_ids.add(sid)
+                elif occ.dispatch_id and str(occ.dispatch_id).startswith("chat:"):
+                    dispatched_turns[str(occ.dispatch_id)[5:]] = sid
+            if dispatched_turns:
+                active_turn_ids = connection.execute(
+                    select(conversation_turns.c.turn_id).where(
+                        conversation_turns.c.turn_id.in_(list(dispatched_turns.keys())),
+                        conversation_turns.c.state.in_(("queued", "starting", "running", "waiting_user")),
+                    )
+                ).scalars().all()
+                for tid in active_turn_ids:
+                    sid = dispatched_turns.get(str(tid))
+                    if sid:
+                        running_schedule_ids.add(sid)
 
         items: list[dict[str, object]] = []
         for row in rows:
@@ -474,7 +517,8 @@ class ScheduledChatService:
             conv_title, conv_project_id = conv_meta.get(conv_id, (None, None)) if conv_id else (None, None)
             provider = str(row["provider"])
             model_id = str(row["model_id"])
-            last_occ_state, last_reason = latest_occurrence.get(str(row["schedule_id"]), (None, None))
+            sid = str(row["schedule_id"])
+            last_occ_state, last_reason = latest_occurrence.get(sid, (None, None))
             items.append({
                 **self._public(row),
                 "project_id": row["project_id"],
@@ -494,6 +538,14 @@ class ScheduledChatService:
                 "ends_at": _iso_utc(row["ends_at"]),
                 "last_occurrence_state": last_occ_state,
                 "last_reason_code": last_reason,
+                "consecutive_failures": int(row.get("consecutive_failures") or 0),
+                "last_run_at": _iso_utc(row.get("last_run_at")),
+                "last_status": str(row["last_status"]) if row.get("last_status") else None,
+                "last_error": str(row["last_error"]) if row.get("last_error") else None,
+                "last_turn_id": str(row["last_turn_id"]) if row.get("last_turn_id") else None,
+                "auto_paused_reason": str(row["auto_paused_reason"]) if row.get("auto_paused_reason") else None,
+                "enabled_at": _iso_utc(row.get("enabled_at")),
+                "is_running": sid in running_schedule_ids,
                 "created_at": _iso_utc(row["created_at"]),
                 "updated_at": _iso_utc(row["updated_at"]),
             })
@@ -659,19 +711,26 @@ class ScheduledChatService:
             else:
                 new_policies = current_policies
 
+            becoming_active = new_state == "ACTIVE" and str(row["state"]) != "ACTIVE"
+            schedule_values: dict[str, object] = {
+                "workspace_id": new_workspace_id,
+                "rule": new_rule,
+                "timezone": new_timezone,
+                "policies": new_policies,
+                "state": new_state,
+                "next_fire_at": next_fire,
+                "version": schedules.c.version + 1,
+                "updated_at": now,
+            }
+            if becoming_active:
+                schedule_values["consecutive_failures"] = 0
+                schedule_values["auto_paused_reason"] = None
+                schedule_values["enabled_at"] = now
+
             connection.execute(
                 update(schedules)
                 .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
-                .values(
-                    workspace_id=new_workspace_id,
-                    rule=new_rule,
-                    timezone=new_timezone,
-                    policies=new_policies,
-                    state=new_state,
-                    next_fire_at=next_fire,
-                    version=schedules.c.version + 1,
-                    updated_at=now,
-                )
+                .values(**schedule_values)
             )
             if new_state == "PAUSED":
                 self._cancel_claimed_occurrences(connection, schedule_id, now)
@@ -1135,5 +1194,373 @@ class ScheduledChatService:
             connection.execute(update(scheduled_chat_tasks).where(scheduled_chat_tasks.c.schedule_id == schedule_id, scheduled_chat_tasks.c.conversation_id.is_(None)).values(conversation_id=receipt.conversation_id, updated_at=now))
         return True
 
+    def record_turn_outcome(
+        self,
+        schedule_id: str,
+        *,
+        turn_id: str,
+        status: Literal["succeeded", "failed", "cancelled", "waiting_user"],
+        error: str | None = None,
+        finished_at: datetime | None = None,
+    ) -> dict[str, object] | None:
+        """Reconcile a scheduled turn terminal outcome onto its occurrence and schedule fatigue counters (R-24)."""
+        ts = _utc(finished_at) if finished_at is not None else _utc(self._clock())
+        clean_error = redact_text(str(error)).strip()[:512] if error else None
+        occ_state_map = {
+            "succeeded": "SUCCEEDED",
+            "failed": "FAILED",
+            "cancelled": "CANCELLED",
+        }
+        with self._engine.begin() as connection:
+            row = connection.execute(
+                select(
+                    schedules,
+                    scheduled_chat_tasks.c.message,
+                    scheduled_chat_tasks.c.conversation_id,
+                )
+                .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
+                .where(schedules.c.schedule_id == schedule_id)
+            ).mappings().first()
+            if row is None:
+                return None
 
-__all__ = ["ScheduledChatInput", "ScheduledChatService", "ScheduledChatUpdate"]
+            dispatch_key = f"chat:{turn_id}"
+            occ = connection.execute(
+                select(schedule_occurrences)
+                .where(
+                    schedule_occurrences.c.schedule_id == schedule_id,
+                    schedule_occurrences.c.dispatch_id == dispatch_key,
+                )
+                .order_by(schedule_occurrences.c.id.desc())
+                .limit(1)
+            ).mappings().first()
+            if occ is None:
+                occ = connection.execute(
+                    select(schedule_occurrences)
+                    .where(
+                        schedule_occurrences.c.schedule_id == schedule_id,
+                        schedule_occurrences.c.state == "DISPATCHED",
+                    )
+                    .order_by(schedule_occurrences.c.id.desc())
+                    .limit(1)
+                ).mappings().first()
+
+            if occ is not None and status in occ_state_map:
+                connection.execute(
+                    update(schedule_occurrences)
+                    .where(schedule_occurrences.c.occurrence_id == occ["occurrence_id"])
+                    .values(
+                        state=occ_state_map[status],
+                        finished_at=ts,
+                        error_message=clean_error if status == "failed" else None,
+                        version=schedule_occurrences.c.version + 1,
+                        updated_at=ts,
+                    )
+                )
+
+            rule = dict(row["rule"] or {})
+            source = str(rule.get("source") or "user")
+            prev_failures = int(row.get("consecutive_failures") or 0)
+            current_state = str(row["state"])
+            auto_paused_reason = row.get("auto_paused_reason")
+            notify_kind: str | None = None
+
+            if status == "succeeded":
+                next_failures = 0
+                sched_updates: dict[str, object] = {
+                    "consecutive_failures": 0,
+                    "last_status": "succeeded",
+                    "last_error": None,
+                    "last_run_at": ts,
+                    "last_turn_id": turn_id,
+                    "updated_at": ts,
+                }
+                next_state = current_state
+            elif status == "failed":
+                next_failures = prev_failures + 1
+                next_state = current_state
+                sched_updates = {
+                    "consecutive_failures": next_failures,
+                    "last_status": "failed",
+                    "last_error": clean_error,
+                    "last_run_at": ts,
+                    "last_turn_id": turn_id,
+                    "updated_at": ts,
+                }
+                if source not in FATIGUE_EXEMPT_SOURCES:
+                    if next_failures == FATIGUE_NOTIFY_FIRST_FAILURE:
+                        notify_kind = "first_failure"
+                    elif next_failures >= FATIGUE_AUTO_PAUSE_THRESHOLD:
+                        next_state = "PAUSED"
+                        auto_paused_reason = AUTO_PAUSE_REASON_FAILURES
+                        sched_updates["state"] = "PAUSED"
+                        sched_updates["auto_paused_reason"] = AUTO_PAUSE_REASON_FAILURES
+                        notify_kind = "auto_paused"
+            else:
+                next_failures = prev_failures
+                next_state = current_state
+                sched_updates = {
+                    "last_status": status,
+                    "last_run_at": ts,
+                    "last_turn_id": turn_id,
+                    "updated_at": ts,
+                }
+
+            connection.execute(
+                update(schedules)
+                .where(schedules.c.schedule_id == schedule_id)
+                .values(**sched_updates)
+            )
+            if notify_kind == "auto_paused":
+                self._cancel_claimed_occurrences(connection, schedule_id, ts)
+
+        return {
+            "schedule_id": schedule_id,
+            "user_id": str(row["user_id"]),
+            "conversation_id": str(row["conversation_id"]) if row.get("conversation_id") else None,
+            "message": str(row.get("message") or ""),
+            "turn_id": turn_id,
+            "status": status,
+            "consecutive_failures": next_failures,
+            "state": next_state,
+            "auto_paused_reason": str(auto_paused_reason) if auto_paused_reason else None,
+            "error": clean_error,
+            "notify_kind": notify_kind,
+        }
+
+    def list_runs(
+        self,
+        user_id: str,
+        schedule_id: str,
+        *,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> dict[str, object]:
+        """List recent occurrences for one schedule owned by ``user_id``, newest first (R-25)."""
+        bounded = max(1, min(int(limit or 30), 100))
+        with self._engine.connect() as connection:
+            sched = connection.execute(
+                select(schedules.c.schedule_id, scheduled_chat_tasks.c.conversation_id)
+                .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
+                .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
+            ).mappings().first()
+            if sched is None:
+                raise LookupError("schedule not found")
+
+            stmt = select(schedule_occurrences).where(schedule_occurrences.c.schedule_id == schedule_id)
+            if cursor:
+                try:
+                    cursor_id = int(cursor)
+                    stmt = stmt.where(schedule_occurrences.c.id < cursor_id)
+                except ValueError:
+                    pass
+            rows = connection.execute(
+                stmt.order_by(schedule_occurrences.c.id.desc()).limit(bounded + 1)
+            ).mappings().all()
+
+            has_more = len(rows) > bounded
+            page_rows = list(rows[:bounded])
+            turn_ids = [
+                str(r["dispatch_id"])[5:]
+                for r in page_rows
+                if r.get("dispatch_id") and str(r["dispatch_id"]).startswith("chat:")
+            ]
+            turn_conv_map: dict[str, str] = {}
+            if turn_ids:
+                turn_rows = connection.execute(
+                    select(conversation_turns.c.turn_id, conversation_turns.c.conversation_id)
+                    .where(conversation_turns.c.turn_id.in_(turn_ids))
+                ).all()
+                turn_conv_map = {str(r.turn_id): str(r.conversation_id) for r in turn_rows}
+
+        runs: list[dict[str, object]] = []
+        default_conv = str(sched["conversation_id"]) if sched.get("conversation_id") else None
+        for occ in page_rows:
+            dispatch_id = str(occ.get("dispatch_id") or "")
+            turn_id = dispatch_id[5:] if dispatch_id.startswith("chat:") else None
+            started_at = occ.get("created_at")
+            finished_at = occ.get("finished_at")
+            duration_ms: int | None = None
+            if isinstance(started_at, datetime) and isinstance(finished_at, datetime):
+                duration_ms = max(0, int((_stored_utc(finished_at) - _stored_utc(started_at)).total_seconds() * 1000))
+            runs.append({
+                "occurrence_id": str(occ["occurrence_id"]),
+                "status": str(occ["state"]),
+                "trigger_source": str(occ.get("trigger_source") or "schedule"),
+                "scheduled_at": _iso_utc(occ.get("logical_scheduled_at")),
+                "started_at": _iso_utc(started_at),
+                "finished_at": _iso_utc(finished_at),
+                "duration_ms": duration_ms,
+                "turn_id": turn_id,
+                "conversation_id": turn_conv_map.get(turn_id, default_conv) if turn_id else default_conv,
+                "reason_code": str(occ["reason_code"]) if occ.get("reason_code") else None,
+                "error_message": str(occ["error_message"]) if occ.get("error_message") else None,
+            })
+        next_cursor = str(page_rows[-1]["id"]) if has_more and page_rows else None
+        return {"runs": runs, "next_cursor": next_cursor}
+
+    def run_now(
+        self,
+        user_id: str,
+        schedule_id: str,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, object]:
+        """Trigger an immediate real turn for an active schedule, with idempotency and overlap lock (R-25)."""
+        now = _utc(self._clock())
+        clean_key = (idempotency_key or "").strip()[:256] or None
+
+        with self._engine.begin() as connection:
+            sched = connection.execute(
+                select(schedules, scheduled_chat_tasks.c.conversation_id)
+                .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
+                .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
+            ).mappings().first()
+            if sched is None:
+                raise LookupError("schedule not found")
+
+            if clean_key is not None:
+                existing = connection.execute(
+                    select(schedule_occurrences)
+                    .where(
+                        schedule_occurrences.c.schedule_id == schedule_id,
+                        schedule_occurrences.c.idempotency_key == clean_key,
+                    )
+                    .limit(1)
+                ).mappings().first()
+                if existing is not None:
+                    disp = str(existing.get("dispatch_id") or "")
+                    existing_turn_id = disp[5:] if disp.startswith("chat:") else None
+                    conv_id = str(sched["conversation_id"]) if sched.get("conversation_id") else None
+                    if existing_turn_id:
+                        conv_row = connection.execute(
+                            select(conversation_turns.c.conversation_id).where(
+                                conversation_turns.c.turn_id == existing_turn_id
+                            )
+                        ).scalar_one_or_none()
+                        if conv_row:
+                            conv_id = str(conv_row)
+                    return {
+                        "accepted": True,
+                        "deduplicated": True,
+                        "occurrence_id": str(existing["occurrence_id"]),
+                        "turn_id": existing_turn_id,
+                        "conversation_id": conv_id,
+                    }
+
+            if str(sched["state"]) != "ACTIVE":
+                raise ScheduleConflictError(
+                    "schedule_not_active",
+                    "Religue a agenda antes de executar agora.",
+                )
+
+            open_occs = connection.execute(
+                select(schedule_occurrences.c.state, schedule_occurrences.c.dispatch_id)
+                .where(
+                    schedule_occurrences.c.schedule_id == schedule_id,
+                    schedule_occurrences.c.state.in_(("CLAIMED", "DISPATCHED")),
+                )
+            ).all()
+            has_running = False
+            dispatched_turns: list[str] = []
+            for occ in open_occs:
+                if str(occ.state) == "CLAIMED":
+                    has_running = True
+                elif occ.dispatch_id and str(occ.dispatch_id).startswith("chat:"):
+                    dispatched_turns.append(str(occ.dispatch_id)[5:])
+            if not has_running and dispatched_turns:
+                still_active = connection.execute(
+                    select(conversation_turns.c.turn_id)
+                    .where(
+                        conversation_turns.c.turn_id.in_(dispatched_turns),
+                        conversation_turns.c.state.in_(("queued", "starting", "running", "waiting_user")),
+                    )
+                    .limit(1)
+                ).first()
+                has_running = still_active is not None
+            if has_running or self._conversation_busy(connection, schedule_id):
+                raise ScheduleConflictError(
+                    "schedule_already_running",
+                    "Esta agenda já possui uma execução em andamento.",
+                )
+
+            effective_key = clean_key or f"run-now:{schedule_id}:{uuid4().hex[:12]}"
+            occurrence_id = f"occ:{schedule_id}:run_now:{uuid4().hex[:16]}"
+            fence = 1
+            logical_at = now
+            inserted = False
+            for attempt in range(5):
+                try:
+                    with connection.begin_nested():
+                        connection.execute(
+                            insert(schedule_occurrences).values(
+                                occurrence_id=occurrence_id,
+                                schedule_id=schedule_id,
+                                schedule_version=int(sched["version"]),
+                                logical_scheduled_at=logical_at,
+                                state="CLAIMED",
+                                version=1,
+                                state_fencing_token=fence,
+                                claim_id=f"claim:{occurrence_id}:{fence}",
+                                claim_owner="run-now",
+                                claim_expires_at=now + timedelta(seconds=CLAIM_LEASE_SECONDS),
+                                execution_id=None,
+                                dispatch_id=None,
+                                dispatch_attempt_count=0,
+                                reason_code=None,
+                                trigger_source="run_now",
+                                idempotency_key=effective_key,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )
+                    inserted = True
+                    break
+                except IntegrityError:
+                    logical_at = logical_at + timedelta(milliseconds=1 + attempt)
+            if not inserted:
+                raise ScheduleConflictError("schedule_already_running", "Não foi possível agendar a execução imediata.")
+
+        try:
+            ok = self._materialize(schedule_id, occurrence_id, expected_fence=fence)
+        except _DeferredRun as exc:
+            with self._engine.begin() as connection:
+                self._cancel_claimed_occurrences(connection, schedule_id, _utc(self._clock()))
+            raise ScheduleConflictError("schedule_already_running", "A conversa da agenda já está ocupada.") from exc
+        except Exception as exc:
+            self._record_materialize_failure(schedule_id, occurrence_id, exc, reference_now=now, expected_fence=fence)
+            raise
+
+        if not ok:
+            raise ScheduleConflictError("schedule_already_running", "A execução imediata não pôde ser materializada.")
+
+        with self._engine.connect() as connection:
+            mat = connection.execute(
+                select(schedule_occurrences.c.dispatch_id)
+                .where(schedule_occurrences.c.occurrence_id == occurrence_id)
+            ).scalar_one_or_none()
+            turn_id = str(mat)[5:] if mat and str(mat).startswith("chat:") else None
+            conv_id = None
+            if turn_id:
+                conv_id = connection.execute(
+                    select(conversation_turns.c.conversation_id).where(conversation_turns.c.turn_id == turn_id)
+                ).scalar_one_or_none()
+        return {
+            "accepted": True,
+            "deduplicated": False,
+            "occurrence_id": occurrence_id,
+            "turn_id": turn_id,
+            "conversation_id": str(conv_id) if conv_id else None,
+        }
+
+
+__all__ = [
+    "AUTO_PAUSE_REASON_FAILURES",
+    "FATIGUE_AUTO_PAUSE_THRESHOLD",
+    "FATIGUE_EXEMPT_SOURCES",
+    "FATIGUE_NOTIFY_FIRST_FAILURE",
+    "ScheduleConflictError",
+    "ScheduledChatInput",
+    "ScheduledChatService",
+    "ScheduledChatUpdate",
+]

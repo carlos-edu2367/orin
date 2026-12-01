@@ -13,19 +13,22 @@ import {
 import {
   createScheduledChat,
   deleteScheduledChat,
-  formatHumanCron,
   formatHumanWhen,
   formatModelDisplayName,
   formatProviderShort,
   formatTimezoneShort,
   listScheduledChats,
+  listScheduleRuns,
+  runScheduleNow,
   summarizeScheduleMessage,
   updateScheduledChat,
   type ScheduledChat,
   type ScheduleRecurrence,
+  type ScheduleRun,
 } from '../../api/schedules'
 import { Brand } from '../../components/Brand'
 import { resetSettingsBadgeCache } from '../settings/useSettingsBadges'
+import { sortSchedulesByBand } from './scheduleBands'
 import './schedules.css'
 
 const DEFAULT_TIMEZONE = 'America/Sao_Paulo'
@@ -192,7 +195,11 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
   const [clearingHistory, setClearingHistory] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [testFeedback, setTestFeedback] = useState<string | null>(null)
+  const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null)
+  const [historySchedule, setHistorySchedule] = useState<ScheduledChat | null>(null)
+  const [historyRuns, setHistoryRuns] = useState<ScheduleRun[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
 
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const hasUserPickedModel = useRef(false)
@@ -307,7 +314,6 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     setTimezone(DEFAULT_TIMEZONE)
     setMisfireGraceSeconds('')
     setMisfireGraceTouched(false)
-    setTestFeedback(null)
     setError(null)
   }, [defaultModel])
 
@@ -329,7 +335,6 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
       typeof item.misfire_grace_seconds === 'number' ? String(item.misfire_grace_seconds) : '',
     )
     setMisfireGraceTouched(false)
-    setTestFeedback(null)
     setError(null)
     setConfirmDeleteId(null)
     promptRef.current?.focus()
@@ -345,17 +350,53 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
-  function handleTestNow() {
-    const promptPreview = message.trim() || 'Execução de teste da rotina'
-    const cronExpr = buildCronExpression(frequencyPreset, time, customCron)
-    const scheduleDesc = mode === 'once' && fireAt ? `Uma vez (${fireAt})` : formatHumanCron(cronExpr)
-    setTestFeedback(`Simulação pronta: "${promptPreview}" · ${scheduleDesc} (${formatTimezoneShort(timezone)})`)
+  async function handleRunNow(item: ScheduledChat) {
+    if (item.state !== 'ACTIVE' || item.is_running) return
+    setRunningScheduleId(item.schedule_id)
+    setError(null)
+    try {
+      const response = await runScheduleNow(client, item.schedule_id)
+      showNotice(
+        response.deduplicated
+          ? 'Execução já estava em andamento.'
+          : 'Execução iniciada agora.',
+      )
+      await reload()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        if (err.code === 'schedule_not_active') {
+          setError('Religue a agenda antes de executar agora.')
+        } else if (err.code === 'schedule_already_running') {
+          setError('Esta agenda já possui uma execução em andamento.')
+        } else {
+          setError(err.message || 'Não foi possível executar agora.')
+        }
+      } else {
+        setError('Não foi possível iniciar a execução agora.')
+      }
+    } finally {
+      setRunningScheduleId(null)
+    }
+  }
+
+  async function openHistory(item: ScheduledChat) {
+    setHistorySchedule(item)
+    setHistoryLoading(true)
+    setHistoryError(null)
+    try {
+      const data = await listScheduleRuns(client, item.schedule_id, { limit: 30 })
+      setHistoryRuns(data.runs)
+    } catch {
+      setHistoryRuns([])
+      setHistoryError('Não foi possível carregar o histórico de execuções.')
+    } finally {
+      setHistoryLoading(false)
+    }
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError(null)
-    setTestFeedback(null)
     const trimmed = message.trim()
     if (!trimmed) {
       setError('Descreva a instrução que o Orin deve executar.')
@@ -529,7 +570,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
         : completedApiItems
 
   const query = searchQuery.trim().toLowerCase()
-  const visibleApiItems = query
+  const filteredApiItems = query
     ? tabItems.filter((item) => {
         const modelLabel = formatModelDisplayName(item).toLowerCase()
         const projectName = resolveProjectName(item, projects).toLowerCase()
@@ -542,6 +583,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
         )
       })
     : tabItems
+  const visibleApiItems = sortSchedulesByBand(filteredApiItems)
 
   const selectedModelKey = selectionKey(provider, modelId)
   const hasSelectedInCatalog = modelLookup.has(selectedModelKey)
@@ -713,8 +755,11 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                     modelLookup={modelLookup}
                     isSelected={editingId === item.schedule_id}
                     isBusy={busyScheduleId === item.schedule_id}
+                    isRunningNow={runningScheduleId === item.schedule_id}
                     isConfirmingDelete={confirmDeleteId === item.schedule_id}
                     onEdit={() => startEditing(item)}
+                    onRunNow={() => void handleRunNow(item)}
+                    onOpenHistory={() => void openHistory(item)}
                     onTogglePause={() => void togglePause(item)}
                     onRequestDelete={() => setConfirmDeleteId(item.schedule_id)}
                     onCancelDelete={() => setConfirmDeleteId(null)}
@@ -967,35 +1012,32 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
               </label>
             )}
 
-            {testFeedback && (
-              <div
-                className="schedules-drawer__test-feedback"
-                data-testid="schedule-test-feedback"
-                role="status"
-              >
-                {testFeedback}
-              </div>
-            )}
-
             <div className="schedules-drawer__actions">
-              {editingId ? (
-                <button
-                  type="button"
-                  className="schedules-drawer__test-btn"
-                  disabled={saving}
-                  onClick={resetToCreateMode}
-                >
-                  Cancelar
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="schedules-drawer__test-btn"
-                  data-testid="schedule-test-now"
-                  onClick={handleTestNow}
-                >
-                  Testar agora
-                </button>
+              {editingId && editingItem && (
+                <>
+                  <button
+                    type="button"
+                    className="schedules-drawer__test-btn"
+                    data-testid="schedule-drawer-run-now"
+                    disabled={
+                      saving ||
+                      editingItem.state !== 'ACTIVE' ||
+                      Boolean(editingItem.is_running) ||
+                      runningScheduleId === editingItem.schedule_id
+                    }
+                    onClick={() => void handleRunNow(editingItem)}
+                  >
+                    {runningScheduleId === editingItem.schedule_id ? 'Executando...' : 'Executar agora'}
+                  </button>
+                  <button
+                    type="button"
+                    className="schedules-drawer__test-btn"
+                    disabled={saving}
+                    onClick={resetToCreateMode}
+                  >
+                    Cancelar
+                  </button>
+                </>
               )}
               <button
                 type="submit"
@@ -1010,6 +1052,51 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           </form>
         </aside>
       </div>
+
+      {historySchedule && (
+        <section
+          className="schedules-ref09__table-card"
+          data-testid="schedule-runs-panel"
+          aria-label="Histórico de execuções"
+        >
+          <div className="schedules-drawer__header">
+            <div className="schedules-drawer__header-title">
+              <h3>Histórico · {summarizeScheduleMessage(historySchedule.message, 60).title}</h3>
+              <button
+                type="button"
+                className="schedules-drawer__close-edit"
+                data-testid="schedule-runs-close"
+                onClick={() => setHistorySchedule(null)}
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+          {historyLoading ? (
+            <p className="schedules-table__empty">Carregando execuções...</p>
+          ) : historyError ? (
+            <p className="schedules-page__banner schedules-page__banner--error" role="alert">
+              {historyError}
+            </p>
+          ) : historyRuns.length === 0 ? (
+            <p className="schedules-table__empty" data-testid="schedule-runs-empty">
+              Nenhuma execução registrada ainda.
+            </p>
+          ) : (
+            <ul className="schedules-runs-list" data-testid="schedule-runs-list">
+              {historyRuns.map((run) => (
+                <li key={run.occurrence_id} data-testid={`schedule-run-item-${run.occurrence_id}`}>
+                  <strong>{run.status}</strong> ·{' '}
+                  <span>{run.trigger_source === 'run_now' ? 'Manual' : 'Agendada'}</span>
+                  {run.scheduled_at && <span> · {run.scheduled_at}</span>}
+                  {run.error_message && <span> · {run.error_message}</span>}
+                  {!run.error_message && run.reason_code && <span> · {run.reason_code}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </section>
   )
 
@@ -1041,8 +1128,11 @@ function ApiScheduleTableRow({
   modelLookup,
   isSelected,
   isBusy,
+  isRunningNow,
   isConfirmingDelete,
   onEdit,
+  onRunNow,
+  onOpenHistory,
   onTogglePause,
   onRequestDelete,
   onCancelDelete,
@@ -1053,8 +1143,11 @@ function ApiScheduleTableRow({
   modelLookup: Map<string, ProviderModel>
   isSelected: boolean
   isBusy: boolean
+  isRunningNow: boolean
   isConfirmingDelete: boolean
   onEdit: () => void
+  onRunNow: () => void
+  onOpenHistory: () => void
   onTogglePause: () => void
   onRequestDelete: () => void
   onCancelDelete: () => void
@@ -1102,14 +1195,36 @@ function ApiScheduleTableRow({
             {modelLabel}
           </span>
           {item.byAgent && <span className="schedules-badge schedules-badge--agent">pelo agente</span>}
-          {(item.last_occurrence_state === 'SKIPPED' || item.last_reason_code === 'missed_window') && (
+          {item.is_running ? (
+            <span className="schedules-badge" data-testid={`schedule-running-${item.schedule_id}`}>
+              Executando
+            </span>
+          ) : item.auto_paused_reason === 'auto_paused_failures' ? (
+            <span
+              className="schedules-badge schedules-badge--skipped"
+              data-testid={`schedule-auto-paused-${item.schedule_id}`}
+            >
+              Pausada após 10 falhas seguidas
+            </span>
+          ) : item.last_status === 'failed' || (item.consecutive_failures ?? 0) > 0 ? (
+            <span
+              className="schedules-badge schedules-badge--skipped"
+              data-testid={`schedule-last-error-${item.schedule_id}`}
+              title={item.last_error ?? undefined}
+            >
+              Última execução falhou
+              {item.consecutive_failures && item.consecutive_failures > 1
+                ? ` (${item.consecutive_failures}x)`
+                : ''}
+            </span>
+          ) : (item.last_occurrence_state === 'SKIPPED' || item.last_reason_code === 'missed_window') ? (
             <span
               className="schedules-badge schedules-badge--skipped"
               data-testid={`schedule-skipped-${item.schedule_id}`}
             >
               Pulou por estar desligado
             </span>
-          )}
+          ) : null}
           {conversationPath && (
             <Link className="schedules-table__chat-link" to={conversationPath}>
               {item.conversation_title ? `↗ ${item.conversation_title}` : 'Abrir chat'}
@@ -1158,6 +1273,28 @@ function ApiScheduleTableRow({
               </div>
             ) : (
               <>
+                <button
+                  type="button"
+                  className="schedules-action-btn"
+                  data-testid={`schedule-run-now-${item.schedule_id}`}
+                  aria-label="Executar agora"
+                  title="Executar esta agenda agora"
+                  disabled={isBusy || isRunningNow || item.state !== 'ACTIVE' || Boolean(item.is_running)}
+                  onClick={onRunNow}
+                >
+                  {isRunningNow ? '...' : 'Executar agora'}
+                </button>
+                <button
+                  type="button"
+                  className="schedules-action-btn"
+                  data-testid={`schedule-history-${item.schedule_id}`}
+                  aria-label="Histórico"
+                  title="Ver histórico de execuções"
+                  disabled={isBusy}
+                  onClick={onOpenHistory}
+                >
+                  Histórico
+                </button>
                 <button
                   type="button"
                   className="schedules-icon-btn"

@@ -19,6 +19,7 @@ import {
   type LaunchSpecPreview,
 } from '../features/conversations/activityTypes'
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
+import { notifySystem } from '../features/notifications/systemNotify'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -128,6 +129,16 @@ type PendingApprovalItem =
   | PendingPluginApproval
   | PendingMcpApproval
   | PendingInteractionApproval
+
+interface ScheduleAlertItem {
+  id: string
+  conversationId: string
+  projectId: string | null
+  scheduleId: string
+  notifyKind: string
+  title: string
+  message: string
+}
 
 interface UnreadSessionUpdate {
   conversationId: string
@@ -515,6 +526,8 @@ export function OrinActivityCenter({
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
   const [unreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
   const [auditRows, setAuditRows] = useState<ActivityCenterAuditRow[]>([])
+  const [scheduleAlerts, setScheduleAlerts] = useState<ScheduleAlertItem[]>([])
+  const seenScheduleAlertIdsRef = useRef<Set<string>>(new Set())
   const [inFlightKeys, setInFlightKeys] = useState<Record<string, boolean>>({})
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -761,6 +774,7 @@ export function OrinActivityCenter({
 
     const nextApprovals: PendingApprovalItem[] = []
     const nextAuditRows: ActivityCenterAuditRow[] = []
+    const nextScheduleAlerts: ScheduleAlertItem[] = []
     const conversationsWithPendingApprovals = new Set<string>()
 
     for (const detail of detailResults) {
@@ -783,6 +797,38 @@ export function OrinActivityCenter({
       )
       if (extractedAudit.length > 0) {
         nextAuditRows.push(...extractedAudit)
+      }
+      for (const raw of detail.rawActivities) {
+        if (raw.event_type !== 'notification.pushed') continue
+        const payload =
+          raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+            ? (raw.payload as Record<string, unknown>)
+            : null
+        const notifyKind = typeof payload?.notify_kind === 'string' ? payload.notify_kind : ''
+        const scheduleId = typeof payload?.schedule_id === 'string' ? payload.schedule_id : ''
+        if (!scheduleId || (notifyKind !== 'first_failure' && notifyKind !== 'auto_paused')) continue
+        const alertId = typeof raw.event_id === 'string' && raw.event_id ? raw.event_id : `${scheduleId}:${notifyKind}`
+        const title =
+          typeof payload?.title === 'string' && payload.title
+            ? payload.title
+            : notifyKind === 'auto_paused'
+              ? 'Agenda pausada automaticamente'
+              : 'Falha na execução de agenda'
+        const message =
+          typeof payload?.message === 'string' && payload.message
+            ? payload.message
+            : typeof raw.summary === 'string'
+              ? raw.summary
+              : title
+        nextScheduleAlerts.push({
+          id: alertId,
+          conversationId: detail.entry.conversationId,
+          projectId: detail.entry.projectId,
+          scheduleId,
+          notifyKind,
+          title,
+          message,
+        })
       }
     }
 
@@ -822,6 +868,24 @@ export function OrinActivityCenter({
     setApprovals(nextApprovals)
     setUnreadUpdates(nextUnread)
     setAuditRows(oneRowPerAttempt(nextAuditRows).slice(-20))
+    setScheduleAlerts(nextScheduleAlerts.slice(-10))
+    const windowUnfocused =
+      typeof document !== 'undefined' &&
+      (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()))
+    for (const alert of nextScheduleAlerts) {
+      if (seenScheduleAlertIdsRef.current.has(alert.id)) continue
+      seenScheduleAlertIdsRef.current.add(alert.id)
+      if (windowUnfocused) {
+        notifySystem({
+          title: alert.title,
+          body: alert.message,
+          conversationId: alert.conversationId,
+          projectId: alert.projectId,
+          tag: `orin:schedule:${alert.scheduleId}:${alert.notifyKind}`,
+          kind: 'attention',
+        })
+      }
+    }
   }, [apiClient, activeConversationId])
 
   useEffect(() => {
@@ -1070,7 +1134,7 @@ export function OrinActivityCenter({
             </p>
           )}
 
-          {totalCount === 0 && auditRows.length === 0 ? (
+          {totalCount === 0 && auditRows.length === 0 && scheduleAlerts.length === 0 ? (
             <div className="orin-activity-center__empty" data-testid="orin-activity-center-empty">
               <p className="orin-activity-center__empty-text">
                 Nenhuma aprovação pendente ou novidade no momento.
@@ -1374,6 +1438,33 @@ export function OrinActivityCenter({
                                 ? 'Falhou em segundo plano'
                                 : 'Aguardando atenção'}
                           </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {scheduleAlerts.length > 0 && (
+                <div
+                  className="orin-activity-center__section"
+                  data-testid="orin-activity-center-schedule-alerts"
+                >
+                  <h3 className="orin-activity-center__section-title">
+                    Alertas de agendas ({scheduleAlerts.length})
+                  </h3>
+                  <ul className="orin-activity-center__list">
+                    {scheduleAlerts.map((alert) => (
+                      <li key={alert.id} className="orin-activity-center__card">
+                        <button
+                          type="button"
+                          className="orin-activity-center__update-row"
+                          data-testid={`activity-center-schedule-alert-${alert.scheduleId}`}
+                          onClick={() =>
+                            navigateToConversation(alert.conversationId, alert.projectId)
+                          }
+                        >
+                          <span className="orin-activity-center__update-title">{alert.title}</span>
+                          <span className="orin-activity-center__update-meta">{alert.message}</span>
                         </button>
                       </li>
                     ))}

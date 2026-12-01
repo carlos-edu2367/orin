@@ -727,11 +727,19 @@ TRANSIENT_SETTLED_EVENT_TYPES: tuple[str, ...] = (
 
 
 class PostgresChatStore:
-    def __init__(self, engine: Engine, activity_store=None, command_library=None, skill_library=None) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        activity_store=None,
+        command_library=None,
+        skill_library=None,
+        on_scheduled_turn_finished=None,
+    ) -> None:
         self._engine = engine
         self.activity_store = activity_store
         self._command_library = command_library
         self._skill_library = skill_library
+        self._on_scheduled_turn_finished = on_scheduled_turn_finished
         self._sequence_lock = threading.Lock()
         self._claim_lock = threading.Lock()
         self._live_mode_turns: dict[str, bool] = {}
@@ -3376,7 +3384,7 @@ class PostgresChatStore:
         c.execute(update(conversation_messages).where(conversation_messages.c.message_id == message_id).values(content=clean, updated_at=now))
         c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.reset", message_id=message_id, payload={"content": clean}, created_at=now))
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, error_message: str | None = None) -> None:
         self._live_mode_turns.pop(str(turn.get("turn_id") or ""), None)
         self._effort_boost_turns.pop(str(turn.get("turn_id") or ""), None)
         now = datetime.now(UTC)
@@ -3384,11 +3392,12 @@ class PostgresChatStore:
         # must not offer "retry" for something the user chose to stop.
         state = "cancelled" if code == "TURN_CANCELLED" else ("waiting_user" if code == "WAITING_USER" else ("failed" if failed else "completed"))
         retryable = failed and state != "cancelled"
+        scheduled_id: str | None = str(turn.get("scheduled_by_schedule_id") or "") or None
         with self._engine.begin() as c:
-            # A turn only finishes once. Without this guard a late projection
-            # error in the worker could rewrite an answered turn as failed.
-            current = c.execute(select(conversation_turns.c.state).where(conversation_turns.c.turn_id == turn["turn_id"])).scalar()
-            if str(current) in ("completed", "failed", "cancelled", "waiting_user"):
+            row = c.execute(select(conversation_turns.c.state, conversation_turns.c.scheduled_by_schedule_id).where(conversation_turns.c.turn_id == turn["turn_id"])).mappings().first()
+            if row is not None and row.get("scheduled_by_schedule_id"):
+                scheduled_id = str(row["scheduled_by_schedule_id"])
+            if str(row["state"] if row is not None else None) in ("completed", "failed", "cancelled", "waiting_user"):
                 return
             self._sanitize_saved_assistant_text(c, turn, now)
             c.execute(update(conversation_dispatches).where(conversation_dispatches.c.turn_id == turn["turn_id"]).values(state=state, last_error=code, updated_at=now))
@@ -3430,6 +3439,20 @@ class PostgresChatStore:
             summaries[state],
             {"state": state, "retryable": retryable, "error_code": code},
         )
+        cb = getattr(self, "_on_scheduled_turn_finished", None)
+        if scheduled_id and callable(cb):
+            mapped_status = "succeeded" if state == "completed" else state
+            turn_view = dict(turn)
+            turn_view.setdefault("scheduled_by_schedule_id", scheduled_id)
+            try:
+                cb(turn_view, mapped_status, code, error_message)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "on_scheduled_turn_finished callback failed for schedule=%s turn=%s",
+                    scheduled_id,
+                    turn.get("turn_id"),
+                    exc_info=True,
+                )
 
     def pause_for_reconciliation(
         self,

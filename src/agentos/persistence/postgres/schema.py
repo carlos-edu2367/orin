@@ -238,6 +238,13 @@ schedules = Table(
     Column("timezone", String(128), nullable=False), Column("policies", JSON, nullable=False), Column("state", String(32), nullable=False), Column("version", Integer, nullable=False),
     Column("next_fire_at", DateTime(timezone=True)), Column("starts_at", DateTime(timezone=True), nullable=False), Column("ends_at", DateTime(timezone=True)),
     Column("idempotency_key", String(256), nullable=False), Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("consecutive_failures", Integer, nullable=False, server_default="0"),
+    Column("last_run_at", DateTime(timezone=True)),
+    Column("last_status", String(32)),
+    Column("last_error", String(512)),
+    Column("last_turn_id", String(255)),
+    Column("auto_paused_reason", String(64)),
+    Column("enabled_at", DateTime(timezone=True)),
     CheckConstraint("version > 0", name="ck_schedule_version"),
 )
 Index("ix_schedules_due", schedules.c.state, schedules.c.next_fire_at)
@@ -249,12 +256,25 @@ schedule_occurrences = Table(
     Column("state", String(32), nullable=False), Column("version", Integer, nullable=False), Column("state_fencing_token", Integer, nullable=False),
     Column("claim_id", String(512)), Column("claim_owner", String(255)), Column("claim_expires_at", DateTime(timezone=True)),
     Column("execution_id", String(255)), Column("dispatch_id", String(255)), Column("dispatch_attempt_count", Integer, nullable=False, server_default="0"),
-    Column("reason_code", String(96)), Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("reason_code", String(96)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("error_message", String(512)),
+    Column("trigger_source", String(32), nullable=False, server_default="schedule"),
+    Column("idempotency_key", String(256)),
+    Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["schedule_id"], ["schedules.schedule_id"], name="fk_occurrence_schedule"),
     UniqueConstraint("schedule_id", "schedule_version", "logical_scheduled_at", name="uq_schedule_occurrence_logical"),
     CheckConstraint("version > 0 AND state_fencing_token >= 0", name="ck_schedule_occurrence_version"),
 )
 Index("ix_schedule_occurrence_recovery", schedule_occurrences.c.state, schedule_occurrences.c.claim_expires_at)
+Index(
+    "uq_schedule_occurrence_idempotency",
+    schedule_occurrences.c.schedule_id,
+    schedule_occurrences.c.idempotency_key,
+    unique=True,
+    sqlite_where=schedule_occurrences.c.idempotency_key.is_not(None),
+    postgresql_where=schedule_occurrences.c.idempotency_key.is_not(None),
+)
 
 
 security_pats = Table(

@@ -33,10 +33,45 @@ export type ScheduledChat = {
   misfire_grace_seconds?: number | null
   last_occurrence_state?: string | null
   last_reason_code?: string | null
+  consecutive_failures?: number
+  last_run_at?: string | null
+  last_status?: string | null
+  last_error?: string | null
+  last_turn_id?: string | null
+  auto_paused_reason?: string | null
+  enabled_at?: string | null
+  is_running?: boolean
   created_at?: string | null
   updated_at?: string | null
   paused?: boolean
   projectLabel?: string
+}
+
+export type ScheduleRun = {
+  occurrence_id: string
+  status: string
+  trigger_source: string
+  scheduled_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  turn_id: string | null
+  conversation_id: string | null
+  reason_code: string | null
+  error_message: string | null
+}
+
+export type ScheduleRunsResponse = {
+  runs: ScheduleRun[]
+  next_cursor: string | null
+}
+
+export type RunScheduleNowResponse = {
+  accepted: boolean
+  deduplicated: boolean
+  occurrence_id: string
+  turn_id: string | null
+  conversation_id: string | null
 }
 
 export type ScheduleItem = ScheduledChat
@@ -269,6 +304,66 @@ export function deleteScheduledChat(
   })
 }
 
+export function listScheduleRuns(
+  client: ApiClient,
+  scheduleId: string,
+  options: { limit?: number; cursor?: string | null } = {},
+): Promise<ScheduleRunsResponse> {
+  return client.request({
+    path: `/v1/schedules/${encodeURIComponent(scheduleId)}/runs`,
+    query: {
+      limit: options.limit ?? 30,
+      cursor: options.cursor ?? undefined,
+    },
+    parse: (value) => {
+      const data = record(value)
+      if (!Array.isArray(data.runs)) throw invalidResponseError()
+      return {
+        runs: data.runs.map((item) => {
+          const row = record(item)
+          return {
+            occurrence_id: text(row.occurrence_id),
+            status: text(row.status),
+            trigger_source: typeof row.trigger_source === 'string' ? row.trigger_source : 'schedule',
+            scheduled_at: nullable(row.scheduled_at),
+            started_at: nullable(row.started_at),
+            finished_at: nullable(row.finished_at),
+            duration_ms: typeof row.duration_ms === 'number' ? row.duration_ms : null,
+            turn_id: nullable(row.turn_id),
+            conversation_id: nullable(row.conversation_id),
+            reason_code: nullable(row.reason_code),
+            error_message: nullable(row.error_message),
+          }
+        }),
+        next_cursor: nullable(data.next_cursor),
+      }
+    },
+  })
+}
+
+export function runScheduleNow(
+  client: ApiClient,
+  scheduleId: string,
+  intent = client.createMutationIntent(),
+): Promise<RunScheduleNowResponse> {
+  return client.request({
+    path: `/v1/schedules/${encodeURIComponent(scheduleId)}/run-now`,
+    method: 'POST',
+    expectedStatus: 202,
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        accepted: Boolean(data.accepted),
+        deduplicated: Boolean(data.deduplicated),
+        occurrence_id: text(data.occurrence_id),
+        turn_id: nullable(data.turn_id),
+        conversation_id: nullable(data.conversation_id),
+      }
+    },
+  })
+}
+
 function schedule(value: unknown): ScheduledChat {
   const data = record(value)
   return {
@@ -294,6 +389,14 @@ function schedule(value: unknown): ScheduledChat {
     misfire_grace_seconds: typeof data.misfire_grace_seconds === 'number' ? data.misfire_grace_seconds : null,
     last_occurrence_state: nullable(data.last_occurrence_state),
     last_reason_code: nullable(data.last_reason_code),
+    consecutive_failures: typeof data.consecutive_failures === 'number' ? data.consecutive_failures : 0,
+    last_run_at: nullable(data.last_run_at),
+    last_status: nullable(data.last_status),
+    last_error: nullable(data.last_error),
+    last_turn_id: nullable(data.last_turn_id),
+    auto_paused_reason: nullable(data.auto_paused_reason),
+    enabled_at: nullable(data.enabled_at),
+    is_running: Boolean(data.is_running),
     created_at: nullable(data.created_at),
     updated_at: nullable(data.updated_at),
   }

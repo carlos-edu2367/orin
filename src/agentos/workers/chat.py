@@ -7,6 +7,8 @@ acquired the durable turn.
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
+import inspect
 import logging
 import threading
 import time
@@ -145,6 +147,31 @@ from agentos.persistence.sqlite import create_local_engine
 
 _LOGGER = logging.getLogger("agentos.workers.chat")
 
+
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if kwarg in sig.parameters:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
 CONTEXT_WINDOW_RESERVE_FRACTION = 0.10
 # A million-token window does not need to reserve a hundred thousand tokens.
 CONTEXT_WINDOW_RESERVE_CEILING = 64_000
@@ -207,9 +234,16 @@ class _RuntimeStore:
             else:
                 resetter(turn)
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(
+        self,
+        turn: dict[str, object],
+        *,
+        failed: bool = False,
+        code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
         if not self._worker._kernel_manages(turn):
-            self._store.finish(turn, failed=failed, code=code)
+            self._worker._finish_store(turn, failed=failed, code=code, error_message=error_message)
 
     def exclude_from_context(self, turn: dict[str, object]) -> None:
         # Not gated on kernel management: the erasure must happen on every path that blocked the prompt.
@@ -485,6 +519,85 @@ class ChatWorker:
         self._state_lock = threading.Lock()
         self._last_heartbeat_mono: float | None = None
         self._read_states = ConversationReadStates()
+        self._scheduled_chats = None
+        if hasattr(store, "_on_scheduled_turn_finished") and getattr(store, "_on_scheduled_turn_finished", None) is None:
+            store._on_scheduled_turn_finished = self._on_scheduled_turn_finished
+
+    def _get_scheduled_chats(self):
+        if self._scheduled_chats is None:
+            from agentos.scheduler.scheduled_chats import ScheduledChatService
+
+            self._scheduled_chats = ScheduledChatService(self.store._engine)
+        return self._scheduled_chats
+
+    def _finish_store(
+        self,
+        turn: dict[str, object],
+        *,
+        failed: bool = False,
+        code: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        kwargs: dict[str, object] = {}
+        if failed:
+            kwargs["failed"] = True
+        if code is not None:
+            kwargs["code"] = code
+        if error_message is not None and _callable_accepts_kwarg(self.store.finish, "error_message"):
+            kwargs["error_message"] = error_message
+        self.store.finish(turn, **kwargs)
+
+    def _on_scheduled_turn_finished(
+        self,
+        turn: Mapping[str, object],
+        status: str,
+        code: str | None,
+        error_message: str | None,
+    ) -> None:
+        schedule_id = str(turn.get("scheduled_by_schedule_id") or "").strip()
+        if not schedule_id:
+            return
+        svc = self._get_scheduled_chats()
+        err = (error_message or code or "").strip() or None
+        result = svc.record_turn_outcome(
+            schedule_id,
+            turn_id=str(turn.get("turn_id") or ""),
+            status=status,  # type: ignore[arg-type]
+            error=err,
+        )
+        if not result:
+            return
+        notify_kind = result.get("notify_kind")
+        if notify_kind in {"first_failure", "auto_paused"}:
+            activity_fn = getattr(self.store, "_activity", None)
+            if callable(activity_fn):
+                from agentos.agentic.events import AgentActivityEventType
+
+                is_auto_pause = notify_kind == "auto_paused"
+                title = (
+                    "Agenda pausada automaticamente após falhas seguidas"
+                    if is_auto_pause
+                    else "Falha na execução de agenda"
+                )
+                summary = (
+                    f"A agenda foi pausada após {result.get('consecutive_failures', 10)} falhas seguidas."
+                    if is_auto_pause
+                    else f"Uma execução agendada falhou ({err or 'erro desconhecido'})."
+                )
+                activity_fn(
+                    turn,
+                    AgentActivityEventType.NOTIFICATION_PUSHED,
+                    title,
+                    {
+                        "title": title,
+                        "message": summary,
+                        "schedule_id": schedule_id,
+                        "notify_kind": notify_kind,
+                        "consecutive_failures": result.get("consecutive_failures"),
+                        "auto_paused_reason": result.get("auto_paused_reason"),
+                        "error": result.get("error"),
+                    },
+                )
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()
@@ -611,7 +724,7 @@ class ChatWorker:
                     raise AssertionError("unknown conversational Kernel outcome")
             else:
                 result = runtime.run(str(turn_id))
-        except Exception:
+        except Exception as exc:
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
             # local install: the UI shows "failed" with no way to learn why.
@@ -620,7 +733,7 @@ class ChatWorker:
                 self._project(turn, "FAILED", "provider_failed")
             except Exception:
                 _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
-            self.store.finish(turn, failed=True, code="provider_unavailable")
+            self._finish_store(turn, failed=True, code="provider_unavailable", error_message=str(exc)[:512] or "provider_unavailable")
             return
         finally:
             with self._state_lock:
@@ -639,19 +752,20 @@ class ChatWorker:
             if callable(cancel_req) and cancel_req(turn["turn_id"]):
                 result_state = "cancelled"
                 error_code = "TURN_CANCELLED"
+        result_err_msg = getattr(result, "message", None) or error_code
         try:
             if result_state in {"completed", "completed_with_caveats"}:
                 self._project(turn, "COMPLETED", "provider_completed", result_ref=f"conversation-message:{turn['assistant_message_id']}")
                 if kernel_managed:
-                    self.store.finish(turn)
+                    self._finish_store(turn)
             elif result_state == "waiting_user":
                 self._project(turn, "WAITING_USER", "agent_requested_user_input")
                 if kernel_managed:
-                    self.store.finish(turn, code="WAITING_USER")
+                    self._finish_store(turn, code="WAITING_USER")
             elif result_state == "cancelled":
                 self._project(turn, "CANCELLED", "user_cancelled")
                 if kernel_managed:
-                    self.store.finish(turn, failed=True, code="TURN_CANCELLED")
+                    self._finish_store(turn, failed=True, code="TURN_CANCELLED")
             elif result_state == "reconciliation_required":
                 self._project(turn, "PAUSED", "effect_reconciliation_required")
                 self.store.pause_for_reconciliation(
@@ -663,18 +777,18 @@ class ChatWorker:
             else:
                 self._project(turn, "FAILED", error_code or "agentic_runtime_failed")
                 if kernel_managed:
-                    self.store.finish(turn, failed=True, code=error_code or "agentic_runtime_failed")
+                    self._finish_store(turn, failed=True, code=error_code or "agentic_runtime_failed", error_message=str(result_err_msg)[:512] if result_err_msg else None)
         except ApplicationConflictError:
             _LOGGER.info("execution %s already transitioned concurrently for turn %s", turn.get("execution_id"), turn_id)
             if kernel_managed:
                 if result_state == "cancelled":
-                    self.store.finish(turn, failed=True, code="TURN_CANCELLED")
+                    self._finish_store(turn, failed=True, code="TURN_CANCELLED")
                 elif result_state in {"completed", "completed_with_caveats"}:
-                    self.store.finish(turn)
+                    self._finish_store(turn)
                 elif result_state == "waiting_user":
-                    self.store.finish(turn, code="WAITING_USER")
+                    self._finish_store(turn, code="WAITING_USER")
                 elif result_state != "reconciliation_required":
-                    self.store.finish(turn, failed=True, code=error_code or "agentic_runtime_failed")
+                    self._finish_store(turn, failed=True, code=error_code or "agentic_runtime_failed", error_message=str(result_err_msg)[:512] if result_err_msg else None)
         finally:
             self._settle_code_mode(turn, result_state, error_code=error_code, verification=getattr(result, "verification", None))
         self._promote_queued_inputs(turn, result_state)

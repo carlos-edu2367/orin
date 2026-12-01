@@ -135,6 +135,62 @@ def register_schedule_routes(
             raise ApplicationValidationError(str(error)) from error
         return JSONResponse(jsonable(result), status_code=200)
 
+    @app.get("/v1/schedules/{schedule_id}/runs")
+    def list_schedule_runs(
+        schedule_id: str,
+        request: Request,
+        limit: int = 30,
+        cursor: str | None = None,
+    ) -> JSONResponse:
+        principal = principal_for(request)
+        services.security.authorize(
+            principal,
+            action="schedule.list",
+            resource_id=schedule_id,
+            purpose="schedule.runs",
+        )
+        try:
+            result = require_port(services.scheduled_chats).list_runs(
+                principal.user_id,
+                schedule_id,
+                limit=limit,
+                cursor=cursor,
+            )
+        except LookupError as error:
+            raise ApplicationNotFoundError(str(error)) from error
+        return JSONResponse(jsonable(result), status_code=200)
+
+    @app.post("/v1/schedules/{schedule_id}/run-now", status_code=202)
+    def run_schedule_now(schedule_id: str, request: Request) -> JSONResponse:
+        from agentos.scheduler.scheduled_chats import ScheduleConflictError
+
+        principal = principal_for(request, mutable=True)
+        services.security.check_rate_limit(
+            principal,
+            action="schedule.update",
+            origin=request.headers.get("origin"),
+        )
+        services.security.authorize(
+            principal,
+            action="schedule.update",
+            resource_id=schedule_id,
+            purpose="schedule.run_now",
+        )
+        idem = request.headers.get("idempotency-key") or request.headers.get("Idempotency-Key")
+        try:
+            result = require_port(services.scheduled_chats).run_now(
+                principal.user_id,
+                schedule_id,
+                idempotency_key=idem,
+            )
+        except LookupError as error:
+            raise ApplicationNotFoundError(str(error)) from error
+        except ScheduleConflictError as error:
+            return error_response(409, "CONFLICT", error.code, retryable=False, details={"message": str(error)})
+        except ValueError as error:
+            raise ApplicationValidationError(str(error)) from error
+        return JSONResponse(jsonable(result), status_code=202)
+
     @app.delete("/v1/schedules/{schedule_id}", status_code=204)
     def cancel_scheduled_chat(schedule_id: str, request: Request, permanent: bool = False) -> JSONResponse:
         principal = principal_for(request, mutable=True)

@@ -410,4 +410,185 @@ describe('SchedulesPage', () => {
       misfire_grace_seconds: 180,
     })
   })
+
+  it('sorts schedules across 5 operational bands, triggers real run-now, handles 409 conflict and renders runs history', async () => {
+    const { sortSchedulesByBand } = await import('../../src/features/schedules/scheduleBands')
+    const ordered = sortSchedulesByBand([
+      {
+        schedule_id: 's-paused',
+        state: 'PAUSED',
+        next_fire_at: null,
+        recurrence: 'hourly',
+        project_id: null,
+        message: 'Pausada',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+      },
+      {
+        schedule_id: 's-active-no-next',
+        state: 'ACTIVE',
+        next_fire_at: null,
+        recurrence: 'once',
+        project_id: null,
+        message: 'Sem proximo',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+      },
+      {
+        schedule_id: 's-active-later',
+        state: 'ACTIVE',
+        next_fire_at: '2026-08-20T12:00:00Z',
+        recurrence: 'hourly',
+        project_id: null,
+        message: 'Mais tarde',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+      },
+      {
+        schedule_id: 's-active-soon',
+        state: 'ACTIVE',
+        next_fire_at: '2026-08-20T09:00:00Z',
+        recurrence: 'hourly',
+        project_id: null,
+        message: 'Mais cedo',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+      },
+      {
+        schedule_id: 's-warn',
+        state: 'ACTIVE',
+        next_fire_at: '2026-08-21T09:00:00Z',
+        recurrence: 'hourly',
+        project_id: null,
+        message: 'Com falha',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+        last_status: 'failed',
+        consecutive_failures: 2,
+      },
+      {
+        schedule_id: 's-running',
+        state: 'ACTIVE',
+        next_fire_at: '2026-08-22T09:00:00Z',
+        recurrence: 'hourly',
+        project_id: null,
+        message: 'Rodando',
+        provider: 'openrouter',
+        model_id: 'm1',
+        conversation_id: null,
+        cron: null,
+        byAgent: false,
+        is_running: true,
+      },
+    ])
+    expect(ordered.map((s) => s.schedule_id)).toEqual([
+      's-running',
+      's-warn',
+      's-active-soon',
+      's-active-later',
+      's-active-no-next',
+      's-paused',
+    ])
+
+    let runNowCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | { url: string }, init?: { method?: string }) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const url = new URL(rawUrl, 'http://localhost')
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/v1/projects') return json({ items: [] })
+      if (url.pathname.startsWith('/v1/providers/') && url.pathname.endsWith('/models')) return json({ items: [] })
+      if (url.pathname === '/v1/schedules' && method === 'GET') {
+        return json({
+          items: [
+            {
+              schedule_id: 'sched-run-1',
+              state: 'ACTIVE',
+              next_fire_at: '2026-08-20T09:00:00Z',
+              recurrence: 'hourly',
+              project_id: null,
+              message: 'Checar fila diaria',
+              provider: 'openrouter',
+              model_id: 'm1',
+              conversation_id: 'conv-1',
+              cron: null,
+              source: 'user',
+              consecutive_failures: 0,
+              is_running: false,
+            },
+          ],
+        })
+      }
+      if (url.pathname === '/v1/schedules/sched-run-1/run-now' && method === 'POST') {
+        runNowCalls += 1
+        if (runNowCalls === 1) {
+          return json(
+            { accepted: true, deduplicated: false, occurrence_id: 'occ-1', turn_id: 't-1', conversation_id: 'conv-1' },
+            202,
+          )
+        }
+        return json(
+          { error: { category: 'CONFLICT', code: 'schedule_already_running', retryable: false } },
+          409,
+        )
+      }
+      if (url.pathname === '/v1/schedules/sched-run-1/runs' && method === 'GET') {
+        return json({
+          runs: [
+            {
+              occurrence_id: 'occ-1',
+              status: 'SUCCEEDED',
+              trigger_source: 'run_now',
+              scheduled_at: '2026-08-20T08:00:00Z',
+              started_at: '2026-08-20T08:00:01Z',
+              finished_at: '2026-08-20T08:00:05Z',
+              duration_ms: 4000,
+              turn_id: 't-1',
+              conversation_id: 'conv-1',
+              reason_code: null,
+              error_message: null,
+            },
+          ],
+          next_cursor: null,
+        })
+      }
+      return json({ items: [] })
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/schedules']}>
+        <SchedulesPage />
+      </MemoryRouter>,
+    )
+
+    const user = userEvent.setup()
+    const runBtn = await screen.findByTestId('schedule-run-now-sched-run-1')
+    await user.click(runBtn)
+    await waitFor(() => expect(runNowCalls).toBe(1))
+    expect(await screen.findByText(/Execução iniciada agora/i)).toBeInTheDocument()
+
+    // Second click returns 409 schedule_already_running -> shows conflict error
+    await user.click(screen.getByTestId('schedule-run-now-sched-run-1'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/já possui uma execução em andamento/i)
+
+    // Open runs history panel
+    await user.click(screen.getByTestId('schedule-history-sched-run-1'))
+    const runsList = await screen.findByTestId('schedule-runs-list')
+    expect(runsList).toHaveTextContent('SUCCEEDED')
+    expect(runsList).toHaveTextContent('Manual')
+  })
 })
