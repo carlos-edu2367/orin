@@ -96,8 +96,46 @@ def test_reversible_microcompact_respects_20k_floor_never_cleared_and_recalls_re
 
     cleared = runtime._microcompact(msgs)
     assert cleared == 2
-    # Auto-discovered into the active tool surface once pruning occurs
-    assert "recall_earlier_results" in {d.name for d in toolset.definitions()}
+    # B-08: recall_earlier_results MUST be present in _tool_schemas sent to the model immediately after _microcompact
+    code_schema_names = {
+        str((s.get("function") or {}).get("name") or "")
+        for s in runtime._tool_schemas({"code_mode": "code"})
+    }
+    assert "recall_earlier_results" in code_schema_names
+    assert "recall_earlier_results" in toolset.discovered_tool_names
+
+    # And available in every read-capable phase (ORIENT, PLAN, EXECUTE, VERIFY), but NOT RESPOND
+    from agentos.agentic.phases import PhaseController
+
+    for readable_phase in (Phase.ORIENT, Phase.PLAN, Phase.EXECUTE, Phase.VERIFY):
+        pc = PhaseController()
+        pc.current = readable_phase
+        runtime.phases = pc
+        phase_names = {
+            str((s.get("function") or {}).get("name") or "")
+            for s in runtime._tool_schemas({"code_mode": "code"})
+        }
+        assert "recall_earlier_results" in phase_names, f"missing in {readable_phase}"
+    pc_resp = PhaseController()
+    pc_resp.current = Phase.RESPOND
+    runtime.phases = pc_resp
+    assert runtime._tool_schemas({"code_mode": "code"}) == []
+    runtime.phases = None
+
+    # A subsequent turn rehydrating pre-existing microcompact markers also exposes recall_earlier_results in _tool_schemas
+    toolset_rehydrated = AgentToolset(ws, code_mode_active=True, conversation_id="conv-r19-a")
+    runtime_rehydrated = AgenticTurnRuntime(
+        store=object(),
+        provider=object(),
+        toolset=toolset_rehydrated,
+        limits=AgenticLimits(max_context_tokens=40_000),
+    )
+    assert runtime_rehydrated._sync_recall_tool_for_markers(msgs) is True
+    rehydrated_names = {
+        str((s.get("function") or {}).get("name") or "")
+        for s in runtime_rehydrated._tool_schemas({"code_mode": "code"})
+    }
+    assert "recall_earlier_results" in rehydrated_names
 
     by_id = {m["tool_call_id"]: str(m["content"]) for m in msgs if m.get("role") == "tool"}
     assert not is_microcompact_marker(by_id["c_mcp_search"])

@@ -1161,11 +1161,17 @@ class AgenticTurnRuntime:
             )
             self._check_external_changes(turn)
             self._inject_reminders(messages)
+            self._sync_recall_tool_for_markers(messages)
             tool_schemas = self._tool_schemas(turn)
             if self._names is not None:
                 tool_schemas = self._names.schemas_out(tool_schemas)
+            recall_before = bool(getattr(self, "_recall_earlier_results_needed", False))
             self._dedupe_stale_reads(messages)
             self._maybe_compact(messages, turn, tool_schemas)
+            if not recall_before and bool(getattr(self, "_recall_earlier_results_needed", False)):
+                tool_schemas = self._tool_schemas(turn)
+                if self._names is not None:
+                    tool_schemas = self._names.schemas_out(tool_schemas)
             if self.cancelled(turn):
                 return self._cancel(turn, iteration, action_count)
             window = self._request_messages(messages)
@@ -1995,6 +2001,15 @@ class AgenticTurnRuntime:
         allowed = phases.tools_for(self.phases.current, toolkits)
         if getattr(self.toolset, "_open_verification_findings", None):
             allowed = allowed | frozenset({"resolve_findings"})
+        discovered_names = set(getattr(self.toolset, "discovered_tool_names", ()))
+        if (
+            self.phases.current is not phases.Phase.RESPOND
+            and (
+                "recall_earlier_results" in discovered_names
+                or getattr(self, "_recall_earlier_results_needed", False)
+            )
+        ):
+            allowed = allowed | frozenset({"recall_earlier_results"})
         if not allowed:
             return []
         try:
@@ -2158,6 +2173,35 @@ class AgenticTurnRuntime:
                             meta[cid] = (canon, args_str)
         return meta
 
+    def _ensure_recall_earlier_results_discovered(self) -> None:
+        """Make ``recall_earlier_results`` immediately available in tool schemas once any pruned marker exists (R-19)."""
+        self._recall_earlier_results_needed = True
+        discover_fn = getattr(self.toolset, "discover", None) if self.toolset is not None else None
+        if callable(discover_fn):
+            try:
+                discover_fn(["recall_earlier_results"])
+            except Exception:
+                pass
+
+    def _sync_recall_tool_for_markers(self, messages: list[dict[str, object]]) -> bool:
+        """Detect pre-existing microcompaction markers (e.g. rehydrated history) and surface recall_earlier_results."""
+        from agentos.agentic.compaction import is_microcompact_marker
+
+        for message in messages:
+            if not self._is_tool_result(message):
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and is_microcompact_marker(content):
+                self._ensure_recall_earlier_results_discovered()
+                return True
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, Mapping) and block.get("type") == "tool_result":
+                        if is_microcompact_marker(str(block.get("content", ""))):
+                            self._ensure_recall_earlier_results_discovered()
+                            return True
+        return False
+
     def _microcompact(
         self,
         messages: list[dict[str, object]],
@@ -2276,6 +2320,10 @@ class AgenticTurnRuntime:
                 message["content"] = new_blocks
                 message["_content_shrunk"] = True
                 cleared_msg_indexes.add(index)
+        if cleared_msg_indexes:
+            self._ensure_recall_earlier_results_discovered()
+        else:
+            self._sync_recall_tool_for_markers(messages)
         return len(cleared_msg_indexes)
 
     def _dedupe_stale_reads(self, messages: list[dict[str, object]]) -> int:
@@ -2291,12 +2339,6 @@ class AgenticTurnRuntime:
         )
         if elided > 0:
             self._release_read_stubs(messages)
-            discover_fn = getattr(self.toolset, "discover", None) if self.toolset is not None else None
-            if callable(discover_fn):
-                try:
-                    discover_fn(["recall_earlier_results"])
-                except Exception:
-                    pass
         return elided
 
     def _force_compact(
