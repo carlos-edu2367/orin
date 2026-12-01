@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { StructuredPatchHunk, ToolPermissionRequest } from './activityTypes'
+import { OPAQUE_LAUNCH_WARNING, type StructuredPatchHunk, type ToolPermissionRequest } from './activityTypes'
 
 export type DockToolPermissionRequest = ToolPermissionRequest & {
   target?: string
@@ -28,9 +28,18 @@ export function isSensitiveRequest(request: DockToolPermissionRequest): boolean 
   return Boolean(request.sensitive && request.sensitive.labels.length > 0)
 }
 
+/** Preview start with launchSpec persists permanent workspace trust when allowed always. */
+export function isPreviewWorkspaceTrustRequest(request: DockToolPermissionRequest): boolean {
+  const tool = (request.toolName || '').toLowerCase()
+  return tool === 'preview_start' || Boolean(request.launchSpec)
+}
+
 function allowAgain(request: DockToolPermissionRequest): CodePermissionDockDecision {
   if (isSensitiveRequest(request)) return { behavior: 'allow', scope: 'once' }
   if (isEditRequest(request)) return { behavior: 'allow', scope: 'session', kind: 'edits' }
+  if (isPreviewWorkspaceTrustRequest(request) && !request.ruleSuggestion) {
+    return { behavior: 'allow', scope: 'project' }
+  }
   return request.ruleSuggestion
     ? { behavior: 'allow', scope: 'project', updatedRule: request.ruleSuggestion }
     : { behavior: 'allow', scope: 'session' }
@@ -53,7 +62,21 @@ const HIGH_RISK_COMMAND_PATTERNS = [
 
 export function assessPermissionRisk(request: DockToolPermissionRequest): 'high' | 'normal' {
   if (isSensitiveRequest(request)) return 'high'
-  const haystack = [request.command, request.path, request.target, request.ruleSuggestion]
+  if (request.launchSpec?.opaque) return 'high'
+  const specScripts = request.launchSpec?.scripts ? Object.values(request.launchSpec.scripts) : []
+  const specEnvValues = request.launchSpec?.env ? Object.values(request.launchSpec.env) : []
+  const haystack = [
+    request.command,
+    request.path,
+    request.target,
+    request.ruleSuggestion,
+    request.launchSpec?.command,
+    request.launchSpec?.cwd,
+    request.launchSpec?.url,
+    request.launchSpec?.scriptBody,
+    ...specScripts,
+    ...specEnvValues,
+  ]
     .filter(Boolean)
     .join(' ')
   if (!haystack) return 'normal'
@@ -99,6 +122,13 @@ function resolveBadgeAndTitle(request: DockToolPermissionRequest): {
       badge: 'Git',
       badgeVariant: 'git',
       title: 'Executar operação Git',
+    }
+  }
+  if (tool === 'preview_start') {
+    return {
+      badge: 'Preview',
+      badgeVariant: 'bash',
+      title: 'Iniciar servidor de preview',
     }
   }
   if (tool === 'run_command' || tool === 'bash') {
@@ -383,10 +413,73 @@ export function CodePermissionDock({
             </p>
           )}
 
-          {commandPreview && (
+          {(commandPreview || current.launchSpec?.command) && (
             <pre className="code-perm-dock__cmd" data-testid="code-perm-dock-command">
-              <code>$ {commandPreview}</code>
+              <code>$ {commandPreview || current.launchSpec?.command}</code>
             </pre>
+          )}
+
+          {current.launchSpec && (
+            <div className="code-perm-dock__launch-spec" data-testid="code-perm-dock-launch-spec">
+              {current.launchSpec.source && (
+                <div className="code-perm-dock__spec-row" data-testid="code-perm-dock-launch-source">
+                  <span className="code-perm-dock__spec-label">Origem:</span>{' '}
+                  <code>{current.launchSpec.source}</code>
+                </div>
+              )}
+              {current.launchSpec.cwd && (
+                <div className="code-perm-dock__spec-row" data-testid="code-perm-dock-launch-cwd">
+                  <span className="code-perm-dock__spec-label">Diretório:</span>{' '}
+                  <code>{current.launchSpec.cwd}</code>
+                </div>
+              )}
+              {current.launchSpec.url && (
+                <div className="code-perm-dock__spec-row" data-testid="code-perm-dock-launch-url">
+                  <span className="code-perm-dock__spec-label">URL:</span>{' '}
+                  <code>{current.launchSpec.url}</code>
+                </div>
+              )}
+              {current.launchSpec.opaque && (
+                <div
+                  className="code-perm-dock__opaque-warning"
+                  role="alert"
+                  data-testid="code-perm-dock-opaque-warning"
+                >
+                  {current.launchSpec.opaqueWarning || OPAQUE_LAUNCH_WARNING}
+                </div>
+              )}
+              {current.launchSpec.scripts && Object.keys(current.launchSpec.scripts).length > 0 ? (
+                <div className="code-perm-dock__spec-block" data-testid="code-perm-dock-launch-script">
+                  <span className="code-perm-dock__spec-label">Scripts do repositório:</span>
+                  <pre className="code-perm-dock__cmd">
+                    <code>
+                      {Object.entries(current.launchSpec.scripts)
+                        .map(([name, body]) => `${name}: ${body}`)
+                        .join('\n')}
+                    </code>
+                  </pre>
+                </div>
+              ) : current.launchSpec.scriptBody ? (
+                <div className="code-perm-dock__spec-block" data-testid="code-perm-dock-launch-script">
+                  <span className="code-perm-dock__spec-label">Script resolvido:</span>
+                  <pre className="code-perm-dock__cmd">
+                    <code>{current.launchSpec.scriptBody}</code>
+                  </pre>
+                </div>
+              ) : null}
+              {current.launchSpec.env && Object.keys(current.launchSpec.env).length > 0 && (
+                <div className="code-perm-dock__spec-block" data-testid="code-perm-dock-launch-env">
+                  <span className="code-perm-dock__spec-label">Variáveis de ambiente extras:</span>
+                  <pre className="code-perm-dock__cmd">
+                    <code>
+                      {Object.entries(current.launchSpec.env)
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join('\n')}
+                    </code>
+                  </pre>
+                </div>
+              )}
+            </div>
           )}
 
           {hasDiff && (
@@ -452,7 +545,7 @@ export function CodePermissionDock({
               <span>Sim</span>
             </button>
 
-            {!isSensitiveRequest(current) && (
+            {!isSensitiveRequest(current) && !(isPreviewWorkspaceTrustRequest(current) && current.launchSpec?.workspaceTrusted === true && !current.ruleSuggestion) && (
             <button
               type="button"
               disabled={busy}
@@ -469,6 +562,8 @@ export function CodePermissionDock({
                   <code className="code-perm-dock__rule">{current.ruleSuggestion}</code>
                   <span className="code-perm-dock__scope">(nesta pasta)</span>
                 </>
+              ) : isPreviewWorkspaceTrustRequest(current) ? (
+                <span>Confiar neste workspace (permanente)</span>
               ) : (
                 <span>Sim, e não perguntar de novo nesta sessão</span>
               )}

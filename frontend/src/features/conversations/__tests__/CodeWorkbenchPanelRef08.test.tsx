@@ -140,9 +140,15 @@ describe('CodeWorkbenchPanel (ref-08.png — Orin Code Split Workbench)', () => 
     expect(sanitizePreviewUrl('http://localhost:3000/trilhas/ferramentas-do-hype')).toBe(
       'http://localhost:3000/trilhas/ferramentas-do-hype',
     )
-    expect(sanitizePreviewUrl('  https://orin.example.com/preview  ')).toBe(
-      'https://orin.example.com/preview',
+    expect(sanitizePreviewUrl('  https://127.0.0.1:8443/preview  ')).toBe(
+      'https://127.0.0.1:8443/preview',
     )
+    expect(sanitizePreviewUrl('http://[::1]:8000/health')).toBe('http://[::1]:8000/health')
+    expect(sanitizePreviewUrl('https://orin.example.com/preview')).toBeNull()
+    expect(sanitizePreviewUrl('http://evil.com\\.localhost:3000')).toBeNull()
+    expect(sanitizePreviewUrl('http://evil.com%2f.localhost:3000')).toBeNull()
+    expect(sanitizePreviewUrl('http://app.localhost:5173')).toBeNull()
+    expect(sanitizePreviewUrl('http://0.0.0.0:3000')).toBeNull()
     expect(sanitizePreviewUrl('javascript:alert(1)')).toBeNull()
     expect(sanitizePreviewUrl('JAVASCRIPT:alert(document.cookie)')).toBeNull()
     expect(sanitizePreviewUrl('data:text/html,<script>alert(1)</script>')).toBeNull()
@@ -184,14 +190,14 @@ describe('CodeWorkbenchPanel (ref-08.png — Orin Code Split Workbench)', () => 
     expect(screen.getByTestId('workbench-preview-url-error')).toBeInTheDocument()
     expect(openSpy).not.toHaveBeenCalled()
 
-    // Valid https URL clears error and opens safely with noopener,noreferrer
-    fireEvent.change(urlInput, { target: { value: 'https://auryly.example.com/trilhas' } })
+    // Valid loopback https URL clears error and opens safely with noopener,noreferrer
+    fireEvent.change(urlInput, { target: { value: 'https://localhost:3000/trilhas' } })
     fireEvent.submit(urlInput.closest('form') ?? urlInput)
     expect(screen.queryByTestId('workbench-preview-url-error')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('workbench-preview-open-external'))
     expect(openSpy).toHaveBeenCalledWith(
-      'https://auryly.example.com/trilhas',
+      'https://localhost:3000/trilhas',
       '_blank',
       'noopener,noreferrer',
     )

@@ -314,6 +314,26 @@ export type ActivityToolCall = ConversationActivityEvent
 
 export type ToolPermissionDecision = 'allow_once' | 'allow_always' | 'deny'
 
+export const OPAQUE_LAUNCH_WARNING =
+  'Este comando executa scripts do repositório que o Orin não conseguiu exibir por inteiro. Só confirme se você confia neste repositório.'
+
+export type LaunchSpecPreview = {
+  serverName?: string
+  command?: string
+  argv?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  source?: string
+  sourceKind?: string
+  url?: string
+  scriptBody?: string
+  scripts?: Record<string, string>
+  opaque?: boolean
+  opaqueWarning?: string
+  workspaceTrusted?: boolean
+  fingerprint?: string
+}
+
 export type ToolPermissionRequest = {
   requestId: string
   turnId?: string
@@ -330,6 +350,8 @@ export type ToolPermissionRequest = {
   planApproval?: ActivityPlanApproval
   /** A production action (deploy, publish, DB write, push): approved for this command only, never saved as a rule. */
   sensitive?: { kinds: string[]; labels: string[] }
+  /** Full resolved launch specification for preview_start permission prompts. */
+  launchSpec?: LaunchSpecPreview
 }
 
 export type ContextUsage = {

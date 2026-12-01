@@ -7,6 +7,8 @@ import socket
 import subprocess
 import sys
 
+import pytest
+
 from agentos.agentic.agent_tools import AgentToolset, ReadFileRecord
 from agentos.agentic.workspace import ConversationWorkspace
 from agentos.code_mode.mentions import (
@@ -95,7 +97,13 @@ def test_exit_worktree_refuses_dirty_removal_without_force(tmp_path: Path) -> No
     assert not wt_path.exists()
 
 
-def test_preview_start_reads_launch_json_and_waits_for_port(tmp_path: Path) -> None:
+def test_preview_start_reads_launch_json_and_waits_for_port(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentos.permissions.trust import WorkspaceTrustStore
+
+    monkeypatch.setenv("ORIN_USER_DIR", str(tmp_path / "orin-home"))
     port = _free_port()
     orin_dir = tmp_path / ".orin"
     orin_dir.mkdir(parents=True, exist_ok=True)
@@ -120,11 +128,13 @@ def test_preview_start_reads_launch_json_and_waits_for_port(tmp_path: Path) -> N
             return {"url": url, "title": "Directory listing", "text": "Index of /"}
 
     workspace = ConversationWorkspace.at_root(tmp_path)
+    WorkspaceTrustStore().trust("test-user", tmp_path)
     toolset = AgentToolset(
         workspace,
         browser=_DummyBrowser(),
         enable_terminal=True,
         code_mode_active=True,
+        user_id="test-user",
     )
 
     start_outcome = toolset.invoke("preview_start", {"name": "Test HTTP Server", "wait_timeout": 8.0})

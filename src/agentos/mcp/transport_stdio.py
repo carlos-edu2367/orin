@@ -53,10 +53,43 @@ from .protocol import MAX_SERVER_REQUESTS_PER_CALL, call_ceiling_seconds, dispat
 # distribution 'chrome' is not found at C:\Users\...\AppData\Local\Google\Chrome\Application\chrome.exe"
 # on machines with Chrome in C:\Program Files. PATHEXT and COMSPEC let npx's .cmd shim and node's own
 # child processes resolve and run commands the way they do in any console.
-WINDOWS_PROGRAM_LOCATIONS = ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "HOMEDRIVE", "HOMEPATH")
-WINDOWS_COMMAND_RESOLUTION = ("PATHEXT", "COMSPEC")
+WINDOWS_PROGRAM_LOCATIONS = (
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramFiles(Arm)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "ProgramData",
+    "HOMEDRIVE",
+    "HOMEPATH",
+)
+WINDOWS_COMMAND_RESOLUTION = ("PATHEXT", "ComSpec")
+WINDOWS_SYSTEM_METADATA = (
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_ARCHITEW6432",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "OS",
+)
 PLATFORM_ENVIRONMENT_PASSTHROUGH = (
-    ("TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", *WINDOWS_PROGRAM_LOCATIONS, *WINDOWS_COMMAND_RESOLUTION)
+    (
+        "PATH",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        *WINDOWS_SYSTEM_METADATA,
+        *WINDOWS_PROGRAM_LOCATIONS,
+        *WINDOWS_COMMAND_RESOLUTION,
+    )
     if os.name == "nt"
     else ("HOME", "TMPDIR")
 )
@@ -65,12 +98,20 @@ PLATFORM_ENVIRONMENT_PASSTHROUGH = (
 def platform_environment(source: Mapping[str, str] | None = None) -> dict[str, str]:
     """The small, secret-free base environment every stdio server starts with (its own secrets go on top)."""
     env_source = os.environ if source is None else source
-    environment = {"PATH": env_source.get("PATH", ""), "SystemRoot": env_source.get("SystemRoot", "")}
     if os.name == "nt":
-        for sys_name in ("SYSTEMROOT", "SystemDrive", "SYSTEMDRIVE"):
-            sys_value = env_source.get(sys_name)
-            if sys_value:
-                environment[sys_name] = sys_value
+        allowed_exact = {name.upper() for name in PLATFORM_ENVIRONMENT_PASSTHROUGH}
+        entries: dict[str, tuple[str, str]] = {}
+        for raw_key, raw_value in env_source.items():
+            key = str(raw_key)
+            upper = key.upper()
+            if upper in allowed_exact and upper not in entries:
+                entries[upper] = (key, str(raw_value))
+        for required in ("PATH", "SystemRoot"):
+            if required.upper() not in entries:
+                entries[required.upper()] = (required, "")
+        return {orig_key: val for orig_key, val in entries.values()}
+
+    environment = {"PATH": env_source.get("PATH", ""), "SystemRoot": env_source.get("SystemRoot", "")}
     for name in PLATFORM_ENVIRONMENT_PASSTHROUGH:
         value = env_source.get(name)
         if value:

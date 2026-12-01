@@ -52,6 +52,8 @@ def _run_verification_step(
     else:
         popen_kwargs["start_new_session"] = True
 
+    from agentos.agentic.tools.shell.env import agent_process_environment
+
     process = subprocess.Popen(
         command,
         shell=True,
@@ -59,7 +61,7 @@ def _run_verification_step(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
-        env={**os.environ, "CI": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"},
+        env=agent_process_environment(extra_env={"CI": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"}),
         **popen_kwargs,
     )
     started_at = time.monotonic()

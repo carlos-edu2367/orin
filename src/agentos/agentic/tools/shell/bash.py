@@ -382,21 +382,24 @@ class BashTools:
         self._resolve_cwd_after_command(command, working_directory, precheck=True, dialect=effective_dialect)
         tracking_since = time.monotonic()
         change_baseline = self.workspace.begin_change_tracking()
-        environment = {
-            **os.environ,
-            **self._extra_env,
-            "PYTHONIOENCODING": "utf-8",
-            "NO_COLOR": "1",
-            # A model cannot answer an interactive prompt, so an installer or
-            # scaffolding tool that would ask one must instead fail fast (with
-            # stdin closed below) or take its non-interactive default.
-            "CI": "1",
-            "npm_config_yes": "true",
-            "npm_config_fund": "false",
-            "npm_config_audit": "false",
-            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-            "DEBIAN_FRONTEND": "noninteractive",
-        }
+        from agentos.agentic.tools.shell.env import agent_process_environment
+
+        environment = agent_process_environment(
+            extra_env={
+                **self._extra_env,
+                "PYTHONIOENCODING": "utf-8",
+                "NO_COLOR": "1",
+                # A model cannot answer an interactive prompt, so an installer or
+                # scaffolding tool that would ask one must instead fail fast (with
+                # stdin closed below) or take its non-interactive default.
+                "CI": "1",
+                "npm_config_yes": "true",
+                "npm_config_fund": "false",
+                "npm_config_audit": "false",
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                "DEBIAN_FRONTEND": "noninteractive",
+            }
+        )
         process_options: dict[str, Any] = {
             "shell": argv is None,
             "cwd": str(working_directory),

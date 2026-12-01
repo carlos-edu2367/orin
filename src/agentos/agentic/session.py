@@ -6975,6 +6975,7 @@ class TurnSession:
             host_folders=self.host_folders,
             interactive_permissions=interactive_permissions,
             turn_id=str(self.turn.get("turn_id") or "") or None,
+            user_id=str(self.turn.get("user_id") or "").strip() or None,
             file_history=None if workspace_override is not None else self.file_history,
             user_message_id=str(self.turn.get("user_message_id") or "") or None,
             web_answerer=self._web_answer,

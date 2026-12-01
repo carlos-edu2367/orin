@@ -228,6 +228,7 @@ class AgentToolset(
         checkpoint_store: object | None = None,
         turn_id: str | None = None,
         conversation_id: str | None = None,
+        user_id: str | None = None,
         read_file_state: dict[str, ReadFileRecord] | None = None,
         read_files_state: dict[str, Any] | None = None,
         todos_state: list[dict[str, Any]] | None = None,
@@ -295,6 +296,7 @@ class AgentToolset(
         self.turn_id = str(turn_id) if turn_id else None
         self.conversation_id = str(conversation_id) if conversation_id else None
         self._conversation_id = self.conversation_id
+        self._user_id = str(user_id).strip() or None if user_id is not None else None
         self._default_provider = str(default_provider).strip() or None if default_provider is not None else None
         self._default_model_id = str(default_model_id).strip() or None if default_model_id is not None else None
         self._default_workspace_path = str(default_workspace_path).strip() or None if default_workspace_path is not None else None
@@ -1074,6 +1076,7 @@ class AgentToolset(
                     "CODE_PLAN_MODE_READONLY",
                 )
         wrapper_ask = self._current_wrapper_ask() if name.startswith("mcp__") else None
+        preview_gate_info: dict[str, Any] | None = None
         if (
             hook_permission == "ask"
             or wrapper_ask is not None
@@ -1180,7 +1183,15 @@ class AgentToolset(
                         if not decision.requires_human:
                             perm_decision = "allow"
             if perm_decision == "ask":
-                if self._interactive_permissions:
+                if name == "preview_start":
+                    # Delegate permission prompt to PreviewTools.preview_start so a single card is
+                    # emitted with the full ResolvedLaunchSpec and no loose suggested_rule (B-03).
+                    preview_gate_info = {
+                        "ask": True,
+                        "requires_human": bool(decision.requires_human),
+                        "reason": str(decision.reason or ""),
+                    }
+                elif self._interactive_permissions:
                     perm_result = self._permission_broker.request_and_wait(
                         tool_name=name,
                         arguments=arguments,
@@ -1248,12 +1259,21 @@ class AgentToolset(
             if cmd_arg:
                 err_payload["command"] = cmd_arg
         try:
+            from .tools.orin.preview import _PREVIEW_PERMISSION_GATE
+
             ctx_agent_id = str(self._lifecycle_context.get("agent_id") or "").strip() or None
-            with (
-                bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext(),
-                self._with_wrapper_ask(None),
-            ):
-                result = definition.handler(**dict(arguments))
+            preview_gate_token = (
+                _PREVIEW_PERMISSION_GATE.set(preview_gate_info) if name == "preview_start" else None
+            )
+            try:
+                with (
+                    bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext(),
+                    self._with_wrapper_ask(None),
+                ):
+                    result = definition.handler(**dict(arguments))
+            finally:
+                if preview_gate_token is not None:
+                    _PREVIEW_PERMISSION_GATE.reset(preview_gate_token)
             self._touch_task_board_lease()
         except (AgentToolError, WorkspaceError) as error:
             error_code = getattr(error, "error_code", "TOOL_REFUSED") or "TOOL_REFUSED"
@@ -1349,11 +1369,14 @@ class AgentToolset(
         else:
             cmd_str = spec.command if hasattr(spec, "command") else str(spec)
             cmd_arg = shlex.split(cmd_str, posix=(os.name != "nt"))
+        from agentos.agentic.tools.shell.env import agent_process_environment
+
         fmt = getattr(spec, "format", "ruff_json")
         try:
             completed = subprocess.run(
                 cmd_arg, shell=False, cwd=str(self.workspace.root), capture_output=True, text=True,
                 timeout=DIAGNOSTIC_TIMEOUT_SECONDS, encoding="utf-8", errors="replace",
+                env=agent_process_environment(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except (OSError, subprocess.SubprocessError):

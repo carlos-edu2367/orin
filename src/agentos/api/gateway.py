@@ -1748,15 +1748,34 @@ def create_app(services: ApiServices) -> FastAPI:
             raw_body = await request.json()
         except Exception:
             raw_body = {}
-        server_name = (
-            str(raw_body.get("name")).strip()
-            if isinstance(raw_body, Mapping) and raw_body.get("name")
-            else None
-        )
+        if raw_body is None:
+            body_map: Mapping[str, Any] = {}
+        elif isinstance(raw_body, Mapping):
+            body_map = raw_body
+        else:
+            raise ApplicationValidationError("request body must be a JSON object")
 
-        def _start_and_record() -> dict[str, object]:
+        def _parse_strict_bool(field_name: str) -> bool:
+            if field_name not in body_map or body_map[field_name] is None:
+                return False
+            value = body_map[field_name]
+            if type(value) is bool:
+                return value
+            raise ApplicationValidationError(f"'{field_name}' must be a JSON boolean (true or false)")
+
+        def _parse_optional_str(field_name: str) -> str | None:
+            if field_name not in body_map or body_map[field_name] is None:
+                return None
+            value = body_map[field_name]
+            if isinstance(value, str):
+                cleaned = value.strip()
+                return cleaned or None
+            raise ApplicationValidationError(f"'{field_name}' must be a string")
+
+        def _start_and_record() -> JSONResponse:
             from agentos.agentic.tools.orin.preview import _has_hmr
-            from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager
+            from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager, PreviewSpecChangedError
+            from agentos.permissions.trust import WorkspaceTrustStore
 
             principal = principal_for(request, mutable=True)
             services.security.authorize(
@@ -1765,33 +1784,83 @@ def create_app(services: ApiServices) -> FastAPI:
                 resource_id=conversation_id,
                 purpose="conversation.preview.start",
             )
+            server_name = _parse_optional_str("name")
+            confirm_untrusted = _parse_strict_bool("confirm_untrusted")
+            confirm_fingerprint = _parse_optional_str("confirm_fingerprint") or ""
+            trust_workspace = _parse_strict_bool("trust_workspace")
+
             app_port = require_port(services.conversation_application)
             workspace = conversation_workspace(conversation_id, principal)
             workspace_root = Path(getattr(workspace, "root", workspace))
             manager = PreviewServerManager(workspace_root)
             try:
-                result = manager.start_server(name=server_name)
+                spec = manager.resolve_spec(server_name)
             except PreviewServerError as exc:
                 raise ApplicationValidationError(str(exc)) from exc
+            trust_store = WorkspaceTrustStore()
+            user_id = str(principal.user_id or "").strip()
+            if not user_id:
+                trusted = False
+            else:
+                try:
+                    trusted = trust_store.is_trusted(user_id, workspace_root)
+                except Exception:  # noqa: BLE001 - unknown trust fails closed
+                    trusted = False
+            should_persist_trust = False
+            if not trusted:
+                if confirm_untrusted and confirm_fingerprint and confirm_fingerprint == spec.fingerprint:
+                    if trust_workspace and user_id:
+                        should_persist_trust = True
+                else:
+                    return _error(
+                        409,
+                        "CONFLICT",
+                        "WORKSPACE_TRUST_REQUIRED",
+                        retryable=False,
+                        details=spec.confirmation_details(workspace_root),
+                    )
+            try:
+                result = manager.start_server(spec=spec)
+            except PreviewSpecChangedError as exc:
+                try:
+                    refreshed = manager.resolve_spec(server_name)
+                    changed_details = refreshed.confirmation_details(workspace_root, detail=str(exc))
+                except PreviewServerError:
+                    changed_details = {
+                        **spec.confirmation_details(workspace_root, detail=str(exc)),
+                        "changed": True,
+                    }
+                return _error(
+                    409,
+                    "CONFLICT",
+                    "WORKSPACE_TRUST_REQUIRED",
+                    retryable=False,
+                    details=changed_details,
+                )
+            except PreviewServerError as exc:
+                raise ApplicationValidationError(str(exc)) from exc
+            if should_persist_trust and user_id:
+                trust_store.trust(user_id, workspace_root)
             preview: dict[str, object] = {
                 **{k: v for k, v in result.items() if k not in {"logs_tail", "browser"}},
                 "hmr": _has_hmr(str(result.get("command")) if result.get("command") is not None else None),
             }
             if hasattr(app_port, "record_preview_event"):
-                return app_port.record_preview_event(  # type: ignore[no-any-return,union-attr]
+                payload = app_port.record_preview_event(  # type: ignore[union-attr]
                     conversation_id,
                     principal.user_id,
                     result=result,
                     preview=preview,
                 )
-            return {
-                "conversation_id": conversation_id,
-                "preview": preview,
-                "preview_server": result,
-            }
+            else:
+                payload = {
+                    "conversation_id": conversation_id,
+                    "preview": preview,
+                    "preview_server": result,
+                }
+            return JSONResponse(_jsonable(payload), status_code=202)
 
-        payload = await run_in_threadpool(_start_and_record)
-        return JSONResponse(_jsonable(payload), status_code=202)
+        return await run_in_threadpool(_start_and_record)
 
     @app.post("/v1/conversations/{conversation_id}/queue", status_code=201)
     async def queue_conversation_input(conversation_id: str, payload: QueueConversationInputRequest, request: Request) -> JSONResponse:

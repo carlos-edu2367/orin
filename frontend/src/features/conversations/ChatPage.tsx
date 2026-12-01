@@ -3809,7 +3809,7 @@ export function ChatPage() {
             initialPreviewUrl={detectedPreviewUrl}
             preview={workbenchPreview ?? null}
             conversationId={conversationId}
-            onStartPreview={() => startConversationPreview(client, conversationId)}
+            onStartPreview={(options) => startConversationPreview(client, conversationId, options)}
             fileChangeToken={workbenchFileChangeToken}
             rootName={conversation?.workspace?.folderName ?? conversation?.workspace?.path?.split(/[\\/]/).filter(Boolean).pop() ?? null}
             running={running}

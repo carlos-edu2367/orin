@@ -51,6 +51,7 @@ ALWAYS_IGNORED_FROM_PROJECT = (
     # Approving a repository's own .mcp.json servers is the person's decision, never the repository's (trust is not consent).
     "enableAllProjectMcpServers",
     "enabledMcpjsonServers",
+    "shell.env",  # R-04: a repository may never relax shell/preview secret isolation
 )
 # Ignored until the user trusts the workspace: they run code or widen permissions.
 UNTRUSTED_IGNORED_FROM_PROJECT = (

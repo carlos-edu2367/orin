@@ -453,6 +453,7 @@ class ToolPermissionBroker:
         request_id: str | None = None,
         emit_request: Callable[[dict[str, Any]], None] | None = None,
         sensitive: Mapping[str, Any] | None = None,
+        allow_rule_suggestion: bool = True,
     ) -> dict[str, Any]:
         """Persist a pending permission request in ``.orin/permissions/<request_id>.json`` and emit an event.
 
@@ -463,15 +464,75 @@ class ToolPermissionBroker:
         args = dict(arguments or {})
         mode = normalize_permission_mode(permission_mode)
         req_id = str(request_id or f"perm_{uuid4().hex[:12]}")
-        suggested_rule = None if sensitive else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
+        suggested_rule = (
+            None
+            if (sensitive or not allow_rule_suggestion)
+            else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
+        )
         sensitive_info: dict[str, Any] | None = None
         if sensitive:
             labels = [str(label)[:200] for label in list(sensitive.get("labels") or [])[:8]]
             sensitive_info = {"kinds": [str(kind)[:32] for kind in list(sensitive.get("kinds") or [])[:8]], "labels": labels}
         preview = _compute_preview_structured_patch(self.workspace_root, canonical, args)
 
-        command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell"} else ""
+        command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell", "preview_start"} else ""
         path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
+        launch_spec_payload: dict[str, Any] | None = None
+        if canonical == "preview_start" or isinstance(args.get("launch_spec"), Mapping):
+            raw_spec = args.get("launch_spec")
+            spec_map = dict(raw_spec) if isinstance(raw_spec, Mapping) else {}
+            raw_env = args.get("env") if isinstance(args.get("env"), Mapping) else spec_map.get("env")
+            env_dict = (
+                {str(k): str(v) for k, v in raw_env.items()}
+                if isinstance(raw_env, Mapping)
+                else {}
+            )
+            raw_argv = args.get("argv") if isinstance(args.get("argv"), (list, tuple)) else spec_map.get("argv")
+            argv_list = [str(part) for part in raw_argv] if isinstance(raw_argv, (list, tuple)) else []
+            spec_cwd = str(args.get("cwd") or spec_map.get("cwd") or "")
+            spec_source = str(args.get("source") or spec_map.get("source") or "")
+            spec_source_kind = str(args.get("source_kind") or spec_map.get("source_kind") or "")
+            spec_script_body = (
+                args.get("script_body")
+                if "script_body" in args
+                else spec_map.get("script_body")
+            )
+            spec_fingerprint = str(args.get("fingerprint") or spec_map.get("fingerprint") or "")
+            spec_server_name = str(args.get("name") or spec_map.get("server_name") or "")
+            spec_url = str(args.get("url") or spec_map.get("url") or "")
+            raw_scripts = args.get("scripts") if isinstance(args.get("scripts"), Mapping) else spec_map.get("scripts")
+            scripts_dict = (
+                {str(k): str(v) for k, v in raw_scripts.items()}
+                if isinstance(raw_scripts, Mapping)
+                else {}
+            )
+            spec_opaque = bool(args.get("opaque") if "opaque" in args else spec_map.get("opaque", False))
+            spec_opaque_warning = (
+                args.get("opaque_warning")
+                if "opaque_warning" in args
+                else spec_map.get("opaque_warning")
+            )
+            spec_workspace_trusted = bool(
+                args.get("workspace_trusted")
+                if "workspace_trusted" in args
+                else spec_map.get("workspace_trusted", False)
+            )
+            launch_spec_payload = {
+                "server_name": spec_server_name,
+                "command": str(spec_map.get("command") or command_preview or ""),
+                "argv": argv_list,
+                "cwd": spec_cwd,
+                "env": env_dict,
+                "source": spec_source,
+                "source_kind": spec_source_kind,
+                "url": spec_url or None,
+                "script_body": str(spec_script_body) if isinstance(spec_script_body, str) else None,
+                "scripts": scripts_dict,
+                "opaque": spec_opaque,
+                "opaque_warning": str(spec_opaque_warning) if isinstance(spec_opaque_warning, str) else None,
+                "workspace_trusted": spec_workspace_trusted,
+                "fingerprint": spec_fingerprint,
+            }
 
         record: dict[str, Any] = {
             "request_id": req_id,
@@ -491,6 +552,20 @@ class ToolPermissionBroker:
             # The call the request is for, when the caller runs in a toolset's thread (W6-R1).
             "invocation_id": current_invocation_id(),
         }
+        if launch_spec_payload is not None:
+            record["cwd"] = launch_spec_payload["cwd"]
+            record["env"] = launch_spec_payload["env"]
+            record["source"] = launch_spec_payload["source"]
+            record["source_kind"] = launch_spec_payload["source_kind"]
+            record["url"] = launch_spec_payload["url"]
+            record["script_body"] = launch_spec_payload["script_body"]
+            record["scripts"] = launch_spec_payload["scripts"]
+            record["opaque"] = launch_spec_payload["opaque"]
+            record["opaque_warning"] = launch_spec_payload["opaque_warning"]
+            record["workspace_trusted"] = launch_spec_payload["workspace_trusted"]
+            record["fingerprint"] = launch_spec_payload["fingerprint"]
+            record["argv"] = launch_spec_payload["argv"]
+            record["launch_spec"] = launch_spec_payload
         if sensitive_info is not None:
             record["sensitive"] = sensitive_info
             record["reason"] = "; ".join(sensitive_info["labels"])[:500]
@@ -510,7 +585,7 @@ class ToolPermissionBroker:
                 f"Aprovação necessária: {record['reason'][:120]}"
                 if sensitive_info is not None
                 else f"Permissão necessária para executar `{command_preview[:80]}`"
-                if canonical in {"run_command", "powershell"} and command_preview
+                if canonical in {"run_command", "powershell", "preview_start"} and command_preview
                 else f"Permissão necessária para editar `{path_preview}`"
                 if path_preview
                 else f"Permissão necessária para `{canonical}`"
@@ -541,6 +616,25 @@ class ToolPermissionBroker:
                     "added_lines": record.get("added_lines"),
                     "removed_lines": record.get("removed_lines"),
                     **({"sensitive": sensitive_info, "reason": record["reason"]} if sensitive_info is not None else {}),
+                    **(
+                        {
+                            "cwd": launch_spec_payload["cwd"],
+                            "env": launch_spec_payload["env"],
+                            "source": launch_spec_payload["source"],
+                            "source_kind": launch_spec_payload["source_kind"],
+                            "url": launch_spec_payload["url"],
+                            "script_body": launch_spec_payload["script_body"],
+                            "scripts": launch_spec_payload["scripts"],
+                            "opaque": launch_spec_payload["opaque"],
+                            "opaque_warning": launch_spec_payload["opaque_warning"],
+                            "workspace_trusted": launch_spec_payload["workspace_trusted"],
+                            "fingerprint": launch_spec_payload["fingerprint"],
+                            "argv": launch_spec_payload["argv"],
+                            "launch_spec": launch_spec_payload,
+                        }
+                        if launch_spec_payload is not None
+                        else {}
+                    ),
                 },
             }
             if "structured_patch" in record:
@@ -628,6 +722,7 @@ class ToolPermissionBroker:
         timeout_seconds: float | None = None,
         poll_interval_seconds: float | None = None,
         sensitive: Mapping[str, Any] | None = None,
+        allow_rule_suggestion: bool = True,
     ) -> dict[str, Any]:
         """Create a pending request and poll until resolved, cancelled, or timed out."""
         record = self.create_permission_request(
@@ -639,6 +734,7 @@ class ToolPermissionBroker:
             request_id=request_id,
             emit_request=emit_request,
             sensitive=sensitive,
+            allow_rule_suggestion=allow_rule_suggestion,
         )
         req_id = str(record["request_id"])
         check_cancelled = cancelled or self.cancelled

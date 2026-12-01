@@ -148,9 +148,11 @@ def test_preview_start_api_starts_server_from_package_json_and_records_activity_
     from agentos.api.security import AuthenticatedPrincipal, InMemorySecurityService
     from agentos.code_mode.preview_server import PreviewServerManager
     from agentos.conversations.chat import ChatApplication, PostgresChatStore
+    from agentos.permissions.trust import WorkspaceTrustStore
     from agentos.persistence.postgres.schema import metadata
     from agentos.persistence.sqlite import create_local_engine
 
+    monkeypatch.setenv("ORIN_USER_DIR", str(tmp_path / "orin-home"))
     engine = create_local_engine(f"sqlite:///{(tmp_path / 'preview_api.db').as_posix()}")
     metadata.create_all(engine)
     try:
@@ -187,6 +189,7 @@ def test_preview_start_api_starts_server_from_package_json_and_records_activity_
         ws = ConversationWorkspace(
             services.managed_root_for(user_id), receipt.conversation_id
         )
+        WorkspaceTrustStore().trust(user_id, ws.root)
         (ws.root / "package.json").write_text(
             json.dumps({"name": "demo-app", "scripts": {"dev": "vite --port 5173"}}),
             encoding="utf-8",
@@ -194,7 +197,13 @@ def test_preview_start_api_starts_server_from_package_json_and_records_activity_
 
         started_roots: list[Path] = []
 
-        def fake_start_server(self: PreviewServerManager, name: str | None = None, wait_timeout: float = 10.0) -> dict[str, object]:
+        def fake_start_server(
+            self: PreviewServerManager,
+            name: str | None = None,
+            *,
+            spec: object = None,
+            wait_timeout: float = 10.0,
+        ) -> dict[str, object]:
             started_roots.append(self.workspace_root)
             detected = self.load_configurations()
             assert len(detected) >= 1

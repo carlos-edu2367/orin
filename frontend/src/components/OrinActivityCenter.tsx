@@ -14,6 +14,10 @@ import {
 import { approveMcpServer } from '../api/mcp'
 import { approvePlugin } from '../api/plugins'
 import { listProjectSidebar, type ProjectSidebarItem } from '../api/projects'
+import {
+  OPAQUE_LAUNCH_WARNING,
+  type LaunchSpecPreview,
+} from '../features/conversations/activityTypes'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -60,6 +64,7 @@ interface PendingToolPermissionApproval {
   command: string | null
   reason: string | null
   suggestedRule: string | null
+  launchSpec?: LaunchSpecPreview
   summary: string
 }
 
@@ -307,9 +312,10 @@ function extractPendingApprovalsFromConversation(
           turnId: perm.turnId || event.turnId || fallbackTurnId,
           requestId: perm.requestId,
           toolName: perm.toolName,
-          command: perm.command ?? null,
+          command: perm.command ?? perm.launchSpec?.command ?? null,
           reason: perm.reason ?? null,
           suggestedRule: perm.ruleSuggestion ?? null,
+          launchSpec: perm.launchSpec,
           summary: event.summary || `Permissão para ${perm.toolName}`,
         })
       }
@@ -1011,8 +1017,66 @@ export function OrinActivityCenter({
 
                           {item.kind === 'toolPermission' && (
                             <>
-                              {item.command && (
-                                <code className="orin-activity-center__code">{item.command}</code>
+                              {(item.command || item.launchSpec?.command) && (
+                                <code className="orin-activity-center__code">
+                                  {item.command || item.launchSpec?.command}
+                                </code>
+                              )}
+                              {item.launchSpec && (
+                                <div
+                                  className="orin-activity-center__launch-spec"
+                                  data-testid={`activity-center-launch-spec-${item.requestId}`}
+                                >
+                                  {item.launchSpec.source && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>Origem:</span> <code>{item.launchSpec.source}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.cwd && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>Diretório:</span> <code>{item.launchSpec.cwd}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.url && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>URL:</span> <code>{item.launchSpec.url}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.opaque && (
+                                    <div
+                                      className="orin-activity-center__opaque-warning"
+                                      role="alert"
+                                      data-testid={`activity-center-opaque-${item.requestId}`}
+                                    >
+                                      {item.launchSpec.opaqueWarning || OPAQUE_LAUNCH_WARNING}
+                                    </div>
+                                  )}
+                                  {item.launchSpec.scripts && Object.keys(item.launchSpec.scripts).length > 0 ? (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Scripts do repositório:</span>
+                                      <code className="orin-activity-center__code">
+                                        {Object.entries(item.launchSpec.scripts)
+                                          .map(([name, body]) => `${name}: ${body}`)
+                                          .join('\n')}
+                                      </code>
+                                    </div>
+                                  ) : item.launchSpec.scriptBody ? (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Script resolvido:</span>
+                                      <code className="orin-activity-center__code">{item.launchSpec.scriptBody}</code>
+                                    </div>
+                                  ) : null}
+                                  {item.launchSpec.env && Object.keys(item.launchSpec.env).length > 0 && (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Variáveis de ambiente extras:</span>
+                                      <code className="orin-activity-center__code">
+                                        {Object.entries(item.launchSpec.env)
+                                          .map(([k, v]) => `${k}=${v}`)
+                                          .join('\n')}
+                                      </code>
+                                    </div>
+                                  )}
+                                </div>
                               )}
                               {item.reason && (
                                 <p className="orin-activity-center__card-reason">{item.reason}</p>
@@ -1027,6 +1091,11 @@ export function OrinActivityCenter({
                                 >
                                   Permitir
                                 </button>
+                                {!(
+                                  (item.toolName.toLowerCase() === 'preview_start' || Boolean(item.launchSpec)) &&
+                                  item.launchSpec?.workspaceTrusted === true &&
+                                  !item.suggestedRule
+                                ) && (
                                 <button
                                   type="button"
                                   className="orin-activity-center__btn orin-activity-center__btn--secondary"
@@ -1034,8 +1103,12 @@ export function OrinActivityCenter({
                                   disabled={busy}
                                   onClick={() => handleResolveToolPermission(item, 'allow_always')}
                                 >
-                                  Sempre permitir
+                                  {item.toolName.toLowerCase() === 'preview_start' ||
+                                  (Boolean(item.launchSpec) && !item.suggestedRule)
+                                    ? 'Confiar neste workspace (permanente)'
+                                    : 'Sempre permitir'}
                                 </button>
+                                )}
                                 <button
                                   type="button"
                                   className="orin-activity-center__btn orin-activity-center__btn--danger"

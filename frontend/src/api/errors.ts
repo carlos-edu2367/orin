@@ -16,7 +16,8 @@ type ApiErrorInput = Partial<Omit<ApiErrorDetails, 'status'>> & Pick<ApiErrorDet
 }
 
 /** 0.13 WS-C11: the server's `details` object is kept (bounded) for the few answers the interface acts on. */
-const MAX_DETAILS_BYTES = 32_000
+const MAX_DETAILS_BYTES = 131_072
+const MAX_DETAIL_FIELD_CHARS = 16_384
 const MAX_SERVER_MESSAGE_CHARS = 500
 
 /** W7: a file a 409 `rewind_blocked` names (`details.files`), and why it blocked the rewind. */
@@ -106,10 +107,43 @@ export function parseApiError(status: number, value: unknown): ApiError {
   })
 }
 
+function truncateDetailValue(val: unknown): unknown {
+  if (typeof val === 'string') {
+    return val.length <= MAX_DETAIL_FIELD_CHARS ? val : `${val.slice(0, MAX_DETAIL_FIELD_CHARS)} (truncado)`
+  }
+  if (Array.isArray(val)) {
+    return val.slice(0, 64).map((item) =>
+      typeof item === 'string' && item.length > MAX_DETAIL_FIELD_CHARS
+        ? `${item.slice(0, MAX_DETAIL_FIELD_CHARS)} (truncado)`
+        : item,
+    )
+  }
+  if (isRecord(val)) {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = typeof v === 'string' && v.length > MAX_DETAIL_FIELD_CHARS
+        ? `${v.slice(0, MAX_DETAIL_FIELD_CHARS)} (truncado)`
+        : v
+    }
+    return out
+  }
+  return val
+}
+
 function safeDetails(value: unknown): Readonly<Record<string, unknown>> {
   if (!isRecord(value)) return Object.freeze({})
   try {
-    return JSON.stringify(value).length <= MAX_DETAILS_BYTES ? Object.freeze({ ...value }) : Object.freeze({})
+    if (JSON.stringify(value).length <= MAX_DETAILS_BYTES) {
+      return Object.freeze({ ...value })
+    }
+    const bounded: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      bounded[key] = truncateDetailValue(item)
+    }
+    if (JSON.stringify(bounded).length <= MAX_DETAILS_BYTES) {
+      return Object.freeze(bounded)
+    }
+    return Object.freeze({})
   } catch {
     return Object.freeze({})
   }
