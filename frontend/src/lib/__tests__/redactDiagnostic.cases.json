@@ -1,0 +1,320 @@
+[
+  {
+    "name": "R1: GitHub PAT (ghp_)",
+    "category": "secret_value",
+    "input": "Falha ao autenticar com ghp_1234567890abcdef1234567890abcdef1234",
+    "expected": "Falha ao autenticar com [redacted]"
+  },
+  {
+    "name": "R1: GitHub OAuth (gho_)",
+    "category": "secret_value",
+    "input": "Falha: gho_ABCDEF1234567890abcdef1234567890",
+    "expected": "Falha: [redacted]"
+  },
+  {
+    "name": "R1: GitHub fine-grained PAT (github_pat_)",
+    "category": "secret_value",
+    "input": "Token github_pat_11AAAAAA0123456789_abcdef1234567890 inválido",
+    "expected": "Token [redacted] inválido"
+  },
+  {
+    "name": "R1: Stripe sk_live_, sk_test_ e rk_live_",
+    "category": "secret_value",
+    "input": "Stripe sk_live_9876543210abcdef123456 sk_test_1234567890abcdef1234 rk_live_abcdef1234567890abcd",
+    "expected": "Stripe [redacted] [redacted] [redacted]"
+  },
+  {
+    "name": "R1: Chaves com prefixo sk- (sk-ant-, sk-proj-)",
+    "category": "secret_value",
+    "input": "Provider sk-ant-api03-abcdef1234567890 e sk-proj-9999888877776666",
+    "expected": "Provider [redacted] e [redacted]"
+  },
+  {
+    "name": "R1: Slack token (xoxb-)",
+    "category": "secret_value",
+    "input": "Slack xoxb-1234567890-abcdef123456",
+    "expected": "Slack [redacted]"
+  },
+  {
+    "name": "R1: Google API Key (AIza)",
+    "category": "secret_value",
+    "input": "Google AIzaSyD1234567890abcdefghijklmnopqrs",
+    "expected": "Google [redacted]"
+  },
+  {
+    "name": "R1: AWS Access Key ID (AKIA / ASIA)",
+    "category": "secret_value",
+    "input": "AWS AKIAIOSFODNN7EXAMPLE e ASIAIOSFODNN7EXAMPLE",
+    "expected": "AWS [redacted] e [redacted]"
+  },
+  {
+    "name": "R2: Google OAuth2 access token (ya29.)",
+    "category": "secret_value",
+    "input": "Failed request with ya29.a0AfB_byC1234567890abcdef1234567890",
+    "expected": "Failed request with [redacted]"
+  },
+  {
+    "name": "R2: GitLab PAT (glpat-), Docker PAT (dckr_pat_) e npm (npm_)",
+    "category": "secret_value",
+    "input": "Tokens glpat-abcdef1234567890abcd dckr_pat_abcdef1234567890abcd npm_1234567890abcdef1234",
+    "expected": "Tokens [redacted] [redacted] [redacted]"
+  },
+  {
+    "name": "R1: JWT de 3 segmentos base64url",
+    "category": "secret_value",
+    "input": "Header: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.SuperSecretSig123",
+    "expected": "Header: [redacted]"
+  },
+  {
+    "name": "R1: Cabeçalho Authorization Bearer (16+ chars)",
+    "category": "secret_value",
+    "input": "Authorization: Bearer eySecretTokenValue123456",
+    "expected": "Authorization: Bearer [redacted]"
+  },
+  {
+    "name": "R1: Cabeçalho Authorization Basic (16+ chars)",
+    "category": "secret_value",
+    "input": "Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==",
+    "expected": "Authorization: Basic [redacted]"
+  },
+  {
+    "name": "R1: Basic em forma de token fora de Authorization",
+    "category": "secret_value",
+    "input": "Header Basic dXNlcjpzdXBlcnNlY3JldA== falhou",
+    "expected": "Header Basic [redacted] falhou"
+  },
+  {
+    "name": "R1: URL com userinfo (usuário e senha)",
+    "category": "secret_value",
+    "input": "POST https://carlos:MinhaSenha123@api.internal/v1/run",
+    "expected": "POST https://[redacted]:[redacted]@api.internal/v1/run"
+  },
+  {
+    "name": "R1: Bloco PEM privado completo",
+    "category": "secret_value",
+    "input": "Erro chave:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtoken12345\n-----END RSA PRIVATE KEY-----\nfim",
+    "expected": "Erro chave:\n[redacted]\nfim"
+  },
+  {
+    "name": "R1: Bloco PEM privado truncado",
+    "category": "secret_value",
+    "input": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQ",
+    "expected": "[redacted]"
+  },
+  {
+    "name": "R2: Bloco PEM PGP privado truncado",
+    "category": "secret_value",
+    "input": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGSecretKeyData12345",
+    "expected": "[redacted]"
+  },
+  {
+    "name": "R1: JSON com chaves sensíveis (api_key, access_token, password)",
+    "category": "secret_key",
+    "input": "{\"api_key\":\"secret_json_val_999\",\"access_token\":\"tok_abc\",\"password\":\"p@ss\",\"ok\":\"public\"}",
+    "expected": "{\"api_key\":\"[redacted]\",\"access_token\":\"[redacted]\",\"password\":\"[redacted]\",\"ok\":\"public\"}"
+  },
+  {
+    "name": "R1: Query params e pares k=v sensíveis",
+    "category": "secret_key",
+    "input": "GET /api?token=secret123&api_key=k999 password=minha_senha_top",
+    "expected": "GET /api?token=[redacted]&api_key=[redacted] password=[redacted]"
+  },
+  {
+    "name": "R1: Headers x-api-key e Cookie simples",
+    "category": "secret_key",
+    "input": "x-api-key: raw_key_val_777\nCookie: sid=cookie_secret_888",
+    "expected": "x-api-key: [redacted]\nCookie: sid=[redacted]"
+  },
+  {
+    "name": "R2: Cookie multi-valor (todos os valores após = até ;)",
+    "category": "cookie",
+    "input": "Cookie: theme=dark; orin_session=SUPER_SECRET_SESSION_999; csrftoken=CSRF_888",
+    "expected": "Cookie: theme=[redacted]; orin_session=[redacted]; csrftoken=[redacted]"
+  },
+  {
+    "name": "R2: Set-Cookie com session após atributo e flag HttpOnly",
+    "category": "cookie",
+    "input": "Set-Cookie: path=/; session_id=SECRET_COOKIE_VAL_777; HttpOnly",
+    "expected": "Set-Cookie: path=[redacted]; session_id=[redacted]; HttpOnly"
+  },
+  {
+    "name": "R2: Env var OPENAI_API_KEY sem prefixo conhecido",
+    "category": "secret_key",
+    "input": "OPENAI_API_KEY=custom_prod_secret_987654",
+    "expected": "OPENAI_API_KEY=[redacted]"
+  },
+  {
+    "name": "R2: Env var export AWS_SECRET_ACCESS_KEY",
+    "category": "secret_key",
+    "input": "export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "expected": "export AWS_SECRET_ACCESS_KEY=[redacted]"
+  },
+  {
+    "name": "R2: Env vars DB_PASSWORD e GITHUB_TOKEN sem prefixo ghp_",
+    "category": "secret_key",
+    "input": "DB_PASSWORD=MinhaSenhaBanco99 GITHUB_TOKEN=raw_tok_secret_123",
+    "expected": "DB_PASSWORD=[redacted] GITHUB_TOKEN=[redacted]"
+  },
+  {
+    "name": "R2: KV com valor entre aspas simples e duplas",
+    "category": "secret_key",
+    "input": "config password=\"MyQuotedPassword123\" token='MyQuotedToken456'",
+    "expected": "config password=\"[redacted]\" token='[redacted]'"
+  },
+  {
+    "name": "R2: JS/YAML sem aspas na chave e valor com aspas",
+    "category": "secret_key",
+    "input": "Error payload: { api_key: \"secret_yaml_val_123\", token: 'secret_tok_val_456' }",
+    "expected": "Error payload: { api_key: \"[redacted]\", token: '[redacted]' }"
+  },
+  {
+    "name": "R2: YAML/Header token sem aspas",
+    "category": "secret_key",
+    "input": "Header token: raw_secret_value_888",
+    "expected": "Header token: [redacted]"
+  },
+  {
+    "name": "R2: camelCase, ponto e sufixo key (clientSecret, db.passwd, sshPassphrase, userCredential)",
+    "category": "secret_key",
+    "input": "clientSecret=cs_123 db.passwd=pw_456 sshPassphrase=phrase_789 userCredential=cred_000",
+    "expected": "clientSecret=[redacted] db.passwd=[redacted] sshPassphrase=[redacted] userCredential=[redacted]"
+  },
+  {
+    "name": "R1: Caminho Windows com backslash",
+    "category": "path",
+    "input": "ENOENT C:\\Users\\CarlosEduardo\\AppData\\Local\\Orin\\config.json",
+    "expected": "ENOENT ~\\AppData\\Local\\Orin\\config.json"
+  },
+  {
+    "name": "R1: Caminho Windows em file:// URI",
+    "category": "path",
+    "input": "    at load (file:///C:/Users/CarlosEduardo/Documents/repo/a.ts:12:4)",
+    "expected": "    at load (~/Documents/repo/a.ts:12:4)"
+  },
+  {
+    "name": "R1: Caminho Linux /home/<user>",
+    "category": "path",
+    "input": "ENOENT /home/carloseduardo/.config/orin/token",
+    "expected": "ENOENT ~/.config/orin/token"
+  },
+  {
+    "name": "R1: Caminho macOS /Users/<user>",
+    "category": "path",
+    "input": "Failed reading /Users/carloseduardo/Library/Application Support/Orin/state.json",
+    "expected": "Failed reading ~/Library/Application Support/Orin/state.json"
+  },
+  {
+    "name": "R2: JSON stringificado com Windows path escapado (C:\\\\Users\\\\...)",
+    "category": "path",
+    "input": "{\"error\":\"ENOENT\",\"path\":\"C:\\\\Users\\\\CarlosEduardo\\\\AppData\\\\Local\\\\Orin\\\\orin.db\"}",
+    "expected": "{\"error\":\"ENOENT\",\"path\":\"~\\\\AppData\\\\Local\\\\Orin\\\\orin.db\"}"
+  },
+  {
+    "name": "R2: Vite dev stack trace /@fs/home/<user>/...",
+    "category": "path",
+    "input": "    at App (http://127.0.0.1:5173/@fs/home/carloseduardo/orin/frontend/src/App.tsx:42:5)",
+    "expected": "    at App (http://127.0.0.1:5173/@fs/~/orin/frontend/src/App.tsx:42:5)"
+  },
+  {
+    "name": "R2: Vite dev stack trace /@fs/Users/<user>/...",
+    "category": "path",
+    "input": "    at App (http://localhost:5173/@fs/Users/carloseduardo/orin/frontend/src/App.tsx:42:5)",
+    "expected": "    at App (http://localhost:5173/@fs/~/orin/frontend/src/App.tsx:42:5)"
+  },
+  {
+    "name": "R2: Vite dev stack trace /@fs/C:/Users/<user>/...",
+    "category": "path",
+    "input": "    at App (http://127.0.0.1:5173/@fs/C:/Users/Carlos Eduardo/orin/frontend/src/App.tsx:42:5)",
+    "expected": "    at App (http://127.0.0.1:5173/@fs/~/orin/frontend/src/App.tsx:42:5)"
+  },
+  {
+    "name": "R2: Windows path com espaço no username",
+    "category": "path",
+    "input": "ENOENT C:\\Users\\Carlos Eduardo\\AppData\\Local\\Orin\\config.json",
+    "expected": "ENOENT ~\\AppData\\Local\\Orin\\config.json"
+  },
+  {
+    "name": "FP R2: Mensagem de erro com authorization: em prosa",
+    "category": "false_positive",
+    "input": "Error: missing authorization: cannot access /v1/chats/conv_123 (status 401)",
+    "expected": "Error: missing authorization: cannot access /v1/chats/conv_123 (status 401)"
+  },
+  {
+    "name": "FP R2: Mensagem de validação com password: em prosa",
+    "category": "false_positive",
+    "input": "ValidationError: invalid password: must be at least 8 characters",
+    "expected": "ValidationError: invalid password: must be at least 8 characters"
+  },
+  {
+    "name": "FP R2: Shortcut error com key= genérico",
+    "category": "false_positive",
+    "input": "Unhandled keybinding key=Control+Shift+P in ChatPage",
+    "expected": "Unhandled keybinding key=Control+Shift+P in ChatPage"
+  },
+  {
+    "name": "FP R2: Identificador pk_ em erro JS",
+    "category": "false_positive",
+    "input": "TypeError: Cannot read properties of undefined (reading 'pk_conversation_id')",
+    "expected": "TypeError: Cannot read properties of undefined (reading 'pk_conversation_id')"
+  },
+  {
+    "name": "FP R2: Palavra Basic seguida de texto comum (error404handler / internationalization)",
+    "category": "false_positive",
+    "input": "Basic error404handler failed in Basic internationalization module",
+    "expected": "Basic error404handler failed in Basic internationalization module"
+  },
+  {
+    "name": "FP R1: Informações não sensíveis do diagnóstico (rota, data, mensagem comum)",
+    "category": "false_positive",
+    "input": "Rota: /chats/conv_abc123\nData: 2026-12-01T12:00:00.000Z\nMensagem: Basic layout failed to render",
+    "expected": "Rota: /chats/conv_abc123\nData: 2026-12-01T12:00:00.000Z\nMensagem: Basic layout failed to render"
+  },
+  {
+    "name": "FP R3: Unix home dir sem barra final seguido de rota /v1/...",
+    "category": "false_positive",
+    "input": "Error: cannot access /home/carloseduardo for route /v1/chats/conv_123",
+    "expected": "Error: cannot access ~ for route /v1/chats/conv_123"
+  },
+  {
+    "name": "FP R3: macOS home dir sem barra final seguido de read/write",
+    "category": "false_positive",
+    "input": "Error: permission denied on /Users/carloseduardo during read/write operation",
+    "expected": "Error: permission denied on ~ during read/write operation"
+  },
+  {
+    "name": "FP R3: Windows slash home dir sem barra final seguido de GET /v1/health",
+    "category": "false_positive",
+    "input": "Error: C:/Users/CarlosEduardo failed on GET /v1/health",
+    "expected": "Error: ~ failed on GET /v1/health"
+  },
+  {
+    "name": "FP R3: Windows backslash home dir sem barra final seguido de path relativo com backslash",
+    "category": "false_positive",
+    "input": "Error: C:\\Users\\CarlosEduardo failed to load \\src\\App.tsx",
+    "expected": "Error: ~ failed to load \\src\\App.tsx"
+  },
+  {
+    "name": "FP R3: Mensagem SyntaxError com token: e frase entre aspas contendo espaços",
+    "category": "false_positive",
+    "input": "SyntaxError: Unexpected token: \"Unexpected end of JSON input\"",
+    "expected": "SyntaxError: Unexpected token: \"Unexpected end of JSON input\""
+  },
+  {
+    "name": "FP R3: Par chave=\"frase com espaços\" não é segredo",
+    "category": "false_positive",
+    "input": "Error: password=\"must contain at least 8 chars\" token='expired session token'",
+    "expected": "Error: password=\"must contain at least 8 chars\" token='expired session token'"
+  },
+  {
+    "name": "R3: JSON escapado com Windows path contendo espaço no username",
+    "category": "path",
+    "input": "{\"path\":\"C:\\\\Users\\\\Carlos Eduardo\\\\AppData\\\\Local\\\\Orin\\\\orin.db\"}",
+    "expected": "{\"path\":\"~\\\\AppData\\\\Local\\\\Orin\\\\orin.db\"}"
+  },
+  {
+    "name": "FP R3: Windows path com barra posterior distante e mais de 64 chars não devora a linha",
+    "category": "false_positive",
+    "input": "Error: C:\\Users\\CarlosEduardo failed to initialize the local workspace router before reading \\src\\App.tsx",
+    "expected": "Error: ~ failed to initialize the local workspace router before reading \\src\\App.tsx"
+  }
+]

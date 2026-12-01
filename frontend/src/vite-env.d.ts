@@ -6,10 +6,20 @@ interface OrinDesktopBridge {
   onUpdateAvailable: (callback: (update: { currentVersion: string; latestVersion: string }) => void) => () => void
   /** Activates the downloaded update and reopens Orin on the new version. */
   applyUpdate?: () => Promise<boolean>
+  /** Opens the launcher logs folder in the OS file explorer. */
+  openLogs?: () => Promise<string>
   /** What closing the window does: ask, keep running in the tray, or quit. */
   getPreferences?: () => Promise<{ closeBehavior: 'ask' | 'background' | 'quit' } | null>
   setPreferences?: (preferences: { closeBehavior: 'ask' | 'background' | 'quit' }) => Promise<{ closeBehavior: 'ask' | 'background' | 'quit' } | null>
-  notifyCodeMode?: (notification: { title: string; body: string; silent?: boolean }) => Promise<boolean>
+  notifyCodeMode?: (notification: {
+    title: string
+    body: string
+    silent?: boolean
+    tag?: string
+    conversationId?: string
+    projectId?: string | null
+  }) => Promise<boolean>
+  onOpenConversation?: (callback: (target: { conversationId: string; projectId?: string | null }) => void) => () => void
   wakeToLiveFriend?: () => Promise<boolean>
   onToggleLiveVoice?: (callback: () => void) => () => void
 }

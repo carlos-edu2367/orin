@@ -3,6 +3,12 @@ const { spawn } = require('node:child_process')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const {
+  createRecoveryTracker,
+  isIgnorableLoadError,
+  isValidNotificationTag,
+  sanitizeDeepLinkTarget,
+} = require('./recovery.cjs')
 
 const statusFile = argumentValue('--status-file')
 const devtools = process.argv.includes('--devtools')
@@ -15,9 +21,16 @@ let closing = false
 let retrying = false
 let updating = false
 let lifecycleTimer = null
+let postLoadStarted = false
 let tray = null
 let asking = false
 let announcedBackground = false
+const activeNotificationsByTag = new Map()
+const recovery = createRecoveryTracker({ maxAutoReloads: 1, windowMs: 60_000 })
+let unresponsiveTimer = null
+let reloadTimer = null
+let recoveryDialogOpen = false
+let windowUnresponsive = false
 
 const CLOSE_BEHAVIORS = ['ask', 'background', 'quit']
 let preferences = { closeBehavior: 'ask' }
@@ -102,6 +115,7 @@ app.whenReady().then(async () => {
     },
   })
   protectNavigation(mainWindow)
+  attachRecoveryHandlers(mainWindow)
   mainWindow.on('focus', () => {
     if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.flashFrame === 'function') {
       mainWindow.flashFrame(false)
@@ -110,12 +124,16 @@ app.whenReady().then(async () => {
   mainWindow.on('close', (event) => {
     if (closing) return
     event.preventDefault()
-    handleCloseRequest()
+    void handleCloseRequest().catch((err) => {
+      console.error('[orin-desktop] close handler failed:', err)
+    })
   })
   await mainWindow.loadFile(path.join(__dirname, 'splash.html'))
   if (startHidden) createTray()
   else mainWindow.show()
   if (devtools) mainWindow.webContents.openDevTools({ mode: 'detach' })
+}).catch((err) => {
+  console.error('[orin-desktop] startup failed:', err)
 })
 
 app.on('window-all-closed', () => app.quit())
@@ -139,16 +157,18 @@ function registerIpc() {
     if (!fromSplash(event)) return false
     if (!isLocalOrinUrl(url)) return false
     appUrl = url
-    await mainWindow.loadURL(url)
-    watchLauncherLifecycle()
-    checkForUpdate()
-    return true
+    try {
+      await mainWindow.loadURL(url)
+      startPostLoadServicesOnce()
+      return true
+    } catch (err) {
+      console.error('[orin-desktop] initial loadURL failed:', err)
+      return false
+    }
   })
   ipcMain.handle('desktop:open-logs', async (event) => {
-    if (!fromSplash(event)) return ''
-    const status = await readStatus()
-    if (!status || typeof status.logs_dir !== 'string') return ''
-    return shell.openPath(status.logs_dir)
+    if (!fromSplash(event) && !fromApp(event)) return ''
+    return openLogsDirectory()
   })
   ipcMain.handle('desktop:retry', (event) => fromSplash(event) ? retryStartup() : false)
   ipcMain.handle('desktop:apply-update', (event) => fromApp(event) ? applyUpdate() : false)
@@ -159,13 +179,39 @@ function registerIpc() {
   })
   ipcMain.handle('desktop:notify-code-mode', (event, payload) => {
     if (!fromApp(event) || !Notification.isSupported() || !safeCodeModeNotification(payload)) return false
+    const tag = typeof payload.tag === 'string' ? payload.tag : null
+    if (tag && activeNotificationsByTag.has(tag)) {
+      const previous = activeNotificationsByTag.get(tag)
+      try {
+        previous.close()
+      } catch {}
+      activeNotificationsByTag.delete(tag)
+    }
+    const deepLink = payload.conversationId !== undefined
+      ? sanitizeDeepLinkTarget({ conversationId: payload.conversationId, projectId: payload.projectId })
+      : null
     const notification = new Notification({
       title: payload.title,
       body: payload.body,
       icon: iconPath,
       silent: payload.silent === true,
     })
-    notification.on('click', () => showWindow())
+    if (tag) {
+      const clearTag = () => {
+        if (activeNotificationsByTag.get(tag) === notification) {
+          activeNotificationsByTag.delete(tag)
+        }
+      }
+      activeNotificationsByTag.set(tag, notification)
+      notification.on('close', clearTag)
+      notification.on('failed', clearTag)
+    }
+    notification.on('click', () => {
+      showWindow()
+      if (deepLink && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('desktop:open-conversation', deepLink)
+      }
+    })
     notification.show()
     if (mainWindow && !mainWindow.isDestroyed()) {
       const focused = typeof mainWindow.isFocused === 'function' ? mainWindow.isFocused() : false
@@ -186,8 +232,204 @@ function safeCodeModeNotification(value) {
   if (!value || typeof value !== 'object') return false
   if (typeof value.title !== 'string' || typeof value.body !== 'string') return false
   if (value.silent !== undefined && typeof value.silent !== 'boolean') return false
+  if (value.tag !== undefined && !isValidNotificationTag(value.tag)) return false
+  if (value.conversationId !== undefined) {
+    if (!sanitizeDeepLinkTarget({ conversationId: value.conversationId, projectId: value.projectId })) {
+      return false
+    }
+  } else if (value.projectId !== undefined && value.projectId !== null) {
+    return false
+  }
   // Notification text must remain a short status, never a path, log, token or diff.
   return value.title.length > 0 && value.title.length <= 80 && value.body.length > 0 && value.body.length <= 180
+}
+
+async function openLogsDirectory() {
+  const status = await readStatus()
+  if (!status || typeof status.logs_dir !== 'string') return ''
+  return shell.openPath(status.logs_dir)
+}
+
+function startPostLoadServicesOnce() {
+  if (postLoadStarted || closing) return
+  postLoadStarted = true
+  watchLauncherLifecycle()
+  void checkForUpdate().catch((err) => {
+    console.error('[orin-desktop] checkForUpdate failed:', err)
+  })
+}
+
+function clearReloadTimer() {
+  if (reloadTimer) {
+    clearTimeout(reloadTimer)
+    reloadTimer = null
+  }
+}
+
+function ensureWindowVisibleForDialog() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const visible = typeof mainWindow.isVisible === 'function' ? mainWindow.isVisible() : true
+  const minimized = typeof mainWindow.isMinimized === 'function' ? mainWindow.isMinimized() : false
+  if (!visible || minimized) {
+    showWindow()
+  }
+}
+
+function reloadAppView() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (appUrl) {
+    void mainWindow.loadURL(appUrl)
+      .then(() => {
+        startPostLoadServicesOnce()
+      })
+      .catch((err) => {
+        console.error('[orin-desktop] reloadAppView loadURL failed:', err)
+      })
+  } else {
+    void mainWindow.loadFile(path.join(__dirname, 'splash.html')).catch((err) => {
+      console.error('[orin-desktop] reloadAppView splash loadFile failed:', err)
+    })
+  }
+}
+
+function clearUnresponsiveTimer() {
+  if (unresponsiveTimer) {
+    clearTimeout(unresponsiveTimer)
+    unresponsiveTimer = null
+  }
+}
+
+async function showRecoveryDialog(title, detail) {
+  clearReloadTimer()
+  if (closing || recoveryDialogOpen || !mainWindow || mainWindow.isDestroyed()) return
+  recoveryDialogOpen = true
+  try {
+    while (!closing && mainWindow && !mainWindow.isDestroyed()) {
+      ensureWindowVisibleForDialog()
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'error',
+        title,
+        message: title,
+        detail,
+        buttons: ['Reiniciar interface', 'Abrir logs', 'Fechar'],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        icon: nativeImage.createFromPath(iconPath),
+      })
+      if (response === 0) {
+        recovery.reset()
+        reloadAppView()
+        break
+      }
+      if (response === 1) {
+        await openLogsDirectory()
+        continue
+      }
+      if (response === 2) {
+        await closeWindow()
+        break
+      }
+      break
+    }
+  } catch (err) {
+    console.error('[orin-desktop] recovery dialog failed:', err)
+  } finally {
+    recoveryDialogOpen = false
+  }
+}
+
+function attachRecoveryHandlers(window) {
+  window.webContents.on('did-finish-load', () => {
+    if (appUrl && isLocalOrinUrl(window.webContents.getURL())) {
+      startPostLoadServicesOnce()
+    }
+  })
+
+  window.webContents.on('render-process-gone', (_event, details) => {
+    if (closing || !details || details.reason === 'clean-exit') return
+    clearReloadTimer()
+    const outcome = recovery.recordFailure(details.reason || 'render-process-gone')
+    if (outcome.action === 'reload') {
+      reloadAppView()
+      return
+    }
+    void showRecoveryDialog(
+      'A interface do Orin foi encerrada inesperadamente',
+      `Motivo: ${outcome.reason}. Você pode reiniciar a interface ou abrir os logs para diagnóstico.`,
+    )
+  })
+
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (closing || !isMainFrame || isIgnorableLoadError(errorCode, validatedURL, appUrl)) return
+    const outcome = recovery.recordFailure(`load:${errorCode}`)
+    if (outcome.action === 'reload') {
+      clearReloadTimer()
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null
+        reloadAppView()
+      }, 800)
+      return
+    }
+    clearReloadTimer()
+    void showRecoveryDialog(
+      'Não foi possível carregar a interface do Orin',
+      `Erro ${errorCode}: ${errorDescription || 'falha ao carregar a tela'}. Você pode reiniciar a interface ou abrir os logs.`,
+    )
+  })
+
+  window.on('unresponsive', () => {
+    windowUnresponsive = true
+    if (closing || unresponsiveTimer) return
+    unresponsiveTimer = setTimeout(async () => {
+      unresponsiveTimer = null
+      if (closing || !windowUnresponsive || recoveryDialogOpen || !mainWindow || mainWindow.isDestroyed()) return
+      recoveryDialogOpen = true
+      try {
+        while (windowUnresponsive && !closing && mainWindow && !mainWindow.isDestroyed()) {
+          ensureWindowVisibleForDialog()
+          const { response } = await dialog.showMessageBox(mainWindow, {
+            type: 'warning',
+            title: 'A interface do Orin não está respondendo',
+            message: 'A interface do Orin parou de responder.',
+            detail: 'Você pode continuar aguardando, recarregar a interface ou abrir a pasta de logs.',
+            buttons: ['Aguardar', 'Recarregar', 'Abrir logs'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+            icon: nativeImage.createFromPath(iconPath),
+          })
+          if (response === 1) {
+            clearReloadTimer()
+            recovery.reset()
+            reloadAppView()
+            break
+          }
+          if (response === 2) {
+            await openLogsDirectory()
+            continue
+          }
+          break
+        }
+      } catch (err) {
+        console.error('[orin-desktop] unresponsive dialog failed:', err)
+      } finally {
+        recoveryDialogOpen = false
+      }
+    }, 15_000)
+  })
+
+  window.on('responsive', () => {
+    windowUnresponsive = false
+    clearUnresponsiveTimer()
+  })
+
+  window.on('closed', () => {
+    windowUnresponsive = false
+    clearUnresponsiveTimer()
+    clearReloadTimer()
+    stopLauncherLifecycle()
+  })
 }
 
 async function checkForUpdate() {
@@ -345,6 +587,9 @@ function isLocalOrinUrl(value) {
 async function closeWindow() {
   if (closing) return
   closing = true
+  clearUnresponsiveTimer()
+  clearReloadTimer()
+  stopLauncherLifecycle()
   destroyTray()
   await requestShutdown()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
@@ -377,7 +622,9 @@ async function handleCloseRequest() {
     if (response === 2) return
     if (checkboxChecked) await savePreferences({ ...preferences, closeBehavior: response === 0 ? 'background' : 'quit' })
     if (response === 0) hideToBackground()
-    else closeWindow()
+    else await closeWindow()
+  } catch (err) {
+    console.error('[orin-desktop] close dialog failed:', err)
   } finally {
     asking = false
   }
@@ -474,15 +721,29 @@ async function savePreferences(next) {
   }
 }
 
+function stopLauncherLifecycle() {
+  if (lifecycleTimer) {
+    clearInterval(lifecycleTimer)
+    lifecycleTimer = null
+  }
+}
+
 function watchLauncherLifecycle() {
   if (lifecycleTimer) return
   lifecycleTimer = setInterval(async () => {
-    const status = await readStatus()
-    if (!status || status.mode !== 'stopped' || closing) return
-    closing = true
-    destroyTray()
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
-    app.quit()
+    try {
+      const status = await readStatus()
+      if (!status || status.mode !== 'stopped' || closing) return
+      closing = true
+      stopLauncherLifecycle()
+      clearUnresponsiveTimer()
+      clearReloadTimer()
+      destroyTray()
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
+      app.quit()
+    } catch (err) {
+      console.error('[orin-desktop] watchLauncherLifecycle failed:', err)
+    }
   }, 700)
 }
 

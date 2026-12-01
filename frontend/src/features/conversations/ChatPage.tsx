@@ -73,7 +73,9 @@ import { SceneView, type SceneAgentControlResult } from './scene/SceneView'
 import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
 import { useTheme } from '../../app/ThemeContext'
-import { noticeForEvent } from '../notifications/agentNotices'
+import { noticeForEvent, resolvePermissionRequestId } from '../notifications/agentNotices'
+import { hasPendingAttentionInUi } from '../notifications/pendingAttention'
+import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
 import { TurnTimeline } from './TurnTimeline'
 import { WorkspaceFilePreview, type WorkspaceFileReference } from './WorkspaceFileCard'
@@ -331,6 +333,47 @@ export function ChatPage() {
   // The event stream reads the mode through a ref, so a mode change does not reconnect it.
   const conversationModeRef = useRef(conversationMode)
   useEffect(() => { conversationModeRef.current = conversationMode }, [conversationMode])
+  const projectIdRef = useRef<string | null>(projectId ?? null)
+  useEffect(() => { projectIdRef.current = conversation?.project_id ?? projectId ?? null }, [conversation?.project_id, projectId])
+  const pendingAttentionStateRef = useRef<{ conversationId: string; pending: boolean }>({
+    conversationId,
+    pending: false,
+  })
+  const noticeSchedulerRef = useRef<ConversationNoticeScheduler | null>(null)
+
+  useEffect(() => {
+    const scheduler = createConversationNoticeScheduler({
+      dispatch: (notice) => notifySystem(notice),
+      isAway: () => windowIsAway(),
+      hasPendingAttention: (id) =>
+        pendingAttentionStateRef.current.conversationId === id
+        && pendingAttentionStateRef.current.pending,
+    })
+    noticeSchedulerRef.current = scheduler
+    return () => {
+      scheduler.dispose()
+      if (noticeSchedulerRef.current === scheduler) {
+        noticeSchedulerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    pendingAttentionStateRef.current = { conversationId, pending: false }
+    if (!conversationId) return
+    const handleReturn = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        noticeSchedulerRef.current?.cancelConversation(conversationId)
+      }
+    }
+    window.addEventListener('focus', handleReturn)
+    document.addEventListener('visibilitychange', handleReturn)
+    return () => {
+      window.removeEventListener('focus', handleReturn)
+      document.removeEventListener('visibilitychange', handleReturn)
+      noticeSchedulerRef.current?.cancelConversation(conversationId)
+    }
+  }, [conversationId])
 
   const showOverview = location.pathname.endsWith('/overview')
   const conversationPath = projectId === undefined
@@ -564,6 +607,9 @@ export function ChatPage() {
               }
             }
             dispatch({ type: 'event', event })
+            if ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && !event.parentAgentId) {
+              noticeSchedulerRef.current?.cancelConversation(conversationId)
+            }
             const notice = noticeForEvent(event, {
               mode: conversationModeRef.current,
               away: windowIsAway(),
@@ -571,9 +617,26 @@ export function ChatPage() {
               system_notifications: codeSystemNotifications,
               notify_permissions: codeNoticePrefsRef.current.notify_permissions,
               notify_completion: codeNoticePrefsRef.current.notify_completion,
+              conversationId,
+              projectId: projectIdRef.current ?? null,
             })
             if (notice) {
-              notifySystem({ ...notice, sound: codeNoticePrefsRef.current.notification_sound })
+              const requestId = notice.requestId ?? resolvePermissionRequestId(event)
+              const enrichedNotice = {
+                ...notice,
+                sound: codeNoticePrefsRef.current.notification_sound,
+                conversationId,
+                projectId: projectIdRef.current ?? null,
+                eventType: notice.eventType ?? event.type,
+                turnId: notice.turnId ?? event.turnId ?? null,
+                requestId: requestId ?? null,
+                dedupId: notice.dedupId ?? null,
+              }
+              if (notice.kind === 'done') {
+                noticeSchedulerRef.current?.scheduleCompletion(conversationId, enrichedNotice)
+              } else {
+                noticeSchedulerRef.current?.notifyAttention(conversationId, enrichedNotice)
+              }
             }
             // PushNotification: a system notification while the window is hidden, otherwise a toast. Only a
             // fresh event pops up, once; the timeline keeps the record either way.
@@ -581,7 +644,12 @@ export function ChatPage() {
               && !shownNoticesRef.current.has(event.eventId)) {
               shownNoticesRef.current.add(event.eventId)
               const body = event.notificationMessage
-              if (!(codeSystemNotifications && windowIsAway() && notifySystem({ title: 'Orin', body }))) {
+              if (!(codeSystemNotifications && windowIsAway() && notifySystem({
+                title: 'Orin',
+                body,
+                conversationId,
+                projectId: projectIdRef.current ?? null,
+              }))) {
                 setPushNotice({ id: event.eventId, message: body })
               }
             }
@@ -1396,6 +1464,17 @@ export function ChatPage() {
     }
     return Array.from(map.values())
   }, [activity, cancelledTurnIds, openQuestionTurnIds, resolvedPermissionDecisions])
+
+  const hasPendingAttention = hasPendingAttentionInUi({
+    pendingToolPermissions,
+    openQuestionTurnIds,
+  })
+  useEffect(() => {
+    pendingAttentionStateRef.current = {
+      conversationId,
+      pending: hasPendingAttention,
+    }
+  }, [conversationId, hasPendingAttention])
 
   const activeTurn = useMemo(
     () =>

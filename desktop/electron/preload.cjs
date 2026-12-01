@@ -16,6 +16,11 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   setPreferences: (preferences) => ipcRenderer.invoke('desktop:set-preferences', preferences),
   applyUpdate: () => ipcRenderer.invoke('desktop:apply-update'),
   notifyCodeMode: (notification) => ipcRenderer.invoke('desktop:notify-code-mode', notification),
+  onOpenConversation: (callback) => {
+    const listener = (_event, target) => callback(target)
+    ipcRenderer.on('desktop:open-conversation', listener)
+    return () => ipcRenderer.removeListener('desktop:open-conversation', listener)
+  },
   wakeToLiveFriend: () => ipcRenderer.invoke('desktop:wake-live-voice'),
   onToggleLiveVoice: (callback) => {
     const listener = () => callback()

@@ -145,3 +145,23 @@ def test_electron_main_and_preload_support_background_wake_live_voice() -> None:
     assert "onToggleLiveVoice" in preload_cjs
     assert "'desktop:toggle-live-voice'" in preload_cjs
 
+
+def test_electron_main_and_preload_support_deep_link_and_renderer_recovery() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    main_cjs = (repo_root / "desktop" / "electron" / "main.cjs").read_text(encoding="utf-8")
+    preload_cjs = (repo_root / "desktop" / "electron" / "preload.cjs").read_text(encoding="utf-8")
+    recovery_cjs = repo_root / "desktop" / "electron" / "recovery.cjs"
+
+    assert recovery_cjs.exists()
+    assert "require('./recovery.cjs')" in main_cjs
+    assert "activeNotificationsByTag" in main_cjs
+    assert "'desktop:open-conversation'" in main_cjs
+    assert "if (!fromSplash(event) && !fromApp(event)) return ''" in main_cjs
+    assert "'render-process-gone'" in main_cjs
+    assert "'did-fail-load'" in main_cjs
+    assert "'unresponsive'" in main_cjs
+    assert "'responsive'" in main_cjs
+    assert "onOpenConversation" in preload_cjs
+    assert "'desktop:open-conversation'" in preload_cjs
+
+

@@ -1,0 +1,340 @@
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
+const fs = require('node:fs')
+const Module = require('node:module')
+const os = require('node:os')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+
+const MAIN_CJS = path.resolve(__dirname, '..', 'electron', 'main.cjs')
+const SPLASH_URL = pathToFileURL(path.resolve(__dirname, '..', 'electron', 'splash.html')).href
+
+function runMainScenario(fn) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orin-desktop-test-'))
+  const statusFile = path.join(tmpDir, 'status.json')
+  const logsDir = path.join(tmpDir, 'logs')
+  fs.mkdirSync(logsDir, { recursive: true })
+  fs.writeFileSync(
+    statusFile,
+    JSON.stringify({ mode: 'ready', url: 'http://127.0.0.1:49200', logs_dir: logsDir }),
+    'utf8',
+  )
+
+  const origArgv = process.argv
+  const origLoad = Module._load
+  const origFetch = globalThis.fetch
+  const ipcHandlers = new Map()
+  const notifications = []
+  const dialogs = []
+  const openPathCalls = []
+  const openExternalCalls = []
+  let fetchCalls = 0
+  let createdWindow = null
+  let appQuitCount = 0
+  let loadURLHook = async () => {}
+  let showMessageBoxHook = async () => ({ response: 0, checkboxChecked: false })
+  let startHiddenArg = false
+
+  globalThis.fetch = async () => {
+    fetchCalls += 1
+    return { ok: false, json: async () => ({}) }
+  }
+
+  class FakeWebContents extends EventEmitter {
+    constructor() {
+      super()
+      this.sent = []
+      this.currentUrl = SPLASH_URL
+      this.windowOpenHandler = null
+    }
+    getURL() { return this.currentUrl }
+    send(channel, ...args) { this.sent.push({ channel, args }) }
+    setWindowOpenHandler(h) { this.windowOpenHandler = h }
+    openDevTools() {}
+  }
+
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(opts) {
+      super()
+      this.opts = opts
+      this.webContents = new FakeWebContents()
+      this._destroyed = false
+      this._visible = Boolean(opts.show)
+      this._minimized = false
+      this._focused = false
+      this.loadURLCalls = []
+      this.loadFileCalls = []
+      this.reloadCalls = 0
+      this.showCalls = 0
+      this.restoreCalls = 0
+      this.focusCalls = 0
+      createdWindow = this
+    }
+    isDestroyed() { return this._destroyed }
+    isVisible() { return this._visible }
+    isMinimized() { return this._minimized }
+    isFocused() { return this._focused }
+    show() { this.showCalls += 1; this._visible = true }
+    hide() { this._visible = false; this._focused = false }
+    minimize() { this._minimized = true; this._focused = false }
+    restore() { this.restoreCalls += 1; this._minimized = false }
+    focus() { this.focusCalls += 1; this._focused = true; this.emit('focus') }
+    setAlwaysOnTop() {}
+    setTitle() {}
+    setOverlayIcon() {}
+    flashFrame() {}
+    destroy() {
+      if (this._destroyed) return
+      this._destroyed = true
+      this.emit('closed')
+    }
+    async loadFile(filePath) {
+      this.loadFileCalls.push(filePath)
+      this.webContents.currentUrl = pathToFileURL(filePath).href
+    }
+    async loadURL(url) {
+      this.loadURLCalls.push(url)
+      await loadURLHook(url, this)
+      this.webContents.currentUrl = url
+    }
+    reload() {
+      this.reloadCalls += 1
+    }
+  }
+
+  class FakeNotification extends EventEmitter {
+    static isSupported() { return true }
+    constructor(opts) {
+      super()
+      this.opts = opts
+      this.shown = false
+      this.closed = false
+      notifications.push(this)
+    }
+    show() { this.shown = true }
+    close() {
+      if (!this.closed) {
+        this.closed = true
+        this.emit('close')
+      }
+    }
+  }
+
+  class FakeTray extends EventEmitter {
+    constructor() {
+      super()
+      this.destroyed = false
+    }
+    setToolTip() {}
+    setContextMenu() {}
+    destroy() { this.destroyed = true }
+  }
+
+  const appEmitter = new EventEmitter()
+  const fakeElectron = {
+    app: Object.assign(appEmitter, {
+      setAppUserModelId() {},
+      requestSingleInstanceLock: () => true,
+      commandLine: { appendSwitch() {} },
+      whenReady: () => Promise.resolve(),
+      quit: () => { appQuitCount += 1 },
+      getPath: () => tmpDir,
+      getVersion: () => '0.13.8',
+    }),
+    BrowserWindow: FakeBrowserWindow,
+    dialog: {
+      showMessageBox: async (win, opts) => {
+        const record = { winVisibleAtCall: win ? win.isVisible() : null, opts }
+        dialogs.push(record)
+        return showMessageBoxHook(win, opts, record)
+      },
+    },
+    globalShortcut: { register: () => true },
+    ipcMain: {
+      handle: (channel, handler) => ipcHandlers.set(channel, handler),
+    },
+    Menu: {
+      setApplicationMenu() {},
+      buildFromTemplate: (t) => t,
+    },
+    nativeImage: {
+      createFromPath: () => ({ resize: () => ({}) }),
+      createFromDataURL: () => ({}),
+    },
+    Notification: FakeNotification,
+    session: {
+      defaultSession: {
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+      },
+    },
+    shell: {
+      openPath: async (p) => { openPathCalls.push(p); return '' },
+      openExternal: async (u) => { openExternalCalls.push(u) },
+    },
+    Tray: FakeTray,
+  }
+
+  const ctx = {
+    statusFile,
+    logsDir,
+    ipcHandlers,
+    notifications,
+    dialogs,
+    openPathCalls,
+    openExternalCalls,
+    getWindow: () => createdWindow,
+    getQuitCount: () => appQuitCount,
+    getFetchCalls: () => fetchCalls,
+    setLoadURLHook: (h) => { loadURLHook = h },
+    setShowMessageBoxHook: (h) => { showMessageBoxHook = h },
+    setStartHidden: (v) => { startHiddenArg = v },
+    boot: async () => {
+      process.argv = ['electron', 'main.cjs', '--status-file', statusFile, ...(startHiddenArg ? ['--background'] : [])]
+      delete require.cache[MAIN_CJS]
+      Module._load = function (request) {
+        if (request === 'electron') return fakeElectron
+        return origLoad.apply(this, arguments)
+      }
+      require(MAIN_CJS)
+      await new Promise((r) => setTimeout(r, 25))
+    },
+    cleanup: () => {
+      Module._load = origLoad
+      process.argv = origArgv
+      globalThis.fetch = origFetch
+      delete require.cache[MAIN_CJS]
+      try { createdWindow?.destroy() } catch {}
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    },
+  }
+
+  return Promise.resolve()
+    .then(() => fn(ctx))
+    .finally(() => ctx.cleanup())
+}
+
+test('B-06: falha transitoria em desktop:load-app inicia watchLauncherLifecycle e checkForUpdate uma unica vez apos recuperacao automatica', async () => {
+  await runMainScenario(async (ctx) => {
+    let attempts = 0
+    ctx.setLoadURLHook(async (url, win) => {
+      attempts += 1
+      if (attempts === 1) {
+        win.webContents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', url, true)
+        throw new Error('ERR_CONNECTION_REFUSED (-102)')
+      }
+    })
+
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    const ok = await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    assert.equal(ok, false, '1a carga falhou transitoriamente sem rejeitar IPC')
+
+    // Aguarda auto-reload (800 ms) concluir
+    await new Promise((r) => setTimeout(r, 950))
+    const win = ctx.getWindow()
+    assert.equal(win.loadURLCalls.length, 2, 'auto-reload recarregou a URL do app')
+    assert.equal(ctx.getFetchCalls(), 1, 'checkForUpdate rodou exatamente 1 vez')
+
+    // Um segundo did-finish-load nao deve disparar checkForUpdate novamente
+    win.webContents.emit('did-finish-load')
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(ctx.getFetchCalls(), 1, 'sequencia pos-carga continua idempotente')
+
+    // Launcher reporta mode=stopped -> watchLauncherLifecycle encerra janela e chama app.quit()
+    fs.writeFileSync(ctx.statusFile, JSON.stringify({ mode: 'stopped', logs_dir: ctx.logsDir }), 'utf8')
+    await new Promise((r) => setTimeout(r, 900))
+    assert.equal(ctx.getQuitCount(), 1, 'watchLauncherLifecycle encerrou o app quando launcher parou')
+  })
+})
+
+test('B-07: showRecoveryDialog cancela reloadTimer pendente antes de abrir dialogo', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    assert.equal(await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/'), true)
+    const win = ctx.getWindow()
+    assert.equal(win.loadURLCalls.length, 1)
+
+    let resolveDialog
+    ctx.setShowMessageBoxHook(() => new Promise((r) => { resolveDialog = r }))
+
+    // 1a falha agenda reloadTimer (800 ms)
+    win.webContents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://127.0.0.1:49200/', true)
+    // 2a falha 100 ms depois escala para dialogo e cancela reloadTimer
+    await new Promise((r) => setTimeout(r, 100))
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    await new Promise((r) => setTimeout(r, 50))
+    assert.equal(ctx.dialogs.length, 1, 'dialogo de recuperacao aberto')
+
+    // Aguarda mais que 800 ms com dialogo aberto -> nenhum loadURL em segundo plano
+    await new Promise((r) => setTimeout(r, 900))
+    assert.equal(win.loadURLCalls.length, 1, 'reloadTimer foi cancelado e nao disparou atras do dialogo')
+
+    resolveDialog({ response: 0 })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(win.loadURLCalls.length, 2, 'clicar Reiniciar interface recarregou o app')
+  })
+})
+
+test('B-07: janela oculta (--background) e exibida antes do dialogo e Abrir logs mantem dialogo ativo para reiniciar', async () => {
+  await runMainScenario(async (ctx) => {
+    ctx.setStartHidden(true)
+    const responses = [{ response: 1 }, { response: 0 }] // 1o: Abrir logs, 2o: Reiniciar interface
+    ctx.setShowMessageBoxHook(async () => responses.shift() ?? { response: 2 })
+
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const win = ctx.getWindow()
+    assert.equal(win.isVisible(), false, 'janela iniciou oculta (--background)')
+
+    // 2 crashes dentro de 60 s abrem dialogo
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    await new Promise((r) => setTimeout(r, 60))
+
+    assert.equal(ctx.dialogs.length, 2, 'apos Abrir logs o dialogo reabriu oferecendo Reiniciar/Fechar')
+    assert.equal(ctx.dialogs[0].winVisibleAtCall, true, 'janela foi exibida antes de abrir o dialogo')
+    assert.equal(ctx.openPathCalls.length, 1, 'pasta de logs foi aberta')
+    assert.equal(ctx.openPathCalls[0], ctx.logsDir)
+    assert.equal(win.loadURLCalls.length, 3, 'apos reexibir e clicar Reiniciar, interface recarregou')
+  })
+})
+
+test('B-07: erro assincrono em showMessageBox e capturado com log sem vazar unhandledRejection', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  const origConsoleError = console.error
+  const errorLogs = []
+  console.error = (...args) => errorLogs.push(args.map(String).join(' '))
+
+  try {
+    await runMainScenario(async (ctx) => {
+      ctx.setShowMessageBoxHook(async () => {
+        throw new Error('window destroyed during modal')
+      })
+      await ctx.boot()
+      const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+      await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+      const win = ctx.getWindow()
+
+      win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+      win.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+      await new Promise((r) => setTimeout(r, 60))
+    })
+  } finally {
+    console.error = origConsoleError
+    process.off('unhandledRejection', onUnhandled)
+  }
+
+  assert.equal(unhandled.length, 0, 'nenhuma unhandledRejection deve vazar')
+  assert.ok(
+    errorLogs.some((line) => line.includes('recovery dialog failed')),
+    'erro deve ser registrado via console.error',
+  )
+})

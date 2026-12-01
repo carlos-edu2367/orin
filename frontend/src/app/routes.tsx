@@ -50,6 +50,7 @@ import { useSession } from './useSession'
 export type RouteDefinition = {
   path: string
   element: ReactNode
+  errorElement?: ReactNode
 }
 
 export const routes: RouteDefinition[] = [
