@@ -291,7 +291,6 @@ export function ChatPage() {
   const [chatModels, setChatModels] = useState<ProviderModel[]>([])
   const [chatModelsLoading, setChatModelsLoading] = useState(false)
   const [chatModelsFailed, setChatModelsFailed] = useState(false)
-  const [streamedByMessage, setStreamedByMessage] = useState<Map<string, string>>(() => new Map())
   const [oversizedInput, setOversizedInput] = useState<{ text: string; attachments: string[] } | null>(null)
   const [sendingOversizedInput, setSendingOversizedInput] = useState(false)
   const [hasOlderActivities, setHasOlderActivities] = useState(false)
@@ -315,8 +314,6 @@ export function ChatPage() {
   const autoActivityBlockedIdRef = useRef<number | null>(null)
   const observedContentRef = useRef(new Set<string>())
   const observedConversationRef = useRef(conversationId)
-  const streamedDeltaIdsRef = useRef(new Set<string>())
-  const streamedConversationRef = useRef(conversationId)
   const userChangedPermissionRef = useRef(false)
   useEffect(() => {
     userChangedPermissionRef.current = false
@@ -447,14 +444,10 @@ export function ChatPage() {
       loadingOlderRef.current = false
       autoActivityBlockedIdRef.current = null
       dispatch({ type: 'snapshot', events: next.activities, cursor: next.activity_cursor })
-    } else if (next.state !== 'working' && !RUNNING_STATES.has(next.state)) {
-      if (next.activity_cursor) {
+    } else {
+      // R-34: reconcile snapshot activities both when settled and during RUNNING_STATES without rewinding cursor
+      if (next.activity_cursor && (cursorRef.current === '0' || next.activity_cursor !== '0')) {
         cursorRef.current = next.activity_cursor
-      }
-      for (const item of next.activities) {
-        if (item.type === 'assistant.delta') {
-          streamedDeltaIdsRef.current.add(item.eventId)
-        }
       }
       dispatch({
         type: 'reconcile_snapshot',
@@ -586,27 +579,6 @@ export function ChatPage() {
         await streamConversationEvents(client, conversationId, cursorRef.current, {
           onEvent: (event) => {
             cursorRef.current = event.cursor
-            if (!streamedDeltaIdsRef.current.has(event.eventId)) {
-              if (event.type === 'assistant.delta' && event.messageId && event.content) {
-                streamedDeltaIdsRef.current.add(event.eventId)
-                const msgId = event.messageId
-                const deltaContent = event.content
-                setStreamedByMessage((current) => {
-                  const next = new Map(current)
-                  next.set(msgId, (next.get(msgId) ?? '') + deltaContent)
-                  return next
-                })
-              } else if (event.type === 'message.reset' && event.messageId) {
-                streamedDeltaIdsRef.current.add(event.eventId)
-                const msgId = event.messageId
-                setStreamedByMessage((current) => {
-                  if (!current.has(msgId)) return current
-                  const next = new Map(current)
-                  next.delete(msgId)
-                  return next
-                })
-              }
-            }
             dispatch({ type: 'event', event })
             if ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && !event.parentAgentId) {
               noticeSchedulerRef.current?.cancelConversation(conversationId)
@@ -680,11 +652,9 @@ export function ChatPage() {
       } catch (caught) {
         if (cancelled || controller.signal.aborted) return
         if (isResyncError(caught)) {
-          streamedDeltaIdsRef.current = new Set()
-          setStreamedByMessage(new Map())
+          // R-34: non-destructive resync preserves visible events/cursor and reconciles via snapshot merge
           dispatch({ type: 'resync' })
-          cursorRef.current = '0'
-          try { await loadSnapshot(true) } catch { setError('Não foi possível ressincronizar esta conversa.') }
+          try { await loadSnapshot(false) } catch { setError('Não foi possível ressincronizar esta conversa.') }
           timer = window.setTimeout(() => { void reconnect() }, 250)
           return
         }
@@ -1057,51 +1027,6 @@ export function ChatPage() {
     visionModelName: visionModel?.model_id ?? null,
   })
 
-  // Keep the streamed text separate from the bounded activity feed. The feed
-  // intentionally retains only its last 500 events, but a long assistant reply
-  // can contain more than 500 deltas before the durable snapshot catches up.
-  useEffect(() => {
-    if (streamedConversationRef.current !== conversationId) {
-      streamedConversationRef.current = conversationId
-      streamedDeltaIdsRef.current = new Set()
-      setStreamedByMessage(new Map())
-      return
-    }
-    const turnToMessageId = new Map<string, string>()
-    for (const event of activity.events) {
-      if (event.turnId && event.messageId) {
-        turnToMessageId.set(event.turnId, event.messageId)
-      }
-    }
-    const unseen = activity.events.filter((event) => {
-      if (streamedDeltaIdsRef.current.has(event.eventId)) return false
-      if (event.type === 'assistant.delta' && Boolean(event.messageId) && Boolean(event.content)) {
-        return true
-      }
-      if (event.type === 'message.reset') {
-        return Boolean(event.messageId || (event.turnId && turnToMessageId.has(event.turnId)))
-      }
-      return false
-    })
-    if (unseen.length === 0) return
-    for (const event of unseen) streamedDeltaIdsRef.current.add(event.eventId)
-    setStreamedByMessage((current) => {
-      const next = new Map(current)
-      for (const event of unseen) {
-        if (event.type === 'message.reset') {
-          const messageId = event.messageId ?? (event.turnId ? turnToMessageId.get(event.turnId) : undefined)
-          if (messageId) {
-            next.delete(messageId)
-          }
-          continue
-        }
-        const messageId = event.messageId as string
-        next.set(messageId, (next.get(messageId) ?? '') + event.content)
-      }
-      return next
-    })
-  }, [activity.events, conversationId])
-
   // ask_user answers a live (native) turn read from the queue, derived from the activity so they survive a reload.
   // A queued-input delivery is the answer when its text is one (submitQuestionAnswers builds them), when its queue
   // id came from an answer sent here, or when it arrives while the turn waits in the turn for the answer (it then
@@ -1141,14 +1066,7 @@ export function ChatPage() {
   const messages = useMemo(() => {
     // An ask_user answer is not a bubble (live or persisted): the question card / tool result already shows it.
     // A message typed in the composer while a question is pending is an ordinary message and stays.
-    const base = (conversation?.messages ?? []).filter((item) => !isQuestionAnswerMessage(item)).map((item) => {
-      if (item.role !== 'assistant') return item
-      const streamed = streamedByMessage.get(item.message_id)
-      if (streamed && streamed.length > (item.content?.length ?? 0)) {
-        return { ...item, content: streamed }
-      }
-      return item
-    })
+    const base = (conversation?.messages ?? []).filter((item) => !isQuestionAnswerMessage(item))
     // A free-text message the live turn read from the queue as the answer gets one bubble, right after that turn's
     // assistant message (or at the end), unless the same turn already persisted that text after its assistant
     // message. A card answer (QUESTION_ANSWERS_HEADER) never does: the card / tool result shows it.
@@ -1183,7 +1101,7 @@ export function ChatPage() {
     const alreadyDurable = pendingUserMessage !== null
       && (conversation?.messages ?? []).some((item) => item.role === 'user' && item.content.trim() === pendingUserMessage.content.trim())
     return pendingUserMessage && !alreadyDurable && !isQuestionAnswerMessage(pendingUserMessage) ? [...withAnswers, pendingUserMessage] : withAnswers
-  }, [answerDeliveries, conversation?.messages, streamedByMessage, pendingUserMessage])
+  }, [answerDeliveries, conversation?.messages, pendingUserMessage])
 
   if (
     pendingUserMessage !== null &&

@@ -138,15 +138,20 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     const timelineTextSegments = timeline.filter(
       (seg): seg is { id: string; kind: 'text'; content: string } => seg.kind === 'text',
     )
+    const hasSegmentedTimeline = timelineTextSegments.some((seg) => seg.id.startsWith('text:text:'))
     const combinedTimelineText = timelineTextSegments.map((seg) => seg.content).join('')
     const trimmedContent = item.content?.trim() ?? ''
     const trimmedTimelineText = combinedTimelineText.trim()
+    // R-34: for segmented timelines (stable segment_id), never run substring reconciliation.
+    // For legacy timelines without segment_id, preserve fallback when final text rolled out.
     const missingFinalContent =
       item.role === 'assistant' &&
       (item.status === 'completed' || isTurnFinished) &&
       trimmedContent.length > 0 &&
-      trimmedTimelineText !== trimmedContent &&
-      !combinedTimelineText.includes(trimmedContent)
+      (timelineTextSegments.length === 0 ||
+        (!hasSegmentedTimeline &&
+          trimmedTimelineText !== trimmedContent &&
+          !combinedTimelineText.includes(trimmedContent)))
         ? combinedTimelineText.length > 0 && item.content.startsWith(combinedTimelineText)
           ? item.content.slice(combinedTimelineText.length).trim()
           : trimmedContent

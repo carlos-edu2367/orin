@@ -2455,6 +2455,7 @@ class PostgresChatStore:
                 )
         elif state == "thinking_delta" and turn_dict.get("turn_id"):
             delta = str(_payload.get("delta") or "")
+            seg_id = str(_payload.get("segment_id") or "").strip()
             if delta:
                 for chunk in _chunks(delta, 480):
                     self._activity(
@@ -2464,6 +2465,7 @@ class PostgresChatStore:
                         {
                             "content": chunk,
                             "delta": chunk,
+                            **({"segment_id": seg_id} if seg_id else {}),
                             **({"iteration": int(_payload["iteration"])} if isinstance(_payload.get("iteration"), int) else {}),
                         },
                     )
@@ -3322,9 +3324,10 @@ class PostgresChatStore:
             "media_type": str(row["media_type"]), "kind": str(row["kind"]), "bytes": int(row["bytes"]),
         } for row in rows]
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         if not text: return
         now = datetime.now(UTC)
+        seg_id = str(segment_id or "").strip()
         with self._engine.begin() as c:
             changed = c.execute(update(conversation_messages).where(
                 conversation_messages.c.message_id == turn["assistant_message_id"],
@@ -3333,12 +3336,13 @@ class PostgresChatStore:
             if not changed.rowcount:
                 # The turn already ended (cancelled while the provider was still streaming): keep what was shown.
                 return
-            c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.delta", message_id=turn["assistant_message_id"], payload={"content": text}, created_at=now))
+            ev_payload = {"content": text, **({"segment_id": seg_id} if seg_id else {})}
+            c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.delta", message_id=turn["assistant_message_id"], payload=ev_payload, created_at=now))
         # The assistant message stays the durable content projection; the delta
         # event carries the same chunk so an attached client can render the text
         # as it arrives instead of re-fetching the whole conversation.
         for chunk in _chunks(text, 480):
-            self._activity(turn, AgentActivityEventType.ASSISTANT_DELTA, "Resposta em andamento", {"content": chunk, "message_id": str(turn["assistant_message_id"])})
+            self._activity(turn, AgentActivityEventType.ASSISTANT_DELTA, "Resposta em andamento", {"content": chunk, "message_id": str(turn["assistant_message_id"]), **({"segment_id": seg_id} if seg_id else {})})
 
     def reset_assistant_message(self, turn: dict[str, object], *, content: str = "") -> None:
         now = datetime.now(UTC)
@@ -3358,13 +3362,19 @@ class PostgresChatStore:
                     created_at=now,
                 )
             )
+        self._activity(
+            turn,
+            AgentActivityEventType.MESSAGE_RESET,
+            "Resposta redefinida",
+            {"content": content, "message_id": str(turn["assistant_message_id"])},
+        )
 
     def record(self, turn: dict[str, object], event_type: AgentActivityEventType, summary: str, payload: dict[str, object] | None = None, *, agent_id: str | None = None, parent_agent_id: str | None = None) -> None:
         """Public activity seam used by the agentic runtime and its tools."""
         self._activity(turn, event_type, summary, payload, agent_id=agent_id, parent_agent_id=parent_agent_id)
 
     @staticmethod
-    def _sanitize_saved_assistant_text(c: Connection, turn: Mapping[str, object], now: datetime) -> None:
+    def _sanitize_saved_assistant_text(c: Connection, turn: Mapping[str, object], now: datetime) -> str | None:
         """Last door before the assistant message is final: whatever the streams let through is cleaned here.
 
         The streaming filters hide a fake tool call as it arrives, but the saved text is the sum of the deltas, so
@@ -3374,32 +3384,33 @@ class PostgresChatStore:
         """
         message_id = turn.get("assistant_message_id")
         if not message_id:
-            return
+            return None
         content = c.execute(select(conversation_messages.c.content).where(conversation_messages.c.message_id == message_id)).scalar()
         if not isinstance(content, str) or not content:
-            return
+            return None
         clean = sanitize_assistant_text(content)
         if clean == content:
-            return
+            return None
         c.execute(update(conversation_messages).where(conversation_messages.c.message_id == message_id).values(content=clean, updated_at=now))
         c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.reset", message_id=message_id, payload={"content": clean}, created_at=now))
+        return clean
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, error_message: str | None = None) -> None:
+    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, error_message: str | None = None, segments: Sequence[Mapping[str, object]] | None = None) -> None:
         self._live_mode_turns.pop(str(turn.get("turn_id") or ""), None)
         self._effort_boost_turns.pop(str(turn.get("turn_id") or ""), None)
         now = datetime.now(UTC)
-        # A cancelled turn is a distinct terminal state, not a failure: the UI
-        # must not offer "retry" for something the user chose to stop.
         state = "cancelled" if code == "TURN_CANCELLED" else ("waiting_user" if code == "WAITING_USER" else ("failed" if failed else "completed"))
         retryable = failed and state != "cancelled"
         scheduled_id: str | None = str(turn.get("scheduled_by_schedule_id") or "") or None
+        effective_segments = list(segments) if segments is not None else list(turn.pop("_finalized_segments", ()) or ())
+        sanitized_clean: str | None = None
         with self._engine.begin() as c:
             row = c.execute(select(conversation_turns.c.state, conversation_turns.c.scheduled_by_schedule_id).where(conversation_turns.c.turn_id == turn["turn_id"])).mappings().first()
             if row is not None and row.get("scheduled_by_schedule_id"):
                 scheduled_id = str(row["scheduled_by_schedule_id"])
             if str(row["state"] if row is not None else None) in ("completed", "failed", "cancelled", "waiting_user"):
                 return
-            self._sanitize_saved_assistant_text(c, turn, now)
+            sanitized_clean = self._sanitize_saved_assistant_text(c, turn, now)
             c.execute(update(conversation_dispatches).where(conversation_dispatches.c.turn_id == turn["turn_id"]).values(state=state, last_error=code, updated_at=now))
             # W7 (W6-R14): a finished turn's CLI options (which may hold --mcp-config headers or --settings env) are
             # cleared; a turn waiting for the person keeps them, it runs again.
@@ -3431,6 +3442,40 @@ class PostgresChatStore:
                     )
                 )
             c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type=f"turn.{state}", message_id=turn["assistant_message_id"], payload={"state": state, "retryable": retryable}, created_at=now))
+        if sanitized_clean is not None and turn.get("assistant_message_id"):
+            self._activity(
+                turn,
+                AgentActivityEventType.MESSAGE_RESET,
+                "Resposta sanitizada",
+                {"content": sanitized_clean, "message_id": str(turn["assistant_message_id"])},
+            )
+        if effective_segments:
+            from agentos.agentic.models import MAX_FINALIZED_SEGMENTS, MAX_SEGMENT_TEXT_CHARS
+            cleaned_segments: list[dict[str, object]] = []
+            for raw_seg in effective_segments[:MAX_FINALIZED_SEGMENTS]:
+                if not isinstance(raw_seg, Mapping):
+                    continue
+                seg_id = str(raw_seg.get("segment_id") or "").strip()
+                seg_text = str(raw_seg.get("text") or raw_seg.get("content") or "")
+                if sanitized_clean is not None or "<invoke" in seg_text:
+                    seg_text = sanitize_assistant_text(seg_text)
+                if not seg_id or not seg_text:
+                    continue
+                cleaned_segments.append({
+                    "segment_id": seg_id,
+                    "kind": str(raw_seg.get("kind") or "text"),
+                    "text": seg_text[:MAX_SEGMENT_TEXT_CHARS],
+                })
+            if cleaned_segments:
+                self._activity(
+                    turn,
+                    AgentActivityEventType.ASSISTANT_SEGMENTS_FINALIZED,
+                    "Segmentos finalizados",
+                    {
+                        "message_id": str(turn.get("assistant_message_id") or ""),
+                        "segments": cleaned_segments,
+                    },
+                )
         summaries = {"cancelled": "Execução cancelada", "failed": "Não foi possível concluir", "completed": "Resposta concluída"}
         summaries["waiting_user"] = "Aguardando sua resposta"
         self._activity(

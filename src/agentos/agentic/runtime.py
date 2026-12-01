@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import count
 import hashlib
+from functools import lru_cache
 import inspect
 import json
 import os
@@ -337,6 +338,56 @@ def _accepts_call_id(invoke: Callable[..., object]) -> bool:
     except (TypeError, ValueError):
         return False
     return "call_id" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return kwarg in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+
+def _emit_store_delta(store: Any, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
+    if segment_id is not None and _callable_accepts_kwarg(store.delta, "segment_id"):
+        store.delta(turn, text, segment_id=segment_id)
+    else:
+        store.delta(turn, text)
+
+
+def _finish_store(
+    store: Any,
+    turn: dict[str, object],
+    *,
+    failed: bool = False,
+    code: str | None = None,
+    segments: Sequence[Mapping[str, object]] | None = None,
+) -> None:
+    kwargs: dict[str, object] = {}
+    if failed:
+        kwargs["failed"] = True
+    if code is not None:
+        kwargs["code"] = code
+    if segments is not None and _callable_accepts_kwarg(store.finish, "segments"):
+        kwargs["segments"] = list(segments)
+    store.finish(turn, **kwargs)
 
 
 class AgenticTurnRuntime:
@@ -1051,8 +1102,47 @@ class AgenticTurnRuntime:
             if outcome is not None:
                 return outcome
 
+        _text_segment_index = 0
+        _text_segment_has_content = False
+        _thought_segment_index = 0
+        _thought_segment_has_content = False
+        _segments_by_id: dict[str, list[str]] = {}
+        _segment_order: list[str] = []
+
+        def _emit_text_seg(chunk: str) -> None:
+            nonlocal _text_segment_has_content
+            if not chunk:
+                return
+            msg_id = str(turn.get("assistant_message_id") or turn_id or "msg")
+            seg_id = f"text:{msg_id}:{_text_segment_index}"
+            _text_segment_has_content = True
+            if seg_id not in _segments_by_id:
+                _segments_by_id[seg_id] = []
+                _segment_order.append(seg_id)
+            _segments_by_id[seg_id].append(chunk)
+            _emit_store_delta(self.store, turn, chunk, segment_id=seg_id)
+
+        def _advance_segments() -> None:
+            nonlocal _text_segment_index, _text_segment_has_content, _thought_segment_index, _thought_segment_has_content
+            if _text_segment_has_content:
+                _text_segment_index += 1
+                _text_segment_has_content = False
+            if _thought_segment_has_content:
+                _thought_segment_index += 1
+                _thought_segment_has_content = False
+
+        def _finalized_segments() -> list[dict[str, object]] | None:
+            out = [
+                {"segment_id": sid, "kind": "text", "text": "".join(_segments_by_id[sid])}
+                for sid in _segment_order
+                if "".join(_segments_by_id.get(sid, ()))
+            ]
+            return out or None
+
         iterations = range(1, self.limits.max_iterations + 1) if self.limits.max_iterations is not None else count(1)
         for iteration in iterations:
+            if iteration > 1:
+                _advance_segments()
             self.counters.note_iteration()
             if self.cancelled(turn):
                 return self._cancel(turn, iteration, action_count)
@@ -1185,13 +1275,17 @@ class AgenticTurnRuntime:
                 )
 
             def flush_thinking_buffer() -> None:
-                nonlocal last_thinking_flush
+                nonlocal last_thinking_flush, _thought_segment_has_content
                 if not thinking_buffer:
                     return
                 delta_text = "".join(thinking_buffer)
                 thinking_buffer.clear()
                 last_thinking_flush = time.monotonic()
-                self._life(turn, "thinking_delta", delta=delta_text, iteration=iteration)
+                main_fn = getattr(self.store, "main_agent_id", None)
+                agent_id = str(main_fn(turn)) if callable(main_fn) else "main"
+                thought_seg_id = f"thought:{turn_id}:{agent_id}:{_thought_segment_index}"
+                _thought_segment_has_content = True
+                self._life(turn, "thinking_delta", delta=delta_text, segment_id=thought_seg_id, iteration=iteration)
 
             last_empty_thinking_flush: float | None = None
             last_progress_at = self.clock()
@@ -1283,7 +1377,7 @@ class AgenticTurnRuntime:
                                 chunk_text = "\n\n" + chunk_text
                             text_parts.append(chunk_text)
                             continuing_text = False
-                            self.store.delta(turn, chunk_text)
+                            _emit_text_seg(chunk_text)
                             if chunk_text.strip():
                                 self._note_visible_text()
                             emitted_text_in_turn = True
@@ -1294,7 +1388,7 @@ class AgenticTurnRuntime:
                             tail_text = emit_speak_parse_result(speak_parser.on_non_text_boundary("tool_call"))
                             if tail_text:
                                 text_parts.append(tail_text)
-                                self.store.delta(turn, tail_text)
+                                _emit_text_seg(tail_text)
                                 if tail_text.strip():
                                     self._note_visible_text()
                                 emitted_text_in_turn = True
@@ -1362,7 +1456,7 @@ class AgenticTurnRuntime:
                     filter_tail = emit_speak_parse_result(speak_parser.feed(filter_tail))
                 if filter_tail:
                     text_parts.append(filter_tail)
-                    self.store.delta(turn, filter_tail)
+                    _emit_text_seg(filter_tail)
                     if filter_tail.strip():
                         self._note_visible_text()
                     emitted_text_in_turn = True
@@ -1373,7 +1467,7 @@ class AgenticTurnRuntime:
                     fin_tail = emit_speak_parse_result(fin_res)
                     if fin_tail:
                         text_parts.append(fin_tail)
-                        self.store.delta(turn, fin_tail)
+                        _emit_text_seg(fin_tail)
                         if fin_tail.strip():
                             self._note_visible_text()
                         emitted_text_in_turn = True
@@ -1630,9 +1724,9 @@ class AgenticTurnRuntime:
                     return self._cancel(turn, iteration, action_count)
                 stop_reason = getattr(self.toolset, "stop_requested", None)
                 if stop_reason:
-                    self.store.delta(turn, f"\n\n⏹ Interrompido por hook: {stop_reason}")
+                    _emit_text_seg(f"\n\n⏹ Interrompido por hook: {stop_reason}")
                     self._life(turn, "completed")
-                    self.store.finish(turn, code="HOOK_STOPPED")
+                    _finish_store(self.store, turn, code="HOOK_STOPPED", segments=_finalized_segments())
                     self._settle_quality(turn, "completed")
                     return AgenticRunResult("completed", iteration, action_count, "HOOK_STOPPED")
                 if max(self._consecutive_tool_failures.values(), default=0) >= 3:
@@ -1658,7 +1752,7 @@ class AgenticTurnRuntime:
                 if any(bool(result.get("wait_for_user")) for result in results):
                     self._life(turn, "waiting_user")
                     self._emit(HookEvent.STOP, stop_hook_active=False, stop_reason="waiting_user", last_assistant_message="".join(text_parts)[:4000])
-                    self.store.finish(turn, code="WAITING_USER")
+                    _finish_store(self.store, turn, code="WAITING_USER", segments=_finalized_segments())
                     self._settle_quality(turn, "waiting_user")
                     return AgenticRunResult("waiting_user", iteration, action_count)
                 if self.reconciliation_required(turn):
@@ -1818,7 +1912,7 @@ class AgenticTurnRuntime:
                         turn, "completed_with_caveats",
                         summary=caveat_summary, open_findings=list(caveats_payload),
                     )
-                    self.store.finish(turn, code="COMPLETED_WITH_CAVEATS")
+                    _finish_store(self.store, turn, code="COMPLETED_WITH_CAVEATS", segments=_finalized_segments())
                     self._settle_quality(turn, "completed_with_caveats")
                     return AgenticRunResult(
                         "completed_with_caveats", iteration, action_count,
@@ -1828,7 +1922,7 @@ class AgenticTurnRuntime:
                         caveats=caveats_payload,
                     )
                 self._life(turn, "completed")
-                self.store.finish(turn)
+                _finish_store(self.store, turn, segments=_finalized_segments())
                 self._settle_quality(turn, "completed")
                 return AgenticRunResult("completed", iteration, action_count, budget_exhausted=final_iteration and (iteration > 1 or bool(calls)), verification=verification)
             self._effect_finished(turn, provider_effect_id, state="APPLIED", private_result={"outcome": "empty"})

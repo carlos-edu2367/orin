@@ -234,6 +234,77 @@ function applyEventToState(state: ActivityStoreState, event: ConversationActivit
   }
 
   const isSubagent = isSubagentActivityEvent(event)
+  if (event.type === 'message.reset') {
+    const targetMsgId = event.messageId
+    const targetTurnId = event.turnId
+    const filtered = state.events.filter((item) => {
+      if (!isAssistantDeltaEvent(item)) return true
+      if (targetMsgId && item.messageId) return item.messageId !== targetMsgId
+      if (targetTurnId && item.turnId) return item.turnId !== targetTurnId
+      return true
+    })
+    const resetContent = typeof event.content === 'string' ? event.content : ''
+    const nextEvents =
+      resetContent.length > 0
+        ? [
+            ...filtered,
+            {
+              ...event,
+              type: 'assistant.delta' as const,
+              kind: 'message' as const,
+              content: resetContent,
+            },
+          ]
+        : filtered
+    return {
+      ...state,
+      events: trimActivityEvents(nextEvents, EVENT_LIMIT),
+      cursor: event.cursor ?? state.cursor,
+      resyncRequired: false,
+    }
+  }
+  if (event.type === 'assistant.segments_finalized' && event.finalizedSegments?.length) {
+    const finalizedBySeg = new Map(event.finalizedSegments.map((seg) => [seg.segmentId, seg]))
+    const seenSegs = new Set<string>()
+    const updated: ConversationActivityEvent[] = []
+    for (const item of state.events) {
+      if (isAssistantDeltaEvent(item) && item.segmentId && finalizedBySeg.has(item.segmentId)) {
+        if (seenSegs.has(item.segmentId)) continue
+        seenSegs.add(item.segmentId)
+        const fin = finalizedBySeg.get(item.segmentId)!
+        updated.push({
+          ...item,
+          content: fin.text,
+          payload: { ...(item.payload ?? {}), content: fin.text, segment_id: fin.segmentId },
+        })
+        continue
+      }
+      updated.push(item)
+    }
+    for (const seg of event.finalizedSegments) {
+      if (seenSegs.has(seg.segmentId)) continue
+      updated.push({
+        eventId: `${event.eventId}:${seg.segmentId}`,
+        cursor: event.cursor,
+        type: 'assistant.delta',
+        kind: 'message',
+        state: 'completed',
+        agentId: event.agentId,
+        turnId: event.turnId,
+        messageId: event.messageId,
+        segmentId: seg.segmentId,
+        summary: 'Resposta concluída',
+        content: seg.text,
+        occurredAt: event.occurredAt,
+      })
+    }
+    return {
+      ...state,
+      events: trimActivityEvents(updated, EVENT_LIMIT),
+      cursor: event.cursor ?? state.cursor,
+      resyncRequired: false,
+    }
+  }
   const outcome = isSubagent ? null : resolveTurnOutcome(event, state.events)
   const baseEvents = outcome ? settleTurnEvents(state.events, event.turnId, outcome) : state.events
   const rawTodos = !isSubagent && event.todos && event.todos.length > 0 ? event.todos : state.todos
@@ -390,14 +461,11 @@ function reduceActivity(state: ActivityStoreState, action: ActivityAction): Acti
     case 'connection':
       return { ...state, connection: action.connection }
     case 'resync':
+      // R-34: never wipe visible events or rewind cursor on resync; reconcile by merge on snapshot
       return {
         ...state,
-        events: [],
-        cursor: '0',
         connection: 'resyncing',
         resyncRequired: true,
-        activePhase: null,
-        status: 'idle',
       }
   }
 }
@@ -484,6 +552,7 @@ function mergeAdjacentDelta(
 ): ConversationActivityEvent | null {
   if (older.turnId !== newer.turnId) return null
   if ((older.agentId ?? '') !== (newer.agentId ?? '')) return null
+  if ((older.segmentId || newer.segmentId) && older.segmentId !== newer.segmentId) return null
   const olderIsThought = isThoughtDeltaEvent(older)
   const newerIsThought = isThoughtDeltaEvent(newer)
   const mergedEventIds = combineMergedIds(older, newer)
@@ -565,6 +634,8 @@ export function compactStreamingDeltas(
 function isSameDeltaScope(a: ConversationActivityEvent, b: ConversationActivityEvent): boolean {
   if (a.turnId !== b.turnId) return false
   if ((a.agentId ?? '') !== (b.agentId ?? '')) return false
+  if (a.segmentId && b.segmentId) return a.segmentId === b.segmentId
+  if (a.segmentId || b.segmentId) return false
   if (isThoughtDeltaEvent(a) && isThoughtDeltaEvent(b)) return true
   if (isAssistantDeltaEvent(a) && isAssistantDeltaEvent(b)) {
     return !a.messageId || !b.messageId || a.messageId === b.messageId
@@ -606,10 +677,14 @@ function reconcileSnapshotEvents(
   const snapshotEvents = compactStreamingDeltas(incomingSnapshotEvents)
   const snapshotById = new Map<string, ConversationActivityEvent>()
   const snapshotIndexById = new Map<string, number>()
+  const snapshotBySegmentId = new Map<string, ConversationActivityEvent>()
   for (let i = 0; i < snapshotEvents.length; i += 1) {
     const item = snapshotEvents[i]!
     snapshotById.set(item.eventId, item)
     snapshotIndexById.set(item.eventId, i)
+    if (isStreamingDeltaEvent(item) && item.segmentId) {
+      snapshotBySegmentId.set(item.segmentId, item)
+    }
   }
 
   const compactedExistingIds = new Set(compactedExisting.map((item) => item.eventId))
@@ -620,6 +695,18 @@ function reconcileSnapshotEvents(
 
   for (let existingIdx = 0; existingIdx < compactedExisting.length; existingIdx += 1) {
     const existing = compactedExisting[existingIdx]!
+    if (isStreamingDeltaEvent(existing) && existing.segmentId) {
+      const segSnap = snapshotBySegmentId.get(existing.segmentId)
+      if (segSnap && !usedSnapshotIds.has(segSnap.eventId)) {
+        usedSnapshotIds.add(segSnap.eventId)
+        const snapIdx = snapshotIndexById.get(segSnap.eventId) ?? -1
+        if (snapIdx > lastMatchedSnapshotIndex) {
+          lastMatchedSnapshotIndex = snapIdx
+        }
+        mergedEvents.push(reconcileDeltaPair(existing, segSnap))
+        continue
+      }
+    }
     const directSnap = snapshotById.get(existing.eventId)
     if (directSnap) {
       usedSnapshotIds.add(directSnap.eventId)

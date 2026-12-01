@@ -219,9 +219,12 @@ class _RuntimeStore:
     def attachments_for_turn(self, turn: dict[str, object]):
         return self._store.attachments_for_turn(turn)
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         self._worker._refresh_heartbeat_if_due()
-        self._store.delta(turn, text)
+        if segment_id is not None and _callable_accepts_kwarg(self._store.delta, "segment_id"):
+            self._store.delta(turn, text, segment_id=segment_id)
+        else:
+            self._store.delta(turn, text)
 
     def reset_assistant_message(self, turn: dict[str, object], *, content: str = "") -> None:
         resetter = getattr(self._store, "reset_assistant_message", None)
@@ -241,9 +244,12 @@ class _RuntimeStore:
         failed: bool = False,
         code: str | None = None,
         error_message: str | None = None,
+        segments: Sequence[Mapping[str, object]] | None = None,
     ) -> None:
+        if segments:
+            turn["_finalized_segments"] = list(segments)
         if not self._worker._kernel_manages(turn):
-            self._worker._finish_store(turn, failed=failed, code=code, error_message=error_message)
+            self._worker._finish_store(turn, failed=failed, code=code, error_message=error_message, segments=segments)
 
     def exclude_from_context(self, turn: dict[str, object]) -> None:
         # Not gated on kernel management: the erasure must happen on every path that blocked the prompt.
@@ -537,6 +543,7 @@ class ChatWorker:
         failed: bool = False,
         code: str | None = None,
         error_message: str | None = None,
+        segments: Sequence[Mapping[str, object]] | None = None,
     ) -> None:
         kwargs: dict[str, object] = {}
         if failed:
@@ -545,6 +552,9 @@ class ChatWorker:
             kwargs["code"] = code
         if error_message is not None and _callable_accepts_kwarg(self.store.finish, "error_message"):
             kwargs["error_message"] = error_message
+        effective_segments = segments if segments is not None else turn.get("_finalized_segments")
+        if effective_segments is not None and _callable_accepts_kwarg(self.store.finish, "segments"):
+            kwargs["segments"] = effective_segments
         self.store.finish(turn, **kwargs)
 
     def _on_scheduled_turn_finished(

@@ -6,6 +6,8 @@ from datetime import datetime
 from decimal import Decimal
 import hashlib
 import json
+from functools import lru_cache
+import inspect
 import logging
 import math
 from pathlib import Path
@@ -2197,6 +2199,56 @@ def _resolve_cli_autocompact(
     return "auto"
 
 
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return kwarg in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+
+def _emit_store_delta(store: Any, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
+    if segment_id is not None and _callable_accepts_kwarg(store.delta, "segment_id"):
+        store.delta(turn, text, segment_id=segment_id)
+    else:
+        store.delta(turn, text)
+
+
+def _finish_store(
+    store: Any,
+    turn: dict[str, object],
+    *,
+    failed: bool = False,
+    code: str | None = None,
+    segments: Sequence[Mapping[str, object]] | None = None,
+) -> None:
+    kwargs: dict[str, object] = {}
+    if failed:
+        kwargs["failed"] = True
+    if code is not None:
+        kwargs["code"] = code
+    if segments is not None and _callable_accepts_kwarg(store.finish, "segments"):
+        kwargs["segments"] = list(segments)
+    store.finish(turn, **kwargs)
+
+
 class _RunnerSink:
     def __init__(
         self,
@@ -2215,6 +2267,12 @@ class _RunnerSink:
         self._emitted_text_in_turn = False
         self._last_text_ended_with_newline = True
         self._message_wrote_text = False
+        self._text_segment_index: int = 0
+        self._text_segment_has_content: bool = False
+        self._thought_segment_index: int = 0
+        self._thought_segment_has_content: bool = False
+        self._segments_by_id: dict[str, list[str]] = {}
+        self._segment_order: list[str] = []
         self.text_parts: list[str] = []
         self._round_text_parts: list[str] = []
         self._round_thinking_parts: list[str] = []
@@ -2314,6 +2372,34 @@ class _RunnerSink:
         self._round_thinking_parts.clear()
         return t_parts, th_parts
 
+    def _current_text_segment_id(self) -> str:
+        msg_id = str(self._runner.turn.get("assistant_message_id") or self._runner.turn_id or "msg")
+        return f"text:{msg_id}:{self._text_segment_index}"
+
+    def _current_thought_segment_id(self) -> str:
+        turn_id = str(self._runner.turn.get("turn_id") or self._runner.turn_id or "turn")
+        main_fn = getattr(self._runner.runtime.store, "main_agent_id", None)
+        agent_id = str(main_fn(self._runner.turn)) if callable(main_fn) else "main"
+        return f"thought:{turn_id}:{agent_id}:{self._thought_segment_index}"
+
+    def _advance_text_segment(self) -> None:
+        if self._text_segment_has_content:
+            self._text_segment_index += 1
+            self._text_segment_has_content = False
+
+    def _advance_thought_segment(self) -> None:
+        if self._thought_segment_has_content:
+            self._thought_segment_index += 1
+            self._thought_segment_has_content = False
+
+    def finalized_segments(self) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for seg_id in self._segment_order:
+            joined = "".join(self._segments_by_id.get(seg_id, ()))
+            if joined:
+                out.append({"segment_id": seg_id, "kind": "text", "text": joined})
+        return out
+
     def _emit_visual_delta(self, chunk_text: str) -> None:
         if not chunk_text:
             return
@@ -2325,8 +2411,14 @@ class _RunnerSink:
         ):
             chunk_text = "\n\n" + chunk_text
         self._message_wrote_text = True
+        seg_id = self._current_text_segment_id()
+        self._text_segment_has_content = True
+        if seg_id not in self._segments_by_id:
+            self._segments_by_id[seg_id] = []
+            self._segment_order.append(seg_id)
+        self._segments_by_id[seg_id].append(chunk_text)
         self.text_parts.append(chunk_text)
-        self._runner.runtime.store.delta(self._runner.turn, chunk_text)
+        _emit_store_delta(self._runner.runtime.store, self._runner.turn, chunk_text, segment_id=seg_id)
         if chunk_text.strip():
             self._runner.runtime._note_visible_text()
         self._emitted_text_in_turn = True
@@ -2401,6 +2493,8 @@ class _RunnerSink:
 
     def _on_tool_batch_finished(self, results: list[dict[str, object]]) -> None:
         self._flush_residual_tool_filter()
+        self._advance_text_segment()
+        self._advance_thought_segment()
         # A real tool ran after the fake text: the model already recovered, nothing to correct.
         self._text_tool_call_seen = False
         self._residual_tool_filter = new_assistant_text_stream()
@@ -2453,6 +2547,8 @@ class _RunnerSink:
             self._emit_visual_delta(fin_tail)
 
     def reset_for_new_message(self) -> None:
+        self._advance_text_segment()
+        self._advance_thought_segment()
         self._message_wrote_text = False
         self._current_sink_message_id = None
         self._absorb_text_tool_call_flag()
@@ -2471,10 +2567,13 @@ class _RunnerSink:
         delta_text = "".join(self._thinking_buffer)
         self._thinking_buffer.clear()
         self._last_thinking_flush = time.monotonic()
+        seg_id = self._current_thought_segment_id()
+        self._thought_segment_has_content = True
         self._runner.runtime._life(
             self._runner.turn,
             "thinking_delta",
             delta=delta_text,
+            segment_id=seg_id,
             iteration=self._runner.iteration,
         )
 
@@ -2568,6 +2667,8 @@ class _RunnerSink:
             )
             if tail_text:
                 self._emit_visual_delta(tail_text)
+        self._advance_text_segment()
+        self._advance_thought_segment()
         self._message_wrote_text = False
         if self._adapter_name == "antigravity":
             return
@@ -3833,11 +3934,9 @@ class NativeTurnRunner:
                         )
                         if code == "HOOK_STOPPED":
                             reason = executor.stop_reason or "stopped"
-                            self.runtime.store.delta(
-                                self.turn, f"\n\n⏹ Interrompido por hook: {reason}"
-                            )
+                            sink._emit_visual_delta(f"\n\n⏹ Interrompido por hook: {reason}")
                             self.runtime._life(self.turn, "completed")
-                            self.runtime.store.finish(self.turn, code="HOOK_STOPPED")
+                            _finish_store(self.runtime.store, self.turn, code="HOOK_STOPPED", segments=sink.finalized_segments() or None)
                             self.runtime._settle_quality(self.turn, "completed")
                             return AgenticRunResult(
                                 "completed",
@@ -3873,7 +3972,7 @@ class NativeTurnRunner:
                                 stop_reason="waiting_user",
                                 last_assistant_message="".join(sink.text_parts)[:4000],
                             )
-                            self.runtime.store.finish(self.turn, code="WAITING_USER")
+                            _finish_store(self.runtime.store, self.turn, code="WAITING_USER", segments=sink.finalized_segments() or None)
                             self.runtime._settle_quality(self.turn, "waiting_user")
                             return AgenticRunResult(
                                 "waiting_user",
@@ -4324,7 +4423,7 @@ class NativeTurnRunner:
                             summary=caveat_summary,
                             open_findings=list(caveats_payload),
                         )
-                        self.runtime.store.finish(self.turn, code="COMPLETED_WITH_CAVEATS")
+                        _finish_store(self.runtime.store, self.turn, code="COMPLETED_WITH_CAVEATS", segments=sink.finalized_segments() or None)
                         self.runtime._settle_quality(self.turn, "completed_with_caveats")
                         return AgenticRunResult(
                             "completed_with_caveats",
@@ -4336,7 +4435,7 @@ class NativeTurnRunner:
                             caveats=caveats_payload,
                         )
                     self.runtime._life(self.turn, "completed")
-                    self.runtime.store.finish(self.turn)
+                    _finish_store(self.runtime.store, self.turn, segments=sink.finalized_segments() or None)
                     self.runtime._settle_quality(self.turn, "completed")
                     return AgenticRunResult(
                         "completed",

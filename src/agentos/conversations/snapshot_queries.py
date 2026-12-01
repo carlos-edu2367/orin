@@ -184,10 +184,14 @@ def _prepare_activity_batch(desc_batch: Sequence[Mapping[str, object]]) -> list[
 
         if prepared and ev_type in (assistant_delta_type, thought_delta_type):
             prev = prepared[-1]
+            prev_p = prev.get("payload")
+            prev_seg = str(prev_p.get("segment_id") or "") if isinstance(prev_p, dict) else ""
+            cur_seg = str(payload.get("segment_id") or "")
             if (
                 prev["event_type"] == ev_type
                 and prev["turn_id"] == t_id
                 and prev["agent_id"] == agent_id
+                and prev_seg == cur_seg
             ):
                 chunk = str(payload.get("content") or payload.get("delta") or "")
                 chunks = prev.get("_chunks")
@@ -448,8 +452,8 @@ def compact_snapshot_activities(
                 last_turn_started_idx[(t_id, str(row["agent_id"]))] = idx
 
     compacted: list[dict[str, object]] = []
-    last_assistant_delta_idx: dict[tuple[str, str], int] = {}
-    last_thought_delta_idx: dict[tuple[str, str], int] = {}
+    last_assistant_delta_idx: dict[tuple[str, str, str], int] = {}
+    last_thought_delta_idx: dict[tuple[str, str, str], int] = {}
     open_tool_started_by_turn: dict[tuple[str, str], list[int]] = {}
     open_tool_progressed_by_turn: dict[tuple[str, str], list[int]] = {}
     seen_artifacts_by_turn: dict[str, set[str]] = {}
@@ -523,10 +527,13 @@ def compact_snapshot_activities(
             else _format_occurred_at(row["created_at"])
         )
         seq = int(row["sequence"])
+        seg_id = str(payload.get("segment_id") or "")
+        delta_key = (t_id, agent_id, seg_id)
 
         if ev_type == AgentActivityEventType.ASSISTANT_DELTA.value:
-            last_thought_delta_idx.pop(stream_key, None)
-            prev_idx = last_assistant_delta_idx.get(stream_key)
+            for k in [k for k in last_thought_delta_idx if k[0] == t_id and k[1] == agent_id]:
+                last_thought_delta_idx.pop(k, None)
+            prev_idx = last_assistant_delta_idx.get(delta_key)
             if prev_idx is not None:
                 prev_entry = compacted[prev_idx]
                 prev_payload = prev_entry.get("payload")
@@ -546,8 +553,9 @@ def compact_snapshot_activities(
                     continue
 
         elif ev_type == AgentActivityEventType.AGENT_THOUGHT_DELTA.value:
-            last_assistant_delta_idx.pop(stream_key, None)
-            prev_idx = last_thought_delta_idx.get(stream_key)
+            for k in [k for k in last_assistant_delta_idx if k[0] == t_id and k[1] == agent_id]:
+                last_assistant_delta_idx.pop(k, None)
+            prev_idx = last_thought_delta_idx.get(delta_key)
             if prev_idx is not None:
                 prev_entry = compacted[prev_idx]
                 prev_payload = prev_entry.get("payload")
@@ -569,8 +577,10 @@ def compact_snapshot_activities(
         elif ev_type not in _NON_BREAKING_DELTA_EVENTS and not (
             ev_type == AgentActivityEventType.TURN_STARTED.value and not is_structural_turn_started
         ):
-            last_assistant_delta_idx.pop(stream_key, None)
-            last_thought_delta_idx.pop(stream_key, None)
+            for k in [k for k in last_assistant_delta_idx if k[0] == t_id and k[1] == agent_id]:
+                last_assistant_delta_idx.pop(k, None)
+            for k in [k for k in last_thought_delta_idx if k[0] == t_id and k[1] == agent_id]:
+                last_thought_delta_idx.pop(k, None)
 
         absorbed_started_db_id: int | None = None
         if ev_type == AgentActivityEventType.TOOL_PROGRESSED.value:
@@ -655,9 +665,9 @@ def compact_snapshot_activities(
         compacted.append(entry)
         new_idx = len(compacted) - 1
         if ev_type == AgentActivityEventType.ASSISTANT_DELTA.value:
-            last_assistant_delta_idx[stream_key] = new_idx
+            last_assistant_delta_idx[delta_key] = new_idx
         elif ev_type == AgentActivityEventType.AGENT_THOUGHT_DELTA.value:
-            last_thought_delta_idx[stream_key] = new_idx
+            last_thought_delta_idx[delta_key] = new_idx
         elif ev_type == AgentActivityEventType.TOOL_STARTED.value:
             open_tool_started_by_turn.setdefault(stream_key, []).append(new_idx)
         elif ev_type == AgentActivityEventType.TOOL_PROGRESSED.value:

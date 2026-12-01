@@ -1139,6 +1139,25 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (payload.code_approval === true) event.codeApproval = true
   assign('memoryId', optionalText(payload.memory_id, 255))
   assign('memoryProjectId', optionalText(payload.project_id, 255))
+  assign('segmentId', optionalText(payload.segment_id, 255))
+  if (type === 'assistant.segments_finalized' && Array.isArray(payload.segments)) {
+    const parsedSegments: Array<{ segmentId: string; kind: string; text: string }> = []
+    for (const rawSeg of payload.segments) {
+      if (!rawSeg || typeof rawSeg !== 'object' || Array.isArray(rawSeg)) continue
+      const rec = rawSeg as Record<string, unknown>
+      const segId = optionalText(rec.segment_id, 255)
+      const segText = typeof rec.text === 'string' ? rec.text : typeof rec.content === 'string' ? rec.content : ''
+      if (!segId || !segText) continue
+      parsedSegments.push({
+        segmentId: segId,
+        kind: typeof rec.kind === 'string' && rec.kind ? rec.kind : 'text',
+        text: segText,
+      })
+    }
+    if (parsedSegments.length > 0) {
+      event.finalizedSegments = parsedSegments
+    }
+  }
   if (payload.scope === 'user' || payload.scope === 'project') event.memoryScope = payload.scope
   const trust = payload.workspace_trust
   if (trust && typeof trust === 'object' && !Array.isArray(trust)) {

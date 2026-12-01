@@ -338,6 +338,8 @@ export function buildTurnTimeline(
   const items: TurnTimelineItem[] = []
   let textBuffer = ''
   let textId = ''
+  let textSegmentId: string | undefined = undefined
+  let hasStableSegments = false
   let group: ActivityGroup | null = null
   let thoughtBuffer: {
     id: string
@@ -391,6 +393,7 @@ export function buildTurnTimeline(
     items.push({ id: textId, kind: 'text', content: textBuffer })
     textBuffer = ''
     textId = ''
+    textSegmentId = undefined
   }
   const flushThought = (completed: boolean, nextEventOccurredAt?: string) => {
     if (!thoughtBuffer) return
@@ -518,6 +521,10 @@ export function buildTurnTimeline(
       }
       continue
     }
+    if (event.type === 'message.reset' || event.type === 'assistant.segments_finalized') {
+      if (event.type === 'assistant.segments_finalized') hasStableSegments = true
+      continue
+    }
     if (event.kind === 'message') {
       if (messageId && event.messageId && event.messageId !== messageId) continue
       if (!event.content) continue
@@ -527,7 +534,18 @@ export function buildTurnTimeline(
         subagentWaveItems.clear()
         settledWaveSubagents.clear()
       }
-      if (!textBuffer) textId = `text:${event.originEventId ?? event.eventId}`
+      if (event.segmentId) {
+        hasStableSegments = true
+        if (textBuffer && textSegmentId !== event.segmentId) {
+          flushText()
+        }
+        if (!textBuffer) {
+          textId = `text:${event.segmentId}`
+          textSegmentId = event.segmentId
+        }
+      } else if (!textBuffer) {
+        textId = `text:${event.originEventId ?? event.eventId}`
+      }
       textBuffer += event.content
       continue
     }
@@ -832,6 +850,7 @@ export function buildTurnTimeline(
   flushThought(isTurnCompleted)
   flushGroup()
   flushText()
+  if (hasStableSegments) return items
   return reconcileCompleteText(items, completeContent, messageId)
 }
 

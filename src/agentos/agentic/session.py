@@ -1380,7 +1380,7 @@ class _SubagentStore:
     def attachments_for_turn(self, turn: dict[str, object]) -> list[dict[str, object]]:
         return [dict(item) for item in self._attachments]
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         self.text.append(text)
         if callable(self._on_tool_activity):
             try:
@@ -1388,7 +1388,7 @@ class _SubagentStore:
             except Exception:
                 pass
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, segments=None) -> None:
         self.failed, self.error_code = failed, code
 
     def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
@@ -2138,6 +2138,7 @@ class TurnSession:
                 "AGENT_THOUGHT_DELTA",
                 AgentActivityEventType.CONTEXT_UPDATED,
             )
+            thought_seg = str(payload.get("segment_id") or "").strip()
             self._record(
                 thought_event_type,
                 "Pensando",
@@ -2145,6 +2146,7 @@ class TurnSession:
                     **base,
                     "title": "Pensando",
                     "delta": delta_text,
+                    **({"segment_id": thought_seg} if thought_seg else {}),
                     "iteration": payload.get("iteration"),
                 },
                 agent_id=actor,

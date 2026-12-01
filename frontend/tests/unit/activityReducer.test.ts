@@ -34,12 +34,107 @@ describe('conversation activity reducer', () => {
     expect(olderHeartbeat.cursor).toBe('2')
   })
 
-  it('enters explicit resync state without fabricating an activity', () => {
-    const state = activityReducer(createActivityState(), { type: 'resync' })
+  it('enters explicit resync state preserving existing events and cursor until snapshot reconciles', () => {
+    const withEvent = applyActivityEvent(createActivityState(), event('event-1', '5'))
+    const state = activityReducer(withEvent, { type: 'resync' })
 
     expect(state.connection).toBe('resyncing')
-    expect(state.events).toEqual([])
+    expect(state.events).toHaveLength(1)
+    expect(state.cursor).toBe('5')
     expect(state.resyncRequired).toBe(true)
+  })
+
+  it('reconciles by segmentId idempotently across missed/repeated deltas, message.reset, finalized segments and RUNNING resync', () => {
+    const d1: ConversationActivityEvent = {
+      eventId: 'ev-d1',
+      cursor: '1',
+      type: 'assistant.delta',
+      kind: 'message',
+      state: 'working',
+      agentId: 'agent:c1:main',
+      turnId: 'turn-1',
+      messageId: 'msg-1',
+      segmentId: 'text:msg-1:0',
+      summary: 'Resposta',
+      content: 'Ola ',
+    }
+    const d2: ConversationActivityEvent = {
+      ...d1,
+      eventId: 'ev-d2',
+      cursor: '2',
+      content: 'mundo',
+    }
+    let state = applyActivityEvent(createActivityState(), d1)
+    state = applyActivityEvent(state, d2)
+    // Repeated delta id is ignored
+    state = applyActivityEvent(state, d2)
+    // Resync during RUNNING keeps events and cursor
+    state = activityReducer(state, { type: 'resync' })
+    expect(state.cursor).toBe('2')
+    expect(state.events.length).toBeGreaterThan(0)
+
+    // Snapshot arrives with fuller text for same segmentId + a second segment missed via SSE
+    const snapSeg0: ConversationActivityEvent = {
+      ...d1,
+      eventId: 'ev-snap-0',
+      cursor: '4',
+      content: 'Ola mundo!',
+    }
+    const snapSeg1: ConversationActivityEvent = {
+      ...d1,
+      eventId: 'ev-snap-1',
+      cursor: '5',
+      segmentId: 'text:msg-1:1',
+      content: 'Segunda parte.',
+    }
+    state = activityReducer(state, {
+      type: 'reconcile_snapshot',
+      events: [snapSeg0, snapSeg1],
+      cursor: '5',
+      conversationState: 'running',
+    })
+    const deltas = state.events.filter((e) => e.type === 'assistant.delta')
+    expect(deltas).toHaveLength(2)
+    expect(deltas[0]?.content).toBe('Ola mundo!')
+    expect(deltas[1]?.content).toBe('Segunda parte.')
+
+    // assistant.segments_finalized replaces segment text cleanly
+    const fin: ConversationActivityEvent = {
+      eventId: 'ev-fin',
+      cursor: '6',
+      type: 'assistant.segments_finalized',
+      kind: 'lifecycle',
+      state: 'completed',
+      agentId: 'agent:c1:main',
+      turnId: 'turn-1',
+      messageId: 'msg-1',
+      summary: 'Segmentos finalizados',
+      finalizedSegments: [
+        { segmentId: 'text:msg-1:0', kind: 'text', text: 'Ola mundo final!' },
+        { segmentId: 'text:msg-1:1', kind: 'text', text: 'Segunda parte final.' },
+      ],
+    }
+    state = applyActivityEvent(state, fin)
+    const finDeltas = state.events.filter((e) => e.type === 'assistant.delta')
+    expect(finDeltas.map((d) => d.content)).toEqual(['Ola mundo final!', 'Segunda parte final.'])
+
+    // message.reset replaces previous assistant deltas for that message
+    const resetEv: ConversationActivityEvent = {
+      eventId: 'ev-reset',
+      cursor: '7',
+      type: 'message.reset',
+      kind: 'lifecycle',
+      state: 'working',
+      agentId: 'agent:c1:main',
+      turnId: 'turn-1',
+      messageId: 'msg-1',
+      summary: 'Resposta sanitizada',
+      content: 'Texto limpo',
+    }
+    state = applyActivityEvent(state, resetEv)
+    const afterReset = state.events.filter((e) => e.type === 'assistant.delta')
+    expect(afterReset).toHaveLength(1)
+    expect(afterReset[0]?.content).toBe('Texto limpo')
   })
 
   it('keeps an unrecognized event renderable instead of dropping the stream', () => {

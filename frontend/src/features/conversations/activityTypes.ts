@@ -126,6 +126,8 @@ export type AgentActivityEventType =
   | 'effort.adjusted'
   | 'turn.completed'
   | 'turn.failed'
+  | 'message.reset'
+  | 'assistant.segments_finalized'
   | 'turn.cancelled'
   | 'turn.waiting_user'
   | 'assistant.delta'
@@ -217,6 +219,8 @@ export type ConversationActivityEvent = {
   parentAgentId?: string | null
   turnId?: string
   messageId?: string
+  segmentId?: string
+  finalizedSegments?: Array<{ segmentId: string; kind: string; text: string }>
   tool?: string
   toolName?: string
   toolKind?: string
