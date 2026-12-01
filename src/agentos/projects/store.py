@@ -9,9 +9,9 @@ from sqlalchemy import delete, insert, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos.memory.injection_patterns import _PROMPT_INJECTION_RE
 from agentos.memory.models_write import compute_text_hash
 from agentos.memory.security import validate_memory_content
-from agentos.persistence.postgres.agent_memory import _PROMPT_INJECTION_RE
 from agentos.persistence.postgres.memory_lifecycle import MemoryLifecycle
 from agentos.persistence.postgres.schema import agent_memories, conversations, projects
 

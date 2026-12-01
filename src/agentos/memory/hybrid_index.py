@@ -16,8 +16,10 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import Lock, RLock
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from agentos.installation.paths import orin_paths
 from agentos.retrieval.embeddings.lexical import LexicalOnlyEmbedder
@@ -345,6 +347,8 @@ class MemoryHybridIndex:
                     try:
                         vectors = self._embedder.embed(texts)
                         if vectors and len(vectors) == len(need_vectors):
+                            import numpy as np
+
                             with conn:
                                 for mid, values in zip(need_vectors, vectors):
                                     vec = np.asarray(values, dtype=np.float32)
@@ -398,6 +402,8 @@ class MemoryHybridIndex:
             memory_ids, matrix = self._vector_matrix()
             if not memory_ids:
                 return []
+            import numpy as np
+
             query = np.asarray(query_vector, dtype=np.float32)
             magnitude = float(np.linalg.norm(query))
             if magnitude == 0.0 or query.shape[0] != matrix.shape[1]:
@@ -420,6 +426,8 @@ class MemoryHybridIndex:
         cached = self._matrix_cache
         if cached is not None:
             return cached
+        import numpy as np
+
         memory_ids: list[str] = []
         rows: list[np.ndarray] = []
         with self._connect() as conn:

@@ -13,8 +13,10 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import RLock
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from .models import Chunk, EmbedderIdentity, IndexStatus
 from .pagerank import symbol_edge_multiplier
@@ -210,6 +212,8 @@ class SqliteChunkStore:
         chunk in an infinite loop. A stored zero vector is harmless — its
         cosine similarity with any query is 0, so it simply never ranks.
         """
+        import numpy as np
+
         with self._lock:
             with self._connection:
                 for chunk_id, values in vectors.items():
@@ -236,6 +240,8 @@ class SqliteChunkStore:
             chunk_ids, matrix = self._vector_matrix()
             if not chunk_ids:
                 return []
+            import numpy as np
+
             query = np.asarray(query_vector, dtype=np.float32)
             magnitude = float(np.linalg.norm(query))
             if magnitude == 0.0 or query.shape[0] != matrix.shape[1]:
@@ -255,6 +261,8 @@ class SqliteChunkStore:
         cached = self._matrix_cache
         if cached is not None:
             return cached  # type: ignore[return-value]
+        import numpy as np
+
         chunk_ids: list[str] = []
         rows: list[np.ndarray] = []
         for row in self._connection.execute("SELECT chunk_id, embedding FROM vectors ORDER BY chunk_id"):

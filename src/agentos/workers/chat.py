@@ -20,7 +20,7 @@ from typing import Callable
 from sqlalchemy import select, update
 
 from agentos.api.contracts import ApplicationConflictError
-from agentos.bootstrap.production import ProductionSettings, activity_cursor_fallback
+from agentos.bootstrap.settings import ProductionSettings, activity_cursor_fallback
 from agentos.agentic.provider_stream import HTTPProviderStreamTransport
 from agentos.agentic.provider_key_fallback import MultiKeyProviderStreamTransport
 from agentos.persistence.postgres.provider_api_keys import PostgresProviderApiKeyAdapter

@@ -54,6 +54,7 @@ a = Analysis(
     pathex=[str(ROOT / "src")],
     binaries=binaries,
     datas=datas,
+    excludes=["tkinter", "_tkinter", "Tkinter", "tcl", "tk"],
     hiddenimports=[
         "orjson",
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",

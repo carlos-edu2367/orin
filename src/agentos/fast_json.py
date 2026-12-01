@@ -29,11 +29,13 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import orjson
-from fastapi.responses import JSONResponse
+
+if TYPE_CHECKING:
+    from fastapi.responses import JSONResponse
 
 _DIGIT_TO_ZERO_TABLE = bytes.maketrans(b"123456789", b"000000000")
 _NINETEEN_ZEROS = b"0" * 19
@@ -253,13 +255,30 @@ def dumps_str(value: Any, *, sort_keys: bool = False) -> str:
     return dumps_bytes(value, sort_keys=sort_keys).decode("utf-8")
 
 
-class OrinORJSONResponse(JSONResponse):
-    """FastAPI JSONResponse subclass rendered via ``fast_json``."""
+_ORIN_ORJSON_RESPONSE_CLS: type | None = None
 
-    media_type = "application/json"
 
-    def render(self, content: Any) -> bytes:
-        return dumps_bytes(content)
+def _get_orjson_response_class():
+    global _ORIN_ORJSON_RESPONSE_CLS
+    if _ORIN_ORJSON_RESPONSE_CLS is None:
+        from fastapi.responses import JSONResponse
+
+        class OrinORJSONResponse(JSONResponse):
+            """FastAPI JSONResponse subclass rendered via ``fast_json``."""
+
+            media_type = "application/json"
+
+            def render(self, content: Any) -> bytes:
+                return dumps_bytes(content)
+
+        _ORIN_ORJSON_RESPONSE_CLS = OrinORJSONResponse
+    return _ORIN_ORJSON_RESPONSE_CLS
+
+
+def __getattr__(name: str):
+    if name == "OrinORJSONResponse":
+        return _get_orjson_response_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [

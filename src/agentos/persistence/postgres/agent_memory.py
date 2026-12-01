@@ -30,6 +30,7 @@ from agentos.memory.conflict import (
     compute_jaccard,
 )
 from agentos.memory.hybrid_index import MemoryHybridIndex
+from agentos.memory.injection_patterns import _PROMPT_INJECTION_RE
 from agentos.memory.models_write import (
     MemoryWriteCandidate,
     MemoryWriteContext,
@@ -60,10 +61,6 @@ VALID_SCOPE_TYPES = frozenset({"user", "project", "friend", "agent"})
 MAX_FACT_CHARS = 4_000
 _NEAR_DUPLICATE_OVERLAP = 0.88
 
-_PROMPT_INJECTION_RE = re.compile(
-    r"(?ix)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|policy|prompts|rules)|"
-    r"<\s*/?\s*system\s*>|system\s+prompt|developer\s+message)"
-)
 _NEGATION_RE = re.compile(
     r"\b(?:"
     r"não|nao|nunca|jamais|evite|evitar|proibido|proibida|sem|"

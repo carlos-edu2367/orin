@@ -295,6 +295,7 @@ class SessionWatchCoordinator:
         self._tick_lock = asyncio.Lock()
         self._tick_count = 0
         self._activity_seq_cursors: dict[str, int] = {}
+        self._seen_conversation_timestamps: dict[str, tuple[Any, str | None]] = {}
         self._patch_backoff_until: dict[str, float] = {}
         self._patch_failures: dict[str, int] = {}
         self._prompt_backoff_until: dict[str, float] = {}
@@ -544,7 +545,11 @@ class SessionWatchCoordinator:
                     with engine.connect() as conn:
                         rows = (
                             conn.execute(
-                                select(conversations.c.conversation_id)
+                                select(
+                                    conversations.c.conversation_id,
+                                    conversations.c.state,
+                                    conversations.c.updated_at,
+                                )
                                 .where(
                                     conversations.c.user_id == uid,
                                     conversations.c.mode == "code",
@@ -553,10 +558,17 @@ class SessionWatchCoordinator:
                                 .order_by(conversations.c.updated_at.desc())
                                 .limit(20)
                             )
-                            .scalars()
                             .all()
                         )
-                        candidate_cids = [str(cid) for cid in rows if cid]
+                        for raw_cid, raw_state, raw_updated_at in rows:
+                            cid = str(raw_cid or "")
+                            if not cid or cid in watched_cids:
+                                continue
+                            stamp = (raw_updated_at, str(raw_state or ""))
+                            if self._seen_conversation_timestamps.get(cid) == stamp:
+                                continue
+                            self._seen_conversation_timestamps[cid] = stamp
+                            candidate_cids.append(cid)
                 except Exception:
                     candidate_cids = []
             else:
@@ -3262,6 +3274,35 @@ class DiscordBridgeService:
                     found.append({**data, "request_id": req_id, "_workspace_root": str(root)})
         return found
 
+    def _load_lightweight_session_state(
+        self,
+        user_id: str,
+        conversation_id: str,
+    ) -> dict[str, Any] | None:
+        """Load conversation header + interactive state without calling full ``chat_store.get()`` (R-27)."""
+        engine = getattr(self.chat_store, "_engine", None)
+        get_header = getattr(self.chat_store, "get_header", None)
+        if engine is None or not callable(get_header):
+            return None
+        from agentos.conversations.snapshot_queries import query_pending_interactive_state
+
+        header = get_header(conversation_id, user_id)
+        if not isinstance(header, Mapping):
+            return None
+        interactive = query_pending_interactive_state(engine, conversation_id, user_id)
+        last_msg = interactive.get("last_assistant_message")
+        pending_q = interactive.get("pending_queue_contents") or ()
+        return {
+            **header,
+            "turns": interactive.get("turns") or (),
+            "messages": [last_msg] if isinstance(last_msg, Mapping) else [],
+            "activities": interactive.get("activities") or (),
+            "_lightweight_loaded": True,
+            "_has_pending_answer_in_queue": any(
+                str(item or "").lstrip().startswith(AGENT_ANSWERS_HEADER) for item in pending_q
+            ),
+        }
+
     def _inspect_conversation_by_id(
         self,
         user_id: str,
@@ -3270,7 +3311,11 @@ class DiscordBridgeService:
         conv: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if conv is None:
-            conv = self.chat_store.get(conversation_id, user_id)
+            light = self._load_lightweight_session_state(user_id, conversation_id)
+            if light is not None:
+                conv = light
+            else:
+                conv = self.chat_store.get(conversation_id, user_id)
         if not isinstance(conv, Mapping):
             return {}
         watch_stub = FriendSessionWatch(
@@ -3303,7 +3348,8 @@ class DiscordBridgeService:
     ) -> dict[str, Any] | None:
         if conv is None:
             try:
-                conv = self.chat_store.get(watch.target_conversation_id, watch.user_id)
+                light = self._load_lightweight_session_state(watch.user_id, watch.target_conversation_id)
+                conv = light if light is not None else self.chat_store.get(watch.target_conversation_id, watch.user_id)
             except ApplicationNotFoundError:
                 return {"missing_conversation": True}
             except Exception:
@@ -3341,9 +3387,12 @@ class DiscordBridgeService:
         conv_state = str(conv.get("state") or turn_state).strip().lower()
 
         activities: list[dict[str, Any]] = []
-        has_pending_answer_in_queue = False
+        has_pending_answer_in_queue = bool(conv.get("_has_pending_answer_in_queue", False))
         engine = getattr(self.chat_store, "_engine", None)
-        if engine is not None:
+        if conv.get("_lightweight_loaded"):
+            if isinstance(conv.get("activities"), Sequence):
+                activities = [dict(a) for a in conv.get("activities") if isinstance(a, Mapping)]
+        elif engine is not None:
             try:
                 with engine.connect() as conn:
                     rows = (

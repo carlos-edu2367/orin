@@ -129,8 +129,19 @@ _TOOL_ENRICH_KEYS = (
 )
 
 
+_PLAIN_PRIMITIVES = (str, int, float, bool, type(None))
+
+
 def plain_payload(value: object) -> object:
-    """Convert frozen activity payload containers into mutable JSON-ready Python containers."""
+    """Convert frozen activity payload containers into mutable JSON-ready Python containers.
+
+    Fast path (R-27): flat ``dict`` instances with only string keys and primitive
+    values return a shallow copy ``dict(value)`` without recursive traversal.
+    """
+    if type(value) is dict:
+        if all(type(k) is str and isinstance(v, _PLAIN_PRIMITIVES) for k, v in value.items()):
+            return dict(value)
+        return {str(key): plain_payload(item) for key, item in value.items()}
     if isinstance(value, Mapping):
         return {str(key): plain_payload(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
@@ -872,6 +883,106 @@ def query_conversation_header(
         "model_id": conv["model_id"],
         "project_id": str(project_id) if project_id else None,
         "project_name": str(project_name) if project_name else None,
+    }
+
+
+def query_pending_interactive_state(
+    engine: Engine,
+    conversation_id: str,
+    user_id: str,
+    *,
+    after_sequence: int = 0,
+    activity_limit: int = 400,
+    turn_limit: int = 10,
+) -> dict[str, object]:
+    """Lightweight read for Discord session polling without building a full conversation snapshot (R-27).
+
+    Reads only recent turns, the last assistant message, recent/new activity
+    events, and pending queued input flags in one short SQLite connection.
+    """
+    from agentos.persistence.postgres.schema import (
+        conversation_activity_events,
+        conversation_input_queue,
+        conversation_messages,
+        conversation_turns,
+    )
+
+    with engine.connect() as conn:
+        turn_rows = (
+            conn.execute(
+                select(conversation_turns)
+                .where(
+                    conversation_turns.c.conversation_id == conversation_id,
+                    conversation_turns.c.user_id == user_id,
+                )
+                .order_by(conversation_turns.c.created_at.desc())
+                .limit(max(1, int(turn_limit)))
+            )
+            .mappings()
+            .all()
+        )
+        turns = _serialize_turns(list(reversed(turn_rows)))
+
+        last_assistant_row = (
+            conn.execute(
+                select(conversation_messages)
+                .where(
+                    conversation_messages.c.conversation_id == conversation_id,
+                    conversation_messages.c.user_id == user_id,
+                    conversation_messages.c.role == "assistant",
+                )
+                .order_by(conversation_messages.c.sequence.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        last_assistant_message = (
+            {
+                "message_id": str(last_assistant_row["message_id"]),
+                "role": str(last_assistant_row["role"]),
+                "content": str(last_assistant_row.get("content") or ""),
+                "sequence": int(last_assistant_row["sequence"]),
+            }
+            if last_assistant_row is not None
+            else None
+        )
+
+        act_query = select(conversation_activity_events).where(
+            conversation_activity_events.c.conversation_id == conversation_id,
+            conversation_activity_events.c.user_id == user_id,
+        )
+        if after_sequence > 0:
+            act_query = act_query.where(conversation_activity_events.c.id > int(after_sequence))
+        act_rows = (
+            conn.execute(
+                act_query.order_by(conversation_activity_events.c.id.desc()).limit(max(1, int(activity_limit)))
+            )
+            .mappings()
+            .all()
+        )
+        activities = [dict(row) for row in reversed(act_rows)]
+        max_sequence = max((int(a["id"]) for a in activities if a.get("id") is not None), default=int(after_sequence))
+
+        pending_q_rows = (
+            conn.execute(
+                select(conversation_input_queue.c.content).where(
+                    conversation_input_queue.c.conversation_id == conversation_id,
+                    conversation_input_queue.c.user_id == user_id,
+                    conversation_input_queue.c.state == "pending",
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    return {
+        "turns": turns,
+        "last_assistant_message": last_assistant_message,
+        "activities": activities,
+        "max_sequence": max_sequence,
+        "has_new_events": bool(activities),
+        "pending_queue_contents": [str(item or "") for item in pending_q_rows],
     }
 
 

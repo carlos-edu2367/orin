@@ -11,9 +11,6 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-
 from . import schema_v1 as sv
 from .errors import ReportBuilder
 from .expressions import ExpressionError, PathRef, parse_expression, unwrap_expression
@@ -548,6 +545,9 @@ class StructureBuilder:
         for ref in _remote_refs(schema):
             self.error("E_SCHEMA_INVALID", f"`$ref` remoto não é permitido (`{ref}`); use só referências locais `#/...`", path)
             return
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import SchemaError
+
         try:
             Draft202012Validator.check_schema(dict(schema))
         except SchemaError as exc:
