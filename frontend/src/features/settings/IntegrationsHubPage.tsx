@@ -13,16 +13,18 @@ import { useSession } from '../../app/useSession'
 import { McpSection } from '../mcp/McpSection'
 import { ProviderDetail } from '../providers/ProviderDetail'
 import { ProvidersSection } from '../providers/ProvidersSection'
+import { WebSearchSection } from './WebSearchSection'
 import { useSettingsBadges } from './useSettingsBadges'
 
-export type IntegrationsTab = 'providers' | 'mcp'
+export type IntegrationsTab = 'providers' | 'mcp' | 'web-search'
 
-const INTEGRATIONS_TABS: ReadonlyArray<{ id: IntegrationsTab; label: string; badgeKey: 'providers' | 'mcp' }> = [
+const INTEGRATIONS_TABS: ReadonlyArray<{ id: IntegrationsTab; label: string; badgeKey?: 'providers' | 'mcp' }> = [
   { id: 'providers', label: 'Providers & Modelos', badgeKey: 'providers' },
   { id: 'mcp', label: 'Servidores MCP', badgeKey: 'mcp' },
+  { id: 'web-search', label: 'Pesquisa web' },
 ]
 
-const VALID_INTEGRATIONS_TABS: ReadonlyArray<IntegrationsTab> = ['providers', 'mcp']
+const VALID_INTEGRATIONS_TABS: ReadonlyArray<IntegrationsTab> = ['providers', 'mcp', 'web-search']
 
 function isValidIntegrationsTab(value: unknown): value is IntegrationsTab {
   return typeof value === 'string' && (VALID_INTEGRATIONS_TABS as readonly string[]).includes(value)
@@ -33,6 +35,7 @@ function isValidProviderName(value: unknown): value is ProviderName {
 }
 
 function resolveTabFromPath(pathname: string): IntegrationsTab | null {
+  if (pathname.includes('/web-search')) return 'web-search'
   if (pathname.includes('/mcp') || pathname.includes('/connections') || pathname.includes('/discord')) return 'mcp'
   if (pathname.includes('/providers') || pathname.includes('/vision')) return 'providers'
   return null
@@ -168,7 +171,7 @@ export function IntegrationsHubPage({
         <div className="hub-page__tabs" role="tablist" aria-label="Seções de Integrações">
           {INTEGRATIONS_TABS.map((item) => {
             const selected = tab === item.id
-            const badge = badges[item.badgeKey]
+            const badge = item.badgeKey ? badges[item.badgeKey] : undefined
             return (
               <button
                 key={item.id}
@@ -207,6 +210,8 @@ export function IntegrationsHubPage({
         )}
 
         {tab === 'mcp' && <McpSection client={apiClient} />}
+
+        {tab === 'web-search' && <WebSearchSection client={apiClient} embedded />}
       </div>
 
       {openProvider && (

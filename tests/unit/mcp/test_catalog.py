@@ -1,4 +1,10 @@
-from agentos.mcp.catalog import CATALOG, find_catalog_entry, oauth_configured, search_catalog
+from agentos.mcp.catalog import (
+    CATALOG,
+    PLAYWRIGHT_MCP_PACKAGE,
+    find_catalog_entry,
+    oauth_configured,
+    search_catalog,
+)
 from agentos.mcp.models import McpTransport
 
 
@@ -83,7 +89,8 @@ def test_catalog_includes_playwright_mcp_entry():
     assert entry.display_name == "Playwright"
     assert entry.transport is McpTransport.STDIO
     assert entry.command == "npx"
-    assert entry.args == ("-y", "@playwright/mcp@latest", "--isolated")
+    assert entry.args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")
+    assert "@latest" not in PLAYWRIGHT_MCP_PACKAGE
     assert entry.secrets == ()
     assert any(item.catalog_id == "playwright" for item in search_catalog("navegador"))
 

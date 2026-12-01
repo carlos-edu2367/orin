@@ -458,7 +458,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       display_name: 'Playwright',
       transport: 'stdio',
       command: 'npx',
-      args: ['-y', '@playwright/mcp@latest'],
+      args: ['-y', '@playwright/mcp@0.0.28', '--isolated'],
       url: null,
       secret_names: [],
       catalog_id: 'playwright',
@@ -548,7 +548,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
     )
 
     expect(await screen.findByRole('heading', { name: /Playwright MCP/i })).toBeInTheDocument()
-    expect(screen.getByText(/npx -y @playwright\/mcp@latest/i)).toBeInTheDocument()
+    expect(screen.getByText(/npx -y @playwright\/mcp@0\.0\.28/i)).toBeInTheDocument()
 
     const installBtn = await screen.findByRole('button', { name: /Instalar e ativar Playwright MCP/i })
     await user.click(installBtn)
@@ -578,7 +578,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       display_name: 'Playwright',
       transport: 'stdio',
       command: 'npx',
-      args: ['-y', '@playwright/mcp@latest'],
+      args: ['-y', '@playwright/mcp@0.0.28', '--isolated'],
       url: null,
       secret_names: [],
       catalog_id: 'playwright',

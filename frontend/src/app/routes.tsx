@@ -24,6 +24,7 @@ import { useSettingsBadges } from '../features/settings/useSettingsBadges'
 import { AboutSection } from '../features/settings/AboutSection'
 import { BackgroundSection } from '../features/settings/BackgroundSection'
 import { BrowserSection } from '../features/settings/BrowserSection'
+import { WebSearchSection } from '../features/settings/WebSearchSection'
 import { CharactersSection } from '../features/settings/CharactersSection'
 import { QuotaAndEffortSection } from '../features/settings/QuotaAndEffortSection'
 import { OrchestrationSection } from '../features/settings/OrchestrationSection'
@@ -90,6 +91,7 @@ export const routes: RouteDefinition[] = [
   { path: '/settings/quota-effort', element: <SettingsRoute><QuotaAndEffortSection /></SettingsRoute> },
   { path: '/settings/orchestration', element: <SettingsRoute><OrchestrationSection /></SettingsRoute> },
   { path: '/settings/mcp', element: <SettingsRoute><McpSection /></SettingsRoute> },
+  { path: '/settings/web-search', element: <SettingsRoute><WebSearchSection /></SettingsRoute> },
   { path: '/settings/plugins', element: <SettingsRoute><PluginsSection /></SettingsRoute> },
   { path: '/settings/voice', element: <SettingsRoute><VoiceSettingsSection /></SettingsRoute> },
   { path: '/settings/security', element: <SettingsRoute><PermissionsSection /></SettingsRoute> },

@@ -324,7 +324,9 @@ def test_provider_exposes_server_summaries_and_inspection():
     assert hits[0].qualified_name == "mcp__notion__create_page"
 
 
-def _browser_config(*, args: tuple[str, ...] = ("-y", "@playwright/mcp@latest")) -> McpServerConfig:
+def _browser_config(*, args: tuple[str, ...] | None = None) -> McpServerConfig:
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     return McpServerConfig(
         server_id="pw-1",
         user_id="u1",
@@ -332,7 +334,7 @@ def _browser_config(*, args: tuple[str, ...] = ("-y", "@playwright/mcp@latest"))
         display_name="Playwright",
         transport=McpTransport.STDIO,
         command="npx",
-        args=args,
+        args=args if args is not None else ("-y", PLAYWRIGHT_MCP_PACKAGE),
         state=McpServerState.ACTIVE,
     )
 
@@ -383,12 +385,14 @@ def test_browser_server_opens_distinct_sessions_for_main_and_subagents_with_isol
     sub1_agent, sub1_cfg, sub1_client = created_configs[1]
     sub2_agent, sub2_cfg, sub2_client = created_configs[2]
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     assert main_agent is None
-    assert main_cfg.args == ("-y", "@playwright/mcp@latest")
+    assert main_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE)
     assert sub1_agent == "agent:sub-1"
-    assert sub1_cfg.args == ("-y", "@playwright/mcp@latest", "--isolated")
+    assert sub1_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")
     assert sub2_agent == "agent:sub-2"
-    assert sub2_cfg.args == ("-y", "@playwright/mcp@latest", "--isolated")
+    assert sub2_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")
     assert len({id(main_client), id(sub1_client), id(sub2_client)}) == 3
     assert len(sub1_client.calls) == 2
 
@@ -402,9 +406,11 @@ def test_subagent_browser_session_does_not_duplicate_isolated_flag():
         seen_args.append(config.args)
         return FakeClient()
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     tools = (McpToolDescriptor(name="browser_snapshot", description="Snapshot", input_schema={"type": "object"}),)
     provider = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--isolated")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")), tools, {})],
         client_factory=factory,
     )
     handler = provider.definitions()[0].handler
@@ -412,7 +418,7 @@ def test_subagent_browser_session_does_not_duplicate_isolated_flag():
     with bind_agent_id("agent:sub-1"):
         assert handler().status == "succeeded"
 
-    assert seen_args == [("-y", "@playwright/mcp@latest", "--isolated")]
+    assert seen_args == [("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")]
 
 
 def test_parallel_subagent_browser_calls_do_not_block_each_other():
@@ -710,8 +716,10 @@ def test_browser_server_starts_in_the_workspace_and_writes_its_files_under_it(tm
     tools = (McpToolDescriptor(name="browser_take_screenshot", description="Shot", input_schema={"type": "object"}),)
     workspace = tmp_path / "project"
     workspace.mkdir()
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     provider = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--isolated")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")), tools, {})],
         client_factory=factory,
         workspace_root=workspace,
     )
@@ -751,17 +759,21 @@ def test_browser_session_is_keyed_by_the_workspace_and_a_server_that_names_its_o
     assert provider.open_session_count == 2
     assert [config.cwd for config in seen] == [str(first), str(second)]
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     custom: list[McpServerConfig] = []
     pinned = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--output-dir", "/own/out")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--output-dir", "/own/out")), tools, {})],
         client_factory=lambda config, secrets: (custom.append(config), FakeClient())[1],
         workspace_root=first,
     )
     assert pinned.definitions()[0].handler().status == "succeeded"
-    assert custom[0].args == ("-y", "@playwright/mcp@latest", "--output-dir", "/own/out")
+    assert custom[0].args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--output-dir", "/own/out")
 
 
 def test_without_a_workspace_and_for_other_servers_the_config_is_unchanged(tmp_path):
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     seen: list[McpServerConfig] = []
 
     def factory(config: McpServerConfig, secrets):
@@ -771,7 +783,7 @@ def test_without_a_workspace_and_for_other_servers_the_config_is_unchanged(tmp_p
     tools = (McpToolDescriptor(name="browser_snapshot", description="Snap", input_schema={"type": "object"}),)
     plain = McpToolProvider([(_browser_config(), tools, {})], client_factory=factory)
     assert plain.definitions()[0].handler().status == "succeeded"
-    assert seen[0].cwd is None and seen[0].args == ("-y", "@playwright/mcp@latest")
+    assert seen[0].cwd is None and seen[0].args == ("-y", PLAYWRIGHT_MCP_PACKAGE)
 
     other_tools = (McpToolDescriptor(name="read", description="Read", input_schema={"type": "object"}),)
     other = McpToolProvider(

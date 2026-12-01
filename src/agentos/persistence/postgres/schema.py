@@ -1610,6 +1610,16 @@ Index(
 )
 Index("ix_pipeline_step_runs_agent", pipeline_step_runs.c.agent_id)
 
+web_search_settings = Table(
+    "web_search_settings",
+    metadata,
+    Column("user_id", String(255), primary_key=True),
+    Column("provider", String(32), nullable=False, server_default="brave"),
+    Column("enabled", Boolean, nullable=False, server_default="false"),
+    Column("api_key_ciphertext", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -1676,5 +1686,6 @@ __all__ = [
     "task_board_items",
     "pipeline_runs",
     "pipeline_step_runs",
+    "web_search_settings",
     "create_engine_for_tests",
 ]

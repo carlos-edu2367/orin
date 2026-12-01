@@ -484,6 +484,7 @@ from . import keys_pipelines as _keys_pipelines  # noqa: E402, F401
 from . import keys_shell_env as _keys_shell_env  # noqa: E402, F401
 from . import keys_verifier as _keys_verifier  # noqa: E402, F401
 from . import keys_verifier_thresholds as _keys_verifier_thresholds  # noqa: E402, F401
+from . import keys_web_browser as _keys_web_browser  # noqa: E402, F401
 from . import keys_worktree as _keys_worktree  # noqa: E402, F401
 
 __all__ = [

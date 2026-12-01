@@ -6,15 +6,20 @@ with the turn, so a configured-but-unused server costs nothing.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+from pathlib import Path
 import re
 import threading
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Sequence
 
 from agentos.agentic.agent_context import get_current_agent_id
 from agentos.agentic.agent_tools import ToolOutcome, _bounded
+from agentos.installation import orin_paths
+from .catalog import PLAYWRIGHT_MCP_PACKAGE
 from .models import McpAuthKind, McpServerConfig, McpServerState, McpToolDescriptor, McpTransport, qualified_tool_name
 from .sanitize import MAX_DESCRIPTION_CHARS
 
@@ -45,10 +50,196 @@ BROWSER_SERVER_MARKERS: tuple[str, ...] = ("@playwright/mcp",)
 BROWSER_TIMEOUT_SECONDS = 120.0
 MAX_BROWSER_SESSIONS = 4
 DEFAULT_BROWSER_SLOT_TIMEOUT_SECONDS = 30.0
+BROWSER_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,64}$")
+_LEGACY_PLAYWRIGHT_FLOATING = "@playwright/mcp@latest"
+
+_PROFILE_LOCKS_GUARD = threading.Lock()
+_ACTIVE_PROFILE_LOCKS: dict[tuple[str, str], Path] = {}
 
 # (server id, agent id, workspace root): a browser server gets one session per agent and per workspace, so two
 # conversations on different projects never share the folder the first one pointed it at.
 SessionKey = tuple[str, str | None, str | None]
+
+
+def browser_user_hash(user_id: str | None) -> str:
+    return hashlib.sha256(str(user_id or "local").encode("utf-8")).hexdigest()[:16]
+
+
+def validate_browser_profile_id(profile_id: str) -> str:
+    clean = str(profile_id or "").strip()
+    if not BROWSER_PROFILE_ID_RE.fullmatch(clean):
+        raise ValueError("invalid browser profile_id: expected 4-64 chars of [a-zA-Z0-9_-]")
+    return clean
+
+
+def browser_profiles_dir(user_id: str) -> Path:
+    """User-isolated browser profile storage under Orin's data directory (never inside a workspace repo)."""
+    base = orin_paths().data / "browser-profiles"
+    user_dir = base / browser_user_hash(user_id)
+    user_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        for folder in (base, user_dir):
+            try:
+                os.chmod(folder, 0o700)
+            except OSError:
+                pass
+    return user_dir
+
+
+def derive_browser_profile_id(
+    workspace_id: str | None,
+    workspace_root: str | os.PathLike[str] | None,
+) -> str | None:
+    if workspace_id is not None and str(workspace_id).strip():
+        candidate = str(workspace_id).strip()
+        if BROWSER_PROFILE_ID_RE.fullmatch(candidate):
+            return candidate
+        return f"ws-{hashlib.sha256(candidate.encode('utf-8')).hexdigest()[:16]}"
+    if workspace_root is not None and os.fspath(workspace_root).strip():
+        normalized = os.path.normcase(os.path.abspath(os.fspath(workspace_root)))
+        return f"ws-{hashlib.sha256(normalized.encode('utf-8')).hexdigest()[:16]}"
+    return None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return int(exit_code.value) == 259  # STILL_ACTIVE
+            return True
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _profile_lock_file(user_id: str, profile_id: str) -> Path:
+    return browser_profiles_dir(user_id) / f"{validate_browser_profile_id(profile_id)}.lock"
+
+
+def is_browser_profile_locked(user_id: str, profile_id: str) -> bool:
+    valid_id = validate_browser_profile_id(profile_id)
+    lock_key = (browser_user_hash(user_id), valid_id)
+    with _PROFILE_LOCKS_GUARD:
+        if lock_key in _ACTIVE_PROFILE_LOCKS:
+            return True
+    lock_path = _profile_lock_file(user_id, valid_id)
+    if not lock_path.exists():
+        return False
+    try:
+        raw = json.loads(lock_path.read_text(encoding="utf-8"))
+        pid = int(raw.get("pid", 0))
+    except Exception:
+        return False
+    return _pid_is_alive(pid)
+
+
+def _acquire_profile_lock(user_id: str, profile_id: str) -> tuple[str, str]:
+    valid_id = validate_browser_profile_id(profile_id)
+    user_hash = browser_user_hash(user_id)
+    lock_key = (user_hash, valid_id)
+    lock_path = _profile_lock_file(user_id, valid_id)
+    payload = json.dumps({"pid": os.getpid(), "profile_id": valid_id, "acquired_at": time.time()}).encode("utf-8")
+
+    with _PROFILE_LOCKS_GUARD:
+        if lock_key in _ACTIVE_PROFILE_LOCKS:
+            raise RuntimeError(
+                f"O perfil persistente do navegador '{valid_id}' já está em uso por outra sessão simultânea. "
+                "Aguarde o encerramento ou alterne para o modo isolado."
+            )
+        if lock_path.exists():
+            stale = False
+            try:
+                info = json.loads(lock_path.read_text(encoding="utf-8"))
+                pid = int(info.get("pid", 0))
+                if not _pid_is_alive(pid):
+                    stale = True
+            except Exception:
+                stale = True
+            if stale:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                raise RuntimeError(
+                    f"O perfil persistente do navegador '{valid_id}' já está em uso por outro processo. "
+                    "Aguarde o encerramento ou alterne para o modo isolado."
+                )
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as exc:
+            raise RuntimeError(
+                f"O perfil persistente do navegador '{valid_id}' já está em uso simultâneo."
+            ) from exc
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        _ACTIVE_PROFILE_LOCKS[lock_key] = lock_path
+    return lock_key
+
+
+def _release_profile_lock(lock_key: tuple[str, str]) -> None:
+    with _PROFILE_LOCKS_GUARD:
+        lock_path = _ACTIVE_PROFILE_LOCKS.pop(lock_key, None)
+    if lock_path is not None:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _normalize_playwright_package(config: McpServerConfig) -> McpServerConfig:
+    """Replace legacy floating ``@playwright/mcp@latest`` args with ``PLAYWRIGHT_MCP_PACKAGE``."""
+    args = tuple(config.args or ())
+    if not any(str(arg).strip().lower() == _LEGACY_PLAYWRIGHT_FLOATING for arg in args):
+        return config
+    normalized = tuple(
+        PLAYWRIGHT_MCP_PACKAGE if str(arg).strip().lower() == _LEGACY_PLAYWRIGHT_FLOATING else arg
+        for arg in args
+    )
+    return replace(config, args=normalized)
+
+
+def _with_persistent_profile_args(config: McpServerConfig, profile_dir: Path) -> McpServerConfig:
+    """Remove ``--isolated`` and inject ``--user-data-dir=<profile_dir>``."""
+    raw_args = list(config.args or ())
+    cleaned: list[str] = []
+    skip_next = False
+    for arg in raw_args:
+        if skip_next:
+            skip_next = False
+            continue
+        token = str(arg).strip()
+        if token == "--isolated" or token.startswith("--isolated="):
+            continue
+        if token == "--user-data-dir":
+            skip_next = True
+            continue
+        if token.startswith("--user-data-dir="):
+            continue
+        cleaned.append(arg)
+    cleaned.extend(["--user-data-dir", str(profile_dir)])
+    return replace(config, args=tuple(cleaned))
 
 
 def _is_browser_server(config: McpServerConfig) -> bool:
@@ -200,8 +391,16 @@ class McpToolProvider:
         max_browser_sessions: int = MAX_BROWSER_SESSIONS,
         browser_slot_timeout: float = DEFAULT_BROWSER_SLOT_TIMEOUT_SECONDS,
         workspace_root: str | os.PathLike[str] | None = None,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
+        browser_profile_mode: Literal["isolated", "persistent"] = "isolated",
     ) -> None:
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
+        self._workspace_id: str | None = str(workspace_id).strip() if workspace_id else None
+        self._user_id: str | None = str(user_id).strip() if user_id else None
+        self._browser_profile_mode: Literal["isolated", "persistent"] = (
+            "persistent" if browser_profile_mode == "persistent" else "isolated"
+        )
         self._bundles = [
             (config, self._apply_allowlist(config, tuple(tools)), secrets)
             for config, tools, secrets in bundles
@@ -209,6 +408,7 @@ class McpToolProvider:
         self._client_factory = client_factory
         self._oauth = oauth
         self._sessions: dict[SessionKey, Any] = {}
+        self._session_profile_locks: dict[SessionKey, tuple[str, str]] = {}
         # Subagents run in threads and share this provider; one MCP session is
         # not safe to drive from two threads, and a refresh must not race itself.
         # Browser servers get a dedicated session and lock per (server_id, agent_id).
@@ -225,9 +425,19 @@ class McpToolProvider:
     def open_session_count(self) -> int:
         return len(self._sessions)
 
-    def bind_workspace(self, workspace_root: str | os.PathLike[str] | None) -> None:
+    def bind_workspace(
+        self,
+        workspace_root: str | os.PathLike[str] | None,
+        *,
+        workspace_id: str | None = None,
+        browser_profile_mode: Literal["isolated", "persistent"] | None = None,
+    ) -> None:
         """The folder browser servers start in and write to (the conversation's workspace); set before the first call."""
         self._workspace_root = os.fspath(workspace_root) if workspace_root else None
+        if workspace_id is not None:
+            self._workspace_id = str(workspace_id).strip() or None
+        if browser_profile_mode is not None:
+            self._browser_profile_mode = "persistent" if browser_profile_mode == "persistent" else "isolated"
 
     @staticmethod
     def _apply_allowlist(
@@ -406,15 +616,34 @@ class McpToolProvider:
         client = self._sessions.get(resolved_key)
         if client is None:
             is_browser = _is_browser_server(config)
-            effective_config = (
-                _with_isolated_arg(config)
-                if (is_browser and resolved_key[1] is not None)
-                else config
-            )
+            effective_config = _normalize_playwright_package(config) if is_browser else config
+            acquired_profile_lock: tuple[str, str] | None = None
             if is_browser:
+                profile_id = (
+                    derive_browser_profile_id(self._workspace_id, resolved_key[2])
+                    if self._browser_profile_mode == "persistent"
+                    else None
+                )
+                if self._browser_profile_mode == "persistent" and profile_id is not None:
+                    owner_user = self._user_id or effective_config.user_id or "local"
+                    profile_dir = browser_profiles_dir(owner_user) / profile_id
+                    profile_dir.mkdir(parents=True, exist_ok=True)
+                    if os.name != "nt":
+                        try:
+                            os.chmod(profile_dir, 0o700)
+                        except OSError:
+                            pass
+                    acquired_profile_lock = _acquire_profile_lock(owner_user, profile_id)
+                    effective_config = _with_persistent_profile_args(effective_config, profile_dir)
+                elif resolved_key[1] is not None:
+                    effective_config = _with_isolated_arg(effective_config)
                 effective_config = _with_workspace_output(effective_config, resolved_key[2])
-            if is_browser:
-                self._acquire_browser_slot(resolved_key, effective_config)
+                try:
+                    self._acquire_browser_slot(resolved_key, effective_config)
+                except Exception:
+                    if acquired_profile_lock is not None:
+                        _release_profile_lock(acquired_profile_lock)
+                    raise
             try:
                 if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
                     client = self._client_factory(
@@ -435,7 +664,11 @@ class McpToolProvider:
                         pass
                     raise
                 self._sessions[resolved_key] = client
+                if acquired_profile_lock is not None:
+                    self._session_profile_locks[resolved_key] = acquired_profile_lock
             except Exception:
+                if acquired_profile_lock is not None:
+                    _release_profile_lock(acquired_profile_lock)
                 if is_browser:
                     self._release_browser_slot(resolved_key)
                 raise
@@ -444,6 +677,9 @@ class McpToolProvider:
     def _evict_session(self, key: SessionKey | str) -> None:
         normalized = self._normalize_key(key)
         broken = self._sessions.pop(normalized, None)
+        profile_lock = self._session_profile_locks.pop(normalized, None)
+        if profile_lock is not None:
+            _release_profile_lock(profile_lock)
         self._release_browser_slot(normalized)
         if broken is not None:
             try:
@@ -646,6 +882,9 @@ class McpToolProvider:
             except Exception:  # closing must never fail a finished turn
                 pass
         self._sessions.clear()
+        for lock_key in list(self._session_profile_locks.values()):
+            _release_profile_lock(lock_key)
+        self._session_profile_locks.clear()
         with self._browser_cond:
             self._browser_keys.clear()
             self._browser_cond.notify_all()
@@ -685,6 +924,7 @@ def _render(content: Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, s
 
 
 __all__ = [
+    "BROWSER_PROFILE_ID_RE",
     "BROWSER_SERVER_MARKERS",
     "BROWSER_TIMEOUT_SECONDS",
     "Connector",
@@ -692,10 +932,16 @@ __all__ = [
     "MAX_BROWSER_SESSIONS",
     "MAX_MCP_RESULT_CHARS",
     "McpToolProvider",
+    "PLAYWRIGHT_MCP_PACKAGE",
     "ServerBundle",
     "_is_browser_server",
+    "browser_profiles_dir",
+    "browser_user_hash",
     "build_client",
     "connector_for",
+    "derive_browser_profile_id",
     "discover",
+    "is_browser_profile_locked",
+    "validate_browser_profile_id",
 ]
 

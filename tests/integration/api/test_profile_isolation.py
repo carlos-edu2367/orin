@@ -157,6 +157,9 @@ SCOPED = {
     ("POST", "/v1/memory/consolidate"),
     ("GET", "/v1/memory/consolidate/status"),
     ("GET", "/v1/onboarding/status"),
+    ("GET", "/v1/settings/web-search"),
+    ("PUT", "/v1/settings/web-search"),
+    ("DELETE", "/v1/settings/web-search/key"),
     ("POST", "/v1/pipelines/validate"),  # stateless: checks the YAML text it receives
 }
 CREATE = {
@@ -192,6 +195,9 @@ INSTANCE = {
     ("GET", "/v1/settings/keybindings"), ("PUT", "/v1/settings/keybindings"),
     ("GET", "/v1/settings/trusted-folders"), ("POST", "/v1/settings/trusted-folders/revoke"),
     ("GET", "/v1/settings/mcp"), ("PUT", "/v1/settings/mcp/approval"),
+    ("GET", "/v1/settings/browser/profiles"),
+    ("PUT", "/v1/settings/browser/profiles/mode"),
+    ("DELETE", "/v1/settings/browser/profiles/{profile_id}"),
 }
 AUTH = {("GET", "/v1/auth/me"), ("POST", "/v1/auth/setup"), ("POST", "/v1/auth/login"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password")}
 ADMIN = {("GET", "/v1/admin/users"), ("POST", "/v1/admin/users"), ("PATCH", "/v1/admin/users/{user_id}"), ("POST", "/v1/admin/users/{user_id}/reset-password")}

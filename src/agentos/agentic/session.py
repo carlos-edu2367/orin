@@ -6891,13 +6891,34 @@ class TurnSession:
         self._budget_meter.add(cost)
         return "".join(parts).strip() or None
 
+    def _resolve_browser_profile_mode(self, workspace_id: str) -> str:
+        try:
+            from agentos.settings.loader import load_effective_settings
+            from agentos.settings.registry import resolve
+
+            effective = load_effective_settings(None)
+            default_mode = resolve(effective, "browser.profileMode").value
+            persistent_ws = resolve(effective, "browser.persistentWorkspaces").value
+            if isinstance(persistent_ws, list) and workspace_id in persistent_ws:
+                return "persistent"
+            return "persistent" if default_mode == "persistent" else "isolated"
+        except Exception:  # noqa: BLE001
+            return "isolated"
+
     def _bind_mcp_workspace(self) -> None:
         """Browser MCP servers start in, and write under, this conversation's workspace."""
         bind = getattr(getattr(self, "mcp_provider", None), "bind_workspace", None)
         root = getattr(getattr(self, "workspace", None), "root", None)
         if callable(bind) and root is not None:
+            workspace_id = resolve_effective_workspace_id(self.turn) if isinstance(getattr(self, "turn", None), Mapping) else None
+            mode = self._resolve_browser_profile_mode(workspace_id) if workspace_id else "isolated"
             try:
-                bind(root)
+                bind(root, workspace_id=workspace_id, browser_profile_mode=mode)
+            except TypeError:
+                try:
+                    bind(root)
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception:  # noqa: BLE001 - the server then starts where it used to
                 pass
 

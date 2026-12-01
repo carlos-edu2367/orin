@@ -54,12 +54,29 @@ class DiskSkillTools:
         """``allowed-tools`` rules of the skills loaded in this turn; the permission engine adds them to allow rules."""
         return tuple(getattr(self, "_skill_allow_rules", ()) or ())
 
+    def _resolve_skill_research_roles(self, skill) -> dict[str, str]:
+        from agentos.skills.research_roles import resolve_skill_allowed_tools
+
+        defs = getattr(self, "definitions", None)
+        available: list[str] = []
+        if callable(defs):
+            try:
+                available = [item.name for item in defs()]
+            except Exception:  # noqa: BLE001
+                available = []
+        _, resolved_roles = resolve_skill_allowed_tools(skill.allowed_tools, available)
+        return resolved_roles
+
     def _grant_skill_tools(self, skill) -> list[str]:
         from agentos.permissions.rules import parse_rule
+        from agentos.skills.research_roles import is_research_role
 
         rules = list(getattr(self, "_skill_allow_rules", []) or [])
         granted: list[str] = []
         for raw in skill.allowed_tools:
+            # R-38: a @research/* role declaration resolves to an existing tool, never grants permissions.
+            if is_research_role(raw):
+                continue
             rule = parse_rule(raw, kind="allow", source=f"skill:{skill.name}")
             if rule is None or len(rules) >= MAX_SKILL_GRANTS:
                 continue
@@ -119,6 +136,7 @@ class DiskSkillTools:
         clean = neutral_skill_text(skill_argument_text(arguments))
         # W5-R8: the grants come before the skill's own inline commands run, so its first use is allowed as its second.
         granted = self._grant_skill_tools(skill)
+        resolved_roles = self._resolve_skill_research_roles(skill)
         # W5-R7: the inline commands are found in the skill's own text first. An argument fills a command as one shell
         # word and fills plain text as escaped text, so it can never add a command.
         session_id = str(self.conversation_id or "")
@@ -149,7 +167,7 @@ class DiskSkillTools:
         )
         payload = {
             "skill_id": skill.name, "origin": skill.origin, "kind": skill.kind, "digest": skill.digest,
-            "granted_tools": granted, "tool_kind": "skill", "skill_action": "loaded",
+            "granted_tools": granted, "resolved_roles": resolved_roles, "tool_kind": "skill", "skill_action": "loaded",
         }
         # Only a model invocation forks: a person's /command is expanded while the turn is being built, before any
         # subagent can run, so the session tells the model to start the subagent instead.

@@ -57,7 +57,7 @@ from agentos.agentic.session import (
     resolve_child_model_id,
     resolve_effective_workspace_id,
 )
-from agentos.agentic.web_search import search_client_from_environment
+from agentos.agentic.web_search import create_search_client_for_user, search_client_from_environment
 from agentos.retrieval.factory import build_embedder
 from agentos.retrieval.registry import RetrievalRegistry
 from agentos.accounts.store import UserStore
@@ -2045,7 +2045,7 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not load the MCP servers for %s", turn["user_id"])
             mcp_bundles = []
-        mcp_provider = McpToolProvider(mcp_bundles, oauth=McpOAuth(engine)) if mcp_bundles else None
+        mcp_provider = McpToolProvider(mcp_bundles, oauth=McpOAuth(engine), user_id=str(turn["user_id"])) if mcp_bundles else None
         try:
             memory_embedder = build_embedder()
         except Exception:
@@ -2094,7 +2094,7 @@ class ChatWorker:
                 user_id=str(turn["user_id"]), execution_id=str(turn["execution_id"]),
                 agent_id=str(self.store.main_agent_id(turn)), loaded=loaded,
             ),
-            search_client=search_client_from_environment(),
+            search_client=create_search_client_for_user(engine, str(turn["user_id"])),
             retrieval_bundle=retrieval_bundle,
             browser=None,
             enable_subagents=self._enable_subagents,
