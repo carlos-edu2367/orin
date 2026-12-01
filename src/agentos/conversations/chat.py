@@ -1461,7 +1461,7 @@ class PostgresChatStore:
                 from agentos.agentic import cli_lease
 
                 cli_lease.renew(turn_id)
-            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
+            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, initiator_kind=("schedule" if scheduled_by_schedule_id else "person"), code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
             if code_active:
                 work_kind = detect_code_request(message)
                 autonomy_map = {

@@ -2373,6 +2373,8 @@ class ChatWorker:
             _LOGGER.debug("could not hydrate scheduled turn metadata for %s", turn.get("turn_id"), exc_info=True)
         return {
             **turn,
+            "initiator_kind": "schedule",
+            "interactive_permissions": False,
             "scheduled_source": schedule_source,
             "is_goal_turn": is_goal_turn,
         }
@@ -2387,26 +2389,44 @@ class ChatWorker:
                     code_mode_runs.c.execution_id == turn["execution_id"],
                     code_mode_runs.c.user_id == turn["user_id"],
                 )).mappings().first()
+                is_scheduled = bool(turn.get("scheduled_by_schedule_id"))
                 if run is None:
-                    return {**turn, "interactive_permissions": bool(turn.get("interactive_permissions", True))}
-                raw_perm = (
-                    turn.get("permission_mode")
-                    or turn.get("code_mode_permission_mode")
-                    or run.get("autonomy")
-                    or "accept_edits"
-                )
+                    return {
+                        **turn,
+                        "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
+                    }
+                schedule_row = None
+                if is_scheduled:
+                    schedule_row = connection.execute(
+                        select(schedules.c.rule, schedules.c.policies).where(
+                            schedules.c.schedule_id == str(turn["scheduled_by_schedule_id"]),
+                            schedules.c.user_id == turn["user_id"],
+                        )
+                    ).mappings().first()
+                if is_scheduled:
+                    sched_rule = schedule_row.get("rule") if schedule_row is not None else None
+                    sched_policies = schedule_row.get("policies") if schedule_row is not None else None
+                    explicit_mode = (
+                        (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
+                        or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
+                    )
+                    raw_perm = explicit_mode or CodePermissionMode.ASK_PERMISSIONS.value
+                else:
+                    raw_perm = (
+                        turn.get("permission_mode")
+                        or turn.get("code_mode_permission_mode")
+                        or run.get("autonomy")
+                        or "accept_edits"
+                    )
                 resolved_perm = normalize_permission_mode(str(raw_perm))
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
                 push_authorized = explicitly_authorizes_git_push(request_text)
-                if push_authorized and turn.get("scheduled_by_schedule_id"):
+                if push_authorized and is_scheduled:
                     # A scheduled run's message is the person's words only when they wrote the schedule; one a tool
                     # made (CronCreate, ScheduleWakeup, a Monitor wake) was written by the model and authorizes nothing.
-                    rule = connection.execute(select(schedules.c.rule).where(
-                        schedules.c.schedule_id == str(turn["scheduled_by_schedule_id"]),
-                        schedules.c.user_id == turn["user_id"],
-                    )).scalar_one_or_none()
+                    rule = schedule_row.get("rule") if schedule_row is not None else None
                     if not isinstance(rule, dict) or str(rule.get("source") or "user") != "user":
                         push_authorized = False
                 existing_plan = str(turn.get("code_mode_plan_path") or run.get("plan_path") or "").strip() or None
@@ -2432,12 +2452,13 @@ class ChatWorker:
                     if resolved_perm is CodePermissionMode.PLAN_MODE or plan_path is not None
                     else CodeStage.IMPLEMENTING
                 )
-                connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
-                    autonomy=resolved_autonomy.value,
-                    stage=stage.value,
-                    plan_path=plan_path,
-                    updated_at=datetime.now(UTC),
-                ))
+                if not is_scheduled:
+                    connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
+                        autonomy=resolved_autonomy.value,
+                        stage=stage.value,
+                        plan_path=plan_path,
+                        updated_at=datetime.now(UTC),
+                    ))
             enriched = dict(turn)
             enriched.update({
                 "permission_mode": resolved_perm.value,
@@ -2446,7 +2467,7 @@ class ChatWorker:
                 "code_mode_autonomy": resolved_autonomy.value,
                 "code_mode_push_authorized": push_authorized,
                 "code_mode_plan_path": plan_path,
-                "interactive_permissions": bool(turn.get("interactive_permissions", True)),
+                "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
             })
             if stage is CodeStage.PLANNING:
                 self.store._activity(enriched, AgentActivityEventType.CODE_MODE_STAGE_CHANGED, "Planejando entrega de código", {

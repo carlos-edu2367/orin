@@ -234,7 +234,7 @@ class AgentToolset(
         code_mode_work_kind: str | None = None,
         permission_mode: str | None = None,
         permission_broker: object | None = None,
-        interactive_permissions: bool = False,
+        interactive_permissions: bool | None = None,
         on_permission_request: Callable[[dict[str, Any]], None] | None = None,
         checkpoint_store: object | None = None,
         turn_id: str | None = None,
@@ -399,7 +399,11 @@ class AgentToolset(
             permission_broker if isinstance(permission_broker, ToolPermissionBroker) else ToolPermissionBroker(self.workspace)
         )
         self._on_permission_request: Callable[[dict[str, Any]], None] | None = on_permission_request
-        self._interactive_permissions: bool = bool(interactive_permissions or permission_broker is not None or on_permission_request is not None)
+        self._interactive_permissions: bool = (
+            False
+            if interactive_permissions is False
+            else bool(interactive_permissions or permission_broker is not None or on_permission_request is not None)
+        )
         self._checkpoint_store: FileCheckpointStore = (
             checkpoint_store if isinstance(checkpoint_store, FileCheckpointStore) else FileCheckpointStore(self.workspace)
         )
@@ -1300,6 +1304,7 @@ class AgentToolset(
                 self._permission_mode,
                 plan_mode_active=True,
                 tool_hints=definition.policy_hints,
+                initiator_kind=self._initiator_kind,
             )
             if plan_decision == "deny":
                 return _finish_refused(
@@ -1324,6 +1329,7 @@ class AgentToolset(
             or self._permission_mode.value == "dont_ask"
             or name.startswith("mcp__")
             or definition.destructive
+            or not self._non_interactive_ask_allowed
         ):
             decision = self._permission_broker.decide(
                 broker_tool_name,
@@ -1332,6 +1338,7 @@ class AgentToolset(
                 plan_mode_active=self._plan_mode_active,
                 extra_allow=self.skill_grants(),
                 tool_hints=definition.policy_hints,
+                initiator_kind=self._initiator_kind,
             )
             from agentos.permissions.engine import PermissionDecision
             from .tools.mcp.admin import apply_wrapper_ask_decision
@@ -1420,6 +1427,7 @@ class AgentToolset(
                                     self._permission_mode,
                                     plan_mode_active=True,
                                     tool_hints=definition.policy_hints,
+                                    initiator_kind=self._initiator_kind,
                                 ) == "deny":
                                     return ToolOutcome(
                                         "failed",
@@ -1435,6 +1443,7 @@ class AgentToolset(
                                 plan_mode_active=self._plan_mode_active,
                                 extra_allow=self.skill_grants(),
                                 tool_hints=definition.policy_hints,
+                                initiator_kind=self._initiator_kind,
                             )
                             if recheck.behavior == "deny":
                                 return ToolOutcome(
@@ -1513,7 +1522,7 @@ class AgentToolset(
                         layer=str(decision_meta["layer"]),
                         reason=str(decision.reason or "requires human confirmation"),
                     )
-                elif self._code_mode_active and not self._non_interactive_ask_allowed:
+                elif not self._non_interactive_ask_allowed:
                     return _finish_refused(
                         ToolOutcome(
                             "failed",

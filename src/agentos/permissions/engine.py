@@ -16,7 +16,17 @@ from agentos.settings import EffectiveSettings
 from .paths import PROTECTED_FILE_NAMES, glob_to_regex, is_protected_path, workspace_path
 from .powershell import analyze_for
 from .rules import (
-    EDIT_FAMILY, SHELL_TOOLS, MatchContext, PermissionRule, command_allowed, parse_rule, rule_applies_to_tool, rule_matches,
+    EDIT_FAMILY,
+    SHELL_TOOLS,
+    InitiatorKind,
+    MatchContext,
+    PermissionRule,
+    VALID_INITIATOR_KINDS,
+    command_allowed,
+    initiator_clause_matches,
+    parse_rule,
+    rule_applies_to_tool,
+    rule_matches,
 )
 from .shell import default_shell
 
@@ -129,11 +139,19 @@ class PermissionEngine:
     # -- helpers -----------------------------------------------------------
 
     def _first(
-        self, rules: list[PermissionRule], internal: str, args: Mapping[str, Any], analysis, *, any_meaning: bool = False,
+        self,
+        rules: list[PermissionRule],
+        internal: str,
+        args: Mapping[str, Any],
+        analysis,
+        *,
+        any_meaning: bool = False,
+        ctx: MatchContext | None = None,
     ) -> PermissionRule | None:
+        eff_ctx = ctx or self.ctx
         for rule in rules:
             try:
-                if rule_matches(rule, internal, args, self.ctx, analysis=analysis, any_meaning=any_meaning):
+                if rule_matches(rule, internal, args, eff_ctx, analysis=analysis, any_meaning=any_meaning):
                     return rule
             except Exception:  # noqa: BLE001 - a malformed rule never grants or breaks
                 logger.debug("permission rule %s failed to evaluate", rule.raw, exc_info=True)
@@ -277,9 +295,14 @@ class PermissionEngine:
     def _bash_allowed(
         self, analysis, args: Mapping[str, Any], internal: str = "run_command", dialect: str | None = None,
         extra: tuple[PermissionRule, ...] = (),
+        initiator_kind: str = "person",
     ) -> PermissionRule | None:
         shell = dialect or self.ctx.shell
-        bash_rules = [rule for rule in (*self._allow, *extra) if rule.tool in {internal, "*"}]
+        bash_rules = [
+            rule
+            for rule in (*self._allow, *extra)
+            if rule.tool in {internal, "*"} and initiator_clause_matches(rule, initiator_kind)
+        ]
         unconditional = next((rule for rule in bash_rules if rule.specifier is None), None)
         if unconditional is not None:
             return unconditional
@@ -304,11 +327,15 @@ class PermissionEngine:
         plan_mode_active: bool = False,
         extra_allow: tuple[PermissionRule, ...] = (),
         tool_hints: ToolPolicyHints | None = None,
+        initiator_kind: InitiatorKind | str = "person",
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
         args = dict(arguments or {})
         resolved = normalize_permission_mode(mode)
+        clean_initiator = str(initiator_kind or "person").strip().lower()
+        eff_initiator: InitiatorKind = clean_initiator if clean_initiator in VALID_INITIATOR_KINDS else "person"  # type: ignore[assignment]
+        eff_ctx = MatchContext(self.ctx.workspace_root, self.ctx.home, self.ctx.shell, initiator_kind=eff_initiator)
         dialect = "powershell" if internal == "powershell" else self.ctx.shell
         analysis = analyze_for(str(args.get("command") or ""), dialect) if internal in SHELL_TOOLS else None
         trusted_ro_mcp = bool(
@@ -318,7 +345,7 @@ class PermissionEngine:
             and not tool_hints.destructive
         )
 
-        denied = self._first(self._deny, internal, args, analysis, any_meaning=True)
+        denied = self._first(self._deny, internal, args, analysis, any_meaning=True, ctx=eff_ctx)
         if denied is not None:
             return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source, layer="deny")
 
@@ -349,13 +376,16 @@ class PermissionEngine:
                 layer="destructive_hint",
             )
 
-        asked = self._first(self._ask, internal, args, analysis, any_meaning=True)
+        asked = self._first(self._ask, internal, args, analysis, any_meaning=True, ctx=eff_ctx)
         if asked is not None:
             if resolved is CodePermissionMode.DONT_ASK:
                 return PermissionDecision("deny", f"rule {asked.raw} requires a prompt and dontAsk denies prompts", asked.raw, asked.source, layer="ask")
             return PermissionDecision("ask", f"rule {asked.raw} requires confirmation", asked.raw, asked.source, requires_human=True, layer="ask")
         # A deny or ask rule for this tool must hold even for a command the analysis cannot read: a person decides (W4-R4).
-        if analysis is not None and analysis.complex and any(rule_applies_to_tool(rule, internal) for rule in (*self._deny, *self._ask)):
+        if analysis is not None and analysis.complex and any(
+            rule_applies_to_tool(rule, internal) and initiator_clause_matches(rule, eff_initiator)
+            for rule in (*self._deny, *self._ask)
+        ):
             return PermissionDecision("ask", "a deny rule applies and the command is too complex to check", requires_human=True, layer="ask")
 
         protected = False
@@ -372,9 +402,9 @@ class PermissionEngine:
             return PermissionDecision("ask", "protected configuration path", requires_human=True, layer="protected_path")
 
         if internal in SHELL_TOOLS and analysis is not None:
-            allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow))
+            allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow), initiator_kind=eff_initiator)
         else:
-            allowed = self._first([*self._allow, *extra_allow], internal, args, analysis)
+            allowed = self._first([*self._allow, *extra_allow], internal, args, analysis, ctx=eff_ctx)
         if allowed is not None:
             return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source, layer="allow")
 

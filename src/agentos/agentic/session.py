@@ -7092,7 +7092,7 @@ class TurnSession:
             execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
-            initiator_kind=str(self.turn.get("initiator_kind") or ("subagent" if not is_main_toolset else "person")),
+            initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
         )
         # W5: skills and commands read from disk, for the Skill tool of this toolset (subagents' too).
         toolset._disk_skills = getattr(self, "_disk_skills", None)
@@ -8471,7 +8471,7 @@ class TurnSession:
         """W1-R9: a Code turn declared non-interactive refuses an ordinary ask unless the user opted in."""
         from .loop_settings import operator_value
 
-        if self.turn.get("code_mode") != "code" or self.turn.get("interactive_permissions") is not False:
+        if self.turn.get("interactive_permissions") is not False:
             return "allow"
         opted_in = str(operator_value(self.effective_settings, "permissions.nonInteractiveAsk") or "").strip().lower() == "allow"
         return "allow" if opted_in else "deny"

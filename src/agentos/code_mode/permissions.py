@@ -421,6 +421,7 @@ class ToolPermissionBroker:
         plan_mode_active: bool = False,
         extra_allow: tuple = (),
         tool_hints: Any = None,
+        initiator_kind: str = "person",
     ) -> PermissionDecision:
         effective = mode if mode is not None else permission_mode
         return self.engine().decide(
@@ -430,6 +431,7 @@ class ToolPermissionBroker:
             plan_mode_active=plan_mode_active,
             extra_allow=tuple(extra_allow or ()),
             tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
         )
 
     def evaluate(
@@ -441,6 +443,7 @@ class ToolPermissionBroker:
         mode: str | CodePermissionMode | CodeAutonomy | None = None,
         plan_mode_active: bool = False,
         tool_hints: Any = None,
+        initiator_kind: str = "person",
     ) -> PermissionEvaluation:
         """Evaluate ``(tool_name, arguments, permission_mode)`` -> ``'allow' | 'ask' | 'deny'``."""
         return self.decide(
@@ -450,6 +453,7 @@ class ToolPermissionBroker:
             mode=mode,
             plan_mode_active=plan_mode_active,
             tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
         ).behavior  # type: ignore[return-value]
 
     def request_path(self, request_id: str) -> Path:
