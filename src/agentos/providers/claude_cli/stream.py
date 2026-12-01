@@ -4,6 +4,7 @@ import json
 from typing import Any, Mapping
 from uuid import uuid4
 
+from agentos import fast_json
 from agentos.providers.cli_adapter import (
     CliEvent,
     CliEventKind,
@@ -123,7 +124,7 @@ class StreamJsonParser:
         if json_parts:
             joined = "".join(json_parts).strip()
             try:
-                candidate = json.loads(joined)
+                candidate = fast_json.loads(joined)
                 if isinstance(candidate, Mapping):
                     parsed_input = dict(candidate)
             except json.JSONDecodeError:
@@ -149,7 +150,7 @@ class StreamJsonParser:
         if not stripped:
             return []
         try:
-            packet = json.loads(stripped)
+            packet = fast_json.loads(stripped)
         except json.JSONDecodeError:
             return []
         if not isinstance(packet, Mapping):

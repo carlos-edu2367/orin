@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos import fast_json
 from agentos.api.contracts import ApplicationConflictError, ApplicationNotFoundError, ApplicationValidationError
 from agentos.conversations.agent_controls import AgentControlStore
 from agentos.api.events import CursorError
@@ -1004,7 +1005,7 @@ class PostgresChatStore:
         if kind not in turn_transcript.STEP_KINDS:
             return
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, default=str)
+            encoded = fast_json.dumps_str(payload)
         except (TypeError, ValueError):
             return
         content_bytes = int(payload.get("content_bytes") or len(encoded))
@@ -1064,7 +1065,7 @@ class PostgresChatStore:
         grouped: dict[str, list[dict[str, object]]] = {}
         for row in rows:
             try:
-                payload = json.loads(str(row["payload"]))
+                payload = fast_json.loads(str(row["payload"]))
             except (TypeError, ValueError):
                 continue
             grouped.setdefault(str(row["turn_id"]), []).append({"kind": str(row["kind"]), "payload": payload})
@@ -1099,14 +1100,14 @@ class PostgresChatStore:
                 ).mappings().all()
                 for row in rows:
                     try:
-                        payload = json.loads(str(row["payload"]))
+                        payload = fast_json.loads(str(row["payload"]))
                     except (TypeError, ValueError):
                         continue
                     for call in reversed(payload.get("calls") or ()):
                         if not isinstance(call, Mapping) or call.get("name") != "write_contract":
                             continue
                         try:
-                            arguments = json.loads(str(call.get("arguments") or "{}"))
+                            arguments = fast_json.loads(str(call.get("arguments") or "{}"))
                         except (TypeError, ValueError):
                             continue
                         if not isinstance(arguments, dict) or not arguments:
@@ -3147,7 +3148,7 @@ class PostgresChatStore:
         texts: dict[str, list[str]] = {}
         for row in rows:
             try:
-                payload = json.loads(str(row["payload"]))
+                payload = fast_json.loads(str(row["payload"]))
             except (TypeError, ValueError):
                 continue
             content = str(payload.get("content") or "").strip() if isinstance(payload, Mapping) else ""
@@ -4433,7 +4434,7 @@ class ChatApplication:
             payload = last["payload"]
             if isinstance(payload, str):
                 try:
-                    payload = json.loads(payload)
+                    payload = fast_json.loads(payload)
                 except ValueError:
                     payload = {}
             if not isinstance(payload, Mapping) or payload.get("in_turn") is not True:

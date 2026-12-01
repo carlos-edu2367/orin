@@ -76,6 +76,14 @@ jobs:
       - name: Build packaged Windows release
         shell: pwsh
         run: .\scripts\build-windows.ps1 -SkipTests
+      - name: Verify bundled ripgrep
+        shell: pwsh
+        run: |
+          $rg = Get-ChildItem -LiteralPath dist\runtime -Recurse -File -Filter 'rg.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+          if (-not $rg) { throw 'Packaged Windows runtime is missing bin\rg.exe.' }
+          & $rg.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled rg.exe failed --version check.' }
       - name: Build the graphical installer
         shell: pwsh
         env:
@@ -119,8 +127,16 @@ jobs:
         run: uv sync --frozen --all-groups
       - name: Build packaged Linux release
         run: |
-          chmod +x scripts/build-linux.sh scripts/package-release.sh
+          chmod +x scripts/build-linux.sh scripts/package-release.sh scripts/fetch-ripgrep.sh
           SKIP_TESTS=1 scripts/build-linux.sh "$ORIN_RELEASE_VERSION"
+      - name: Verify bundled ripgrep
+        run: |
+          rg_bin="$(find dist/runtime -type f -path '*/bin/rg' | head -n 1)"
+          if [ -z "$rg_bin" ] || [ ! -x "$rg_bin" ]; then
+            echo "Packaged Linux runtime is missing executable bin/rg." >&2
+            exit 1
+          fi
+          "$rg_bin" --version
       - name: Build the installer program
         run: |
           chmod +x scripts/build-setup.sh

@@ -12,6 +12,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos import fast_json
 from agentos.agentic.events import AgentActivityEvent, AgentActivityEventType
 from agentos.agentic.models import (
     MAX_ACTION_DEPTH,
@@ -348,7 +349,7 @@ class PostgresAgenticActivityStore:
                 raise ValueError
             body, signature = raw[:-33], raw[-32:]
             expected = hmac.new(self._cursor_secret, body, hashlib.sha256).digest()
-            payload = json.loads(body.decode())
+            payload = fast_json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError
             if (

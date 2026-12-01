@@ -16,6 +16,9 @@ try {
     & npm.cmd --prefix frontend run build
     if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed.' }
 
+    & (Join-Path $PSScriptRoot 'fetch-ripgrep.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'ripgrep download/verification failed.' }
+
     & $python -m PyInstaller packaging\orin.spec --noconfirm --clean
     if ($LASTEXITCODE -ne 0) { throw 'Frozen runtime build failed.' }
 
@@ -27,6 +30,9 @@ try {
     if (-not $driver) { throw 'Frozen runtime was built without the Playwright driver.' }
     $chromium = Get-ChildItem -LiteralPath $frozenRuntime -Recurse -File -Filter 'chrome.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($chromium) { throw 'Frozen runtime unexpectedly bundles Chromium; it must stay an optional download.' }
+    $ripgrep = Get-ChildItem -LiteralPath $frozenRuntime -Recurse -File -Filter 'rg.exe' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+    if (-not $ripgrep) { throw 'Frozen runtime was built without bundled ripgrep (bin\rg.exe).' }
 
     if (-not $SkipTests) {
         & $python -m pytest -q tests\unit

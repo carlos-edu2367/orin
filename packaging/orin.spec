@@ -12,6 +12,7 @@ instead, and downloads Chromium on demand into the per-user cache (see
 """
 import importlib.util
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import (
@@ -20,6 +21,10 @@ from PyInstaller.utils.hooks import (
     collect_submodules,
     copy_metadata,
 )
+
+if str(SPECPATH) not in sys.path:
+    sys.path.insert(0, str(SPECPATH))
+from ripgrep_spec import resolve_ripgrep_binary
 
 ROOT = Path(SPECPATH).parent
 WEB = ROOT / "frontend" / "dist"
@@ -41,10 +46,8 @@ datas += [
     (str(ROOT / "src" / "agentos" / "live_voice" / "workers"), "agentos/live_voice/workers"),
 ]
 binaries = collect_dynamic_libs("pypdfium2")
-# ripgrep for Grep: bundled when the release step placed it under packaging/vendor/ripgrep (see its README).
-RIPGREP = ROOT / "packaging" / "vendor" / "ripgrep" / ("rg.exe" if os.name == "nt" else "rg")
-if RIPGREP.is_file():
-    binaries += [(str(RIPGREP), "bin")]
+# ripgrep for Grep: required in packaged builds (see packaging/vendor/ripgrep/README.md).
+binaries += resolve_ripgrep_binary(ROOT)
 
 a = Analysis(
     [str(ROOT / "packaging" / "frozen_entry.py")],
@@ -52,6 +55,7 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=[
+        "orjson",
         "uvicorn.logging", "uvicorn.loops.auto", "uvicorn.protocols.http.auto",
         "websockets", "websockets.asyncio", "websockets.asyncio.client",
         *collect_submodules("websockets"),

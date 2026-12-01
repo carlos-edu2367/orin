@@ -5,6 +5,7 @@ import json
 from typing import Any, Mapping
 from uuid import uuid4
 
+from agentos import fast_json
 from agentos.providers.cli_adapter import (
     CliEvent,
     CliEventKind,
@@ -158,7 +159,7 @@ def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
         return dict(raw_args)
     if isinstance(raw_args, str) and raw_args.strip():
         try:
-            parsed = json.loads(raw_args.strip())
+            parsed = fast_json.loads(raw_args.strip())
             if isinstance(parsed, Mapping):
                 return dict(parsed)
         except json.JSONDecodeError:
@@ -321,7 +322,7 @@ class CodexJsonlTranslator:
         if not stripped:
             return []
         try:
-            packet = json.loads(stripped)
+            packet = fast_json.loads(stripped)
         except json.JSONDecodeError:
             return []
         if not isinstance(packet, Mapping):

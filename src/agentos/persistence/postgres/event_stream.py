@@ -60,6 +60,7 @@ from uuid import uuid4
 from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 
+from agentos import fast_json
 from agentos.api.events import ClientEvent, CursorError, StreamBinding
 from agentos.api.security import AuthenticatedPrincipal
 
@@ -210,7 +211,7 @@ class PostgresClientEventStream:
             expected = hmac.new(self._signing_key, encoded.encode(), hashlib.sha256).hexdigest()
             if prefix != "c" or not hmac.compare_digest(expected, signature):
                 raise CursorError("cursor is invalid")
-            payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+            payload = fast_json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
             positions = payload["p"]
             if (
                 payload["u"] != principal.user_id

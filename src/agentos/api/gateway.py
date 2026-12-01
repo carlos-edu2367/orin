@@ -18,7 +18,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from agentos import fast_json
 from agentos.accounts.errors import AccountError
+from agentos.fast_json import OrinORJSONResponse
 from agentos.code_mode.cli_options import CliTurnOptions
 from agentos.configuration.capabilities import CapabilityUnavailable, InstanceCapabilities
 from agentos.configuration.mode import RuntimeMode
@@ -560,7 +562,7 @@ def deliver_to_waiting_question(
 
 
 def create_app(services: ApiServices) -> FastAPI:
-    app = FastAPI(title="AgentOS API", version="1.0")
+    app = FastAPI(title="AgentOS API", version="1.0", default_response_class=OrinORJSONResponse)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -938,9 +940,9 @@ def create_app(services: ApiServices) -> FastAPI:
                             **data,
                             "items": [item for item in data["items"] if isinstance(item, dict) and item.get("mode") == norm_mode],
                         }
-                    return JSONResponse(data)
-                return JSONResponse(_jsonable(raw_result))
-            return JSONResponse(_jsonable(conv_port.list(principal.user_id)))  # type: ignore[union-attr]
+                    return OrinORJSONResponse(data)
+                return OrinORJSONResponse(_jsonable(raw_result))
+            return OrinORJSONResponse(_jsonable(conv_port.list(principal.user_id)))  # type: ignore[union-attr]
 
         return await run_in_threadpool(_sync)
 
@@ -1322,7 +1324,7 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             effective_limit = 80 if message_limit is None else (None if message_limit <= 0 else min(message_limit, 500))
             conversation = conversation_record(conversation_id, principal, message_limit=effective_limit)
-            return JSONResponse({**conversation, "workspace": workspace_state(conversation, principal)})
+            return OrinORJSONResponse({**conversation, "workspace": workspace_state(conversation, principal)})
 
         return await run_in_threadpool(_sync)
 
@@ -1338,14 +1340,14 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_messages"):
-                return JSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None})
+                return OrinORJSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None})
             result = app_port.list_older_messages(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_sequence=before_sequence,
                 limit=min(max(limit, 1), 200),
             )
-            return JSONResponse(_jsonable(result))
+            return OrinORJSONResponse(_jsonable(result))
 
         return await run_in_threadpool(_sync)
 
@@ -1361,14 +1363,14 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_activities"):
-                return JSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None})
+                return OrinORJSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None})
             result = app_port.list_older_activities(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_id=before_id,
                 limit=min(max(limit, 1), 300),
             )
-            return JSONResponse(_jsonable(result))
+            return OrinORJSONResponse(_jsonable(result))
 
         return await run_in_threadpool(_sync)
 
@@ -3755,8 +3757,7 @@ def _jsonable(value: object) -> Any:
 
 
 def json_dumps(value: object) -> str:
-    import json
-    return json.dumps(value, separators=(",", ":"), default=str)
+    return fast_json.dumps_str(value)
 
 
 def _error(status: int, category: str, code: str, *, retryable: bool, retry_after: int | None = None, details: object | None = None) -> JSONResponse:

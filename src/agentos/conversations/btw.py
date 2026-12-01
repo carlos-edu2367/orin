@@ -20,6 +20,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 
+from agentos import fast_json
 from agentos.agentic.compaction import (
     COMPACT_RETAINED_USER_TOKENS,
     attach_retained_user_requests,
@@ -1139,7 +1140,7 @@ def resolve_btw_transport(
 
 
 def format_sse_event(event: BtwEvent) -> str:
-    payload = json.dumps(event.data, ensure_ascii=False, default=str)
+    payload = fast_json.dumps_str(event.data)
     return f"event: {event.event}\ndata: {payload}\n\n"
 
 
