@@ -373,6 +373,7 @@ class AgenticTurnRuntime:
         fallback_models: tuple[str, ...] | list[str] = (),
         fallback_provider_factory: Callable[[str], object] | None = None,
         first_user_context: str = "",
+        memory_user_context: str = "",
         autocompact: object = "auto",
         prompt_renderer: Callable[[], str] | None = None,
         compact_request: str | None = None,
@@ -444,6 +445,7 @@ class AgenticTurnRuntime:
         self._fallback_models: list[str] = [str(model).strip() for model in fallback_models if str(model or "").strip()]
         self._fallback_provider_factory = fallback_provider_factory
         self.first_user_context = str(first_user_context or "")
+        self.memory_user_context = str(memory_user_context or "")
         self.autocompact = autocompact
         self._prompt_renderer = prompt_renderer
         self._stop_hook_active = False
@@ -2297,6 +2299,8 @@ class AgenticTurnRuntime:
                 pass
         if self.first_user_context:
             parts.append(str(self.first_user_context))
+        if self.memory_user_context:
+            parts.append(str(self.memory_user_context))
         return sum(self._estimated_tokens({"role": "system", "content": part}) for part in parts if part)
 
     def _autocompact_threshold(self) -> int | None:
@@ -2760,6 +2764,18 @@ class AgenticTurnRuntime:
                     "_first_user_context": True,
                 },
             )
+        if self.memory_user_context:
+            from .reminders import MAX_MEMORY_SECTION_CHARS
+
+            mem_pos = next((offset for offset, item in enumerate(window) if item.get("role") in {"user", "assistant"}), len(window))
+            window.insert(
+                mem_pos,
+                {
+                    "role": "user",
+                    "content": system_reminder(self.memory_user_context, limit=MAX_MEMORY_SECTION_CHARS + 1024),
+                    "_memory_user_context": True,
+                },
+            )
         # The contract is rebuilt into every request instead of living in
         # ``messages``: a message can be trimmed away or folded into a
         # compaction summary, and the definition of the task must outlive
@@ -2808,6 +2824,7 @@ class AgenticTurnRuntime:
                 index for index in range(len(messages) - 1, -1, -1)
                 if messages[index].get("role") == "user"
                 and not messages[index].get("_first_user_context")
+                and not messages[index].get("_memory_user_context")
                 and not cls._is_tool_result_message(messages[index])
             ),
             None,

@@ -203,6 +203,123 @@ class ConsolidationState:
             data[user_id] = {"turns": 0, "last_run": now.isoformat()}
             self._write(data)
 
+    @staticmethod
+    def _parse_iso(raw: Any) -> datetime | None:
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(raw))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed
+
+    def status(self, user_id: str, *, now: datetime | None = None) -> dict[str, Any]:
+        """Return operational status of autoDream for ``user_id`` (R-33)."""
+        current_now = now or datetime.now(UTC)
+        with _LOCK:
+            data = self._read()
+            rec = data.get(user_id) if isinstance(data.get(user_id), dict) else {}
+        in_flight = self._parse_iso(rec.get("in_flight_until"))
+        running = bool(in_flight is not None and in_flight > current_now)
+        raw_status = str(rec.get("last_status") or "idle")
+        effective_status = "running" if running else ("idle" if raw_status == "running" else raw_status)
+        return {
+            "status": effective_status,
+            "last_run": rec.get("last_run"),
+            "in_flight_until": rec.get("in_flight_until") if running else None,
+            "last_error": rec.get("last_error"),
+            "last_memories_proposed": int(rec.get("last_memories_proposed") or 0),
+            "last_skills_proposed": int(rec.get("last_skills_proposed") or 0),
+            "last_trigger_source": rec.get("last_trigger_source"),
+            "turns": int(rec.get("turns") or 0),
+        }
+
+    def reserve_run(
+        self,
+        user_id: str,
+        *,
+        now: datetime | None = None,
+        lock_seconds: int = 300,
+        force: bool = False,
+    ) -> bool:
+        """Reserve an exclusive consolidation window without mutating ``last_run`` or ``turns`` (R-33)."""
+        current_now = now or datetime.now(UTC)
+        with _LOCK, _file_lock(self.path) as locked:
+            if not locked:
+                return False
+            data = self._read()
+            rec = data.get(user_id) if isinstance(data.get(user_id), dict) else {}
+            in_flight = self._parse_iso(rec.get("in_flight_until"))
+            if in_flight is not None and in_flight > current_now:
+                return False
+            if not force and not self._due(rec, current_now):
+                return False
+            until = current_now + timedelta(seconds=max(1, int(lock_seconds)))
+            data[user_id] = {
+                **rec,
+                "in_flight_until": until.isoformat(),
+                "last_status": "running",
+            }
+            self._write(data)
+            return True
+
+    def complete_run(
+        self,
+        user_id: str,
+        *,
+        now: datetime | None = None,
+        memories_proposed: int = 0,
+        skills_proposed: int = 0,
+        trigger_source: str = "automatic",
+    ) -> dict[str, Any]:
+        """Record a successful consolidation, updating ``last_run`` and resetting ``turns`` (R-33)."""
+        current_now = now or datetime.now(UTC)
+        with _LOCK, _file_lock(self.path) as locked:
+            if not locked:
+                return self.status(user_id, now=current_now)
+            data = self._read()
+            rec = data.get(user_id) if isinstance(data.get(user_id), dict) else {}
+            updated = {
+                **rec,
+                "turns": 0,
+                "last_run": current_now.isoformat(),
+                "in_flight_until": None,
+                "last_status": "succeeded",
+                "last_error": None,
+                "last_memories_proposed": max(0, int(memories_proposed)),
+                "last_skills_proposed": max(0, int(skills_proposed)),
+                "last_trigger_source": str(trigger_source or "automatic"),
+            }
+            data[user_id] = updated
+            self._write(data)
+        return self.status(user_id, now=current_now)
+
+    def release_run(
+        self,
+        user_id: str,
+        *,
+        error: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Release an in-flight lock after failure, preserving ``last_run`` and ``turns`` so the 24h window is not burned (R-33)."""
+        current_now = now or datetime.now(UTC)
+        with _LOCK, _file_lock(self.path) as locked:
+            if not locked:
+                return self.status(user_id, now=current_now)
+            data = self._read()
+            rec = data.get(user_id) if isinstance(data.get(user_id), dict) else {}
+            updated = {
+                **rec,
+                "in_flight_until": None,
+                "last_status": "failed" if error else "idle",
+                "last_error": str(error)[:500] if error else rec.get("last_error"),
+            }
+            data[user_id] = updated
+            self._write(data)
+        return self.status(user_id, now=current_now)
+
     def claim_run(self, user_id: str, now: datetime) -> bool:
         """W3-R23: whether this caller runs consolidation now; checking and marking are one step, so two processes
         never both run it."""
@@ -513,6 +630,7 @@ class MemoryConsolidator:
         self.on_memory_learned = on_memory_learned
         self.on_skill_proposed = on_skill_proposed
         self.available_tools = available_tools
+        self.last_skills_proposed: int = 0
 
     def _collect_existing_memories(
         self,
@@ -669,6 +787,7 @@ class MemoryConsolidator:
         existing_memories: Sequence[Mapping[str, Any]] | None = None,
         existing_skills: Sequence[Mapping[str, Any]] | None = None,
     ) -> int:
+        self.last_skills_proposed = 0
         digest = build_verified_consolidation_digest(
             history,
             tool_ledger,
@@ -840,15 +959,13 @@ class MemoryConsolidator:
                     skill_library=self.skill_library,
                     available_tools=self.available_tools,
                 )
-                if (
-                    self.on_skill_proposed is not None
-                    and isinstance(proposed, Mapping)
-                    and proposed.get("proposal_id")
-                ):
-                    try:
-                        self.on_skill_proposed(proposed)
-                    except Exception:  # noqa: BLE001 - callback never breaks consolidation
-                        pass
+                if isinstance(proposed, Mapping) and proposed.get("proposal_id"):
+                    self.last_skills_proposed += 1
+                    if self.on_skill_proposed is not None:
+                        try:
+                            self.on_skill_proposed(proposed)
+                        except Exception:  # noqa: BLE001 - callback never breaks consolidation
+                            pass
 
         return saved
 

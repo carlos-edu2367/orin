@@ -475,10 +475,11 @@ def memories_for_friend_task(
             else:
                 items = list(friend_ranker(task, limit=18))
             affective = [item for item in items if str(item.get("scope_type") or "") == "friend"]
-            return affective if affective else items
+            selected = affective if affective else items
+            return [{**item, "source_kind": str(item.get("source_kind") or "inferred")} for item in selected]
         lister = getattr(memory_store, "list_friend_memories", None)
         if callable(lister):
-            return list(lister(limit=18))
+            return [{**item, "source_kind": str(item.get("source_kind") or "inferred")} for item in list(lister(limit=18))]
     except Exception:  # noqa: BLE001 - a prompt enrichment never breaks a turn
         return []
     return []
@@ -686,10 +687,7 @@ def build_system_prompt(
     if agents:
         roster = "; ".join(f"{item['name']} ({item['role']})" for item in agents[:8])
         volatile += [f"- Subagents that already exist in this conversation: {roster}."]
-    if memories:
-        mem_lines = render_memory_prompt_lines(memories, recall_label=label("recall"))
-        if mem_lines:
-            volatile += ["", "## What you remember about this user", *mem_lines]
+    # R-32: memories are injected as untrusted user-role data via memory_user_context, never in the system prompt.
     volatile += ["", "## Workspace contents"]
     if workspace_tree:
         volatile += [f"  {item}" for item in workspace_tree]
@@ -727,16 +725,7 @@ def build_system_prompt(
             "## Estado Emocional e Humor Atual (Orin Friend)",
             f"- Humor atual: {str(friend_mood).strip()}",
         ]
-    if friend_memories:
-        volatile += [
-            "",
-            "## Memórias Afetivas e Relacionais (Dual-Layer)",
-        ]
-        for item in list(friend_memories)[:18]:
-            cat = str(item.get("category") or "friend").strip()
-            fact_val = str(item.get("fact") or "").strip()
-            if fact_val:
-                volatile.append(f"- [{cat}] {fact_val}")
+    # R-32: friend_memories are injected as untrusted user-role data via memory_user_context, never in the system prompt.
     if hook_context:
         volatile += [
             "",
@@ -8359,11 +8348,12 @@ class TurnSession:
             return
         state = self._consolidation_state or ConsolidationState()
         state.note_completed_turn(user_id)
-        if not state.claim_run(user_id, datetime.now(UTC)):
+        if not state.reserve_run(user_id, now=datetime.now(UTC)):
             return
         try:
             history = list(self.store.history_for_turn(self.turn))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            state.release_run(user_id, error=str(exc))
             return
         reader = getattr(self.store, "tool_ledger", None)
         if callable(reader):
@@ -8438,7 +8428,7 @@ class TurnSession:
             provider = None
             try:
                 provider = provider_factory()
-                MemoryConsolidator(
+                consolidator = MemoryConsolidator(
                     provider,
                     provider_name=provider_name,
                     model_id=model_id,
@@ -8450,13 +8440,21 @@ class TurnSession:
                     on_memory_learned=_on_learned,
                     on_skill_proposed=_on_skill_proposed,
                     available_tools=available_tools,
-                ).run(
+                )
+                saved_count = consolidator.run(
                     history,
                     tool_ledger=tool_ledger,
                     had_untrusted_external_input=True if external_taint else None,
                 )
-            except Exception:  # noqa: BLE001 - consolidation is best effort
+                state.complete_run(
+                    user_id,
+                    memories_proposed=int(saved_count or 0),
+                    skills_proposed=int(getattr(consolidator, "last_skills_proposed", 0)),
+                    trigger_source="automatic",
+                )
+            except Exception as exc:  # noqa: BLE001 - consolidation is best effort
                 logger.exception("memory consolidation failed")
+                state.release_run(user_id, error=str(exc))
             finally:
                 closer = getattr(provider, "close", None)
                 if callable(closer):
@@ -8881,6 +8879,7 @@ class TurnSession:
                 str(self.turn["project_id"]) if self.turn.get("project_id") else None,
             ) if self._auto_memory_enabled() else None,
             first_user_context=first_user_context,
+            memory_user_context=self._render_memory_user_context(memories, friend_memories, toolset=toolset),
             autocompact=self._autocompact_setting(),
             prompt_renderer=self._render_code_prompt_again if self.turn.get("code_mode") == "code" else None,
             compact_request=self._compact_request(task),
@@ -8913,6 +8912,31 @@ class TurnSession:
         if resumed is not None:
             runtime.contract = resumed
         return runtime
+
+    def _render_memory_user_context(
+        self,
+        memories: Sequence[Mapping[str, object]],
+        friend_memories: Sequence[Mapping[str, object]],
+        *,
+        toolset: Any = None,
+    ) -> str:
+        from .reminders import render_friend_memory_data_reminder, render_memory_data_reminder
+
+        recall_label = (
+            toolset.name_translator.name_out("recall")
+            if toolset is not None and getattr(toolset, "name_translator", None) is not None
+            else "recall"
+        )
+        blocks: list[str] = []
+        if memories:
+            mem_block = render_memory_data_reminder(memories, recall_label=recall_label)
+            if mem_block:
+                blocks.append(mem_block)
+        if friend_memories:
+            friend_block = render_friend_memory_data_reminder(friend_memories)
+            if friend_block:
+                blocks.append(friend_block)
+        return "\n\n".join(blocks)
 
     @property
     def _system_prompt(self) -> str:

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import {
+  getMemoryConsolidationStatus,
+  triggerMemoryConsolidation,
+  type MemoryConsolidationStatus,
+} from '../../api/memory'
+import {
   getOrchestrationSettings,
   updateOrchestrationSettings,
   type OrchestrationSettingItem,
@@ -19,6 +24,7 @@ const LAYER_LABELS: Record<OrchestrationSettingLayer, string> = {
 }
 
 const ORDERED_MEMORY_PATHS = [
+  'autoDreamEnabled',
   'memory.agent.enabled',
   'memory.agent.maxPromptChars',
   'memory.agent.learnFromVerifiedOnly',
@@ -224,8 +230,67 @@ export function MemorySettingsPanel({
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [consolidation, setConsolidation] = useState<MemoryConsolidationStatus | null>(null)
+  const [consolidating, setConsolidating] = useState<boolean>(false)
+  const [consolidationNotice, setConsolidationNotice] = useState<string | null>(null)
+  const [consolidationError, setConsolidationError] = useState<string | null>(null)
 
   const loading = !controlledItems && !loaded
+
+  useEffect(() => {
+    let active = true
+    getMemoryConsolidationStatus(client)
+      .then((status) => {
+        if (active) setConsolidation(status)
+      })
+      .catch(() => {
+        // Optional endpoint when rendered with mocked settings-only client
+      })
+    return () => {
+      active = false
+    }
+  }, [client])
+
+  useEffect(() => {
+    if (consolidation?.status !== 'running') return
+    let active = true
+    const timer = window.setInterval(() => {
+      getMemoryConsolidationStatus(client)
+        .then((status) => {
+          if (active) setConsolidation(status)
+        })
+        .catch(() => {
+          // Ignore transient polling failures
+        })
+    }, 2000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [client, consolidation?.status])
+
+  const handleRunConsolidation = useCallback(async () => {
+    setConsolidating(true)
+    setConsolidationError(null)
+    setConsolidationNotice(null)
+    try {
+      const response = await triggerMemoryConsolidation(client)
+      setConsolidation(response)
+      setConsolidationNotice(
+        response.already_running
+          ? 'Uma análise de conversas já está em andamento.'
+          : 'Análise de conversas iniciada em segundo plano.',
+      )
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível iniciar a análise de conversas recentes.'
+      setConsolidationError(message)
+    } finally {
+      setConsolidating(false)
+    }
+  }, [client])
 
   useEffect(() => {
     if (controlledItems) return
@@ -326,6 +391,79 @@ export function MemorySettingsPanel({
           )}
         </div>
       )}
+
+      <div
+        className="memory-review__card"
+        data-testid="memory-autodream-card"
+        aria-label="Consolidação de memória (autoDream)"
+      >
+        <div className="memory-review__card-head">
+          <div>
+            <h3>Análise automática de conversas (autoDream)</h3>
+            <p className="orch-settings__description">
+              Analisa conversas recentes com o modelo para propor novas memórias e skills. Por
+              padrão fica desligada porque consome tokens extras do provedor configurado.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button button--primary"
+            data-testid="memory-autodream-run"
+            disabled={
+              consolidating ||
+              consolidation?.status === 'running' ||
+              consolidation?.auto_memory_enabled === false
+            }
+            onClick={() => void handleRunConsolidation()}
+          >
+            {consolidation?.status === 'running' || consolidating
+              ? 'Analisando conversas...'
+              : 'Analisar conversas recentes'}
+          </button>
+        </div>
+
+        {consolidationNotice && (
+          <p role="status" className="orch-settings__status" data-testid="memory-autodream-notice">
+            {consolidationNotice}
+          </p>
+        )}
+        {consolidationError && (
+          <p role="alert" data-testid="memory-autodream-error">
+            {consolidationError}
+          </p>
+        )}
+        {consolidation && (
+          <div className="orch-settings__description" data-testid="memory-autodream-status">
+            <span>
+              Status:{' '}
+              {consolidation.status === 'running'
+                ? 'Em andamento'
+                : consolidation.status === 'succeeded'
+                  ? 'Concluída'
+                  : consolidation.status === 'failed'
+                    ? 'Falhou'
+                    : 'Ociosa'}
+            </span>
+            {consolidation.last_run_at && (
+              <span> · Última execução: {consolidation.last_run_at}</span>
+            )}
+            {(consolidation.last_memories_proposed > 0 ||
+              consolidation.last_skills_proposed > 0 ||
+              consolidation.last_status === 'succeeded') && (
+              <span>
+                {' '}
+                · Propostas: {consolidation.last_memories_proposed} memórias,{' '}
+                {consolidation.last_skills_proposed} skills
+              </span>
+            )}
+            {consolidation.last_status === 'failed' && consolidation.last_error && (
+              <p role="alert" data-testid="memory-autodream-last-error">
+                Último erro: {consolidation.last_error}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </section>
   )
 }

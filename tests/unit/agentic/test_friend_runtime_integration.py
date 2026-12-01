@@ -463,12 +463,17 @@ def test_build_system_prompt_injects_friend_persona_rubric_in_stable_and_affecti
     assert FRIEND_SYSTEM_PROMPT_SECTION.strip() in stable
     assert LIVE_MODE_SPEAK_GUIDANCE.strip() in stable
     assert rubric in stable
-    # Mood and affective memories must live in volatile, NOT in stable (preserving cache prefix)
+    # Mood lives in volatile (NOT stable); affective memories never enter system/volatile (R-32)
     assert "animado e focado" not in stable
     assert "roleta russa" not in stable
     assert "animado e focado" in volatile
-    assert "roleta russa" in volatile
-    assert "Está construindo o projeto Orin" in volatile
+    assert "roleta russa" not in volatile
+    assert "Está construindo o projeto Orin" not in volatile
+    from agentos.agentic.reminders import render_friend_memory_data_reminder
+    rendered_friend = render_friend_memory_data_reminder(affective_memories)
+    assert '<untrusted_data source="orin_friend_memory">' in rendered_friend
+    assert "roleta russa" in rendered_friend
+    assert "Está construindo o projeto Orin" in rendered_friend
 
 
 def test_turn_session_in_friend_mode_loads_persona_and_dual_layer_memories(tmp_path: Path) -> None:
@@ -544,11 +549,23 @@ def test_turn_session_in_friend_mode_loads_persona_and_dual_layer_memories(tmp_p
 
     assert "Use um tom caloroso e direto." in session._system_prompt
     assert "curioso e atento" in session._volatile_prompt
-    assert "fantasma da ópera" in session._volatile_prompt
+    # R-32: affective memories are delivered via untrusted user-role context, never in system/volatile
+    assert "fantasma da ópera" not in session._system_prompt
+    assert "fantasma da ópera" not in session._volatile_prompt
+    mem_ctx = session.build_runtime().memory_user_context
+    assert "fantasma da ópera" in mem_ctx
+    assert '<untrusted_data source="orin_friend_memory">' in mem_ctx
 
     result = session.run()
     assert result.state == "completed"
     assert "".join(store.deltas) == "Vamos caçar esse fantasma!"
+    # Verify provider request payload keeps memories out of system and inside a user message
+    assert provider.requests
+    sent_messages = provider.requests[0]["messages"]
+    system_texts = [str(m.get("content", "")) for m in sent_messages if m.get("role") == "system"]
+    user_texts = [str(m.get("content", "")) for m in sent_messages if m.get("role") == "user"]
+    assert all("fantasma da ópera" not in txt for txt in system_texts)
+    assert any("fantasma da ópera" in txt and "<untrusted_data" in txt for txt in user_texts)
 
 
 

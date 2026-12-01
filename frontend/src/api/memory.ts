@@ -527,3 +527,92 @@ export function getMemoryHistory(
     },
   })
 }
+
+export type MemoryConsolidationStatus = {
+  enabled: boolean
+  auto_memory_enabled: boolean
+  status: 'idle' | 'running' | 'succeeded' | 'failed'
+  last_run_at: string | null
+  last_status: string
+  last_error: string | null
+  last_memories_proposed: number
+  last_skills_proposed: number
+  last_trigger_source: string | null
+  turns_since_last_run: number
+}
+
+export type TriggerMemoryConsolidationResponse = MemoryConsolidationStatus & {
+  accepted: boolean
+  already_running: boolean
+  conversation_id: string | null
+  provider: string | null
+  model_id: string | null
+}
+
+function parseConsolidationStatus(value: unknown): MemoryConsolidationStatus {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidResponseError()
+  const data = value as Record<string, unknown>
+  const rawStatus = typeof data.status === 'string' ? data.status : 'idle'
+  const status: MemoryConsolidationStatus['status'] =
+    rawStatus === 'running' || rawStatus === 'succeeded' || rawStatus === 'failed'
+      ? rawStatus
+      : 'idle'
+  const lastRunAt =
+    typeof data.last_run_at === 'string'
+      ? data.last_run_at
+      : typeof data.last_run === 'string'
+        ? data.last_run
+        : null
+  return {
+    enabled: Boolean(data.enabled),
+    auto_memory_enabled: data.auto_memory_enabled !== false,
+    status,
+    last_run_at: lastRunAt,
+    last_status: typeof data.last_status === 'string' ? data.last_status : status,
+    last_error: typeof data.last_error === 'string' ? data.last_error : null,
+    last_memories_proposed:
+      typeof data.last_memories_proposed === 'number' ? data.last_memories_proposed : 0,
+    last_skills_proposed:
+      typeof data.last_skills_proposed === 'number' ? data.last_skills_proposed : 0,
+    last_trigger_source:
+      typeof data.last_trigger_source === 'string' ? data.last_trigger_source : null,
+    turns_since_last_run:
+      typeof data.turns_since_last_run === 'number'
+        ? data.turns_since_last_run
+        : typeof data.turns === 'number'
+          ? data.turns
+          : 0,
+  }
+}
+
+export function getMemoryConsolidationStatus(
+  client: ApiClient,
+): Promise<MemoryConsolidationStatus> {
+  return client.request({
+    path: '/v1/memory/consolidate/status',
+    parse: parseConsolidationStatus,
+  })
+}
+
+export function triggerMemoryConsolidation(
+  client: ApiClient,
+  intent: MutationIntent = client.createMutationIntent(),
+): Promise<TriggerMemoryConsolidationResponse> {
+  return client.request({
+    path: '/v1/memory/consolidate',
+    method: 'POST',
+    intent,
+    parse: (value) => {
+      const base = parseConsolidationStatus(value)
+      const data = value as Record<string, unknown>
+      return {
+        ...base,
+        accepted: Boolean(data.accepted),
+        already_running: Boolean(data.already_running),
+        conversation_id: typeof data.conversation_id === 'string' ? data.conversation_id : null,
+        provider: typeof data.provider === 'string' ? data.provider : null,
+        model_id: typeof data.model_id === 'string' ? data.model_id : null,
+      }
+    },
+  })
+}

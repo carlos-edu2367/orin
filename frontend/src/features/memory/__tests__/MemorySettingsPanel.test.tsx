@@ -25,6 +25,23 @@ type RawMemorySetting = {
 function initialMemorySettings(): RawMemorySetting[] {
   return [
     {
+      path: 'autoDreamEnabled',
+      type: 'boolean',
+      group: 'memory',
+      label: 'Análise automática de conversas (autoDream)',
+      description: 'Consolida memórias e propõe skills automaticamente em segundo plano. Consome tokens extras.',
+      scope: 'user_only',
+      default: false,
+      value: false,
+      layer: 'default',
+      user_value: null,
+      has_user_override: false,
+      minimum: null,
+      maximum: null,
+      choices: null,
+      locked: false,
+    },
+    {
       path: 'memory.quarantine.enabled',
       type: 'boolean',
       group: 'memory',
@@ -147,9 +164,21 @@ function initialMemorySettings(): RawMemorySetting[] {
 }
 
 describe('MemorySettingsPanel', () => {
-  it('renders all 7 memory keys with origin layer, manual approval warning, toggles and resets to default', async () => {
+  it('renders all 8 memory keys including autoDreamEnabled with origin layer, manual approval warning, toggles, manual consolidation run and resets to default', async () => {
     const user = userEvent.setup()
     let items = initialMemorySettings()
+    let consolidationStatus = {
+      enabled: false,
+      auto_memory_enabled: true,
+      status: 'idle',
+      last_run_at: null as string | null,
+      last_status: 'idle',
+      last_error: null as string | null,
+      last_memories_proposed: 0,
+      last_skills_proposed: 0,
+      last_trigger_source: null as string | null,
+      turns_since_last_run: 0,
+    }
 
     const request = vi.fn(
       async (opts: {
@@ -159,6 +188,28 @@ describe('MemorySettingsPanel', () => {
         body?: { changes?: Record<string, unknown> }
         parse: (value: unknown) => unknown
       }) => {
+        if (opts.path === '/v1/memory/consolidate/status') {
+          return opts.parse(consolidationStatus)
+        }
+        if (opts.path === '/v1/memory/consolidate' && opts.method === 'POST') {
+          consolidationStatus = {
+            ...consolidationStatus,
+            status: 'succeeded',
+            last_status: 'succeeded',
+            last_run_at: '2026-12-01T12:00:00Z',
+            last_memories_proposed: 2,
+            last_skills_proposed: 1,
+            last_trigger_source: 'manual',
+          }
+          return opts.parse({
+            accepted: true,
+            already_running: false,
+            conversation_id: 'conv-1',
+            provider: 'openai',
+            model_id: 'gpt-test',
+            ...consolidationStatus,
+          })
+        }
         expect(opts.path).toBe('/v1/settings/orchestration')
         if (opts.method === 'PUT' && opts.body?.changes) {
           for (const [key, value] of Object.entries(opts.body.changes)) {
@@ -188,7 +239,10 @@ describe('MemorySettingsPanel', () => {
       },
     )
 
-    const client = { request } as unknown as ApiClient
+    const client = {
+      request,
+      createMutationIntent: () => ({ idempotencyKey: 'k1', correlationId: 'c1' }),
+    } as unknown as ApiClient
     const { container } = render(<MemorySettingsPanel client={client} />)
 
     await waitFor(() => {
@@ -196,6 +250,7 @@ describe('MemorySettingsPanel', () => {
     })
 
     for (const path of [
+      'autoDreamEnabled',
       'memory.agent.enabled',
       'memory.agent.maxPromptChars',
       'memory.agent.learnFromVerifiedOnly',
@@ -207,6 +262,13 @@ describe('MemorySettingsPanel', () => {
       expect(screen.getByTestId(`memory-setting-row-${path}`)).toBeInTheDocument()
       expect(screen.getByTestId(`memory-setting-layer-${path}`)).toHaveTextContent('Padrão')
     }
+
+    // autoDream card renders cost notice and manual run button
+    expect(screen.getByTestId('memory-autodream-card')).toHaveTextContent(/tokens/i)
+    await user.click(screen.getByTestId('memory-autodream-run'))
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-autodream-status')).toHaveTextContent(/2 memórias, 1 skills/i)
+    })
 
     // Warning about manual approval when selfVerify and verifier are off
     expect(screen.getByTestId('memory-verified-only-warning')).toHaveTextContent(/aprovação manual/i)

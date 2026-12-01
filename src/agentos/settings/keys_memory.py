@@ -62,6 +62,19 @@ MEMORY_KEYS: tuple[SettingKey, ...] = (
         description="Habilita a verificação automática de contradições entre memórias ativas e arquivos de instrução do workspace.",
     ),
     SettingKey(
+        path="autoDreamEnabled",
+        type="boolean",
+        default=False,
+        scope=Scope.USER_ONLY,
+        group="memory",
+        label="Análise automática de conversas (autoDream)",
+        description=(
+            "Analisa conversas recentes em segundo plano (no máximo uma vez a cada 24 horas após 5 turnos) "
+            "para propor memórias e skills. Aviso de custo: quando habilitado, realiza chamadas extras ao "
+            "modelo configurado e consome tokens do seu provedor ativo."
+        ),
+    ),
+    SettingKey(
         path="memory.tombstoneRetentionDays",
         type="number",
         default=90,

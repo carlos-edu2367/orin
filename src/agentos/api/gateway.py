@@ -480,6 +480,8 @@ class ApiServices:
         quota_poller: object | None = None,
         context_observations: object | None = None,
         verification_reviews: object | None = None,
+        memory_consolidation_runner: Callable[[str], Any] | None = None,
+        memory_consolidation_state: object | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -523,6 +525,8 @@ class ApiServices:
         self.quota_poller = quota_poller
         self.context_observations = context_observations
         self.verification_reviews = verification_reviews
+        self.memory_consolidation_runner = memory_consolidation_runner
+        self.memory_consolidation_state = memory_consolidation_state
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -3514,6 +3518,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_context_window_routes(app, services, principal_for)
     from .memory_lint_routes import register_memory_lint_routes
     register_memory_lint_routes(app, services, principal_for)
+    from .memory_consolidation_routes import register_memory_consolidation_routes
+    register_memory_consolidation_routes(app, services, principal_for)
     from .memory_review_routes import register_memory_review_routes
     register_memory_review_routes(app, services, principal_for)
     from .agent_message_routes import register_agent_message_routes

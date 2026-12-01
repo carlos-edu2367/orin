@@ -3183,6 +3183,16 @@ class NativeTurnRunner:
                     "text": volatile_text,
                 }
             )
+        memory_user_ctx = str(getattr(self.runtime, "memory_user_context", "") or "").strip()
+        if memory_user_ctx:
+            from .reminders import MAX_MEMORY_SECTION_CHARS
+
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": system_reminder(memory_user_ctx, limit=MAX_MEMORY_SECTION_CHARS + 1024),
+                }
+            )
         if reminder_body:
             blocks.append({"type": "text", "text": reminder_body})
             from .message_ack import ack_delivered_reminders

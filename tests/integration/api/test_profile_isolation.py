@@ -153,6 +153,8 @@ SCOPED = {
     ("DELETE", "/v1/context/windows/{provider}/{model_id:path}"),
     ("GET", "/v1/quota/stream"),
     ("POST", "/v1/memory/lint"),
+    ("POST", "/v1/memory/consolidate"),
+    ("GET", "/v1/memory/consolidate/status"),
     ("POST", "/v1/pipelines/validate"),  # stateless: checks the YAML text it receives
 }
 CREATE = {
