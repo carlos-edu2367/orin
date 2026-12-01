@@ -20,6 +20,7 @@ from agentos.installation import OrinPaths, RuntimeProfile, orin_paths, runtime_
 
 from .internal import SERVICES, run_service
 from .desktop import focus_desktop
+from .log_rotation import follow_file, tail_file
 from .ports import DEFAULT_PORT, port_is_listening
 from .probes import http_probe
 from .state import (
@@ -258,22 +259,11 @@ def command_logs(arguments: argparse.Namespace, paths: OrinPaths, console: Conso
 
 
 def _tail(path: Path, lines: int) -> list[str]:
-    try:
-        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    return content[-max(lines, 1):]
+    return tail_file(path, lines)
 
 
 def _follow(path: Path, console: Console) -> None:
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        handle.seek(0, 2)
-        while True:
-            line = handle.readline()
-            if line:
-                console.line(line.rstrip("\n"))
-                continue
-            sleep(0.3)
+    follow_file(path, console.line)
 
 
 def command_autostart(arguments: argparse.Namespace, profile: RuntimeProfile, console: Console) -> int:

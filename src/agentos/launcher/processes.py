@@ -23,7 +23,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, sleep
-from typing import IO, Sequence
+from typing import Sequence
+
+from .log_rotation import PipeLogPump, RotatingByteLogWriter, tail_file
 
 _WINDOWS = os.name == "nt"
 
@@ -197,32 +199,57 @@ class SupervisedProcess:
     command: tuple[str, ...]
     log_path: Path
     process: subprocess.Popen[bytes] | None = None
-    _log: IO[bytes] | None = field(default=None, repr=False)
+    log_max_bytes: int | None = field(default=None, repr=False)
+    log_backup_count: int | None = field(default=None, repr=False)
+    _log_writer: RotatingByteLogWriter | None = field(default=None, repr=False)
+    _log_pump: PipeLogPump | None = field(default=None, repr=False)
 
     @property
     def pid(self) -> int | None:
         return self.process.pid if self.process is not None else None
 
     def start(self, *, environment: dict[str, str], cwd: Path, group: ProcessGroup) -> None:
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log = open(self.log_path, "ab", buffering=0)  # noqa: SIM115 - closed in stop()
-        self._log.write(f"\n--- {self.name} started ---\n".encode())
-        creation_flags = 0
-        if _WINDOWS:
-            creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
-            if not _attached_to_console():
-                creation_flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        self.process = subprocess.Popen(  # noqa: S603 - command comes from the runtime profile, never from user input
-            list(self.command),
-            cwd=str(cwd),
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=self._log,
-            stderr=subprocess.STDOUT,
-            creationflags=creation_flags,
-            start_new_session=not _WINDOWS,
-            close_fds=True,
+        self._close_log()
+        writer = RotatingByteLogWriter(
+            self.log_path,
+            max_bytes=self.log_max_bytes,
+            backup_count=self.log_backup_count,
         )
+        spawned: subprocess.Popen[bytes] | None = None
+        try:
+            writer.write(f"\n--- {self.name} started ---\n".encode())
+            creation_flags = 0
+            if _WINDOWS:
+                creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP
+                if not _attached_to_console():
+                    creation_flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            spawned = subprocess.Popen(  # noqa: S603 - command comes from the runtime profile, never from user input
+                list(self.command),
+                cwd=str(cwd),
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=creation_flags,
+                start_new_session=not _WINDOWS,
+                close_fds=True,
+            )
+            self.process = spawned
+            stdout = getattr(spawned, "stdout", None)
+            if stdout is not None:
+                pump = PipeLogPump(stdout, writer, name=self.name)
+                self._log_writer = writer
+                self._log_pump = pump
+            else:
+                writer.close()
+                self._log_writer = None
+                self._log_pump = None
+        except Exception:
+            if spawned is not None:
+                _cleanup_aborted_process(spawned)
+                self.process = None
+            writer.close()
+            raise
         try:
             group.adopt(self.process.pid, root_handle=getattr(self.process, "_handle", None))
         except TypeError:
@@ -238,11 +265,10 @@ class SupervisedProcess:
 
     def tail(self, lines: int = 12) -> str:
         """The end of this child's log, for an error message worth reading."""
-        try:
-            content = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return ""
-        return "\n".join(content[-lines:])
+        pump = self._log_pump
+        if self.exited() is not None and pump is not None:
+            pump.join(timeout=2.0)
+        return "\n".join(tail_file(self.log_path, lines))
 
     def stop(self, *, grace: float = 8.0) -> None:
         process = self.process
@@ -278,12 +304,35 @@ class SupervisedProcess:
         return process.poll() is not None
 
     def _close_log(self) -> None:
-        log, self._log = self._log, None
-        if log is not None:
+        pump, self._log_pump = self._log_pump, None
+        writer, self._log_writer = self._log_writer, None
+        if pump is not None:
+            pump.join(timeout=2.0)
+        if writer is not None:
+            writer.close()
+
+
+def _cleanup_aborted_process(process: subprocess.Popen[bytes]) -> None:
+    """Terminate a freshly spawned process when log pump setup fails after Popen."""
+    stdout = getattr(process, "stdout", None)
+    if stdout is not None:
+        try:
+            stdout.close()
+        except (OSError, ValueError):
+            pass
+    try:
+        if process.poll() is None:
+            process.terminate()
             try:
-                log.close()
-            except OSError:
-                pass
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+    except (OSError, ValueError):
+        pass
 
 
 def child_environment(base: dict[str, str] | None, overrides: dict[str, str]) -> dict[str, str]:

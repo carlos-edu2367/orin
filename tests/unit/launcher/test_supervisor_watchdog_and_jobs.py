@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import io
 import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,16 +56,17 @@ def test_launch_desktop_closes_parent_log_handle(tmp_path: Path) -> None:
         opened_files.append(fh)
         return fh
 
-    fake_proc = MagicMock()
+    fake_proc = MagicMock(stdout=None)
     with (
         patch.dict("os.environ", {"ORIN_ELECTRON_EXECUTABLE": str(exe)}),
         patch("builtins.open", side_effect=tracking_open),
-        patch("subprocess.Popen", return_value=fake_proc),
+        patch("subprocess.Popen", return_value=fake_proc) as popen_mock,
     ):
         launch_desktop(paths, profile, status)
 
-    assert len(opened_files) == 1
-    assert opened_files[0].closed is True  # type: ignore[attr-defined]
+    assert len(opened_files) == 2
+    assert all(fh.closed is True for fh in opened_files)  # type: ignore[attr-defined]
+    assert popen_mock.call_args.kwargs["stdout"] == subprocess.PIPE
 
 
 def test_supervisor_restarts_hung_backend_in_place_preserving_shutdown_order(tmp_path: Path) -> None:

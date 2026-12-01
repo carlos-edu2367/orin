@@ -509,18 +509,34 @@ class Supervisor:
         if self.desktop_status is not None:
             self.desktop_status.stopped(message)
 
+    def _close_desktop_logs(self) -> None:
+        desktop_process = self.desktop_process
+        if desktop_process is None:
+            return
+        close_logs = getattr(desktop_process, "close_logs", None)
+        if callable(close_logs):
+            # Never block supervisor shutdown if Electron is still exiting.
+            process = getattr(desktop_process, "process", None)
+            exited = process is not None and process.poll() is not None
+            try:
+                close_logs(timeout=2.0 if exited else 0.1)
+            except Exception:
+                self.log.debug("could not close desktop log pump cleanly", exc_info=True)
+
     # -- shutdown -------------------------------------------------------
 
     def _rollback(self) -> None:
         """Undo a partial startup, newest first."""
         revoke_api_token(self.paths.run)
         if not self.children:
+            self._close_desktop_logs()
             self.group.close()
             return
         request_stop(self.paths)
         try:
             self.console.stopping()
             self._stop_children()
+            self._close_desktop_logs()
             self.group.close()
         finally:
             clear_stop_request(self.paths)
@@ -554,6 +570,7 @@ class Supervisor:
         clear_stop_request(self.paths)
         revoke_api_token(self.paths.run)
         self._desktop_stopped("Orin foi encerrado.")
+        self._close_desktop_logs()
         self.console.stopped()
 
     # -- supervision ----------------------------------------------------

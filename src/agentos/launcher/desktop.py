@@ -10,6 +10,7 @@ from pathlib import Path
 from agentos.installation import OrinPaths, RuntimeProfile
 
 from .desktop_status import DesktopStatusWriter
+from .log_rotation import PipeLogPump, RotatingByteLogWriter
 
 
 class DesktopUnavailable(RuntimeError):
@@ -20,6 +21,16 @@ class DesktopUnavailable(RuntimeError):
 class DesktopProcess:
     process: subprocess.Popen[bytes]
     log_path: Path
+    _log_pump: PipeLogPump | None = None
+    _log_writer: RotatingByteLogWriter | None = None
+
+    def close_logs(self, timeout: float = 2.0) -> None:
+        pump, self._log_pump = self._log_pump, None
+        writer, self._log_writer = self._log_writer, None
+        if pump is not None:
+            pump.join(timeout=timeout)
+        if writer is not None:
+            writer.close()
 
 
 def launch_desktop(
@@ -42,22 +53,66 @@ def launch_desktop(
         command.append("--background")
 
     log_path = paths.logs / "desktop.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log = open(log_path, "ab", buffering=0)  # noqa: SIM115 - inherited by the child on spawn
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if focus_only:
+        process = subprocess.Popen(  # noqa: S603 - paths come from this installation, never a renderer or CLI string
+            command,
+            cwd=str(_desktop_working_directory(profile)),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=creationflags,
+        )
+        return DesktopProcess(process, log_path)
+
+    writer = RotatingByteLogWriter(log_path)
+    process: subprocess.Popen[bytes] | None = None
     try:
         process = subprocess.Popen(  # noqa: S603 - paths come from this installation, never a renderer or CLI string
             command,
             cwd=str(_desktop_working_directory(profile)),
             stdin=subprocess.DEVNULL,
-            stdout=log,
+            stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             close_fds=True,
             creationflags=creationflags,
         )
-    finally:
-        log.close()
+        stdout = getattr(process, "stdout", None)
+        if stdout is not None:
+            pump = PipeLogPump(stdout, writer, name="desktop")
+            return DesktopProcess(process, log_path, _log_pump=pump, _log_writer=writer)
+    except Exception:
+        if process is not None:
+            _cleanup_aborted_process(process)
+        writer.close()
+        raise
+
+    writer.close()
     return DesktopProcess(process, log_path)
+
+
+def _cleanup_aborted_process(process: subprocess.Popen[bytes]) -> None:
+    """Terminate a freshly spawned process if pump setup fails right after Popen."""
+    stdout = getattr(process, "stdout", None)
+    if stdout is not None:
+        try:
+            stdout.close()
+        except (OSError, ValueError):
+            pass
+    try:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+    except (OSError, ValueError):
+        pass
 
 
 def focus_desktop(paths: OrinPaths, profile: RuntimeProfile) -> bool:
