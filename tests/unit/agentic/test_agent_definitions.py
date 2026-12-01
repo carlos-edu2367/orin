@@ -146,3 +146,203 @@ def test_a_repository_cannot_replace_a_builtin_agent(tmp_path: Path, name: str) 
 def test_a_person_may_still_replace_a_builtin_agent(tmp_path: Path) -> None:
     _agent(orin_user_dir(), "plan.md", "---\nname: plan\ndescription: my planner\n---\nx")
     assert load_agent_definitions(workspace_root=None, trusted=False).get("plan").description == "my planner"
+
+
+def test_parse_agent_file_and_mapping_preserve_mcp_wildcards_and_match(tmp_path: Path) -> None:
+    """R5-5C + R5-5B: real .md agent files and JSON mappings keep '*' wildcards and match MCP patterns."""
+    from agentos.agentic.agent_definitions import agents_from_mapping, inherit_agent_tool_policy
+
+    md_all = tmp_path / "no-mcp.md"
+    md_all.write_text(
+        "---\nname: no-mcp\ndescription: blocks all mcp\ndisallowedTools: [mcp__*]\n---\nBody\n",
+        encoding="utf-8",
+    )
+    def_all = parse_agent_file(md_all, origin="project")
+    assert def_all.disallowed_tools == ("mcp__*",)
+    pol_all = AgentToolPolicy(None, def_all)
+    assert not pol_all.allows("mcp__srv__danger", ("mcp",))
+    assert not pol_all.allows("mcp__other__echo", ("mcp",))
+    assert pol_all.allows("read_file", ())
+
+    md_srv = tmp_path / "no-srv.md"
+    md_srv.write_text(
+        "---\nname: no-srv\ndescription: blocks srv mcp\ndisallowedTools:\n  - mcp__srv__*\n  - CALL_MCP_TOOL\n---\nBody\n",
+        encoding="utf-8",
+    )
+    def_srv = parse_agent_file(md_srv, origin="project")
+    assert def_srv.disallowed_tools == ("mcp__srv__*", "CALL_MCP_TOOL")
+    pol_srv = AgentToolPolicy(None, def_srv)
+    assert not pol_srv.allows("mcp__srv__danger", ("mcp",))
+    assert not pol_srv.allows("call_mcp_tool", ("mcp",))
+    assert pol_srv.allows("mcp__other__echo", ("mcp",))
+
+    md_allow = tmp_path / "allow-srv.md"
+    md_allow.write_text(
+        "---\nname: allow-srv\ndescription: allows srv wildcard\ntools: [Read, mcp__srv__*]\n---\nBody\n",
+        encoding="utf-8",
+    )
+    def_allow = parse_agent_file(md_allow, origin="project")
+    assert def_allow.tools == ("Read", "mcp__srv__*")
+    pol_allow = AgentToolPolicy(None, def_allow)
+    assert pol_allow.allows("read_file", ())
+    assert pol_allow.allows("mcp__srv__echo", ("mcp",))
+    assert not pol_allow.allows("mcp__other__echo", ("mcp",))
+
+    md_star = tmp_path / "all-tools.md"
+    md_star.write_text(
+        "---\nname: all-tools\ndescription: all tools star\ntools: \"*\"\n---\nBody\n",
+        encoding="utf-8",
+    )
+    assert parse_agent_file(md_star, origin="project").tools is None
+
+    # JSON mapping preserves MCP wildcards too
+    defs, errs = agents_from_mapping({
+        "json-agent": {
+            "description": "from json",
+            "prompt": "work",
+            "tools": ["Read", "mcp__srv__*"],
+            "disallowedTools": ["mcp__srv__danger", "mcp__bad__*"],
+        }
+    })
+    assert errs == [] and len(defs) == 1
+    assert defs[0].tools == ("Read", "mcp__srv__*")
+    assert defs[0].disallowed_tools == ("mcp__srv__danger", "mcp__bad__*")
+    pol_json = AgentToolPolicy(None, defs[0])
+    assert pol_json.allows("mcp__srv__echo", ("mcp",))
+    assert not pol_json.allows("mcp__srv__danger", ("mcp",))
+    assert not pol_json.allows("mcp__bad__x", ("mcp",))
+
+    # Uppercase slug normalization (R5-5B) and no prefix-matching without '*' (R6)
+    pol_edge = AgentToolPolicy(
+        None,
+        AgentDefinition(
+            name="edge",
+            description="d",
+            prompt="p",
+            origin="project",
+            disallowed_tools=("mcp__srv__", "mcp__UPPER__*", "mcp__Mixed__danger"),
+        ),
+    )
+    assert pol_edge.allows("mcp__srv__echo", ("mcp",))  # without '*', exact match only
+    assert not pol_edge.allows("mcp__upper__foo", ("mcp",))
+    assert not pol_edge.allows("mcp__mixed__danger", ("mcp",))
+    assert pol_edge.allows("mcp__other__echo", ("mcp",))
+
+    # inherit_agent_tool_policy never widens when combining independent policies
+    p_base = AgentToolPolicy(None, AgentDefinition(name="b", description="d", prompt="p", origin="project", tools=("Read", "mcp__srv__echo")))
+    p_caller = AgentToolPolicy(None, AgentDefinition(name="c", description="d", prompt="p", origin="project", disallowed_tools=("mcp__srv__echo",)))
+    combined = inherit_agent_tool_policy(p_base, p_caller)
+    assert combined is not None
+    assert combined.allows("read_file", ())
+    assert not combined.allows("mcp__srv__echo", ("mcp",))
+    assert not combined.allows("write_file", ())
+
+
+@pytest.mark.parametrize(
+    ("pattern", "name", "expected"),
+    [
+        # Public alias canonicalization via table (exact, never prefix)
+        ("CallMcpTool", "call_mcp_tool", True),
+        ("call_mcp_tool", "CallMcpTool", True),
+        ("CALL_MCP_TOOL", "CallMcpTool", True),
+        ("Read", "read_file", True),
+        ("Read", "read_file_extra", False),
+        ("Bash", "run_command", True),
+        # Patterns WITHOUT '*': strict canonical equality (except server-level mcp__<slug> shorthand)
+        ("mcp__srv__read", "mcp__srv__read", True),
+        ("mcp__srv__read", "mcp__srv__read__admin", False),
+        ("mcp__srv", "mcp__srv__read", True),
+        ("mcp__srv", "mcp__srv2__read", False),
+        ("mcp__", "mcp__srv__read", False),
+        ("mcp__srv__", "mcp__srv__read", False),
+        ("mcp__Srv__danger", "mcp__srv__danger", True),
+        ("mcp__srv__a.b", "mcp__srv__aXb", False),
+        ("mcp__srv__a.b", "mcp__srv__a.b", True),
+        # Patterns WITH '*': anchored full-name glob, '*' matches anything including '__', other chars escaped
+        ("mcp__*", "mcp__srv__danger", True),
+        ("mcp__*", "call_mcp_tool", False),
+        ("mcp__srv__*", "mcp__srv__read", True),
+        ("mcp__srv__*", "mcp__srv__read__admin", True),
+        ("mcp__srv__*", "mcp__srv2__danger", False),
+        ("mcp__UPPER__*", "mcp__upper__foo", True),
+        ("mcp__*__danger", "mcp__srv__danger", True),
+        ("mcp__*__danger", "mcp__other__danger", True),
+        ("mcp__*__danger", "mcp__srv__read", False),
+        ("mcp__srv__*danger", "mcp__srv__super_danger", True),
+        ("mcp__srv__*danger", "mcp__srv__danger", True),
+        ("mcp__srv__*danger", "mcp__srv__danger_extra", False),
+        ("mcp__srv__da*er", "mcp__srv__danger", True),
+        ("mcp__srv__da*er", "mcp__srv__da_x_er", True),
+        ("mcp__srv__da*er", "mcp__srv__danger2", False),
+        ("mcp__srv__d*n*", "mcp__srv__danger", True),
+        ("mcp__srv__d*n*", "mcp__srv__read", False),
+        ("mcp__srv__a.b*", "mcp__srv__a.b1", True),
+        ("mcp__srv__a.b*", "mcp__srv__aXb1", False),
+        ("", "read_file", False),
+        ("read_file", "", False),
+    ],
+)
+def test_match_tool_pattern_table(pattern: str, name: str, expected: bool) -> None:
+    """R6-2A / R6-2C: exact match without '*' and anchored escaped glob with '*'."""
+    from agentos.agentic.agent_definitions import match_tool_pattern
+
+    assert match_tool_pattern(pattern, name) is expected
+
+
+def test_agent_tool_policy_exact_and_mid_wildcards_from_md(tmp_path: Path) -> None:
+    """R6-2A + R6-2C: .md agent files enforce exact allowlist and mid-pattern disallowedTools."""
+    md_allow = tmp_path / "only-read.md"
+    md_allow.write_text(
+        "---\nname: only-read\ndescription: only read\ntools: [CallMcpTool, mcp__srv__read]\n---\nBody\n",
+        encoding="utf-8",
+    )
+    pol_allow = AgentToolPolicy(None, parse_agent_file(md_allow, origin="project"))
+    assert pol_allow.allows("call_mcp_tool", ("mcp",))
+    assert pol_allow.allows("mcp__srv__read", ("mcp",))
+    assert not pol_allow.allows("mcp__srv__read__admin", ("mcp",))
+
+    for idx, (pattern, blocked_tool, allowed_tool) in enumerate([
+        ("mcp__*__danger", "mcp__srv__danger", "mcp__srv__read"),
+        ("mcp__srv__*danger", "mcp__srv__super_danger", "mcp__srv__read"),
+        ("mcp__srv__da*er", "mcp__srv__danger", "mcp__srv__read"),
+        ("mcp__srv__d*n*", "mcp__srv__danger", "mcp__srv__read"),
+    ]):
+        md_deny = tmp_path / f"mid-{idx}.md"
+        md_deny.write_text(
+            f"---\nname: mid-{idx}\ndescription: mid\ndisallowedTools: [{pattern}]\n---\nBody\n",
+            encoding="utf-8",
+        )
+        definition = parse_agent_file(md_deny, origin="project")
+        assert definition.disallowed_tools == (pattern,)
+        pol_deny = AgentToolPolicy(None, definition)
+        assert not pol_deny.allows(blocked_tool, ("mcp",))
+        assert pol_deny.allows(allowed_tool, ("mcp",))
+
+
+def test_inherit_tool_restrictions_monotonic() -> None:
+    """R6-3D: offered_tools intersects (when parent has it) and withheld_tools unions, never widening."""
+    from agentos.agentic.agent_definitions import inherit_tool_restrictions
+
+    # Unrestricted parent -> unchanged (None, empty)
+    assert inherit_tool_restrictions((None, frozenset()), (None, None)) == (None, frozenset())
+
+    # Parent restricts offered + withheld, child unrestricted -> inherits parent exactly
+    offered, withheld = inherit_tool_restrictions(
+        ({"Read", "Agent"}, {"Bash", "CallMcpTool"}),
+        (None, frozenset()),
+    )
+    assert offered == frozenset({"read_file", "run_subagent"})
+    assert withheld == frozenset({"run_command", "call_mcp_tool"})
+
+    # 2 levels: offered intersects, withheld unions (never widens)
+    offered2, withheld2 = inherit_tool_restrictions(
+        ({"Read", "Agent", "Write"}, {"Bash"}),
+        ({"Read", "Bash"}, {"CallMcpTool"}),
+    )
+    assert offered2 == frozenset({"read_file"})
+    assert withheld2 == frozenset({"run_command", "call_mcp_tool"})
+
+    # Empty parent offered stays empty even if child lists tools
+    offered3, _ = inherit_tool_restrictions((frozenset(), frozenset()), ({"Read"}, frozenset()))
+    assert offered3 == frozenset()
+

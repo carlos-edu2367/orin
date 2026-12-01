@@ -50,6 +50,7 @@ from agentos.agentic.tool_text_rules import (
     is_tool_result_block,
     strip_tool_use_records,
 )
+from agentos.agentic.tools._shared import AgentToolError
 from agentos.agentic.tools.public_names import (
     internal_name as _internal_tool_name,
     public_name as _public_tool_name,
@@ -388,8 +389,8 @@ _LIMIT_ABORT_CODES = frozenset({"PROVIDER_TOKEN_LIMIT", "PROVIDER_COST_LIMIT", "
 def _strip_mcp_prefix(name: str) -> str:
     """Drop only the CLI's prefix for Orin's own server; a user MCP tool (mcp__<slug>__<tool>) keeps its name."""
     raw = str(name or "").strip()
-    if raw.startswith(_ORIN_MCP_PREFIX) and len(raw) > len(_ORIN_MCP_PREFIX):
-        return raw[len(_ORIN_MCP_PREFIX):]
+    if raw.lower().startswith(_ORIN_MCP_PREFIX) and len(raw) > len(_ORIN_MCP_PREFIX):
+        return raw[len(_ORIN_MCP_PREFIX):].strip()
     return raw
 
 
@@ -798,6 +799,11 @@ class ToolBatchCollector:
         return entry.result
 
 
+_DISPATCHED_MCP_TOOL_META_KEY = "_orin_dispatched_mcp_tool"
+_DISPATCHED_MCP_TOKEN_META_KEY = "_orin_dispatched_mcp_token"
+_DISPATCHED_MCP_WRAPPER_ASK_META_KEY = "_orin_dispatched_mcp_wrapper_ask"
+
+
 class RuntimeToolExecutor(ToolExecutor):
     """Bridges MCP `tools/list` and `tools/call` into `AgenticTurnRuntime._run_toolset`."""
 
@@ -826,6 +832,9 @@ class RuntimeToolExecutor(ToolExecutor):
         self._clock = clock
         self._allow_deferral = bool(allow_deferral)
         self.tool_search_dispatcher = bool(tool_search_dispatcher)
+        self._mcp_dispatch_token = object()
+        self._dispatched_mcp_call_ids: set[str] = set()
+        self._dispatched_mcp_wrapper_ask: dict[str, Any] = {}
         configure_dispatcher = getattr(runtime.toolset, "set_native_tool_dispatcher", None)
         if callable(configure_dispatcher):
             configure_dispatcher(self.tool_search_dispatcher)
@@ -950,13 +959,18 @@ class RuntimeToolExecutor(ToolExecutor):
         )
 
     def _resolve_internal_name(self, name: str) -> str:
+        from agentos.agentic.tools.public_names import canonical_tool_name, classify_tool_name
+
         cleaned = _strip_mcp_prefix(name)
-        resolved = cleaned
+        ref = classify_tool_name(cleaned)
+        if ref.is_mcp_surface:
+            return ref.canonical
+        resolved = ref.canonical
         if self.runtime._names is not None:
-            resolved = self.runtime._names.name_in(resolved)
+            resolved = canonical_tool_name(self.runtime._names.name_in(resolved))
         key_for = getattr(self.runtime.toolset, "key_for", None)
         if callable(key_for):
-            resolved = key_for(resolved)
+            resolved = canonical_tool_name(key_for(resolved))
         return str(resolved)
 
     def _is_read_only(self, public_name: str, internal_name: str) -> bool:
@@ -1349,8 +1363,16 @@ class RuntimeToolExecutor(ToolExecutor):
                 is_error=True,
             )
 
+        from agentos.agentic.tools.mcp.admin import (
+            check_phase_tool_allowed,
+            check_tool_visibility,
+            resolve_external_mcp_call_with_policy,
+        )
+        from agentos.agentic.tools.public_names import canonical_tool_name, classify_tool_name
+
         raw_name = _strip_mcp_prefix(request.name)
         internal_name = self._resolve_internal_name(raw_name)
+        tool_ref = classify_tool_name(internal_name)
         toolset = self.runtime.toolset
         sync_restrictions = getattr(toolset, "set_tool_restrictions", None)
         if callable(sync_restrictions):
@@ -1359,35 +1381,54 @@ class RuntimeToolExecutor(ToolExecutor):
                 withheld_tools=getattr(self.runtime, "withheld_tools", ()),
             )
         self._maybe_refresh_live_specs()
-        active_mcp = set(getattr(toolset, "active_mcp_tool_names", ()) or ())
+        active_mcp = {
+            canonical_tool_name(item)
+            for item in (getattr(toolset, "active_mcp_tool_names", ()) or ())
+            if isinstance(item, str) and item.strip()
+        }
         withheld = getattr(self.runtime, "withheld_tools", ()) or ()
+        norm_withheld = {canonical_tool_name(item) for item in withheld if isinstance(item, str) and item.strip()}
         offered = getattr(self.runtime, "offered_tools", None)
-        deferred = set(getattr(toolset, "deferred_tool_names", ()) or ())
+        norm_offered = (
+            {canonical_tool_name(item) for item in offered if isinstance(item, str) and item.strip()}
+            if offered is not None
+            else None
+        )
+        deferred = set() if tool_ref.is_mcp_surface else set(getattr(toolset, "deferred_tool_names", ()) or ())
         discovered = set(getattr(toolset, "discovered_tool_names", ()) or ())
+        is_dispatched_mcp = (
+            isinstance(request.meta, Mapping)
+            and request.meta.get(_DISPATCHED_MCP_TOOL_META_KEY) == tool_ref.canonical
+            and request.meta.get(_DISPATCHED_MCP_TOKEN_META_KEY) is self._mcp_dispatch_token
+            and tool_ref.is_external_mcp
+        )
 
+        vis_err = check_tool_visibility(
+            self.runtime,
+            raw_name,
+            tool_ref.canonical,
+            is_dispatched_mcp=is_dispatched_mcp,
+            tool_ref=tool_ref,
+        )
         if (
-            internal_name in withheld
-            or raw_name in withheld
+            vis_err is not None
             or (
-                offered is not None
-                and internal_name not in offered
-                and raw_name not in offered
-                and internal_name not in active_mcp
-            )
-            or (
-                internal_name not in self._valid_internal_names
-                and raw_name not in self._valid_public_names
-                and internal_name not in active_mcp
-                and internal_name not in deferred
-                and internal_name not in discovered
+                not is_dispatched_mcp
+                and (
+                    tool_ref.canonical not in self._valid_internal_names
+                    and raw_name not in self._valid_public_names
+                    and tool_ref.canonical not in active_mcp
+                    and tool_ref.canonical not in deferred
+                    and tool_ref.canonical not in discovered
+                )
             )
         ):
             valid_list = ", ".join(
                 sorted(
                     pub
                     for pub in self._valid_public_names
-                    if self._resolve_internal_name(pub) not in withheld
-                    and (offered is None or self._resolve_internal_name(pub) in offered)
+                    if self._resolve_internal_name(pub) not in norm_withheld
+                    and (norm_offered is None or self._resolve_internal_name(pub) in norm_offered)
                 )
             )
             return ToolCallResult(
@@ -1397,58 +1438,74 @@ class RuntimeToolExecutor(ToolExecutor):
 
         # Resolve the stable transport envelope BEFORE batching: the actual target must pass
         # the same phase, permission, hooks, accounting, cancellation and image pipeline as a direct call.
-        if (
-            self.tool_search_dispatcher
-            and internal_name == "call_mcp_tool"
-            and str(request.arguments.get("server") or "").strip().lower() == "orin"
-        ):
+        if tool_ref.is_call_mcp_tool:
+            if not isinstance(request.arguments, Mapping):
+                return ToolCallResult(
+                    text="Invalid MCP tool invocation (INVALID_ARGUMENTS): arguments must be a JSON object.",
+                    is_error=True,
+                )
+            if (
+                self.tool_search_dispatcher
+                and str(request.arguments.get("server") or "").strip().lower() == "orin"
+            ):
+                try:
+                    if set(request.arguments) - {"server", "tool", "arguments"}:
+                        raise ValueError("Unexpected dispatcher arguments")
+                    target = request.arguments.get("tool")
+                    if not isinstance(target, str) or not target.strip():
+                        raise ValueError("Provide the Orin tool name")
+                    target = _strip_mcp_prefix(target.strip())
+                    target_key = self._resolve_internal_name(target)
+                    target_ref = classify_tool_name(target_key)
+                    if target_ref.is_mcp_surface:
+                        raise ValueError("The orin dispatcher accepts native tools only, without recursive calls")
+                    arguments = request.arguments.get("arguments", {})
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments)
+                    if not isinstance(arguments, Mapping):
+                        raise ValueError("Tool arguments must be a JSON object")
+                except (ValueError, TypeError) as error:
+                    return ToolCallResult(text=f"Invalid Orin tool invocation (INVALID_ARGUMENTS): {error}", is_error=True)
+                call_id = self.correlate(raw_name, request.arguments, request.meta)
+                base_meta = dict(request.meta) if isinstance(request.meta, Mapping) else {}
+                return self.call_tool(ToolCallRequest(
+                    name=target, arguments=dict(arguments),
+                    meta={**base_meta, TOOL_USE_ID_META_KEY: call_id},
+                    cancelled=request.cancelled,
+                ))
+
             try:
-                if set(request.arguments) - {"server", "tool", "arguments"}:
-                    raise ValueError("Unexpected dispatcher arguments")
-                target = request.arguments.get("tool")
-                if not isinstance(target, str) or not target.strip():
-                    raise ValueError("Provide the Orin tool name")
-                target = _strip_mcp_prefix(target.strip())
-                target_key = self._resolve_internal_name(target)
-                if target_key == "call_mcp_tool" or target_key.startswith("mcp__"):
-                    raise ValueError("The orin dispatcher accepts native tools only, without recursive calls")
-                arguments = request.arguments.get("arguments", {})
-                if isinstance(arguments, str):
-                    arguments = json.loads(arguments)
-                if not isinstance(arguments, Mapping):
-                    raise ValueError("Tool arguments must be a JSON object")
-            except (ValueError, TypeError) as error:
-                return ToolCallResult(text=f"Invalid Orin tool invocation: {error}", is_error=True)
+                resolved_name, parsed_args, wrapper_ask = resolve_external_mcp_call_with_policy(
+                    toolset, request.arguments
+                )
+            except AgentToolError as err:
+                return ToolCallResult(text=str(err), is_error=True)
             call_id = self.correlate(raw_name, request.arguments, request.meta)
+            base_meta = dict(request.meta) if isinstance(request.meta, Mapping) else {}
             return self.call_tool(ToolCallRequest(
-                name=target, arguments=dict(arguments),
-                meta={**request.meta, TOOL_USE_ID_META_KEY: call_id},
+                name=resolved_name,
+                arguments=parsed_args,
+                meta={
+                    **base_meta,
+                    TOOL_USE_ID_META_KEY: call_id,
+                    _DISPATCHED_MCP_TOOL_META_KEY: resolved_name,
+                    _DISPATCHED_MCP_TOKEN_META_KEY: self._mcp_dispatch_token,
+                    _DISPATCHED_MCP_WRAPPER_ASK_META_KEY: wrapper_ask,
+                },
                 cancelled=request.cancelled,
             ))
 
-        if self.runtime.phases is not None:
-            phase_schemas = self.runtime._tool_schemas(self.turn)
-            phase_allowed: set[str] = set()
-            for s in phase_schemas:
-                if isinstance(s, Mapping):
-                    fn = s.get("function") if isinstance(s.get("function"), Mapping) else s
-                    sname = str(fn.get("name") or "").strip()
-                    if sname:
-                        phase_allowed.add(self._resolve_internal_name(sname))
-            if internal_name not in phase_allowed and (
-                self.runtime.phases.current == phases.Phase.VERIFY
-                or internal_name not in active_mcp
-            ):
-                allowed_str = ", ".join(sorted(phase_allowed)) or "none"
-                return ToolCallResult(
-                    text=(
-                        f"Tool '{request.name}' is not allowed in phase "
-                        f"'{self.runtime.phases.current.value}'. "
-                        f"Allowed tools in this phase: {allowed_str}"
-                        + phases.toolkit_hint(internal_name, self.runtime.phases.current)
-                    ),
-                    is_error=True,
-                )
+        phase_err = check_phase_tool_allowed(
+            self.runtime,
+            self.turn,
+            request.name,
+            tool_ref.canonical,
+            is_dispatched_mcp=is_dispatched_mcp,
+            resolve_internal_name=self._resolve_internal_name,
+            tool_ref=tool_ref,
+        )
+        if phase_err is not None:
+            return ToolCallResult(text=phase_err, is_error=True)
 
         call_id = self.correlate(raw_name, request.arguments, request.meta)
         with self._corr_lock:
@@ -1472,15 +1529,31 @@ class RuntimeToolExecutor(ToolExecutor):
         cancelled = getattr(request, "cancelled", None)
         if cancelled is not None:
             extra["cancelled"] = cancelled
-        return self._call_collector(
-            call_id,
-            internal_name,
-            request.arguments,
-            message_id=message_id,
-            read_only=read_only,
-            lane=lane,
-            **extra,
+        dispatched_wrapper_ask = (
+            request.meta.get(_DISPATCHED_MCP_WRAPPER_ASK_META_KEY)
+            if is_dispatched_mcp and isinstance(request.meta, Mapping)
+            else None
         )
+        if is_dispatched_mcp:
+            with self._corr_lock:
+                self._dispatched_mcp_call_ids.add(call_id)
+                if dispatched_wrapper_ask is not None:
+                    self._dispatched_mcp_wrapper_ask[call_id] = dispatched_wrapper_ask
+        try:
+            return self._call_collector(
+                call_id,
+                internal_name,
+                request.arguments,
+                message_id=message_id,
+                read_only=read_only,
+                lane=lane,
+                **extra,
+            )
+        finally:
+            if is_dispatched_mcp:
+                with self._corr_lock:
+                    self._dispatched_mcp_call_ids.discard(call_id)
+                    self._dispatched_mcp_wrapper_ask.pop(call_id, None)
 
     def _call_collector(self, *args: Any, **kwargs: Any) -> ToolCallResult:
         with self._in_flight_lock:
@@ -1820,10 +1893,27 @@ class RuntimeToolExecutor(ToolExecutor):
             ]
 
         abort_to_refuse: str | None = None
+        with self._corr_lock:
+            batch_dispatched_mcp = frozenset(
+                ent.call_id for ent in entries if ent.call_id in self._dispatched_mcp_call_ids
+            )
+            batch_wrapper_asks = {
+                ent.call_id: self._dispatched_mcp_wrapper_ask[ent.call_id]
+                for ent in entries
+                if ent.call_id in self._dispatched_mcp_wrapper_ask
+            }
         try:
+            if batch_dispatched_mcp:
+                self.runtime._native_dispatched_mcp_call_ids = batch_dispatched_mcp
+            if batch_wrapper_asks:
+                self.runtime._native_dispatched_mcp_wrapper_asks = batch_wrapper_asks
             try:
                 results = self.runtime._run_toolset(self.turn, raw_calls)
             finally:
+                if batch_dispatched_mcp:
+                    self.runtime._native_dispatched_mcp_call_ids = None
+                if batch_wrapper_asks:
+                    self.runtime._native_dispatched_mcp_wrapper_asks = None
                 with self._commit_lock:
                     if not is_delegation_batch and msg_first_reads is not None:
                         self.runtime._native_message_first_read_keys = None

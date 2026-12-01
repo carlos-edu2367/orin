@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import contextvars
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -56,6 +57,7 @@ CODE_COMPACTION_INSTRUCTION = COMPACTION_INSTRUCTION
 POLICY_REFUSAL_CODES = frozenset({
     "CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED", "CODE_PERMISSION_DENIED",
     "CODE_PLAN_MODE_READONLY", "CODE_PLAN_APPROVAL_REQUIRED",
+    "PHASE_TOOL_NOT_ALLOWED", "TOOL_NOT_ALLOWED",
     "STOPPED_BY_USER",
 })
 
@@ -2819,6 +2821,8 @@ class AgenticTurnRuntime:
         in the order the model requested them.
         """
         from .agent_tools import AgentToolError, ToolOutcome, parse_arguments
+        from .tools.mcp.admin import CALL_MCP_TOOL_ALLOWED_KEYS, resolve_and_gate_tool_call
+        from .tools.public_names import classify_tool_name
 
         is_read_only = getattr(self.toolset, "is_read_only", None)
         is_mutating = getattr(self.toolset, "is_mutating", None)
@@ -2875,19 +2879,42 @@ class AgenticTurnRuntime:
                     withheld_tools=self.withheld_tools,
                 )
             prepared: list[tuple[str, str, dict[str, object] | None, str | None]] = []
+            preflight_outcomes: list[ToolOutcome | None] = []
+            wrapper_asks: list[object | None] = []
+            batch_phase_allowed: set[str] | None = None
+            native_wrapper_asks = getattr(self, "_native_dispatched_mcp_wrapper_asks", None) or {}
             for call in calls:
-                name = str(call.get("name") or "")
+                raw_name = str(call.get("name") or "")
+                tool_ref = classify_tool_name(raw_name)
+                internal_name = tool_ref.canonical
+                name = tool_ref.canonical if tool_ref.is_mcp_surface else raw_name
                 call_id = str(call.get("id") or "")
+                dispatched_ids = getattr(self, "_native_dispatched_mcp_call_ids", None) or ()
+                is_dispatched_mcp = (
+                    bool(call_id)
+                    and call_id in dispatched_ids
+                    and tool_ref.is_external_mcp
+                )
                 argument_names = getattr(self.toolset, "argument_names", None)
                 parsed_args: dict[str, object] | None = None
                 parse_err: str | None = None
                 names_translator = getattr(self, "_names", None)
-                known_keys = names_translator.argument_names(name) if names_translator is not None else None
-                if known_keys is None and callable(argument_names):
-                    known_keys = argument_names(name)
+                if tool_ref.is_call_mcp_tool:
+                    known_keys = CALL_MCP_TOOL_ALLOWED_KEYS
+                elif tool_ref.is_external_mcp:
+                    # Avoid materializing MCP provider definitions before visibility/phase/subagent gates.
+                    known_keys = (
+                        argument_names(name)
+                        if callable(argument_names) and getattr(self.toolset, "_definitions", None) is not None
+                        else None
+                    )
+                else:
+                    known_keys = names_translator.argument_names(name) if names_translator is not None else None
+                    if known_keys is None and callable(argument_names):
+                        known_keys = argument_names(name)
                 try:
                     parsed_args = parse_arguments(call.get("arguments") or "{}", known_keys)
-                    if names_translator is not None and isinstance(parsed_args, dict):
+                    if names_translator is not None and isinstance(parsed_args, dict) and not tool_ref.is_mcp_surface:
                         parsed_args = names_translator.arguments_in(name, parsed_args)
                 except AgentToolError as error:
                     parse_err = str(error)
@@ -2900,6 +2927,23 @@ class AgenticTurnRuntime:
                 except Exception as error:  # noqa: BLE001 - model-chosen values must never crash the turn
                     parsed_args = None
                     parse_err = f"Invalid arguments for {name}: {type(error).__name__}"
+
+                preflight: ToolOutcome | None = None
+                wrapper_ask: object | None = None
+                if parse_err is None:
+                    name, parsed_args, preflight, batch_phase_allowed, wrapper_ask = resolve_and_gate_tool_call(
+                        self,
+                        turn,
+                        raw_name,
+                        internal_name,
+                        parsed_args,
+                        is_dispatched_mcp=is_dispatched_mcp,
+                        phase_allowed=batch_phase_allowed,
+                        tool_ref=tool_ref,
+                    )
+                    if wrapper_ask is None and is_dispatched_mcp and isinstance(native_wrapper_asks, Mapping):
+                        wrapper_ask = native_wrapper_asks.get(call_id)
+
                 started_meta: dict[str, object] = {}
                 if isinstance(parsed_args, Mapping):
                     desc = parsed_args.get("description") or parsed_args.get("subject")
@@ -2923,20 +2967,24 @@ class AgenticTurnRuntime:
                     tool_input=dict(parsed_args) if isinstance(parsed_args, Mapping) else {}, **started_meta,
                 )
                 prepared.append((call_id, name, parsed_args, parse_err))
+                preflight_outcomes.append(preflight)
+                wrapper_asks.append(wrapper_ask)
 
             # A call whose exact (name, arguments) signature already failed
             # earlier in this turn is never invoked again — neither in the pool
             # nor sequentially — it is short-circuited with the earlier error.
             duplicate_prev: list[str | None] = [
                 self._failed_signatures.get(self._signature(name, arguments))
-                if error is None and arguments is not None
+                if error is None and preflight_outcomes[i] is None and arguments is not None
                 else None
-                for _, name, arguments, error in prepared
+                for i, (_, name, arguments, error) in enumerate(prepared)
             ]
             duplicate = [prev is not None for prev in duplicate_prev]
 
             repeated: list[ToolOutcome | None] = [
-                None if error is not None or duplicate[i] else cached_read(name, arguments)
+                None
+                if error is not None or preflight_outcomes[i] is not None or wrapper_asks[i] is not None or duplicate[i]
+                else cached_read(name, arguments)
                 for i, (_, name, arguments, error) in enumerate(prepared)
             ]
 
@@ -2946,7 +2994,7 @@ class AgenticTurnRuntime:
             for i, (_, name, _, error) in enumerate(prepared):
                 if write_seen:
                     repeated[i] = None
-                if error is None and not (callable(is_read_only) and is_read_only(name)):
+                if error is None and preflight_outcomes[i] is None and not (callable(is_read_only) and is_read_only(name)):
                     write_seen = True
 
             # An identical call later in the same batch runs once: the later copy
@@ -2954,7 +3002,7 @@ class AgenticTurnRuntime:
             first_index: list[int | None] = [None] * len(prepared)
             first_seen: dict[str, int] = {}
             for i, (_, name, arguments, error) in enumerate(prepared):
-                if error is not None or arguments is None:
+                if error is not None or preflight_outcomes[i] is not None or wrapper_asks[i] is not None or arguments is None:
                     continue
                 sig = self._signature(name, arguments)
                 if name in {"check_subagent", "read_process_output", "preview_logs", "preview_open"}:
@@ -2979,7 +3027,7 @@ class AgenticTurnRuntime:
                     set(native_msg_keys) if isinstance(native_msg_keys, set) else set()
                 )
                 for i, (_, name, arguments, error) in enumerate(prepared):
-                    if error is not None or not isinstance(arguments, Mapping):
+                    if error is not None or preflight_outcomes[i] is not None or not isinstance(arguments, Mapping):
                         continue
                     path = arguments.get("path")
                     if not isinstance(path, str) or not path:
@@ -2997,6 +3045,8 @@ class AgenticTurnRuntime:
 
             eligible = [
                 error is None
+                and preflight_outcomes[i] is None
+                and wrapper_asks[i] is None
                 and not duplicate[i]
                 and repeated[i] is None
                 and first_index[i] is None
@@ -3083,10 +3133,17 @@ class AgenticTurnRuntime:
                 except Exception:
                     pass
                 # Passed explicitly: the shared _active_invocation_id is not safe under the parallel pool.
-                if _accepts_call_id(self.toolset.invoke):
-                    outcome = self.toolset.invoke(name, arguments, call_id=call_id)
-                else:
-                    outcome = self.toolset.invoke(name, arguments)
+                with_wrapper_ask = getattr(self.toolset, "_with_wrapper_ask", None)
+                wrapper_ask_ctx = (
+                    with_wrapper_ask(wrapper_asks[index])
+                    if wrapper_asks[index] is not None and callable(with_wrapper_ask)
+                    else nullcontext()
+                )
+                with wrapper_ask_ctx:
+                    if _accepts_call_id(self.toolset.invoke):
+                        outcome = self.toolset.invoke(name, arguments, call_id=call_id)
+                    else:
+                        outcome = self.toolset.invoke(name, arguments)
             except Exception as exc:
                 if is_persistence_error(exc):
                     with checkpoint_lock:
@@ -3148,7 +3205,9 @@ class AgenticTurnRuntime:
                 break
             if not eligible[index]:
                 _, name, arguments, error = prepared[index]
-                if same_batch_read[index]:
+                if preflight_outcomes[index] is not None:
+                    outcomes[index] = preflight_outcomes[index]
+                elif same_batch_read[index]:
                     outcomes[index] = ToolOutcome(
                         "failed", "Edição recusada: arquivo lido neste mesmo lote",
                         SAME_BATCH_READ_MESSAGE, {}, "READ_IN_SAME_BATCH",
@@ -3234,14 +3293,21 @@ class AgenticTurnRuntime:
                     # identical retry is allowed again; only back-to-back repeats of
                     # a failing call are short-circuited.
                     self._failed_signatures.clear()
-                elif outcome.status == "failed" and not duplicate[index] and not outcome.payload.get("transient") and outcome.error_code != "READ_IN_SAME_BATCH":
+                elif (
+                    outcome.status == "failed"
+                    and not duplicate[index]
+                    and not outcome.payload.get("transient")
+                    and outcome.error_code != "READ_IN_SAME_BATCH"
+                    and outcome.error_code not in POLICY_REFUSAL_CODES
+                ):
                     self._failed_signatures[sig] = outcome.content
                 self._life(
                     turn, "tool_finished", tool_name=name, invocation_id=call_id, status=outcome.status,
                     summary=outcome.summary, error_code=outcome.error_code, tool_payload=dict(outcome.payload),
-                    tool_arguments=dict(arguments), tool_content=outcome.content,
+                    tool_arguments=dict(arguments) if isinstance(arguments, Mapping) else {}, tool_content=outcome.content,
                 )
-                self._hooks(turn, "PostToolUse", tool_name=name, status=outcome.status)
+                if preflight_outcomes[index] is None:
+                    self._hooks(turn, "PostToolUse", tool_name=name, status=outcome.status)
                 outcome_data = getattr(outcome, "data", None)
                 read_path = (
                     str(outcome_data["path"])
@@ -3714,6 +3780,7 @@ class AgenticTurnRuntime:
                     "claramente o que permanece quebrado ou não verificado."
                 )
             if self.phases.current is not previous:
+                self._failed_signatures.clear()
                 self._life(turn, "phase_changed", phase=str(self.phases.current), previous_phase=str(previous))
             return
         is_mutating = getattr(self.toolset, "is_mutating", None)
@@ -3731,6 +3798,7 @@ class AgenticTurnRuntime:
         if self.phases.current is Phase.EXECUTE and self.contract is not None:
             self._apply_elastic_execute_budget()
         if self.phases.current is not previous:
+            self._failed_signatures.clear()
             self._life(turn, "phase_changed", phase=str(self.phases.current), previous_phase=str(previous))
 
     def _apply_elastic_execute_budget(self) -> None:

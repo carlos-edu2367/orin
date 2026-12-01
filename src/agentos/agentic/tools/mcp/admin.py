@@ -1,13 +1,22 @@
 """Admin tools: methods of AgentToolset that live in their own module (W4 split)."""
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import json
-from typing import Any, Mapping, Literal
+import threading
+from typing import Any, Iterator, Mapping, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentos.agentic.tools._shared import AgentToolError, ToolDefinition, ToolOutcome, _TEXT, _schema
 from agentos.agentic.tools.mcp.resources import McpResourceTools
+from agentos.agentic.tools.public_names import (
+    CanonicalToolRef,
+    canonical_tool_name,
+    classify_tool_name,
+    is_call_mcp_tool_name,
+    is_external_mcp_tool_name,
+)
 from agentos.agentic.tools.spec import ToolSpec, ToolInput
 
 
@@ -439,23 +448,50 @@ class McpTools(McpResourceTools):
             "payload": payload,
         }
 
-    def call_mcp_tool(
+    def resolve_mcp_tool_target(
         self,
         server: str,
         tool: str,
         arguments: Mapping[str, Any] | str | None = None,
-    ) -> ToolOutcome:
+    ) -> tuple[ToolDefinition, dict[str, Any]]:
         from agentos.mcp.models import qualified_tool_name
 
-        if self._read_only_mode:
-            raise AgentToolError("call_mcp_tool is not allowed in read-only mode.")
-        if self._mcp_provider is None:
-            raise AgentToolError("No active MCP servers are connected in this conversation.")
+        access_mode = getattr(self, "_access_mode", "full")
+        if access_mode == "prompt_only":
+            raise AgentToolError(
+                "Tool 'call_mcp_tool' is not allowed in prompt_only subagent mode.",
+                error_code="PROMPT_ONLY_SUBAGENT",
+            )
+        if access_mode == "read_only" or self._read_only_mode:
+            raise AgentToolError(
+                "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
+                error_code="READ_ONLY_SUBAGENT",
+            )
+
+        if server is not None and not isinstance(server, str):
+            raise AgentToolError("'server' must be a string.", error_code="INVALID_ARGUMENTS")
+        if tool is not None and not isinstance(tool, str):
+            raise AgentToolError("'tool' must be a string.", error_code="INVALID_ARGUMENTS")
 
         clean_server = str(server or "").strip()
         clean_tool = str(tool or "").strip()
+        target_ref = classify_tool_name(clean_tool)
+        if clean_server.lower() == "orin" or target_ref.canonical.lower().startswith("mcp__orin__"):
+            raise AgentToolError(
+                "Use native Orin tools directly instead of call_mcp_tool(server='orin', ...).",
+                error_code="INVALID_MCP_SERVER",
+            )
         if not clean_tool:
             raise AgentToolError("Provide the MCP 'tool' name to invoke.")
+
+        if target_ref.is_call_mcp_tool:
+            raise AgentToolError(
+                "Recursive or non-MCP invocation via call_mcp_tool is not allowed.",
+                error_code="RECURSIVE_TOOL_CALL",
+            )
+
+        if self._mcp_provider is None:
+            raise AgentToolError("No active MCP servers are connected in this conversation.")
 
         parsed_args: dict[str, Any] = {}
         if isinstance(arguments, Mapping):
@@ -464,17 +500,17 @@ class McpTools(McpResourceTools):
             try:
                 loaded = json.loads(arguments)
             except ValueError as err:
-                raise AgentToolError(f"Invalid JSON in 'arguments': {err}") from err
+                raise AgentToolError(f"Invalid JSON in 'arguments': {err}", error_code="INVALID_ARGUMENTS") from err
             if not isinstance(loaded, Mapping):
-                raise AgentToolError("'arguments' must be a JSON object.")
+                raise AgentToolError("'arguments' must be a JSON object.", error_code="INVALID_ARGUMENTS")
             parsed_args = dict(loaded)
         elif arguments is not None:
-            raise AgentToolError("'arguments' must be an object/dictionary.")
+            raise AgentToolError("'arguments' must be an object/dictionary.", error_code="INVALID_ARGUMENTS")
 
         self.definitions()
         candidates: list[str] = []
-        if clean_tool.startswith("mcp__"):
-            candidates.append(clean_tool)
+        if target_ref.is_external_mcp:
+            candidates.append(target_ref.canonical)
         if clean_server:
             candidates.append(qualified_tool_name(clean_server.lower(), clean_tool))
             for summary in self.mcp_server_summaries():
@@ -488,9 +524,18 @@ class McpTools(McpResourceTools):
                 break
         if resolved_def is None:
             suffix = f"__{clean_tool}"
+            clean_server_low = clean_server.lower()
+            matching_slugs: set[str] = set()
+            if clean_server_low:
+                matching_slugs.add(clean_server_low)
+                for summary in self.mcp_server_summaries():
+                    if clean_server_low in {summary["slug"].lower(), summary["display_name"].lower()}:
+                        matching_slugs.add(summary["slug"].lower())
             for name, definition in self._by_name.items():
                 if name.startswith("mcp__") and name.endswith(suffix):
-                    if not clean_server or clean_server.lower() in name.lower():
+                    parts = name.split("__", 2)
+                    slug = parts[1].lower() if len(parts) == 3 else ""
+                    if not clean_server_low or slug in matching_slugs:
                         resolved_def = definition
                         break
         if resolved_def is None:
@@ -498,20 +543,532 @@ class McpTools(McpResourceTools):
                 f"MCP tool '{clean_tool}' was not found on server '{clean_server}'. "
                 "Call search_mcp_tools or inspect_mcp_server to check the exact tool name and schema."
             )
+        if resolved_def.name == "call_mcp_tool" or not resolved_def.name.startswith("mcp__"):
+            raise AgentToolError(
+                "Recursive or non-MCP invocation via call_mcp_tool is not allowed.",
+                error_code="RECURSIVE_TOOL_CALL",
+            )
+        return resolved_def, parsed_args
 
-        self._active_mcp_tool_names.add(resolved_def.name)
+    @contextmanager
+    def _with_wrapper_ask(self, wrapper_ask: Any) -> Iterator[None]:
+        tls = getattr(self, "_call_mcp_dispatch_tls", None)
+        if tls is None:
+            tls = threading.local()
+            self._call_mcp_dispatch_tls = tls
+        prev = getattr(tls, "wrapper_ask", None)
+        tls.wrapper_ask = wrapper_ask
         try:
-            raw_result = resolved_def.handler(**parsed_args)
-        except TypeError as err:
-            raise AgentToolError(f"Invalid arguments for MCP tool '{resolved_def.name}': {err}") from err
-        if isinstance(raw_result, ToolOutcome):
-            return raw_result
-        return ToolOutcome(
-            "succeeded",
-            str(raw_result.get("summary") or resolved_def.name)[:240],
-            str(raw_result.get("content") or ""),
-            dict(raw_result.get("payload") or {"tool_kind": "mcp"}),
+            yield
+        finally:
+            tls.wrapper_ask = prev
+
+    def _current_wrapper_ask(self) -> Any:
+        tls = getattr(self, "_call_mcp_dispatch_tls", None)
+        return getattr(tls, "wrapper_ask", None) if tls is not None else None
+
+    def _call_mcp_tool_restricted_outcome(self, *, tool_name: str = "call_mcp_tool") -> ToolOutcome | None:
+        if getattr(self, "_access_mode", "full") == "prompt_only":
+            return ToolOutcome(
+                "failed",
+                "Bloqueado em modo somente pergunta",
+                f"Tool '{tool_name}' is not allowed in prompt_only subagent mode.",
+                {"tool_kind": "agent"},
+                "PROMPT_ONLY_SUBAGENT",
+            )
+        if getattr(self, "_access_mode", "full") == "read_only" or getattr(self, "_read_only_mode", False):
+            return ToolOutcome(
+                "failed",
+                "Bloqueado em subagente somente-leitura",
+                f"Tool '{tool_name}' is not allowed in read-only subagent mode.",
+                {"tool_kind": "mcp"},
+                "READ_ONLY_SUBAGENT",
+            )
+        return None
+
+    def call_mcp_tool(
+        self,
+        server: str,
+        tool: str,
+        arguments: Mapping[str, Any] | str | None = None,
+    ) -> ToolOutcome:
+        tls = getattr(self, "_call_mcp_dispatch_tls", None)
+        if tls is None:
+            tls = threading.local()
+            self._call_mcp_dispatch_tls = tls
+        if getattr(tls, "active", False):
+            raise AgentToolError(
+                "Recursive or non-MCP invocation via call_mcp_tool is not allowed.",
+                error_code="RECURSIVE_TOOL_CALL",
+            )
+        wrapper_ask = _enforce_call_mcp_tool_wrapper_gates(self, {"server": server, "tool": tool})
+        resolved_def, parsed_args = self.resolve_mcp_tool_target(server, tool, arguments)
+        post_wrapper_ask = _enforce_call_mcp_tool_resolved_wrapper_gates(self, resolved_def.name)
+        wrapper_ask = wrapper_ask or post_wrapper_ask
+        tls.active = True
+        try:
+            with_wrapper_ask = getattr(self, "_with_wrapper_ask", None)
+            with (
+                with_wrapper_ask(wrapper_ask)
+                if wrapper_ask is not None and callable(with_wrapper_ask)
+                else nullcontext()
+            ):
+                return self.invoke(resolved_def.name, parsed_args)
+        finally:
+            tls.active = False
+
+
+CALL_MCP_TOOL_ALLOWED_KEYS: frozenset[str] = frozenset({"server", "tool", "arguments"})
+CALL_MCP_TOOL_POLICY_TAGS: tuple[str, ...] = ("mcp", "mutates")
+
+
+def apply_wrapper_ask_decision(base_decision: Any, wrapper_ask: Any) -> Any:
+    """Apply `deny > ask > allow` precedence between wrapper (`call_mcp_tool`) and target (`mcp__*`)."""
+    if wrapper_ask is None or getattr(base_decision, "behavior", None) == "deny":
+        return base_decision
+    if getattr(base_decision, "behavior", None) == "allow" or not getattr(base_decision, "requires_human", False):
+        from agentos.permissions.engine import PermissionDecision
+
+        wrapper_reason = str(getattr(wrapper_ask, "reason", "") or "call_mcp_tool requires confirmation")
+        return PermissionDecision(
+            "ask",
+            f"{wrapper_reason} (wrapper call_mcp_tool)",
+            getattr(wrapper_ask, "rule", None),
+            getattr(wrapper_ask, "source", None),
+            requires_human=True,
         )
+    return base_decision
+
+
+def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = None) -> Any:
+    """Evaluate `call_mcp_tool` as its own tool before any MCP provider resolution.
+
+    Enforces:
+    1. Subagent access restrictions (`prompt_only`, `read_only`, `_read_only_mode`).
+    2. Active subagent `AgentToolPolicy` (`tools` / `disallowedTools`).
+    3. Explicit `permissions.deny` and `permissions.ask` rules for `CallMcpTool` /
+       `call_mcp_tool` / `*` in any settings layer (managed, cli, local, project, user):
+       - `deny` refuses immediately without opening a card (D-04).
+       - `ask` refuses immediately in `dont_ask`, `plan_mode`, or non-interactive runs
+         (`definitions_called == 0`, no card).
+       - `ask` in interactive runs returns a `PermissionDecision("ask", ..., requires_human=True)`
+         so the target `mcp__<slug>__<tool>` still evaluates `deny` first (D-04) and then
+         requires a single human confirmation card even under `full_autonomy` or target `allow`
+         (`deny > ask > allow`).
+       - `allow` on the wrapper never widens the target tool.
+    """
+    access_mode = getattr(toolset, "_access_mode", "full")
+    if access_mode == "prompt_only":
+        raise AgentToolError(
+            "Tool 'call_mcp_tool' is not allowed in prompt_only subagent mode.",
+            error_code="PROMPT_ONLY_SUBAGENT",
+        )
+    if access_mode == "read_only" or getattr(toolset, "_read_only_mode", False):
+        raise AgentToolError(
+            "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
+            error_code="READ_ONLY_SUBAGENT",
+        )
+    policy = getattr(toolset, "_policy", None)
+    allows = getattr(policy, "allows", None)
+    if callable(allows) and not allows("call_mcp_tool", CALL_MCP_TOOL_POLICY_TAGS):
+        raise AgentToolError(
+            "Tool 'call_mcp_tool' is not allowed by the active tool policy.",
+            error_code="TOOL_NOT_ALLOWED",
+        )
+    broker = getattr(toolset, "_permission_broker", None)
+    decide = getattr(broker, "decide", None)
+    if callable(decide):
+        from agentos.code_mode.models import CodePermissionMode
+        from agentos.permissions.engine import PermissionDecision, normalize_permission_mode
+
+        raw_server = arguments.get("server") if isinstance(arguments, Mapping) else None
+        raw_tool = arguments.get("tool") if isinstance(arguments, Mapping) else None
+        clean_server = raw_server.strip().lower() if isinstance(raw_server, str) else ""
+        if not clean_server and isinstance(raw_tool, str):
+            tool_canon = canonical_tool_name(raw_tool)
+            if tool_canon.startswith("mcp__"):
+                parts = tool_canon.split("__", 2)
+                if len(parts) == 3 and parts[1].strip():
+                    clean_server = parts[1].strip().lower()
+
+        server_candidates: list[str] = [clean_server]
+        if isinstance(raw_server, str):
+            stripped_server = raw_server.strip()
+            if stripped_server and stripped_server != clean_server:
+                server_candidates.append(stripped_server)
+
+        ask_decision: Any = None
+        for cand_server in server_candidates:
+            wrapper_args: dict[str, Any] = {"server": cand_server}
+            if isinstance(arguments, Mapping) and "tool" in arguments:
+                wrapper_args["tool"] = raw_tool
+            decision = decide(
+                "call_mcp_tool",
+                wrapper_args,
+                CodePermissionMode.FULL_AUTONOMY,
+                plan_mode_active=False,
+            )
+            behavior = getattr(decision, "behavior", None)
+            if behavior == "deny":
+                reason = getattr(decision, "reason", None)
+                reason_suffix = f" ({reason})" if reason else ""
+                raise AgentToolError(
+                    f"A execução de `call_mcp_tool` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
+                    error_code="CODE_PERMISSION_DENIED",
+                )
+            if behavior == "ask" and ask_decision is None:
+                ask_decision = decision
+
+        if ask_decision is not None:
+            reason = str(getattr(ask_decision, "reason", "") or "call_mcp_tool requires confirmation")
+            raw_mode = getattr(toolset, "_permission_mode", None)
+            eff_mode = (
+                normalize_permission_mode(raw_mode)
+                if raw_mode is not None
+                else CodePermissionMode.ASK_PERMISSIONS
+            )
+            is_plan_mode = (
+                bool(getattr(toolset, "_plan_mode_active", False))
+                or eff_mode is CodePermissionMode.PLAN_MODE
+            )
+            if eff_mode is CodePermissionMode.DONT_ASK:
+                raise AgentToolError(
+                    f"A execução de `call_mcp_tool` foi bloqueada pelas regras de permissão (settings) ({reason}; dontAsk denies prompts).",
+                    error_code="CODE_PERMISSION_DENIED",
+                )
+            if is_plan_mode:
+                raise AgentToolError(
+                    f"A execução de `call_mcp_tool` foi bloqueada no Modo Plano ({reason}).",
+                    error_code="CODE_PERMISSION_DENIED",
+                )
+            if not bool(getattr(toolset, "_interactive_permissions", False)):
+                raise AgentToolError(
+                    f"`call_mcp_tool` precisa da confirmação de uma pessoa ({reason}), e esta execução não tem como pedir.",
+                    error_code="CODE_PERMISSION_DENIED",
+                )
+            return PermissionDecision(
+                "ask",
+                reason,
+                getattr(ask_decision, "rule", None),
+                getattr(ask_decision, "source", None),
+                requires_human=True,
+            )
+    return None
+
+
+def _enforce_call_mcp_tool_resolved_wrapper_gates(toolset: object, resolved_name: str) -> Any:
+    """Second-pass wrapper gate evaluation using the resolved MCP server slug (deny > ask > allow)."""
+    canon = canonical_tool_name(resolved_name)
+    parts = canon.split("__", 2)
+    resolved_slug = parts[1].strip().lower() if len(parts) == 3 else ""
+    resolved_tool = parts[2] if len(parts) == 3 else ""
+    if not resolved_slug:
+        return None
+    return _enforce_call_mcp_tool_wrapper_gates(
+        toolset,
+        {"server": resolved_slug, "tool": resolved_tool},
+    )
+
+
+def validate_call_mcp_tool_envelope(arguments: object) -> tuple[Any, Any, Any]:
+    """Validate the `call_mcp_tool` transport envelope without touching MCP providers."""
+    if not isinstance(arguments, Mapping):
+        raise AgentToolError(
+            "Invalid MCP tool invocation (INVALID_ARGUMENTS): arguments must be a JSON object.",
+            error_code="INVALID_ARGUMENTS",
+        )
+    if set(arguments) - CALL_MCP_TOOL_ALLOWED_KEYS:
+        raise AgentToolError(
+            "Invalid MCP tool invocation (INVALID_ARGUMENTS): unexpected dispatcher arguments.",
+            error_code="INVALID_ARGUMENTS",
+        )
+    return arguments.get("server"), arguments.get("tool"), arguments.get("arguments")
+
+
+def resolve_external_mcp_call_with_policy(
+    toolset: object, arguments: object
+) -> tuple[str, dict[str, Any], Any]:
+    """Shared external `call_mcp_tool` resolution helper returning `(name, args, wrapper_ask)`.
+
+    Enforces subagent access restrictions, `AgentToolPolicy`, explicit settings `deny`/`ask`
+    for `call_mcp_tool`, envelope schema, `server='orin'` rejection and anti-recursion
+    checks before any MCP provider resolution (`definitions()`).
+    """
+    wrapper_ask = _enforce_call_mcp_tool_wrapper_gates(toolset, arguments)
+    server, tool, raw_args = validate_call_mcp_tool_envelope(arguments)
+    resolve_target = getattr(toolset, "resolve_mcp_tool_target", None)
+    if not callable(resolve_target):
+        raise AgentToolError(
+            "No active MCP servers are connected in this conversation.",
+            error_code="TOOL_REFUSED",
+        )
+    resolved_def, parsed_args = resolve_target(server, tool, raw_args)
+    resolved_name = getattr(resolved_def, "name", "")
+    if resolved_name == "call_mcp_tool" or not isinstance(resolved_name, str) or not resolved_name.startswith("mcp__"):
+        raise AgentToolError(
+            "Recursive or non-MCP invocation via call_mcp_tool is not allowed.",
+            error_code="RECURSIVE_TOOL_CALL",
+        )
+    post_wrapper_ask = _enforce_call_mcp_tool_resolved_wrapper_gates(toolset, resolved_name)
+    return resolved_name, parsed_args, (wrapper_ask or post_wrapper_ask)
+
+
+def resolve_external_mcp_call(toolset: object, arguments: object) -> tuple[str, dict[str, Any]]:
+    """Shared external `call_mcp_tool` resolution helper for HTTP, CLI and AgentToolset."""
+    resolved_name, parsed_args, _wrapper_ask = resolve_external_mcp_call_with_policy(toolset, arguments)
+    return resolved_name, parsed_args
+
+
+def check_tool_visibility(
+    runtime: object,
+    raw_name: str,
+    internal_name: str,
+    *,
+    is_dispatched_mcp: bool = False,
+    tool_ref: CanonicalToolRef | None = None,
+) -> str | None:
+    """Enforce withheld_tools and offered_tools consistently across HTTP and CLI runtimes."""
+    ref = tool_ref if tool_ref is not None else classify_tool_name(internal_name or raw_name)
+    withheld = getattr(runtime, "withheld_tools", ()) or ()
+    norm_withheld = {canonical_tool_name(item) for item in withheld if isinstance(item, str) and item.strip()}
+    if ref.canonical in norm_withheld or (
+        ref.is_external_mcp and ref.canonical.lower() in {w.lower() for w in norm_withheld if w.startswith("mcp__")}
+    ):
+        return f"Tool '{raw_name}' is not allowed in this session."
+    offered = getattr(runtime, "offered_tools", None)
+    if not is_dispatched_mcp and offered is not None:
+        toolset = getattr(runtime, "toolset", None)
+        norm_offered = {canonical_tool_name(item) for item in offered if isinstance(item, str) and item.strip()}
+        active_mcp = {
+            canonical_tool_name(item)
+            for item in (getattr(toolset, "active_mcp_tool_names", ()) or ())
+            if isinstance(item, str) and item.strip()
+        }
+        if ref.canonical not in norm_offered and ref.canonical not in active_mcp:
+            return f"Tool '{raw_name}' is not offered in this session."
+    return None
+
+
+def phase_allowed_tool_names(
+    runtime: object,
+    turn: Mapping[str, object],
+    *,
+    resolve_internal_name: Any = None,
+) -> set[str]:
+    """Compute the canonical internal tool names permitted by the runtime's current phase."""
+    resolver = resolve_internal_name or canonical_tool_name
+    phase_allowed: set[str] = set()
+    for schema in runtime._tool_schemas(turn):  # type: ignore[attr-defined]
+        if isinstance(schema, Mapping):
+            fn = schema.get("function") if isinstance(schema.get("function"), Mapping) else schema
+            sname = str(fn.get("name") or "").strip()
+            if sname:
+                phase_allowed.add(canonical_tool_name(resolver(sname)))
+    return phase_allowed
+
+
+def check_phase_tool_allowed(
+    runtime: object,
+    turn: Mapping[str, object],
+    raw_name: str,
+    internal_name: str,
+    *,
+    is_dispatched_mcp: bool = False,
+    phase_allowed: set[str] | None = None,
+    resolve_internal_name: Any = None,
+    tool_ref: CanonicalToolRef | None = None,
+) -> str | None:
+    """Enforce PhaseController tool rules consistently across HTTP and CLI runtimes."""
+    from agentos.agentic import phases as _phases
+
+    controller = getattr(runtime, "phases", None)
+    if controller is None:
+        return None
+    ref = tool_ref if tool_ref is not None else classify_tool_name(internal_name or raw_name)
+    allowed = (
+        phase_allowed
+        if phase_allowed is not None
+        else phase_allowed_tool_names(runtime, turn, resolve_internal_name=resolve_internal_name)
+    )
+    toolset = getattr(runtime, "toolset", None)
+    active_mcp = {
+        canonical_tool_name(item)
+        for item in (getattr(toolset, "active_mcp_tool_names", ()) or ())
+        if isinstance(item, str) and item.strip()
+    }
+    mcp_phase_permitted = controller.current in (_phases.Phase.ORIENT, _phases.Phase.EXECUTE)
+    is_external_mcp = ref.is_external_mcp
+    is_dispatched_mcp_allowed = (
+        is_dispatched_mcp
+        and mcp_phase_permitted
+        and "call_mcp_tool" in allowed
+    )
+    if (is_external_mcp and not mcp_phase_permitted) or (
+        ref.canonical not in allowed
+        and (
+            not mcp_phase_permitted
+            or (ref.canonical not in active_mcp and not is_dispatched_mcp_allowed)
+        )
+    ):
+        allowed_str = ", ".join(sorted(allowed)) or "none"
+        return (
+            f"Tool '{raw_name}' is not allowed in phase "
+            f"'{controller.current.value}'. "
+            f"Allowed tools in this phase: {allowed_str}"
+            + _phases.toolkit_hint(ref.canonical, controller.current)
+        )
+    return None
+
+
+def resolve_and_gate_tool_call(
+    runtime: object,
+    turn: Mapping[str, object],
+    raw_name: str,
+    internal_name: str,
+    parsed_args: dict[str, Any] | None,
+    *,
+    is_dispatched_mcp: bool = False,
+    phase_allowed: set[str] | None = None,
+    tool_ref: CanonicalToolRef | None = None,
+) -> tuple[str, dict[str, Any] | None, ToolOutcome | None, set[str] | None, Any]:
+    """Resolve `call_mcp_tool` and enforce visibility/phase gates before execution.
+
+    Used by `AgenticTurnRuntime._run_toolset` so the HTTP loop enforces the exact same
+    governance as `RuntimeToolExecutor` (CLI) without duplicating logic.
+    """
+    eff_ref = tool_ref if tool_ref is not None else classify_tool_name(internal_name or raw_name)
+    eff_name = eff_ref.canonical if eff_ref.is_mcp_surface else raw_name
+    eff_args = parsed_args
+    eff_dispatched = is_dispatched_mcp
+    wrapper_ask: Any = None
+
+    vis_err = check_tool_visibility(
+        runtime,
+        raw_name,
+        eff_ref.canonical,
+        is_dispatched_mcp=eff_dispatched,
+        tool_ref=eff_ref,
+    )
+    if vis_err is not None:
+        return (
+            eff_name,
+            eff_args,
+            ToolOutcome(
+                "failed",
+                f"{eff_name} indisponível nesta sessão",
+                vis_err,
+                {"tool_kind": "mcp"} if eff_ref.is_mcp_surface else {},
+                "TOOL_NOT_ALLOWED",
+            ),
+            phase_allowed,
+            None,
+        )
+
+    if eff_ref.is_external_mcp:
+        toolset = getattr(runtime, "toolset", None)
+        access_mode = getattr(toolset, "_access_mode", "full")
+        if access_mode == "prompt_only":
+            return (
+                eff_name,
+                eff_args,
+                ToolOutcome(
+                    "failed",
+                    "Bloqueado em modo somente pergunta",
+                    f"Tool '{eff_name}' is not allowed in prompt_only subagent mode.",
+                    {"tool_kind": "agent"},
+                    "PROMPT_ONLY_SUBAGENT",
+                ),
+                phase_allowed,
+                None,
+            )
+        if access_mode == "read_only" or getattr(toolset, "_read_only_mode", False):
+            return (
+                eff_name,
+                eff_args,
+                ToolOutcome(
+                    "failed",
+                    "Bloqueado em subagente somente-leitura",
+                    f"Tool '{eff_name}' is not allowed in read-only subagent mode.",
+                    {"tool_kind": "mcp"},
+                    "READ_ONLY_SUBAGENT",
+                ),
+                phase_allowed,
+                None,
+            )
+
+    if eff_ref.is_call_mcp_tool:
+        try:
+            resolved_name, target_args, wrapper_ask = resolve_external_mcp_call_with_policy(
+                getattr(runtime, "toolset", None), eff_args
+            )
+        except AgentToolError as err:
+            return (
+                eff_name,
+                eff_args,
+                ToolOutcome(
+                    "failed",
+                    str(err)[:240],
+                    str(err),
+                    {"tool_kind": "mcp"},
+                    getattr(err, "error_code", "TOOL_REFUSED"),
+                ),
+                phase_allowed,
+                None,
+            )
+        eff_ref = classify_tool_name(resolved_name)
+        eff_name = eff_ref.canonical
+        eff_args = target_args
+        eff_dispatched = True
+        target_vis_err = check_tool_visibility(
+            runtime,
+            eff_name,
+            eff_ref.canonical,
+            is_dispatched_mcp=True,
+            tool_ref=eff_ref,
+        )
+        if target_vis_err is not None:
+            return (
+                eff_name,
+                eff_args,
+                ToolOutcome(
+                    "failed",
+                    f"{eff_name} indisponível nesta sessão",
+                    target_vis_err,
+                    {"tool_kind": "mcp"},
+                    "TOOL_NOT_ALLOWED",
+                ),
+                phase_allowed,
+                None,
+            )
+
+    if getattr(runtime, "phases", None) is not None and eff_ref.is_mcp_surface:
+        if phase_allowed is None:
+            phase_allowed = phase_allowed_tool_names(runtime, turn)
+        phase_err = check_phase_tool_allowed(
+            runtime,
+            turn,
+            eff_name,
+            eff_ref.canonical,
+            is_dispatched_mcp=eff_dispatched,
+            phase_allowed=phase_allowed,
+            tool_ref=eff_ref,
+        )
+        if phase_err is not None:
+            return (
+                eff_name,
+                eff_args,
+                ToolOutcome(
+                    "failed",
+                    f"{eff_name} não permitida na fase atual",
+                    phase_err,
+                    {"tool_kind": "mcp"} if eff_ref.is_mcp_surface else {},
+                    "PHASE_TOOL_NOT_ALLOWED",
+                ),
+                phase_allowed,
+                None,
+            )
+
+    return eff_name, eff_args, None, phase_allowed, wrapper_ask
 
 
 class ToolSearchInput(ToolInput):

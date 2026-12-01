@@ -42,6 +42,7 @@ def public_summary(row: Mapping[str, Any], *, tool_count: int) -> dict[str, Any]
         "server_id": str(row["server_id"]), "slug": str(row["slug"]), "display_name": str(row["display_name"]),
         "transport": str(row["transport"]), "command": row["command"], "args": list(row["args"] or ()),
         "url": row["url"], "secret_names": list(row["secret_names"] or ()), "catalog_id": row["catalog_id"],
+        "tool_allowlist": list(row["tool_allowlist"]) if row["tool_allowlist"] is not None else None,
         "state": str(row["state"]), "state_reason": str(row["state_reason"] or ""),
         "protocol_version": str(row["protocol_version"] or ""), "tool_count": tool_count,
         "auth_kind": str(row.get("auth_kind") or McpAuthKind.NONE.value),

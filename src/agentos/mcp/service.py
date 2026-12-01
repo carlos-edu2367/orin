@@ -201,13 +201,17 @@ class McpServerService:
             rows = [row for row in rows if self.allow_stdio or row["transport"] != McpTransport.STDIO.value]
             bundles: list[tuple[McpServerConfig, tuple[McpToolDescriptor, ...], dict[str, str]]] = []
             for row in rows:
+                config = row_to_config(row)
                 tool_rows = connection.execute(
                     select(mcp_server_tools).where(
                         mcp_server_tools.c.server_id == row["server_id"], mcp_server_tools.c.enabled.is_(True)
                     )
                 ).mappings().all()
+                if config.tool_allowlist is not None:
+                    allowset = frozenset(config.tool_allowlist)
+                    tool_rows = [item for item in tool_rows if str(item["name"]) in allowset]
                 secrets = self._decrypt_secrets(row["secrets_ciphertext"])
-                bundles.append((row_to_config(row), tuple(row_to_tool(item) for item in tool_rows), secrets))
+                bundles.append((config, tuple(row_to_tool(item) for item in tool_rows), secrets))
         return bundles
 
     @staticmethod
@@ -218,12 +222,35 @@ class McpServerService:
         return {str(key): str(value) for key, value in raw.items()}
 
     @staticmethod
-    def _replace_tools(connection: Any, server_id: str, tools: tuple[McpToolDescriptor, ...], now: datetime) -> None:
+    def _replace_tools(
+        connection: Any,
+        server_id: str,
+        tools: tuple[McpToolDescriptor, ...],
+        now: datetime,
+        *,
+        tool_allowlist: tuple[str, ...] | None = None,
+    ) -> None:
+        prior_rows = connection.execute(
+            select(mcp_server_tools.c.name, mcp_server_tools.c.enabled)
+            .where(mcp_server_tools.c.server_id == server_id)
+        ).mappings().all()
+        prior_enabled = {str(r["name"]): bool(r["enabled"]) for r in prior_rows}
+        allowset = frozenset(tool_allowlist) if tool_allowlist is not None else None
         connection.execute(delete(mcp_server_tools).where(mcp_server_tools.c.server_id == server_id))
         if tools:
             connection.execute(insert(mcp_server_tools), [
-                {"server_id": server_id, "name": item.name, "description": item.description,
-                 "input_schema": dict(item.input_schema), "enabled": True, "discovered_at": now}
+                {
+                    "server_id": server_id,
+                    "name": item.name,
+                    "description": item.description,
+                    "input_schema": dict(item.input_schema),
+                    "enabled": (
+                        (prior_enabled[item.name] and (allowset is None or item.name in allowset))
+                        if item.name in prior_enabled
+                        else (True if allowset is None else item.name in allowset)
+                    ),
+                    "discovered_at": now,
+                }
                 for item in tools
             ])
 
@@ -297,12 +324,20 @@ class McpServerService:
             if existing is not None:
                 raise McpServiceError(f"a server named '{slug}' already exists for this user")
 
+            raw_allowlist = command.get("tool_allowlist")
+            if raw_allowlist is not None:
+                if isinstance(raw_allowlist, (str, bytes)) or not isinstance(raw_allowlist, (list, tuple, set, frozenset)):
+                    raise McpServiceError("tool_allowlist must be a list of tool names")
+                parsed_allowlist: tuple[str, ...] | None = tuple(str(item) for item in raw_allowlist)
+            else:
+                parsed_allowlist = None
+
             candidate = McpServerConfig(
                 server_id=f"mcp_{uuid4().hex}", user_id=user_id, slug=slug, display_name=display_name,
                 transport=transport, command=command.get("command"), args=tuple(command.get("args") or ()),
                 url=command.get("url"), secret_names=secret_names,
                 catalog_id=command.get("catalog_id"),
-                tool_allowlist=tuple(command.get("tool_allowlist")) if command.get("tool_allowlist") is not None else None,
+                tool_allowlist=parsed_allowlist,
             )
             now = _now()
             connection.execute(insert(mcp_servers).values(
@@ -362,7 +397,7 @@ class McpServerService:
         ciphertext = _cipher().encrypt(json.dumps(dict(cleaned_secrets)))
         now = _now()
         with self.engine.begin() as connection:
-            self._replace_tools(connection, server_id, tools, now)
+            self._replace_tools(connection, server_id, tools, now, tool_allowlist=config.tool_allowlist)
             connection.execute(
                 update(mcp_servers).where(mcp_servers.c.server_id == server_id, mcp_servers.c.user_id == user_id)
                 .values(secret_names=merged_secret_names, secrets_ciphertext=ciphertext, protocol_version=protocol_version,
@@ -382,7 +417,12 @@ class McpServerService:
         return self.get(user_id, server_id)
 
     def set_tool_enabled(self, user_id: str, server_id: str, tool_name: str, *, enabled: bool) -> dict[str, Any]:
-        self._row(user_id, server_id)
+        row = self._row(user_id, server_id)
+        config = row_to_config(row)
+        if enabled and config.tool_allowlist is not None and tool_name not in config.tool_allowlist:
+            raise McpServiceError(
+                f"tool '{tool_name}' is not allowed by tool_allowlist for server '{config.display_name}'"
+            )
         with self.engine.begin() as connection:
             connection.execute(
                 update(mcp_server_tools).where(mcp_server_tools.c.server_id == server_id, mcp_server_tools.c.name == tool_name)
@@ -408,7 +448,7 @@ class McpServerService:
             raise McpConnectionFailed(f"could not connect to '{config.display_name}': {error}") from error
         now = _now()
         with self.engine.begin() as connection:
-            self._replace_tools(connection, server_id, tools, now)
+            self._replace_tools(connection, server_id, tools, now, tool_allowlist=config.tool_allowlist)
             connection.execute(
                 update(mcp_servers).where(mcp_servers.c.server_id == server_id, mcp_servers.c.user_id == user_id)
                 .values(secrets_ciphertext=None, protocol_version=protocol_version, tools_digest=_tools_digest(tools),
@@ -445,7 +485,7 @@ class McpServerService:
 
         now = _now()
         with self.engine.begin() as connection:
-            self._replace_tools(connection, server_id, tools, now)
+            self._replace_tools(connection, server_id, tools, now, tool_allowlist=config.tool_allowlist)
             connection.execute(
                 update(mcp_servers).where(mcp_servers.c.server_id == server_id, mcp_servers.c.user_id == user_id)
                 .values(protocol_version=protocol_version, tools_digest=_tools_digest(tools), updated_at=now)

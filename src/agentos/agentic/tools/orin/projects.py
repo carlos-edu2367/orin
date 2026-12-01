@@ -1584,66 +1584,13 @@ class ProjectTools:
             clean_cid, conv = self._require_owned_session(target_cid)
             conv_mode = str(conv.get("mode") or "chat").strip().lower()
             clean_decision = str(decision or "").strip().lower() if decision is not None else ""
+            has_request_id = request_id is not None and bool(str(request_id).strip())
 
-            # 1) ToolPermissionBroker decision: allow_once | allow_always | deny
-            if clean_decision in _ALLOWED_PERMISSION_DECISIONS or (request_id and not clean_decision):
-                eff_perm_decision = clean_decision or "allow_once"
-                if eff_perm_decision not in _ALLOWED_PERMISSION_DECISIONS:
-                    raise AgentToolError(
-                        f"Tool permission decision must be one of {sorted(_ALLOWED_PERMISSION_DECISIONS)}."
-                    )
-                from agentos.code_mode.permissions import ToolPermissionBroker
-
-                pending_reqs = self._find_pending_permission_requests(clean_cid, conv)
-                target_req_id = str(request_id or "").strip()
-                matched_req = None
-                if target_req_id:
-                    matched_req = next((r for r in pending_reqs if r.get("request_id") == target_req_id), None)
-                elif pending_reqs:
-                    matched_req = pending_reqs[-1]
-                    target_req_id = str(matched_req.get("request_id") or "")
-
-                if not target_req_id:
-                    raise AgentToolError(
-                        f"No pending tool permission request found for session '{clean_cid}'."
-                    )
-                ws_root_str = (
-                    matched_req.get("_workspace_root")
-                    if isinstance(matched_req, Mapping) and matched_req.get("_workspace_root")
-                    else None
-                )
-                ws_root = (
-                    Path(str(ws_root_str))
-                    if ws_root_str
-                    else (self._resolve_conversation_workspace_root(clean_cid, conv) or self.workspace.root)
-                )
-                broker = ToolPermissionBroker(ws_root)
-                try:
-                    resolved = broker.resolve_request(
-                        target_req_id,
-                        decision=eff_perm_decision,  # type: ignore[arg-type]
-                        reason=str(feedback or message or "").strip() or None,
-                    )
-                except Exception as error:
-                    raise AgentToolError(f"Failed to resolve permission request '{target_req_id}': {error}") from error
-
-                payload = {
-                    "action": "respond",
-                    "response_kind": "tool_permission",
-                    "conversation_id": clean_cid,
-                    "code_conversation_id": clean_cid,
-                    "request_id": target_req_id,
-                    "decision": eff_perm_decision,
-                    "allowed": bool(resolved.get("allowed")),
-                    "permission_record": resolved,
-                    "wait_for_user": False,
-                    "tool_kind": "session_management",
-                }
-                return ToolOutcome(
-                    "succeeded",
-                    f"Permissão '{eff_perm_decision}' aplicada na sessão {clean_cid} ({target_req_id})",
-                    json.dumps(payload, ensure_ascii=False),
-                    payload,
+            # 1) ToolPermissionBroker decisions are forbidden cross-session (D-05 / R-02)
+            if clean_decision in _ALLOWED_PERMISSION_DECISIONS or has_request_id:
+                raise AgentToolError(
+                    "Agents cannot approve or deny tool permission requests for another session. "
+                    "Report the pending request to the user so a person can decide in the Orin UI or Discord."
                 )
 
             # 2) Plan approval decision: approve | reject | revise
@@ -1736,7 +1683,7 @@ class ProjectTools:
 
             if clean_decision:
                 raise AgentToolError(
-                    f"Invalid decision '{clean_decision}'. Expected one of {sorted(_ALLOWED_DECISIONS | _ALLOWED_PERMISSION_DECISIONS)}."
+                    f"Invalid decision '{clean_decision}'. Expected one of {sorted(_ALLOWED_DECISIONS)}."
                 )
 
             # 3) Answer to AskUserQuestion or paused prompt
@@ -1754,7 +1701,7 @@ class ProjectTools:
 
             if not reply_text or len(reply_text) > 16000:
                 raise AgentToolError(
-                    "respond requires either 'decision' ('approve'|'reject'|'revise'|'allow_once'|'allow_always'|'deny') "
+                    "respond requires either 'decision' ('approve'|'reject'|'revise') "
                     "or a non-blank 'message'/'answers'/'feedback' up to 16000 characters."
                 )
 
@@ -2377,7 +2324,7 @@ SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         key="manage_session",
         description=(
-            "List, inspect, start, send messages to, respond to pending prompts/permissions/plans in, "
+            "List, inspect, start, send messages to, respond to pending prompts/plans in, "
             "or stop any Orin Chat ('chat') or Orin Code ('code') session across this user's projects."
         ),
         legacy_schema=_schema(
@@ -2444,16 +2391,12 @@ SPECS: tuple[ToolSpec, ...] = (
                 },
                 "decision": {
                     "type": "string",
-                    "enum": ["approve", "reject", "revise", "allow_once", "allow_always", "deny"],
-                    "description": "Decision for action='respond' when resolving a plan ('approve'/'reject'/'revise') or tool permission ('allow_once'/'allow_always'/'deny').",
+                    "enum": ["approve", "reject", "revise"],
+                    "description": "Decision for action='respond' when resolving a plan ('approve'/'reject'/'revise').",
                 },
                 "feedback": {
                     **_TEXT,
                     "description": "Optional rationale, revision notes, or answer text for action='respond'.",
-                },
-                "request_id": {
-                    **_TEXT,
-                    "description": "Optional permission request ID for action='respond' when resolving a tool permission.",
                 },
                 "answers": {
                     "description": "Structured or text answers for action='respond' when answering AskUserQuestion.",

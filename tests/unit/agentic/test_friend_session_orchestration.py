@@ -484,7 +484,8 @@ def test_manage_session_full_lifecycle_chat_and_code_projects_and_watch_hook(tmp
     assert answered.status == "succeeded"
     assert answered.payload["response_kind"] == "ask_user"
 
-    # Create a pending ToolPermissionBroker request in the project's workspace and resolve it via manage_session
+    # Create a pending ToolPermissionBroker request in the project's workspace:
+    # inspect must report it, while manage_session(action="respond") must REFUSE resolving it (D-05 / R-02).
     broker = ToolPermissionBroker(project_dir)
     perm_req = broker.create_permission_request(
         tool_name="run_command",
@@ -497,15 +498,49 @@ def test_manage_session_full_lifecycle_chat_and_code_projects_and_watch_hook(tmp
     assert inspected_perm.payload["pending_block"]["kind"] == "tool_permission"
     assert inspected_perm.payload["pending_block"]["request"]["request_id"] == perm_req["request_id"]
 
-    resolved_perm = toolset.manage_session(
-        action="respond",
-        conversation_id=code_cid,
-        decision="allow_once",
-    )
-    assert resolved_perm.status == "succeeded"
-    assert resolved_perm.payload["response_kind"] == "tool_permission"
-    assert resolved_perm.payload["allowed"] is True
-    assert broker.get_request(perm_req["request_id"])["status"] == "resolved"
+    chat_store.set_permission_mode(code_cid, "user-1", "plan_mode")
+    for forbidden_kwargs in (
+        {"decision": "allow_once"},
+        {"decision": "allow_always"},
+        {"decision": "deny"},
+        {"request_id": perm_req["request_id"]},
+        {"request_id": perm_req["request_id"], "feedback": "pode executar sim"},
+        {"request_id": perm_req["request_id"], "message": "pode executar sim"},
+        {"request_id": perm_req["request_id"], "prompt": "pode executar sim"},
+        {"request_id": perm_req["request_id"], "answers": {"q": "sim"}},
+        {"request_id": perm_req["request_id"], "decision": "approve"},
+        {"request_id": perm_req["request_id"], "decision": "revise", "feedback": "ok"},
+    ):
+        perm_mode_before = chat_store.get(code_cid, "user-1")["permission_mode"]
+        with pytest.raises(AgentToolError, match="cannot approve or deny tool permission"):
+            toolset.manage_session(
+                action="respond",
+                conversation_id=code_cid,
+                **forbidden_kwargs,
+            )
+        assert broker.get_request(perm_req["request_id"])["status"] == "pending"
+        assert chat_store.get(code_cid, "user-1")["permission_mode"] == perm_mode_before == "plan_mode"
+
+    # Plan approval decisions (approve / reject / revise) continue working normally
+    for plan_decision in ("revise", "reject", "approve"):
+        plan_res = toolset.manage_session(
+            action="respond",
+            conversation_id=code_cid,
+            decision=plan_decision,
+            feedback=f"nota-{plan_decision}",
+        )
+        assert plan_res.status == "succeeded"
+        assert plan_res.payload["response_kind"] == "plan_decision"
+        assert plan_res.payload["decision"] == plan_decision
+
+    # Schema and Friend prompt must not advertise cross-session tool permission resolution
+    from agentos.agentic.prompts import FRIEND_SYSTEM_PROMPT_SECTION
+
+    assert "ToolPermissionBroker" not in FRIEND_SYSTEM_PROMPT_SECTION
+    manage_spec = next(d for d in toolset.definitions() if d.name == "manage_session")
+    props = manage_spec.parameters["properties"]
+    assert props["decision"]["enum"] == ["approve", "reject", "revise"]
+    assert "request_id" not in props
 
     # Stop both sessions
     stopped_code = toolset.manage_session(action="stop", conversation_id=code_cid)

@@ -61,6 +61,8 @@ from .tools.public_names import (
     PublicToolNames,
     arguments_in as _public_arguments_in,
     arguments_out as _public_arguments_out,
+    canonical_tool_name as _canonical_tool_name,
+    classify_tool_name as _classify_tool_name,
     internal_name as _internal_tool_name,
     public_name as _public_tool_name,
     public_text,
@@ -414,6 +416,7 @@ class AgentToolset(
         self._by_name: dict[str, ToolDefinition] = {}
         self._spellings: dict[str, str] = {}
         self._active_mcp_tool_names: set[str] = set()
+        self._call_mcp_dispatch_tls = threading.local()
         self._discovered_tool_names: set[str] = set()
         self._offered_tools: frozenset[str] | None = None
         self._withheld_tools: frozenset[str] = frozenset()
@@ -469,6 +472,16 @@ class AgentToolset(
             # Prompts may already have materialized definitions before the native runner starts.
             self._definitions = None
 
+    def _normalize_restriction_name(self, name: str) -> str:
+        ref = _classify_tool_name(name)
+        if not ref.canonical or ref.is_mcp_surface:
+            return ref.canonical
+        if self._definitions is not None:
+            if ref.canonical in self._by_name:
+                return ref.canonical
+            return self._spellings.get(ref.canonical) or self._spellings.get(ref.canonical.lower()) or ref.canonical
+        return ref.canonical
+
     def set_tool_restrictions(
         self,
         *,
@@ -476,12 +489,12 @@ class AgentToolset(
         withheld_tools: Iterable[str] | None = None,
     ) -> None:
         self._offered_tools = (
-            frozenset(self.key_for(str(name)) for name in offered_tools if str(name).strip())
+            frozenset(self._normalize_restriction_name(str(name)) for name in offered_tools if str(name).strip())
             if offered_tools is not None
             else None
         )
         self._withheld_tools = (
-            frozenset(self.key_for(str(name)) for name in withheld_tools if str(name).strip())
+            frozenset(self._normalize_restriction_name(str(name)) for name in withheld_tools if str(name).strip())
             if withheld_tools is not None
             else frozenset()
         )
@@ -564,7 +577,7 @@ class AgentToolset(
         from agentos.agentic.tools.registry import default_registry
 
         items: list[ToolDefinition] = [spec.bind(self) for spec in default_registry().specs() if spec.available(self)]
-        if self._mcp_provider is not None:
+        if self._mcp_provider is not None and self._access_mode != "read_only":
             # Remote tools come last so a server can never shadow a native tool
             # name, and the namespace prefix already makes collision impossible.
             native = {item.name for item in items}
@@ -609,9 +622,12 @@ class AgentToolset(
     def key_for(self, name: str) -> str:
         """The stable key of the tool ``name`` spells (key, canonical name or alias, any case); else ``name``."""
         self.definitions()
-        if not isinstance(name, str) or not name or name in self._by_name or name.startswith("mcp__"):
+        if not isinstance(name, str) or not name:
             return name
-        return self._spellings.get(name) or self._spellings.get(name.lower()) or _internal_tool_name(name)
+        ref = _classify_tool_name(name)
+        if ref.canonical in self._by_name or ref.is_mcp_surface:
+            return ref.canonical
+        return self._spellings.get(ref.canonical) or self._spellings.get(ref.canonical.lower()) or ref.canonical
 
     def _is_mcp_schema_published(self, item: ToolDefinition) -> bool:
         if item.kind == "mcp" and item.name.startswith("mcp__"):
@@ -768,6 +784,48 @@ class AgentToolset(
             {"tool_kind": "planning"}, "HOOK_BLOCKED_TASK",
         )
 
+    def _maybe_promote_mcp_tool(self, internal: str, outcome: ToolOutcome) -> None:
+        if (
+            internal.startswith("mcp__")
+            and internal in self._by_name
+            and outcome.error_code
+            not in (PERMISSION_DENIAL_CODES | {"HOOK_DENIED", "HOOK_STOPPED", "PROMPT_ONLY_SUBAGENT", "UNKNOWN_TOOL"})
+        ):
+            self._active_mcp_tool_names.add(internal)
+
+    def _dispatch_call_mcp_tool(
+        self,
+        arguments: Mapping[str, Any],
+        *,
+        call_id: str | None = None,
+        invocation_id: str | None = None,
+    ) -> ToolOutcome:
+        from .tools.mcp.admin import resolve_external_mcp_call_with_policy
+
+        restricted = self._call_mcp_tool_restricted_outcome()
+        if restricted is not None:
+            self._note_recent_action("call_mcp_tool", restricted)
+            return self._speak_public(restricted)
+        try:
+            resolved_name, parsed_args, wrapper_ask = resolve_external_mcp_call_with_policy(self, arguments)
+        except AgentToolError as err:
+            outcome = ToolOutcome(
+                "failed",
+                str(err)[:240],
+                str(err),
+                {"tool_kind": "mcp"},
+                getattr(err, "error_code", "TOOL_REFUSED"),
+            )
+            self._note_recent_action("call_mcp_tool", outcome)
+            return self._speak_public(outcome)
+        with self._with_wrapper_ask(wrapper_ask):
+            return self.invoke(
+                resolved_name,
+                parsed_args,
+                call_id=call_id,
+                invocation_id=invocation_id,
+            )
+
     def invoke(
         self,
         name: str,
@@ -776,7 +834,17 @@ class AgentToolset(
         call_id: str | None = None,
         invocation_id: str | None = None,
     ) -> ToolOutcome:
-        internal = self.key_for(name)
+        tool_ref = _classify_tool_name(name)
+        if tool_ref.is_call_mcp_tool:
+            return self._dispatch_call_mcp_tool(arguments, call_id=call_id, invocation_id=invocation_id)
+        if tool_ref.is_external_mcp:
+            restricted = self._call_mcp_tool_restricted_outcome(tool_name=tool_ref.canonical)
+            if restricted is not None:
+                self._note_recent_action(tool_ref.canonical, restricted)
+                return self._speak_public(restricted)
+        internal = self.key_for(tool_ref.canonical if tool_ref.canonical else name)
+        if internal == "call_mcp_tool":
+            return self._dispatch_call_mcp_tool(arguments, call_id=call_id, invocation_id=invocation_id)
         if internal in self.deferred_tool_names:
             self.discover([internal])
         bus = self._lifecycle
@@ -784,6 +852,7 @@ class AgentToolset(
             outcome = self._invoke_unobserved(name, arguments, call_id=call_id, invocation_id=invocation_id)
             if outcome.status == "succeeded":
                 self.discover(FOLLOW_UP_TOOLS.get(internal, ()))
+            self._maybe_promote_mcp_tool(internal, outcome)
             self._note_recent_action(internal, outcome)
             return self._speak_public(outcome)
         try:
@@ -873,6 +942,7 @@ class AgentToolset(
             if failure is not None:
                 reminders.extend(failure.additional_context)
             _append_reminder(outcome, reminders, result_char_limit)
+        self._maybe_promote_mcp_tool(internal, outcome)
         self._note_recent_action(internal, outcome)
         return self._speak_public(outcome)
 
@@ -965,15 +1035,18 @@ class AgentToolset(
                 {"tool_kind": "filesystem"},
                 "READ_ONLY_SUBAGENT",
             )
-        if self._read_only_mode and name in {
-            "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "stop_process", "verify_project",
-            "generate_image", "generate_audio", "generate_video",
-        }:
+        if self._read_only_mode and (
+            name.startswith("mcp__")
+            or name in {
+                "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "stop_process", "verify_project",
+                "generate_image", "generate_audio", "generate_video",
+            }
+        ):
             return ToolOutcome(
                 "failed",
                 "Bloqueado em subagente somente-leitura",
                 f"Tool '{name}' is not allowed in read-only subagent mode.",
-                {"tool_kind": "filesystem"},
+                {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
                 "READ_ONLY_SUBAGENT",
             )
         try:
@@ -1000,7 +1073,16 @@ class AgentToolset(
                     {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
                     "CODE_PLAN_MODE_READONLY",
                 )
-        if hook_permission == "ask" or self._code_mode_active or self._interactive_permissions or self._permission_broker.has_rules():
+        wrapper_ask = self._current_wrapper_ask() if name.startswith("mcp__") else None
+        if (
+            hook_permission == "ask"
+            or wrapper_ask is not None
+            or self._code_mode_active
+            or self._interactive_permissions
+            or self._permission_broker.has_rules()
+            or self._permission_mode.value == "dont_ask"
+            or name.startswith("mcp__")
+        ):
             decision = self._permission_broker.decide(
                 broker_tool_name,
                 broker_args,
@@ -1008,7 +1090,9 @@ class AgentToolset(
                 plan_mode_active=self._plan_mode_active, extra_allow=self.skill_grants(),
             )
             from agentos.permissions.engine import PermissionDecision
+            from .tools.mcp.admin import apply_wrapper_ask_decision
 
+            decision = apply_wrapper_ask_decision(decision, wrapper_ask)
             # A PreToolUse hook's verdict wins over the engine's ask/allow; deny rules still stand.
             # W2-R5: a hook may skip an ordinary prompt, never one that only a person may approve (protected paths, ask rules).
             if hook_permission == "allow" and decision.behavior == "ask" and not decision.requires_human:
@@ -1017,10 +1101,11 @@ class AgentToolset(
                 decision = PermissionDecision("ask", "a PreToolUse hook asked for confirmation", requires_human=True)
             perm_decision = decision.behavior
             if perm_decision == "deny":
+                reason_suffix = f" ({decision.reason})" if decision.reason else ""
                 return ToolOutcome(
                     "failed",
                     "Permissão negada por regra do projeto",
-                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
+                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings){reason_suffix}.",
                     {"tool_kind": definition.kind, "code_mode": True},
                     "CODE_PERMISSION_DENIED",
                 )
@@ -1090,7 +1175,7 @@ class AgentToolset(
                                     "CODE_PERMISSION_DENIED",
                                 )
                             arguments = candidate
-                            decision = recheck
+                            decision = apply_wrapper_ask_decision(recheck, wrapper_ask)
                         # The hook's allow never overrides a decision that only a person may make.
                         if not decision.requires_human:
                             perm_decision = "allow"
@@ -1164,7 +1249,10 @@ class AgentToolset(
                 err_payload["command"] = cmd_arg
         try:
             ctx_agent_id = str(self._lifecycle_context.get("agent_id") or "").strip() or None
-            with bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext():
+            with (
+                bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext(),
+                self._with_wrapper_ask(None),
+            ):
                 result = definition.handler(**dict(arguments))
             self._touch_task_board_lease()
         except (AgentToolError, WorkspaceError) as error:

@@ -192,7 +192,10 @@ class McpToolProvider:
         workspace_root: str | os.PathLike[str] | None = None,
     ) -> None:
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
-        self._bundles = list(bundles)
+        self._bundles = [
+            (config, self._apply_allowlist(config, tuple(tools)), secrets)
+            for config, tools, secrets in bundles
+        ]
         self._client_factory = client_factory
         self._oauth = oauth
         self._sessions: dict[SessionKey, Any] = {}
@@ -216,9 +219,21 @@ class McpToolProvider:
         """The folder browser servers start in and write to (the conversation's workspace); set before the first call."""
         self._workspace_root = os.fspath(workspace_root) if workspace_root else None
 
+    @staticmethod
+    def _apply_allowlist(
+        config: McpServerConfig, tools: tuple[McpToolDescriptor, ...]
+    ) -> tuple[McpToolDescriptor, ...]:
+        if config.tool_allowlist is None:
+            return tools
+        allowset = frozenset(config.tool_allowlist)
+        return tuple(item for item in tools if item.name in allowset)
+
     def add_bundles(self, bundles: Iterable[ServerBundle]) -> None:
         """Servers read from configuration files join this turn's servers (W5)."""
-        self._bundles.extend(bundles)
+        self._bundles.extend(
+            (config, self._apply_allowlist(config, tuple(tools)), secrets)
+            for config, tools, secrets in bundles
+        )
 
     def retain(self, keep: Callable[[McpServerConfig], bool]) -> list[McpServerConfig]:
         """Drop the servers ``keep`` refuses (``allowedMcpServers``/``deniedMcpServers``); returns the dropped ones."""
@@ -312,7 +327,10 @@ class McpToolProvider:
         return _render_prompt(messages)
 
     def _replace_tools(self, server_id: str, tools: tuple[McpToolDescriptor, ...]) -> None:
-        self._bundles = [(config, tools if config.server_id == server_id else old, secrets) for config, old, secrets in self._bundles]
+        self._bundles = [
+            (config, self._apply_allowlist(config, tools) if config.server_id == server_id else old, secrets)
+            for config, old, secrets in self._bundles
+        ]
 
     def refresh_tools(self, server: str | None = None) -> list[dict[str, Any]]:
         """List the servers' tools again. A file server's list is replaced; Orin's own servers keep the approved list."""

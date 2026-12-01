@@ -2604,6 +2604,7 @@ class TurnSession:
             agent_id=self.main_agent_id, name="Main", depth=0, permission_mode=self.permission_mode,
             read_only=bool(getattr(getattr(self, "toolset", None), "_plan_mode_active", False)) or self.permission_mode == "plan_mode",
             cancelled=self.cancelled, history=history,
+            toolset=getattr(self, "toolset", None),
         )
 
     def _adopt_subagent(self, record: Mapping[str, object], parent_agent_id: str) -> None:
@@ -4865,7 +4866,7 @@ class TurnSession:
                 on_usage_recorded=_on_subagent_usage,
             )
             sub_store_ref[0] = sub_store
-            from .agent_definitions import AgentToolPolicy, child_permission_mode
+            from .agent_definitions import AgentToolPolicy, child_permission_mode, inherit_agent_tool_policy, inherit_tool_restrictions
 
             # W5: a definition's mode applies only when it is not more permissive than the parent's; a plugin's never does.
             requested_mode = definition.permission_mode if definition is not None and definition.origin != "plugin" else None
@@ -4925,6 +4926,9 @@ class TurnSession:
             # W3-R26: its own instruction-file tracker, so a subdirectory's CLAUDE.md and path rules load for its reads.
             if getattr(self, "_memory", None) is not None:
                 subagent_tools.memory_tracker = self._memory_files(self._workspace_trusted())
+            caller_policy = getattr(getattr(caller, "toolset", None), "_policy", None)
+            if caller_policy is not None:
+                subagent_tools._policy = inherit_agent_tool_policy(subagent_tools._policy, caller_policy)
             if definition is not None:
                 # Its tools only narrow what the parent may publish.
                 subagent_tools._policy = AgentToolPolicy(
@@ -4933,6 +4937,28 @@ class TurnSession:
                     allow_agent_memory=sub_memory_view is not None,
                     allow_task_board=self._task_board_enabled(),
                 )
+            restriction_sources: list[tuple[Any, Any]] = []
+            if (
+                self.cli_options is not None
+                and hasattr(self.cli_options, "settings")
+                and hasattr(self.cli_options, "tools")
+            ):
+                from .cli_turn import tool_selection
+
+                restriction_sources.append(tool_selection(self.cli_options, CODE_MODE_CORE_TOOLS))
+            caller_toolset = getattr(caller, "toolset", None) or getattr(self, "toolset", None)
+            if caller_toolset is not None:
+                restriction_sources.append((
+                    getattr(caller_toolset, "_offered_tools", None),
+                    getattr(caller_toolset, "_withheld_tools", None),
+                ))
+            restriction_sources.append((
+                getattr(subagent_tools, "_offered_tools", None),
+                getattr(subagent_tools, "_withheld_tools", None),
+            ))
+            sub_offered, sub_withheld = inherit_tool_restrictions(*restriction_sources)
+            if sub_offered is not None or sub_withheld:
+                subagent_tools.set_tool_restrictions(offered_tools=sub_offered, withheld_tools=sub_withheld)
             sub_max_iterations = (
                 self.limits.subagent_max_iterations
                 if self.limits.subagent_max_iterations is not None
@@ -4973,6 +4999,10 @@ class TurnSession:
                 effort=self._definition_effort(definition, active_model_id, provider_name, call_effort=requested_effort, subagent_type=builtin_key, agent_id=agent_id),
                 **self._subagent_accounting(active_model_id, code_mode=is_code_mode, provider=provider_name),
             )
+            if sub_offered is not None:
+                runtime.offered_tools = sub_offered
+            if sub_withheld:
+                runtime.withheld_tools = frozenset(runtime.withheld_tools or ()) | sub_withheld
             with bind_agent_id(agent_id):
                 result = runtime.run(str(self.turn["turn_id"]), turn=subagent_turn)
 
@@ -5049,6 +5079,10 @@ class TurnSession:
                     effort=self._definition_effort(definition, active_model_id, provider_name, call_effort=requested_effort, subagent_type=builtin_key, agent_id=agent_id),
                     **self._subagent_accounting(active_model_id, code_mode=is_code_mode, provider=provider_name),
                 )
+                if sub_offered is not None:
+                    runtime.offered_tools = sub_offered
+                if sub_withheld:
+                    runtime.withheld_tools = frozenset(runtime.withheld_tools or ()) | sub_withheld
                 result = runtime.run(str(self.turn["turn_id"]), turn=subagent_turn)
             if pinned and failed_before_acting(result):
                 # Every model of a pinned agent failed before acting; it does not fall back to the parent's model.

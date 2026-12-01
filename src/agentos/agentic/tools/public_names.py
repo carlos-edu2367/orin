@@ -15,6 +15,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 PUBLIC_NAMES: dict[str, str] = {
@@ -108,6 +109,7 @@ PUBLIC_NAMES: dict[str, str] = {
 
 _INTERNAL_BY_PUBLIC: dict[str, str] = {public: internal for internal, public in PUBLIC_NAMES.items()}
 _INTERNAL_BY_LOWER_PUBLIC: dict[str, str] = {public.lower(): internal for internal, public in PUBLIC_NAMES.items()}
+_INTERNAL_BY_LOWER: dict[str, str] = {internal.lower(): internal for internal in PUBLIC_NAMES}
 
 MAX_BASH_TIMEOUT_SECONDS = 600
 _BASH_TASK_ID = re.compile(r"bash_([0-9]{1,18})")
@@ -162,13 +164,70 @@ def public_name(internal: str) -> str:
     return PUBLIC_NAMES.get(internal, internal)
 
 
-def internal_name(name: str) -> str:
-    if not name or name.startswith("mcp__") or name in PUBLIC_NAMES:
-        return name
-    exact = _INTERNAL_BY_PUBLIC.get(name)
+@dataclass(frozen=True)
+class CanonicalToolRef:
+    """Single-pass canonicalization + MCP surface classification for a tool name."""
+
+    raw: str
+    canonical: str
+    is_call_mcp_tool: bool
+    is_external_mcp: bool
+
+    @property
+    def is_mcp_surface(self) -> bool:
+        return self.is_call_mcp_tool or self.is_external_mcp
+
+
+def canonical_tool_name(name: object) -> str:
+    """Single canonical normalizer shared across HTTP, CLI, visibility and AgentToolset.
+
+    Trims surrounding whitespace, case-folds both internal snake_case keys (e.g.
+    ``CALL_MCP_TOOL``, ``Call_Mcp_Tool``) and public PascalCase names (e.g.
+    ``CallMcpTool``, ``callmcptool``), and canonicalizes the ``mcp__`` prefix
+    (e.g. ``MCP__srv__tool``, `` mcp__srv__tool ``) while preserving remote
+    server/tool casing after ``mcp__`` and unknown names (trimmed).
+    """
+    if not isinstance(name, str):
+        return ""
+    clean = name.strip()
+    if not clean:
+        return ""
+    low = clean.lower()
+    if low.startswith("mcp__"):
+        return "mcp__" + clean[5:] if not clean.startswith("mcp__") else clean
+    if clean in PUBLIC_NAMES:
+        return clean
+    exact = _INTERNAL_BY_PUBLIC.get(clean)
     if exact is not None:
         return exact
-    return _INTERNAL_BY_LOWER_PUBLIC.get(name.lower(), name)
+    by_lower_internal = _INTERNAL_BY_LOWER.get(low)
+    if by_lower_internal is not None:
+        return by_lower_internal
+    return _INTERNAL_BY_LOWER_PUBLIC.get(low, clean)
+
+
+def classify_tool_name(name: object) -> CanonicalToolRef:
+    """Normalize once and classify whether a tool call targets ``call_mcp_tool`` or ``mcp__*``."""
+    raw = name if isinstance(name, str) else ""
+    canon = canonical_tool_name(raw)
+    return CanonicalToolRef(
+        raw=raw,
+        canonical=canon,
+        is_call_mcp_tool=(canon == "call_mcp_tool"),
+        is_external_mcp=canon.startswith("mcp__"),
+    )
+
+
+def is_call_mcp_tool_name(name: object) -> bool:
+    return canonical_tool_name(name) == "call_mcp_tool"
+
+
+def is_external_mcp_tool_name(name: object) -> bool:
+    return canonical_tool_name(name).startswith("mcp__")
+
+
+def internal_name(name: str) -> str:
+    return canonical_tool_name(name)
 
 
 _UNDERSCORED_INTERNAL = tuple(sorted((name for name in PUBLIC_NAMES if "_" in name), key=len, reverse=True))

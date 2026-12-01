@@ -9,6 +9,8 @@ from agentos.agentic.tools.public_names import (
     PublicToolNames,
     arguments_in,
     arguments_out,
+    canonical_tool_name,
+    classify_tool_name,
     internal_name,
     permission_category,
     public_argument_names,
@@ -44,6 +46,41 @@ def test_orin_extras_get_pascal_case_names_and_unknown_names_pass_through() -> N
     assert internal_name("NoSuchTool") == "NoSuchTool"
     assert public_name("no_such_tool") == "no_such_tool"
     assert len(set(PUBLIC_NAMES.values())) == len(PUBLIC_NAMES), "public names must be unique"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_canon", "expected_call_mcp", "expected_ext_mcp"),
+    [
+        ("call_mcp_tool", "call_mcp_tool", True, False),
+        ("CALL_MCP_TOOL", "call_mcp_tool", True, False),
+        ("call_mcp_tool ", "call_mcp_tool", True, False),
+        ("Call_Mcp_Tool", "call_mcp_tool", True, False),
+        (" call_mcp_tool\t", "call_mcp_tool", True, False),
+        ("CallMcpTool", "call_mcp_tool", True, False),
+        ("CallMcpTool ", "call_mcp_tool", True, False),
+        ("callmcptool", "call_mcp_tool", True, False),
+        ("mcp__srv__danger", "mcp__srv__danger", False, True),
+        ("MCP__srv__danger", "mcp__srv__danger", False, True),
+        ("mcp__SRV__danger", "mcp__SRV__danger", False, True),
+        (" mcp__srv__danger ", "mcp__srv__danger", False, True),
+        ("\tMCP__srv__danger\n", "mcp__srv__danger", False, True),
+        ("READ_FILE", "read_file", False, False),
+        (" Read ", "read_file", False, False),
+    ],
+)
+def test_canonical_tool_name_and_classifier(
+    raw: str,
+    expected_canon: str,
+    expected_call_mcp: bool,
+    expected_ext_mcp: bool,
+) -> None:
+    assert canonical_tool_name(raw) == expected_canon
+    assert internal_name(raw) == expected_canon
+    ref = classify_tool_name(raw)
+    assert ref.canonical == expected_canon
+    assert ref.is_call_mcp_tool is expected_call_mcp
+    assert ref.is_external_mcp is expected_ext_mcp
+    assert ref.is_mcp_surface is (expected_call_mcp or expected_ext_mcp)
 
 
 def test_read_write_edit_arguments_round_trip() -> None:
