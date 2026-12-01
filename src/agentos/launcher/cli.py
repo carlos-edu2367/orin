@@ -90,6 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--to", dest="target", metavar="VERSION", default=None, help="install this exact version instead of the latest")
     update.add_argument("--force", action="store_true", help="reinstall even if this version is already installed")
     update.add_argument("--rollback", action="store_true", help="go back to the version this one replaced")
+    update.add_argument("--restore-db", action="store_true", help="with --rollback: restore the verified pre-migration SQLite backup (discards data created after migration)")
+    update.add_argument("--yes", action="store_true", help="with --rollback --restore-db: confirm destructive database restore without prompting")
     update.add_argument("--apply", action="store_true", help="activate the update the app already downloaded (stops Orin first)")
     update.add_argument("--restart", action="store_true", help="with --apply: reopen Orin Desktop afterwards, on the new version (or the old one if the update was undone)")
     update.add_argument("--detach", action="store_true", help="with --apply on Windows: respawn outside the launcher job object and exit")
@@ -364,9 +366,45 @@ def command_update(
             renderer.header()
         prepared = updater.prepared_release() if apply else None
         target_version = (prepared.version if prepared is not None else None) or getattr(options, "target", None) or profile.version
+        restore_db = bool(getattr(options, "restore_db", False))
+        yes = bool(getattr(options, "yes", False))
+        db_path = paths.data / "orin.db"
+        confirm_restore = False
+        if rollback and restore_db:
+            from .db_backup import find_matching_backup
+
+            snapshot_info = find_matching_backup(db_path, target_version=updater.previous_version()) if db_path.is_file() else None
+            if yes:
+                confirm_restore = True
+            else:
+                snap_name = snapshot_info["name"] if snapshot_info is not None else "backup mais recente"
+                snap_date = snapshot_info.get("created_at", "data desconhecida") if snapshot_info is not None else "data desconhecida"
+                prompt = (
+                    f"ATENÇÃO: restaurar o backup {snap_name} descartará todas as conversas e alterações "
+                    f"criadas após {snap_date}. Digite 'restaurar' para confirmar: "
+                )
+                try:
+                    answer = input(prompt).strip().lower()
+                except EOFError:
+                    answer = ""
+                if answer != "restaurar":
+                    console.stream.write("Rollback cancelado: confirmação não recebida.\n")
+                    return 1
+                confirm_restore = True
         try:
-            result = updater.rollback() if rollback else updater.apply_prepared() if apply else updater.run(
-                getattr(options, "target", None) or "latest", force=bool(getattr(options, "force", False)), check_only=check_only,
+            result = (
+                updater.rollback(
+                    restore_db=restore_db,
+                    confirm_restore=confirm_restore,
+                    db_path=db_path,
+                    lock_check=lambda: running_instance(paths) is not None,
+                )
+                if rollback
+                else updater.apply_prepared()
+                if apply
+                else updater.run(
+                    getattr(options, "target", None) or "latest", force=bool(getattr(options, "force", False)), check_only=check_only,
+                )
             )
         except UpdateError as error:
             if apply and prepared is not None and not error.rolled_back:

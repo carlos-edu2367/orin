@@ -212,7 +212,19 @@ class Supervisor:
             self._desktop_service("database", "ready", status.database.detail)
             self._desktop_current_service = "migrations"
             self._desktop_service("migrations", "starting", "Aplicando atualizações do banco")
-            apply_migrations(self.environment, self.profile, log=self.log)
+            from agentos.installation.versions import installation_root
+            from .db_backup import read_previous_version_from_state
+
+            install_root = installation_root(self.profile)
+            previous_version = read_previous_version_from_state(install_root)
+            apply_migrations(
+                self.environment,
+                self.profile,
+                log=self.log,
+                previous_version=previous_version,
+                progress_cb=lambda msg: self._desktop_service("migrations", "starting", msg),
+                install_versions_root=install_root,
+            )
             if migrate_data_layout(self.paths):
                 self.log.info("moved managed workspaces into %s", self.paths.user_workspaces("local-user"))
         except StartupCancelled:

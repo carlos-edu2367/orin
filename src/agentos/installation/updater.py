@@ -349,16 +349,117 @@ class Updater:
             return previous
         return None
 
-    def rollback(self) -> UpdateResult:
-        """Point ``current`` back at the version the last update replaced."""
+    def rollback(
+        self,
+        *,
+        restore_db: bool = False,
+        confirm_restore: bool = False,
+        db_path: Path | None = None,
+        lock_check: Callable[[], bool] | None = None,
+    ) -> UpdateResult:
+        """Point ``current`` back at the version the last update replaced.
+
+        When the local SQLite database schema has advanced past the target
+        version's recorded Alembic revision, requires ``restore_db=True`` and
+        ``confirm_restore=True`` (D-02). Always validates the snapshot and runs
+        ``_smoke(target)`` **before** stopping the active instance or touching
+        ``orin.db``.
+        """
+        from agentos.launcher.db_backup import (
+            DatabaseBackupError,
+            current_alembic_revision,
+            find_matching_backup,
+            restore_verified_backup,
+            revert_pre_restore,
+            verify_sqlite_integrity,
+        )
+
         active = self.active_version()
         previous = self.previous_version()
         if previous is None or previous == active:
             raise UpdateError("Não há uma versão anterior guardada para voltar.", step="activate")
+
+        state = self._read_state()
+        version_revisions = state.get("version_revisions") if isinstance(state.get("version_revisions"), dict) else {}
+        target_revision = version_revisions.get(previous) if isinstance(version_revisions.get(previous), str) else None
+        current_revision = current_alembic_revision(db_path) if (db_path is not None and db_path.is_file()) else None
+        schema_diverged = bool(target_revision and current_revision and current_revision != target_revision)
+
+        snapshot_info = (
+            find_matching_backup(db_path, target_revision=target_revision, target_version=previous)
+            if (db_path is not None and db_path.is_file())
+            else None
+        )
+        snapshot_path: Path | None = snapshot_info["path"] if snapshot_info is not None else None
+
+        if schema_diverged and not restore_db:
+            snap_hint = (
+                f" Snapshot disponível: {snapshot_info['name']} ({snapshot_info.get('created_at', 'data desconhecida')})."
+                if snapshot_info is not None
+                else " Nenhum snapshot compatível foi encontrado na pasta backups/."
+            )
+            raise UpdateError(
+                f"O banco de dados local avançou para a revisão {current_revision}, incompatível com a versão {previous} "
+                f"(revisão {target_revision}).{snap_hint} "
+                "Para voltar também o banco de dados, execute `orin update --rollback --restore-db` "
+                "(ATENÇÃO: dados e conversas criados após a migração serão perdidos).",
+                step="activate",
+                hint="Execute `orin update --rollback --restore-db` apenas se aceitar descartar dados posteriores à migração.",
+            )
+
+        if restore_db:
+            if not confirm_restore:
+                raise UpdateError(
+                    "Restaurar o banco de dados durante o rollback descarta dados criados após a migração e exige confirmação explícita.",
+                    step="activate",
+                    hint="Confirme interativamente ou passe `--yes` junto com `--restore-db`.",
+                )
+            if db_path is None or snapshot_path is None:
+                raise UpdateError(
+                    "Não há backup verificado do banco disponível para restaurar neste rollback.",
+                    step="activate",
+                )
+            try:
+                verify_sqlite_integrity(snapshot_path)
+            except DatabaseBackupError as exc:
+                raise UpdateError(str(exc), step="activate") from exc
+
         self._step("activate", "start", label=f"Voltando para a versão {previous}")
         target = self.root / previous
+        # 1. Smoke-test target binary FIRST while orin.db and running instance are still untouched.
         self._smoke(target)
-        point_current(self.root, target)
+        # 2. Only after smoke passes, stop the running instance and verify InstanceLock is free.
+        if self._before_activate is not None:
+            self._before_activate()
+        if lock_check is not None and lock_check():
+            raise UpdateError(
+                "Ainda existe uma instância ativa do Orin usando o banco de dados (InstanceLock ativo).",
+                step="activate",
+                hint="Encerre o Orin completamente (`orin stop`) antes de restaurar o banco.",
+            )
+
+        # 3. Restore snapshot keeping orin.db.pre-restore until point_current succeeds.
+        pre_restore: Path | None = None
+        if restore_db and db_path is not None and snapshot_path is not None:
+            try:
+                pre_restore = restore_verified_backup(db_path, snapshot_path, keep_pre_restore=True)
+            except DatabaseBackupError as exc:
+                raise UpdateError(str(exc), step="activate") from exc
+        try:
+            point_current(self.root, target)
+        except Exception:
+            if pre_restore is not None and db_path is not None:
+                try:
+                    revert_pre_restore(db_path, pre_restore)
+                except OSError:
+                    pass
+            raise
+        if pre_restore is not None:
+            try:
+                pre_restore.unlink(missing_ok=True)
+            except OSError:
+                pass
+
         self._write_state(previous=active, current=previous)
         self._step("activate", "done", label=f"Voltou para a versão {previous}")
         return UpdateResult("rolled_back", active or self.current_version, previous, seconds=self._clock() - self._started)
@@ -642,11 +743,23 @@ class Updater:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _write_state(self, *, previous: str | None = None, current: str | None = None, attempt: dict[str, Any] | None = None) -> None:
+    def _write_state(
+        self,
+        *,
+        previous: str | None = None,
+        current: str | None = None,
+        attempt: dict[str, Any] | None = None,
+        version_revisions: dict[str, str] | None = None,
+    ) -> None:
         state_started = self._clock()
         payload = self._read_state()
         if current is not None:
             payload.update({"previous": previous, "current": current})
+        if version_revisions:
+            existing_revs = payload.get("version_revisions")
+            merged = dict(existing_revs) if isinstance(existing_revs, dict) else {}
+            merged.update(version_revisions)
+            payload["version_revisions"] = merged
         if attempt is not None:
             payload["last_attempt"] = {**attempt, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         payload["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
