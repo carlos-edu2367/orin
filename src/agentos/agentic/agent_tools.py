@@ -487,38 +487,6 @@ class AgentToolset(
         self._approval_dialogue: Callable[[], list[tuple[str, str]]] | None = None
         self._sensitive_approvals: set[str] = set()
 
-    def _should_deny_non_interactive_ask(self, *, requires_human: bool = False) -> bool:
-        """Single decision point: convert any 'ask' into immediate deny when the turn cannot prompt (R-23)."""
-        if self._interactive_permissions:
-            return False
-        return bool(requires_human) or not self._non_interactive_ask_allowed
-
-    def _non_interactive_ask_refusal(
-        self,
-        tool_name: str,
-        tool_kind: str,
-        reason: str = "",
-        *,
-        requires_human: bool = False,
-    ) -> ToolOutcome:
-        """Build the canonical immediate-deny ToolOutcome for an 'ask' in a non-interactive turn (R-23)."""
-        clean_reason = str(reason or "").strip()
-        suffix = f" ({clean_reason})" if clean_reason else ""
-        if requires_human:
-            content = f"`{tool_name}` precisa da confirmação de uma pessoa{suffix}, e esta execução não tem como pedir."
-        else:
-            content = (
-                f"`{tool_name}` needs a person's confirmation{suffix} and this run cannot ask. Allow it with a "
-                'permissions.allow rule, or set permissions.nonInteractiveAsk to "allow" in your user settings.'
-            )
-        return ToolOutcome(
-            "failed",
-            "Confirmação necessária",
-            content,
-            {"tool_kind": tool_kind, "code_mode": bool(self._code_mode_active)},
-            "CODE_PERMISSION_DENIED",
-        )
-
     def note_user_answer(self, questions_json: str, answer: str) -> None:
         """Record the person's in-turn answer to an AskUserQuestion, so a production action it approves may run."""
         pairs = parse_answer_blocks(answer)
