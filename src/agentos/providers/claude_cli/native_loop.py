@@ -1128,6 +1128,13 @@ class NativeTurnHandle:
                         )
                     else:
                         self._end_reason = "idle_timeout"
+                        ticket_obj = getattr(self, "_ticket", None)
+                        queue_obj = getattr(self, "_queue", None) or getattr(ticket_obj, "_queue", None)
+                        if queue_obj is not None and hasattr(queue_obj, "record_reaped"):
+                            try:
+                                queue_obj.record_reaped()
+                            except Exception:
+                                pass
                         self.refuse_tools("idle timeout")
                         self.close()
                         tail = self._build_output_tail()
@@ -1298,10 +1305,18 @@ class NativeTurnHandle:
                 except Exception:
                     pass
 
+            agy_home_dirs: set[Path] = set()
             for tmp in self._temp_files:
                 try:
+                    if tmp.parent.name == ".agy_home":
+                        agy_home_dirs.add(tmp.parent)
                     tmp.unlink(missing_ok=True)
                 except Exception:
+                    pass
+            for agy_dir in agy_home_dirs:
+                try:
+                    agy_dir.rmdir()
+                except OSError:
                     pass
 
             if self._process_cwd is not None:

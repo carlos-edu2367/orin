@@ -620,14 +620,23 @@ def test_wire_tool_server_and_build_command_isolation(tmp_path: Path) -> None:
     sys_file = tmp_path / "sys.txt"
     sys_file.write_text("SYSTEM_PROMPT_SECRET_CONTENT", encoding="utf-8")
 
+    empty_agy_home = tmp_path / "empty_agy_home"
     wiring = wire_antigravity_tool_server(
-        handle, workdir, server_name="orin", system_prompt_file=sys_file
+        handle,
+        workdir,
+        server_name="orin",
+        system_prompt_file=sys_file,
+        source_env={"ANTIGRAVITY_CLI_HOME": str(empty_agy_home)},
     )
     assert (workdir / ".git").is_dir()
     agent_md = workdir / ".agents" / "agents" / "orin.md"
     mcp_cfg = workdir / ".agents" / "mcp_config.json"
     settings_json = workdir / ".agents" / "orin_settings.json"
-    assert wiring.files == (agent_md, mcp_cfg, settings_json)
+    isolated_home_mcp = workdir / ".agy_home" / "mcp_config.json"
+    assert wiring.files[:3] == (agent_md, mcp_cfg, settings_json)
+    assert isolated_home_mcp in wiring.files
+    assert len(wiring.files) == 4
+    assert wiring.env == {"ANTIGRAVITY_CLI_HOME": str(workdir / ".agy_home")}
     for fpath in wiring.files:
         assert fpath.is_file()
 
@@ -639,7 +648,7 @@ def test_wire_tool_server_and_build_command_isolation(tmp_path: Path) -> None:
     assert "SYSTEM_PROMPT_SECRET_CONTENT" in md_text
 
     # Verify per-adapter timeout capabilities and timeoutSeconds wiring in mcp_config.json / orin.md
-    assert AntigravityCliAdapter.capabilities.idle_timeout_seconds == 600
+    assert AntigravityCliAdapter.capabilities.idle_timeout_seconds == 300
     assert AntigravityCliAdapter.capabilities.max_tool_call_seconds == 180
     # agy cuts a longer stdin user message at the end, so a turn's history must fit in it.
     assert AntigravityCliAdapter.capabilities.max_user_message_bytes == 190_791

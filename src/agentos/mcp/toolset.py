@@ -394,6 +394,7 @@ class McpToolProvider:
         workspace_id: str | None = None,
         user_id: str | None = None,
         browser_profile_mode: Literal["isolated", "persistent"] = "isolated",
+        session_pool: Any | None = None,
     ) -> None:
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
         self._workspace_id: str | None = str(workspace_id).strip() if workspace_id else None
@@ -401,6 +402,7 @@ class McpToolProvider:
         self._browser_profile_mode: Literal["isolated", "persistent"] = (
             "persistent" if browser_profile_mode == "persistent" else "isolated"
         )
+        self._session_pool = session_pool
         self._bundles = [
             (config, self._apply_allowlist(config, tuple(tools)), secrets)
             for config, tools, secrets in bundles
@@ -493,8 +495,82 @@ class McpToolProvider:
             return (key[0], key[1], None)
         return key  # type: ignore[return-value]
 
+    def _build_and_init_client(
+        self,
+        effective_config: McpServerConfig,
+        secrets: Mapping[str, str],
+        elicit_cb: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    ) -> Any:
+        if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
+            client = self._client_factory(
+                effective_config, secrets, token_source=self._oauth.token_source(effective_config)
+            )
+        else:
+            client = self._client_factory(effective_config, secrets)
+        setter = getattr(client, "set_elicitation_handler", None)
+        if callable(setter) and elicit_cb is not None:
+            setter(elicit_cb)
+        try:
+            client.initialize()
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
+            raise
+        return client
+
+    def _elicitation_callback(self, slug: str) -> Callable[[Mapping[str, Any]], Mapping[str, Any]] | None:
+        handler = self.elicitation_handler
+        if handler is None:
+            return None
+        return lambda params, s=slug, h=handler: h(s, params)
+
+    def _run_pooled(
+        self,
+        config: McpServerConfig,
+        secrets: Mapping[str, str],
+        action: Callable[[Any], Any],
+    ) -> Any:
+        from .protocol import McpProtocolError
+        from .session_pool import make_pool_key
+        from .token_source import McpReauthRequired
+
+        assert self._session_pool is not None
+        elicit_cb = self._elicitation_callback(config.slug)
+        pool_key = make_pool_key(
+            user_id=self._user_id or config.user_id,
+            config=config,
+            workspace_root=self._workspace_root,
+            secrets=secrets,
+        )
+        pooled = self._session_pool.acquire(
+            pool_key,
+            lambda: self._build_and_init_client(config, secrets, elicit_cb=elicit_cb),
+            poolable=True,
+            elicitation_handler=elicit_cb,
+        )
+        broken = False
+        try:
+            return action(pooled.client)
+        except McpReauthRequired:
+            broken = True
+            raise
+        except RuntimeError as error:
+            if not isinstance(error, McpProtocolError):
+                broken = True
+            raise
+        except Exception:
+            broken = True
+            raise
+        finally:
+            self._session_pool.release(pooled, broken=broken)
+
     def _with_session(self, config: McpServerConfig, secrets: Mapping[str, str], action: Callable[[Any], Any]) -> Any:
         from .protocol import McpProtocolError
+
+        if self._session_pool is not None and not _is_browser_server(config):
+            return self._run_pooled(config, secrets, action)
 
         key = self._session_key(config)
         with self._lock(key):
@@ -710,18 +786,26 @@ class McpToolProvider:
             payload = {"tool_kind": "mcp", "mcp_server": config.slug, "mcp_tool": tool.name}
             key = self._session_key(config)
             try:
-                with self._lock(key):
-                    try:
-                        client = self._session(config, secrets, key=key)
-                        result = client.call_tool(tool.name, arguments)
+                if self._session_pool is not None and not _is_browser_server(config):
+                    def _exec(client: Any) -> Any:
+                        res = client.call_tool(tool.name, arguments)
                         self._follow_changes(config, client)
-                    except McpReauthRequired:
-                        self._evict_session(key)
-                        raise
-                    except RuntimeError as error:
-                        if not isinstance(error, McpProtocolError):
+                        return res
+
+                    result = self._run_pooled(config, secrets, _exec)
+                else:
+                    with self._lock(key):
+                        try:
+                            client = self._session(config, secrets, key=key)
+                            result = client.call_tool(tool.name, arguments)
+                            self._follow_changes(config, client)
+                        except McpReauthRequired:
                             self._evict_session(key)
-                        raise
+                            raise
+                        except RuntimeError as error:
+                            if not isinstance(error, McpProtocolError):
+                                self._evict_session(key)
+                            raise
             except McpReauthRequired as error:
                 from .file_servers import redact_secret_values
                 message = redact_secret_values(str(error), secrets.values(), url=config.url)

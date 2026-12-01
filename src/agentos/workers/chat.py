@@ -10,6 +10,7 @@ import asyncio
 from functools import lru_cache
 import inspect
 import logging
+import os
 import threading
 import time
 from collections.abc import Mapping
@@ -73,6 +74,7 @@ from agentos.local_workspace import PostgresLocalWorkspaceStore
 from agentos.mcp.auth import McpOAuth
 from agentos.projects.store import PostgresProjectStore
 from agentos.mcp.service import McpServerService
+from agentos.mcp.session_pool import McpSessionPool
 from agentos.mcp.toolset import McpToolProvider
 from agentos.plugins.hook_engine import HookEngine
 from agentos.plugins.fetcher import PluginFetcher
@@ -499,6 +501,7 @@ class ChatWorker:
         retrieval_registry: RetrievalRegistry | None = None,
         capabilities: InstanceCapabilities | None = None,
         quota_service: object | None = None,
+        mcp_pool: McpSessionPool | None = None,
     ) -> None:
         self.store, self._executions, self._queries = store, ExecutionApplicationAdapter(store._engine), ExecutionQueryAdapter(store._engine)
         self._journal = PostgresExecutionJournal(store._engine)
@@ -526,8 +529,26 @@ class ChatWorker:
         self._last_heartbeat_mono: float | None = None
         self._read_states = ConversationReadStates()
         self._scheduled_chats = None
+        if mcp_pool is not None:
+            self._mcp_pool: McpSessionPool | None = mcp_pool
+            self._owns_mcp_pool = False
+        elif str(os.environ.get("ORIN_MCP_POOL_ENABLED", "1")).strip().lower() not in {"0", "false", "no", "off"}:
+            self._mcp_pool = McpSessionPool()
+            self._owns_mcp_pool = True
+        else:
+            self._mcp_pool = None
+            self._owns_mcp_pool = False
         if hasattr(store, "_on_scheduled_turn_finished") and getattr(store, "_on_scheduled_turn_finished", None) is None:
             store._on_scheduled_turn_finished = self._on_scheduled_turn_finished
+
+    def close(self) -> None:
+        """Close worker-owned shared resources such as the MCP session pool."""
+        pool = getattr(self, "_mcp_pool", None)
+        if pool is not None and getattr(self, "_owns_mcp_pool", False):
+            try:
+                pool.close()
+            except Exception:
+                _LOGGER.debug("could not close MCP session pool cleanly", exc_info=True)
 
     def _get_scheduled_chats(self):
         if self._scheduled_chats is None:
@@ -2045,7 +2066,16 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not load the MCP servers for %s", turn["user_id"])
             mcp_bundles = []
-        mcp_provider = McpToolProvider(mcp_bundles, oauth=McpOAuth(engine), user_id=str(turn["user_id"])) if mcp_bundles else None
+        mcp_provider = (
+            McpToolProvider(
+                mcp_bundles,
+                oauth=McpOAuth(engine),
+                user_id=str(turn["user_id"]),
+                session_pool=self._mcp_pool,
+            )
+            if mcp_bundles
+            else None
+        )
         try:
             memory_embedder = build_embedder()
         except Exception:

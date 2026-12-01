@@ -13,6 +13,7 @@ from typing import Literal
 
 CLI_MAX_PROCESSES_ENV = "ORIN_CLI_MAX_PROCESSES"
 CLI_MIN_FREE_MEMORY_ENV = "ORIN_CLI_MIN_FREE_MEMORY_MB"
+DEFAULT_MAX_CLI_PROCESSES = 8
 DEFAULT_MIN_FREE_MEMORY_MB = 1024
 
 
@@ -57,14 +58,16 @@ def free_memory_mb() -> int | None:
     return None
 
 
-def _parse_optional_limit(raw: object) -> int | None:
-    text = str(raw or "").strip()
+def _parse_optional_limit(raw: object, *, default: int | None = None) -> int | None:
+    if raw is None:
+        return default
+    text = str(raw).strip()
     if not text:
-        return None
+        return default
     try:
         parsed = int(text)
     except ValueError:
-        return None
+        return default
     return parsed if parsed >= 1 else None
 
 
@@ -139,12 +142,18 @@ class CliSlotQueue:
         self._last_used_seq_by_conv: dict[str, int] = {}
         self._use_seq: int = 0
         self._active_total: int = 0
+        self._granted_total: int = 0
+        self._released_total: int = 0
+        self._reaped_total: int = 0
         self._compat_tickets: list[CliSlotTicket] = []
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> CliSlotQueue:
         source = os.environ if env is None else env
-        limit = _parse_optional_limit(source.get(CLI_MAX_PROCESSES_ENV))
+        limit = _parse_optional_limit(
+            source.get(CLI_MAX_PROCESSES_ENV),
+            default=DEFAULT_MAX_CLI_PROCESSES,
+        )
         min_mem = _parse_min_free_memory_mb(
             source.get(CLI_MIN_FREE_MEMORY_ENV),
             default=DEFAULT_MIN_FREE_MEMORY_MB,
@@ -154,6 +163,21 @@ class CliSlotQueue:
     def active_count(self) -> int:
         with self._cond:
             return self._active_total
+
+    def record_reaped(self, count: int = 1) -> None:
+        with self._cond:
+            self._reaped_total += max(0, int(count))
+
+    def telemetry(self) -> dict[str, int | None]:
+        with self._cond:
+            return {
+                "active": self._active_total,
+                "waiting": len(self._waiting),
+                "limit": self.limit,
+                "granted_total": self._granted_total,
+                "released_total": self._released_total,
+                "reaped_total": self._reaped_total,
+            }
 
     def enqueue(self, conversation_id: str = "") -> CliSlotTicket:
         ticket = CliSlotTicket(self, str(conversation_id or ""))
@@ -245,6 +269,7 @@ class CliSlotQueue:
             chosen._granted = True
             chosen._last_wait_reason = None
             self._active_total += 1
+            self._granted_total += 1
             self._active_by_conv[chosen.conversation_id] = (
                 self._active_by_conv.get(chosen.conversation_id, 0) + 1
             )
@@ -323,6 +348,7 @@ class CliSlotQueue:
             if ticket._granted:
                 ticket._granted = False
                 self._active_total = max(0, self._active_total - 1)
+                self._released_total += 1
                 prev = self._active_by_conv.get(ticket.conversation_id, 0)
                 if prev <= 1:
                     self._active_by_conv.pop(ticket.conversation_id, None)

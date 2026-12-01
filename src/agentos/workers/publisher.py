@@ -417,6 +417,7 @@ def install_shutdown_handlers() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    worker: ChatWorker | None = None
     runner: ConcurrentTurnRunner | None = None
     try:
         install_shutdown_handlers()
@@ -441,6 +442,11 @@ def main() -> None:
             _LOGGER.exception("SessionEnd hooks could not run at shutdown")
         if runner is not None:
             runner.shutdown(wait=True)
+        if worker is not None:
+            try:
+                worker.close()
+            except Exception:
+                _LOGGER.debug("could not close chat worker cleanly", exc_info=True)
         try:
             from agentos.agentic.tools._shared import cleanup_session_background_processes
 
