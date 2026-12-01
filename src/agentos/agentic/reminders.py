@@ -28,22 +28,18 @@ MONITOR_CHAR_BUDGET = 12_000
 COMMAND_KIND = "command"
 COMMAND_REMINDER_CHARS = 60_000
 _KIND_LIMITS = {COMMAND_KIND: COMMAND_REMINDER_CHARS}
-# Any spelling of the reminder tag, opening or closing: case, inner spaces and a short attribute list. Text that
+# Any spelling of the reminder tag, opening or closing: case, inner spaces and arbitrary attribute list. Text that
 # came from a hook or a file must never close the block early or open a new one.
-_REMINDER_TAG = re.compile(r"<([\s/]*)system\s*[-_]\s*reminder\b[^>]{0,200}>", re.IGNORECASE)
-_UNTRUSTED_DATA_TAG = re.compile(r"<([\s/]*)untrusted\s*[-_\s]*data\b[^>]{0,200}>", re.IGNORECASE)
+_REMINDER_TAG = re.compile(r"<([\s/]*)system\s*[-_]\s*reminder\b[^>]*>", re.IGNORECASE)
 
 
 def _neutralize(text: str) -> str:
     return _REMINDER_TAG.sub(lambda match: "</system_reminder>" if "/" in match.group(1) else "<system_reminder>", text)
 
 
-def _neutralize_untrusted_data(text: str) -> str:
-    """Neutralize any opening/closing <untrusted_data> variant so memory text can never break out of its frame (B-10)."""
-    return _UNTRUSTED_DATA_TAG.sub(
-        lambda match: "[/untrusted-data]" if "/" in match.group(1) else "[untrusted-data]",
-        text,
-    )
+def _escape_memory_angle_brackets(text: str) -> str:
+    """Escape every ``<`` and ``>`` inside memory data so no tag can ever close or forge the frame (R2-B02)."""
+    return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
 def system_reminder(text: str, *, limit: int = MAX_REMINDER_CHARS) -> str:
@@ -220,7 +216,7 @@ def render_memory_data_reminder(
         used_chars += len(line) + 1
     if not rendered:
         return ""
-    body = _neutralize_untrusted_data("\n".join(rendered))
+    body = _escape_memory_angle_brackets("\n".join(rendered))
     return f'<untrusted_data source="orin_memory">\n{MEMORY_DATA_FRAME_HEADER}\n{body}\n</untrusted_data>'
 
 
@@ -248,7 +244,7 @@ def render_friend_memory_data_reminder(
         used_chars += len(line) + 1
     if not rendered:
         return ""
-    body = _neutralize_untrusted_data("\n".join(rendered))
+    body = _escape_memory_angle_brackets("\n".join(rendered))
     return f'<untrusted_data source="orin_friend_memory">\n{MEMORY_DATA_FRAME_HEADER}\n{body}\n</untrusted_data>'
 
 
