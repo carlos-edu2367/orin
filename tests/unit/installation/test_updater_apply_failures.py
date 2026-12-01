@@ -67,6 +67,7 @@ def test_os_error_during_replace_is_recorded_and_retryable(
 ) -> None:
     root = _setup_installation(tmp_path, current="0.11.6", prepared="0.12.1")
     monkeypatch.setattr(Updater, "_run_version_check", lambda self, runtime, version, *, step: None)
+    monkeypatch.setattr(Updater, "_run_backend_self_check", lambda self, runtime, *, step: None)
 
     real_replace = os.replace
     replace_attempts: list[tuple[Path, Path]] = []
@@ -171,6 +172,7 @@ def test_successful_apply_logs_all_steps_to_update_log(
     paths = _paths(tmp_path)
     profile = RuntimeProfile("installed", root / "0.11.6" / "resources" / "runtime", "0.11.6", None)
     monkeypatch.setattr(Updater, "_run_version_check", lambda self, runtime, version, *, step: None)
+    monkeypatch.setattr(Updater, "_run_backend_self_check", lambda self, runtime, *, step: None)
 
     launched: list[list[str]] = []
     code = cli.command_update(

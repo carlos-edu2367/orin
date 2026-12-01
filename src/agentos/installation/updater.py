@@ -20,16 +20,26 @@ import hashlib
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 import zipfile
+
+from .signing import (
+    RELEASE_SIGNING_PUBLIC_KEYS,
+    ReleasePublicKey,
+    SignatureVerificationError,
+    archive_signing_payload,
+    verify_signature_bytes,
+)
 
 SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
 STATE_FILE = "update-state.json"
@@ -40,6 +50,7 @@ MANIFEST_ATTEMPTS = 3
 DOWNLOAD_ATTEMPTS = 2
 NETWORK_TIMEOUT = 20.0
 SMOKE_TIMEOUT = 30.0
+SELF_CHECK_SMOKE_TIMEOUT = 45.0
 _log = logging.getLogger("orin.update")
 
 #: The visible stages, in order. ``index`` in an event is a position in this list.
@@ -103,6 +114,7 @@ class Release:
     archive_sha256: str
     release_url: str | None = None
     notes: str | None = None
+    archive_sig_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,10 +139,29 @@ def default_repository() -> str:
     return os.environ.get("ORIN_RELEASE_REPOSITORY", "carlos-edu2367/orin")
 
 
-def default_base_url() -> str:
+def _validate_base_url(url: str, *, allow_insecure_http_for_tests: bool = False) -> str:
+    cleaned = str(url or "").strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme == "https" and parsed.netloc:
+        return cleaned
+    if (
+        allow_insecure_http_for_tests
+        and parsed.scheme == "http"
+        and parsed.hostname in {"127.0.0.1", "localhost"}
+    ):
+        return cleaned
+    raise UpdateError(
+        "O endereço do servidor de releases precisa usar HTTPS.",
+        step="check",
+        hint="Corrija ORIN_RELEASE_BASE_URL para usar https://.",
+    )
+
+
+def default_base_url(*, allow_insecure_http_for_tests: bool = False) -> str:
     # Overridable purely so tests and local release rehearsals can point the
     # whole flow (manifest and origin pin together) at another server.
-    return os.environ.get("ORIN_RELEASE_BASE_URL", f"https://github.com/{default_repository()}/releases")
+    raw = os.environ.get("ORIN_RELEASE_BASE_URL", f"https://github.com/{default_repository()}/releases")
+    return _validate_base_url(raw, allow_insecure_http_for_tests=allow_insecure_http_for_tests)
 
 
 def current_platform() -> str:
@@ -155,17 +186,26 @@ class Updater:
         before_activate: Callable[[], None] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        signing_keys: Sequence[ReleasePublicKey] = RELEASE_SIGNING_PUBLIC_KEYS,
+        require_signature: bool = True,
+        allow_insecure_http_for_tests: bool = False,
     ) -> None:
         self.root = versions_root
         self.current_version = current_version
         self._emit = emit or (lambda event: None)
-        self._base_url = (base_url or default_base_url()).rstrip("/")
+        self._allow_insecure_http_for_tests = bool(allow_insecure_http_for_tests)
+        self._base_url = _validate_base_url(
+            base_url if base_url is not None else default_base_url(allow_insecure_http_for_tests=self._allow_insecure_http_for_tests),
+            allow_insecure_http_for_tests=self._allow_insecure_http_for_tests,
+        )
         self._platform = platform or current_platform()
         self._open = opener or urlopen
         self._before_activate = before_activate
         self._sleep = sleep
         self._clock = clock
         self._started = clock()
+        self._signing_keys: tuple[ReleasePublicKey, ...] = tuple(signing_keys)
+        self._require_signature = bool(require_signature)
 
     # -- public ---------------------------------------------------------
 
@@ -474,12 +514,38 @@ class Updater:
             if SEMVER.fullmatch(normalized) is None:
                 raise UpdateError("A versão precisa ter o formato 1.2.3.", step="check")
             asset = f"download/v{normalized}/release.json"
-        body = self._get_bytes(f"{self._base_url}/{asset}", step="check", what="a lista de versões")
+        manifest_url = f"{self._base_url}/{asset}"
+        body = self._get_bytes(manifest_url, step="check", what="a lista de versões")
+        if self._require_signature:
+            try:
+                sig_body = self._get_bytes(f"{manifest_url}.sig", step="check", what="a assinatura da lista de versões")
+            except UpdateError as exc:
+                raise UpdateError(
+                    "A assinatura criptográfica Ed25519 do manifesto está ausente ou inacessível.",
+                    step="check",
+                    hint=exc.hint,
+                ) from None
+            try:
+                verify_signature_bytes(body, sig_body, public_keys=self._signing_keys)
+            except SignatureVerificationError as exc:
+                raise UpdateError(
+                    f"A assinatura criptográfica Ed25519 do manifesto é inválida ({exc}).",
+                    step="check",
+                    hint="Nada foi instalado. Verifique se a release oficial foi assinada corretamente.",
+                ) from None
         try:
             manifest = json.loads(body.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise UpdateError("A lista de versões publicada está corrompida.", step="check", hint="Tente de novo em alguns minutos.") from None
         return self._release_from(manifest)
+
+    def _validate_release_download_url(self, candidate: str, *, label: str) -> str:
+        parsed = urlparse(candidate)
+        if not self._allow_insecure_http_for_tests and parsed.scheme != "https":
+            raise UpdateError(f"O endereço de {label} precisa usar HTTPS.", step="check")
+        if not candidate.startswith(f"{self._base_url}/download/"):
+            raise UpdateError(f"O endereço de {label} não pertence à release oficial do Orin.", step="check")
+        return candidate
 
     def _release_from(self, manifest: Any) -> Release:
         if not isinstance(manifest, dict):
@@ -494,13 +560,22 @@ class Updater:
         if not isinstance(source, dict) or not source.get("archive_url") or not source.get("archive_sha256"):
             raise UpdateError(f"A versão {version} ainda não tem um pacote para este sistema ({self._platform}).", step="check")
         url, digest = str(source["archive_url"]), str(source["archive_sha256"])
-        if not url.startswith(f"{self._base_url}/download/"):
-            raise UpdateError("O endereço do pacote não pertence à release oficial do Orin.", step="check")
+        self._validate_release_download_url(url, label="o pacote")
+        sig_url_raw = source.get("archive_sig_url")
+        sig_url = str(sig_url_raw) if isinstance(sig_url_raw, str) and sig_url_raw.strip() else f"{url}.sig"
+        self._validate_release_download_url(sig_url, label="a assinatura do pacote")
         if re.fullmatch(r"[A-Fa-f0-9]{64}", digest) is None:
-            raise UpdateError("A lista de versões traz uma assinatura (SHA-256) inválida.", step="check")
+            raise UpdateError("A lista de versões traz um hash SHA-256 inválido.", step="check")
         release_url = manifest.get("release_url")
         notes = manifest.get("notes")
-        return Release(version, url, digest.lower(), release_url if isinstance(release_url, str) else None, notes if isinstance(notes, str) else None)
+        return Release(
+            version,
+            url,
+            digest.lower(),
+            release_url if isinstance(release_url, str) else None,
+            notes if isinstance(notes, str) else None,
+            archive_sig_url=sig_url,
+        )
 
     def _download(self, release: Release, destination: Path) -> int:
         label = f"Baixando a versão {release.version}"
@@ -520,9 +595,31 @@ class Updater:
             if digest != release.archive_sha256:
                 destination.unlink(missing_ok=True)
                 raise UpdateError(
-                    "O arquivo baixado não confere com a assinatura publicada e foi descartado.",
+                    "O arquivo baixado não confere com o hash SHA-256 publicado e foi descartado.",
                     step="verify", hint="Nada foi instalado. Tente de novo; se persistir, a conexão pode estar corrompendo o download.",
                 )
+            if self._require_signature:
+                sig_url = release.archive_sig_url or f"{release.archive_url}.sig"
+                try:
+                    sig_bytes = self._get_bytes(sig_url, step="verify", what="a assinatura do pacote")
+                except UpdateError:
+                    destination.unlink(missing_ok=True)
+                    raise UpdateError(
+                        "A assinatura criptográfica Ed25519 do pacote é inválida ou ausente.",
+                        step="verify",
+                        hint="Nada foi instalado.",
+                    ) from None
+                archive_name = PurePosixPath(urlparse(release.archive_url).path).name
+                try:
+                    payload = archive_signing_payload(archive_name, digest)
+                    verify_signature_bytes(payload, sig_bytes, public_keys=self._signing_keys)
+                except (ValueError, SignatureVerificationError) as exc:
+                    destination.unlink(missing_ok=True)
+                    raise UpdateError(
+                        f"A assinatura criptográfica Ed25519 do pacote é inválida ({exc}).",
+                        step="verify",
+                        hint="Nada foi instalado. O pacote foi descartado.",
+                    ) from None
             self._step("verify", "done", label="Integridade confirmada")
             return size
         assert last_error is not None
@@ -680,6 +777,43 @@ class Updater:
         via_current = self.root / "current" / runtime_relative_path(self._platform)
         candidate = via_current if os.path.realpath(self.root / "current") == os.path.realpath(version_dir) else runtime
         self._run_version_check(candidate, expected or version_dir.name, step="activate")
+        self._run_backend_self_check(candidate, step="activate")
+
+    def _run_backend_self_check(self, runtime: Path, *, step: str) -> None:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        with tempfile.TemporaryDirectory(prefix="orin-smoke-") as tmp:
+            root = Path(tmp)
+            env = dict(os.environ)
+            env.pop("DATABASE_URL", None)
+            env["ORIN_HOME"] = str(root)
+            env["ORIN_DATA_DIR"] = str(root / "data")
+            env["ORIN_CONFIG_DIR"] = str(root / "config")
+            env["ORIN_LOGS_DIR"] = str(root / "logs")
+            env["ORIN_CACHE_DIR"] = str(root / "cache")
+            env["ORIN_RUN_DIR"] = str(root / "run")
+            try:
+                result = subprocess.run(
+                    [str(runtime), "internal-service", "backend", "--self-check"],
+                    capture_output=True,
+                    text=True,
+                    timeout=SELF_CHECK_SMOKE_TIMEOUT,
+                    stdin=subprocess.DEVNULL,
+                    env=env,
+                    creationflags=creationflags,
+                )
+            except subprocess.TimeoutExpired:
+                raise UpdateError("O teste interno do backend não respondeu a tempo.", step=step) from None
+            except OSError as error:
+                raise UpdateError(
+                    f"Não foi possível executar o teste interno do backend ({type(error).__name__}).",
+                    step=step,
+                ) from None
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip()[:240]
+                raise UpdateError(
+                    f"O teste interno do backend falhou na nova versão{f' ({detail})' if detail else ''}.",
+                    step=step,
+                )
 
     def _run_version_check(self, runtime: Path, version: str, *, step: str) -> None:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0

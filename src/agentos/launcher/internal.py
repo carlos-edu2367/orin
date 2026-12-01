@@ -84,7 +84,83 @@ _RUNNERS = {
 }
 
 
-def run_service(name: str) -> int:
+def run_backend_self_check() -> int:
+    """Fast isolated startup validation for ``orin internal-service backend --self-check`` (R-29).
+
+    Verifies critical runtime modules import cleanly and that ``create_production_app``
+    serves ``/healthz`` and ``/readyz`` against an isolated temporary SQLite database.
+    """
+    import importlib
+    from pathlib import Path
+    import tempfile
+
+    for module_name in (
+        "agentos.api.asgi",
+        "agentos.workers.publisher",
+        "agentos.workers.scheduler",
+    ):
+        try:
+            importlib.import_module(module_name)
+        except Exception as exc:  # noqa: BLE001
+            sys.stderr.write(f"self-check import failed for {module_name}: {exc}\n")
+            return 1
+
+    try:
+        from fastapi.testclient import TestClient
+        from agentos.bootstrap.production import (
+            DependencyProbe,
+            ProductionSettings,
+            compose_production_services,
+            create_production_app,
+        )
+        from agentos.persistence.postgres.schema import metadata
+        from agentos.persistence.sqlite import create_local_engine
+
+        with tempfile.TemporaryDirectory(prefix="orin-self-check-") as tmp:
+            db_url = f"sqlite+pysqlite:///{(Path(tmp) / 'selfcheck.db').as_posix()}"
+            engine = create_local_engine(db_url)
+            try:
+                metadata.create_all(engine)
+                settings = ProductionSettings(DATABASE_URL=db_url)
+                services = compose_production_services(
+                    engine,
+                    localhost_trust_enabled=settings.LOCALHOST_TRUST_ENABLED,
+                    activity_cursor_secret=(
+                        settings.AGENTOS_ACTIVITY_CURSOR_SECRET.get_secret_value()
+                        if settings.AGENTOS_ACTIVITY_CURSOR_SECRET
+                        else None
+                    ),
+                    mode=settings.ORIN_MODE,
+                    public_origin=settings.public_origin,
+                )
+                app = create_production_app(
+                    settings,
+                    services=services,
+                    probe=DependencyProbe.from_engine(engine),
+                )
+                with TestClient(app) as client:
+                    h = client.get("/healthz")
+                    r = client.get("/readyz")
+                    if h.status_code != 200 or r.status_code != 200:
+                        sys.stderr.write(
+                            f"self-check health endpoints failed: /healthz={h.status_code} /readyz={r.status_code}\n"
+                        )
+                        return 1
+            finally:
+                engine.dispose()
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"self-check backend verification failed: {exc}\n")
+        return 1
+    sys.stdout.write("backend self-check ok\n")
+    return 0
+
+
+def run_service(name: str, *, self_check: bool = False) -> int:
+    if self_check:
+        if name != "backend":
+            sys.stderr.write(f"--self-check is only supported for 'backend', not '{name}'\n")
+            return 2
+        return run_backend_self_check()
     runner = _RUNNERS.get(name)
     if runner is None:
         sys.stderr.write(f"unknown service '{name}'; expected one of {', '.join(SERVICES)}\n")
@@ -92,4 +168,4 @@ def run_service(name: str) -> int:
     return runner()
 
 
-__all__ = ["SERVICES", "run_service", "run_voice_sidecar"]
+__all__ = ["SERVICES", "run_backend_self_check", "run_service", "run_voice_sidecar"]

@@ -36,6 +36,19 @@ jobs:
         # by running this suite against a bare Ubuntu 24.04 (no libnss3/
         # libasound2 preinstalled) locally before this workflow existed.
         run: uv run playwright install --with-deps chromium
+      - name: Verify version alignment across manifests
+        shell: bash
+        run: |
+          python3 -c '
+          import json, re, tomllib
+          v_desktop = json.load(open("desktop/package.json"))["version"]
+          v_py = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          v_mod = re.search(r"__version__ = \"([^\"]+)\"", open("src/agentos/version.py").read()).group(1)
+          v_fe = json.load(open("frontend/package.json"))["version"]
+          versions = {"desktop/package.json": v_desktop, "pyproject.toml": v_py, "src/agentos/version.py": v_mod, "frontend/package.json": v_fe}
+          assert len(set(versions.values())) == 1, f"Version mismatch across manifests: {versions}"
+          print("Versions aligned:", v_desktop)
+          '
       - name: Run Python suite
         run: uv run pytest -q --tb=short
 

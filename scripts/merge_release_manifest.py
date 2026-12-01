@@ -25,18 +25,24 @@ def merge_manifest(windows: dict, linux: dict, *, release_url: str) -> dict:
     for field in _REQUIRED_LINUX_FIELDS:
         if not linux.get(field):
             raise ValueError(f"linux manifest is missing '{field}'")
-    return {
+    linux_entry = {
+        "archive_url": linux["archive_url"],
+        "archive_sha256": linux["archive_sha256"],
+    }
+    if linux.get("archive_sig_url"):
+        linux_entry["archive_sig_url"] = linux["archive_sig_url"]
+    manifest = {
         "version": windows["version"],
         "archive_url": windows["archive_url"],
         "archive_sha256": windows["archive_sha256"],
         "release_url": release_url,
         "platforms": {
-            "linux-x64": {
-                "archive_url": linux["archive_url"],
-                "archive_sha256": linux["archive_sha256"],
-            },
+            "linux-x64": linux_entry,
         },
     }
+    if windows.get("archive_sig_url"):
+        manifest["archive_sig_url"] = windows["archive_sig_url"]
+    return manifest
 
 
 def main(argv: list[str]) -> int:

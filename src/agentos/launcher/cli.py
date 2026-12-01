@@ -121,6 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     # It is a contract between the launcher and the children it spawns.
     internal = commands.add_parser("internal-service")
     internal.add_argument("service", choices=SERVICES)
+    internal.add_argument("--self-check", action="store_true", help="validate backend imports and isolated health endpoints without binding a port")
     commands.add_parser("internal-agy-media-gate")
 
     return parser
@@ -725,7 +726,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(raw)
 
     if getattr(arguments, "command", None) == "internal-service":
-        return run_service(arguments.service)
+        return run_service(arguments.service, self_check=bool(getattr(arguments, "self_check", False)))
 
     if getattr(arguments, "command", None) == "internal-agy-media-gate":
         from agentos.providers.antigravity_cli.media_gate import main as run_media_gate
