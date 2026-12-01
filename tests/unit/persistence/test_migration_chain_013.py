@@ -32,6 +32,11 @@ EXPECTED_013_CHAIN = [
     "0067_pipeline_runs",
     "0068_user_agent_access_mode",
     "0069_compaction_telemetry",
+    "0070_mcp_tool_annotations",
+    "0071_audit_attempts_and_initiator_kind",
+    "0072_conversation_permission_grants",
+    "0073_schedule_fatigue_and_runs",
+    "0074_web_search_settings",
 ]
 
 

@@ -771,7 +771,9 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(raw)
 
     if getattr(arguments, "command", None) == "internal-service":
-        return run_service(arguments.service, self_check=bool(getattr(arguments, "self_check", False)))
+        if bool(getattr(arguments, "self_check", False)):
+            return run_service(arguments.service, self_check=True)
+        return run_service(arguments.service)
 
     if getattr(arguments, "command", None) == "internal-agy-media-gate":
         from agentos.providers.antigravity_cli.media_gate import main as run_media_gate

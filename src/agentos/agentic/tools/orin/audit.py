@@ -185,7 +185,12 @@ class ToolAuditMixin:
         path = str(outcome.payload.get("path") or arguments.get("path") or "")
         if not path:
             return outcome
-        spec = file_diagnostic_command(path, project_root=self.workspace.root)
+        import sys
+
+        at_mod = sys.modules.get("agentos.agentic.agent_tools")
+        diag_cmd_fn = getattr(at_mod, "file_diagnostic_command", file_diagnostic_command) if at_mod is not None else file_diagnostic_command
+        run_fn = getattr(getattr(at_mod, "subprocess", subprocess), "run", subprocess.run) if at_mod is not None else subprocess.run
+        spec = diag_cmd_fn(path, project_root=self.workspace.root)
         if spec is None:
             return outcome
         now = time.monotonic()
@@ -203,7 +208,7 @@ class ToolAuditMixin:
 
         fmt = getattr(spec, "format", "ruff_json")
         try:
-            completed = subprocess.run(
+            completed = run_fn(
                 cmd_arg, shell=False, cwd=str(self.workspace.root), capture_output=True, text=True,
                 timeout=DIAGNOSTIC_TIMEOUT_SECONDS, encoding="utf-8", errors="replace",
                 env=agent_process_environment(),

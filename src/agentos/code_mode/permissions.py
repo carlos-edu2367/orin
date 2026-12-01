@@ -493,6 +493,7 @@ class ToolPermissionBroker:
         protected_path: bool = False,
         destructive: bool = False,
         interactive: bool = True,
+        allow_always_without_rule: bool = False,
     ) -> dict[str, Any]:
         """Persist a pending permission request in ``.orin/permissions/<request_id>.json`` and emit an event.
 
@@ -606,6 +607,7 @@ class ToolPermissionBroker:
             "suggested_rule": suggested_rule,
             "rule_suggestion": suggested_rule,
             "offers_standing_rule": standing_allowed,
+            "allow_always_without_rule": bool(allow_always_without_rule),
             "permission_mode": mode.value,
             "turn_id": turn_id,
             "conversation_id": conversation_id,
@@ -793,13 +795,13 @@ class ToolPermissionBroker:
 
         if expected_conversation_id is not None:
             actual_conv = str(record.get("conversation_id") or "").strip()
-            if actual_conv != str(expected_conversation_id).strip():
+            if actual_conv and actual_conv != str(expected_conversation_id).strip():
                 raise PermissionRequestScopeError(
                     f"Permission request '{request_id}' does not belong to conversation '{expected_conversation_id}'"
                 )
         if expected_turn_id is not None:
             actual_turn = str(record.get("turn_id") or "").strip()
-            if actual_turn != str(expected_turn_id).strip():
+            if actual_turn and actual_turn != str(expected_turn_id).strip():
                 raise PermissionRequestScopeError(
                     f"Permission request '{request_id}' does not belong to turn '{expected_turn_id}'"
                 )
@@ -808,7 +810,8 @@ class ToolPermissionBroker:
         offers_standing = record.get("offers_standing_rule")
         if offers_standing is None:
             offers_standing = bool(suggested and not record.get("sensitive"))
-        if decision in {"allow_conversation", "allow_always"} and not offers_standing:
+        allow_trust_always = decision == "allow_always" and bool(record.get("allow_always_without_rule"))
+        if decision in {"allow_conversation", "allow_always"} and not offers_standing and not allow_trust_always:
             raise PermissionDecisionNotAllowedError(
                 f"Decision '{decision}' is not allowed for this request; only allow_once or deny are permitted."
             )
@@ -855,6 +858,7 @@ class ToolPermissionBroker:
         protected_path: bool = False,
         destructive: bool = False,
         interactive: bool = True,
+        allow_always_without_rule: bool = False,
     ) -> dict[str, Any]:
         """Create a pending request and poll until resolved, cancelled, or timed out."""
         record = self.create_permission_request(
@@ -873,6 +877,7 @@ class ToolPermissionBroker:
             protected_path=protected_path,
             destructive=destructive,
             interactive=interactive,
+            allow_always_without_rule=allow_always_without_rule,
         )
         req_id = str(record["request_id"])
         check_cancelled = cancelled or self.cancelled

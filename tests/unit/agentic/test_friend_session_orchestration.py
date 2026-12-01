@@ -673,9 +673,11 @@ def test_friend_live_mode_false_omits_speak_guidance_and_fallback_while_live_mod
     assert "manage_session" in text_session._system_prompt
     assert LIVE_MODE_SPEAK_GUIDANCE.strip() not in text_session._system_prompt
     assert "focado e prestativo" in text_session._volatile_prompt
-    assert "Educly" in text_session._volatile_prompt
+    # R-32: injected memories move out of the system prompt into untrusted user-turn context
+    assert "Educly" not in text_session._volatile_prompt
 
     text_runtime = text_session.build_runtime()
+    assert "Educly" in (text_runtime.memory_user_context or "")
     assert text_runtime.phases is None
 
     res_text = text_session.run()

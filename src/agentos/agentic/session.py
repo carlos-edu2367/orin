@@ -7100,7 +7100,7 @@ class TurnSession:
             schedule_context=self._schedule_context(),
             on_notification=self._push_notification if code_mode_active and not read_only_mode else None,
             notification_budget=self._notification_budget,
-            tool_activity_sink=self.tool_activity_sink,
+            tool_activity_sink=getattr(self, "tool_activity_sink", None),
             execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,

@@ -695,10 +695,20 @@ def _enforce_call_mcp_tool_wrapper_gates(toolset: object, arguments: object = No
         )
     if access_mode == "read_only" or getattr(toolset, "_read_only_mode", False):
         has_ro_dispatch = False
-        if getattr(toolset, "_mcp_provider", None) is not None:
-            defs_fn = getattr(toolset, "definitions", None)
-            if callable(defs_fn):
-                has_ro_dispatch = any(getattr(item, "name", None) == "call_mcp_tool" for item in defs_fn())
+        provider = getattr(toolset, "_mcp_provider", None)
+        if provider is not None:
+            # Inspect static bundles without invoking provider.definitions() so read-only
+            # subagents without trusted readOnlyHint tools fail closed with definitions_called == 0.
+            bundles = getattr(provider, "_bundles", None)
+            if isinstance(bundles, (list, tuple)):
+                from agentos.mcp.toolset import _server_hints_trusted
+
+                for cfg, tools, _secrets in bundles:
+                    if not _server_hints_trusted(cfg):
+                        continue
+                    if any(bool(getattr(t, "read_only_hint", False)) and getattr(t, "destructive_hint", None) is not True for t in tools):
+                        has_ro_dispatch = True
+                        break
         if not has_ro_dispatch:
             raise AgentToolError(
                 "Tool 'call_mcp_tool' is not allowed in read-only subagent mode.",
@@ -921,6 +931,8 @@ def check_phase_tool_allowed(
     if controller is None:
         return None
     ref = tool_ref if tool_ref is not None else classify_tool_name(internal_name or raw_name)
+    if ref.canonical == "recall_earlier_results" and controller.current is not _phases.Phase.RESPOND:
+        return None
     allowed = (
         phase_allowed
         if phase_allowed is not None

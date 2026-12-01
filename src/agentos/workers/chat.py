@@ -2085,6 +2085,11 @@ class ChatWorker:
         turn = self._apply_quota_fallback_before_runtime(engine, turn, quota_kwargs)
         effective_window = self._effective_window_for(turn)
         effective_window_tokens = effective_window.tokens if effective_window is not None else None
+        try:
+            web_search_client = create_search_client_for_user(engine, str(turn["user_id"]))
+        except Exception:
+            _LOGGER.debug("could not build web search client for %s", turn.get("user_id"), exc_info=True)
+            web_search_client = None
         return TurnSession(
             turn=turn,
             store=_RuntimeStore(self, turn),
@@ -2124,7 +2129,7 @@ class ChatWorker:
                 user_id=str(turn["user_id"]), execution_id=str(turn["execution_id"]),
                 agent_id=str(self.store.main_agent_id(turn)), loaded=loaded,
             ),
-            search_client=create_search_client_for_user(engine, str(turn["user_id"])),
+            search_client=web_search_client,
             retrieval_bundle=retrieval_bundle,
             browser=None,
             enable_subagents=self._enable_subagents,

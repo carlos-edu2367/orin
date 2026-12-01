@@ -391,7 +391,8 @@ def test_web_search_redactor_failures_use_a_fixed_safe_error(tmp_path) -> None:
     assert outcome.status == "failed"
     assert outcome.content == "The search provider returned an invalid response."
     assert outcome.summary == "The search provider returned an invalid response."
-    assert outcome.payload == {"tool_kind": "web"}
+    assert outcome.payload.get("tool_kind") == "web"
+    assert set(outcome.payload.keys()) <= {"tool_kind", "attempt_id", "initiator_kind"}
     assert secret not in outcome.content
     assert secret not in outcome.summary
     assert secret not in repr(outcome.payload)

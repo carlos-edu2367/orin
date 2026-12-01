@@ -66,9 +66,9 @@ _PROJECT_TOOLS = (
     "list_models", "manage_session",
 )
 PHASE_TOOLS: Mapping[Phase, tuple[str, ...]] = {
-    Phase.ORIENT: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "recall_earlier_results", "remember"),
+    Phase.ORIENT: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "remember"),
     Phase.PLAN: (*_ALWAYS, *_SKILL_TOOLS, "search_mcp_tools", "inspect_mcp_server", "propose_code_session", "manage_session", "list_models", "list_projects", "read_project_conversation", "search_conversations", "recall", "recall_earlier_results", "list_files", "read_file", "todo_write"),
-    Phase.EXECUTE: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "recall_earlier_results", "remember"),
+    Phase.EXECUTE: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "remember"),
     # Verification may look and may run a check; it may not change anything.
     # ``verify_project``/``verify_frontend`` mutate nothing themselves but can
     # install dependencies or start a browser session as a side effect of

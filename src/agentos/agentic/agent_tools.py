@@ -623,10 +623,28 @@ class AgentToolset(
 
         items: list[ToolDefinition] = [spec.bind(self) for spec in default_registry().specs() if spec.available(self)]
         if self._mcp_provider is not None:
-            # Remote tools come last so a server can never shadow a native tool
-            # name, and the namespace prefix already makes collision impossible.
-            native = {item.name for item in items}
-            items.extend(item for item in self._mcp_provider.definitions() if item.name not in native)
+            include_mcp = True
+            if self._access_mode == "read_only" or self._read_only_mode:
+                include_mcp = False
+                bundles = getattr(self._mcp_provider, "_bundles", None)
+                if isinstance(bundles, (list, tuple)):
+                    from agentos.mcp.toolset import _server_hints_trusted
+
+                    for cfg, tools, _secrets in bundles:
+                        if not _server_hints_trusted(cfg):
+                            continue
+                        if any(
+                            bool(getattr(t, "read_only_hint", False))
+                            and getattr(t, "destructive_hint", None) is not True
+                            for t in tools
+                        ):
+                            include_mcp = True
+                            break
+            if include_mcp:
+                # Remote tools come last so a server can never shadow a native tool
+                # name, and the namespace prefix already makes collision impossible.
+                native = {item.name for item in items}
+                items.extend(item for item in self._mcp_provider.definitions() if item.name not in native)
         return tuple(items)
 
     def refresh_definitions(self) -> None:

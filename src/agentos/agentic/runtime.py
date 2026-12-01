@@ -2291,6 +2291,12 @@ class AgenticTurnRuntime:
         )
         if elided > 0:
             self._release_read_stubs(messages)
+            discover_fn = getattr(self.toolset, "discover", None) if self.toolset is not None else None
+            if callable(discover_fn):
+                try:
+                    discover_fn(["recall_earlier_results"])
+                except Exception:
+                    pass
         return elided
 
     def _force_compact(
@@ -2338,7 +2344,8 @@ class AgenticTurnRuntime:
         trigger = threshold if threshold is not None else self._context_trigger_tokens()
         if estimate >= trigger:
             before = estimate
-            if self._microcompact(messages, keep_recent=MICROCOMPACT_KEEP_RECENT):
+            eff_min_tokens = MICROCOMPACT_CLEAR_AT_LEAST_TOKENS if trigger >= MICROCOMPACT_CLEAR_AT_LEAST_TOKENS * 2 else 0
+            if self._microcompact(messages, keep_recent=MICROCOMPACT_KEEP_RECENT, min_tokens_to_clear=eff_min_tokens):
                 self._release_read_stubs(messages)
                 estimate = self._estimated_tokens({"messages": messages, "tools": tool_schemas}) + overhead
                 self._persist_compact_boundary(

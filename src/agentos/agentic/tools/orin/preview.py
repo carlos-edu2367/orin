@@ -210,6 +210,7 @@ class PreviewTools:
                     emit_request=self._on_permission_request,
                     cancelled=self._cancel_requested,
                     allow_rule_suggestion=False,
+                    allow_always_without_rule=True,
                 )
                 decision = str(perm_result.get("decision") or "")
                 if decision == "allow_always" and user_id:

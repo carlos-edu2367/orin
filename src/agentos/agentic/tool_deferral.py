@@ -41,7 +41,6 @@ ALWAYS_LOADED_CODE_TOOLS: frozenset[str] = frozenset({
     "search_mcp_tools",
     "remember",
     "recall",
-    "recall_earlier_results",
     "use_skill",
     "search_skills",
 })

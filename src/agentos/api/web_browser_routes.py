@@ -157,81 +157,82 @@ def register_web_browser_routes(
 
     @app.get("/v1/settings/web-search")
     async def get_web_search_settings(request: Request) -> JSONResponse:
-        principal = principal_for(request, mutable=False)
-        store = _web_search_store()
-        payload = await run_in_threadpool(store.get_status, principal.user_id)
-        return JSONResponse(payload)
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=False)
+            store = _web_search_store()
+            return JSONResponse(store.get_status(principal.user_id))
+
+        return await run_in_threadpool(_sync)
 
     @app.put("/v1/settings/web-search")
     async def put_web_search_settings(request: Request, body: WebSearchUpdatePayload) -> JSONResponse:
-        principal = principal_for(request, mutable=True)
-        store = _web_search_store()
-        try:
-            payload = await run_in_threadpool(
-                lambda: store.save(
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            store = _web_search_store()
+            try:
+                payload = store.save(
                     principal.user_id,
                     provider=body.provider,
                     enabled=body.enabled,
                     api_key=body.api_key,
                 )
-            )
-        except ValueError as exc:
-            return error_response(422, "VALIDATION", "invalid_web_search_settings", retryable=False, details={"message": str(exc)})
-        return JSONResponse(payload)
+            except ValueError as exc:
+                return error_response(422, "VALIDATION", "invalid_web_search_settings", retryable=False, details={"message": str(exc)})
+            return JSONResponse(payload)
+
+        return await run_in_threadpool(_sync)
 
     @app.delete("/v1/settings/web-search/key")
     async def delete_web_search_key(request: Request) -> JSONResponse:
-        principal = principal_for(request, mutable=True)
-        store = _web_search_store()
-        payload = await run_in_threadpool(store.delete_key, principal.user_id)
-        return JSONResponse(payload)
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            store = _web_search_store()
+            return JSONResponse(store.delete_key(principal.user_id))
+
+        return await run_in_threadpool(_sync)
 
     @app.get("/v1/settings/browser/profiles")
     async def get_browser_profiles(request: Request) -> JSONResponse:
-        principal = _host_browser_owner(request, mutable=False, purpose="browser.profiles.list")
-        payload = await run_in_threadpool(_list_user_profiles, principal.user_id)
-        return JSONResponse(payload)
+        def _sync() -> JSONResponse:
+            principal = _host_browser_owner(request, mutable=False, purpose="browser.profiles.list")
+            return JSONResponse(_list_user_profiles(principal.user_id))
+
+        return await run_in_threadpool(_sync)
 
     @app.put("/v1/settings/browser/profiles/mode")
     async def put_browser_profile_mode(request: Request, body: BrowserProfileModePayload) -> JSONResponse:
-        principal = _host_browser_owner(request, mutable=True, purpose="browser.profiles.mode")
-        await run_in_threadpool(_write_browser_mode, body.mode, body.workspace_id)
-        payload = await run_in_threadpool(_list_user_profiles, principal.user_id)
-        return JSONResponse(payload)
+        def _sync() -> JSONResponse:
+            principal = _host_browser_owner(request, mutable=True, purpose="browser.profiles.mode")
+            _write_browser_mode(body.mode, body.workspace_id)
+            return JSONResponse(_list_user_profiles(principal.user_id))
+
+        return await run_in_threadpool(_sync)
 
     @app.delete("/v1/settings/browser/profiles/{profile_id}")
     async def delete_browser_profile(request: Request, profile_id: str) -> JSONResponse:
-        principal = _host_browser_owner(request, mutable=True, purpose="browser.profiles.delete")
-        try:
-            valid_id = validate_browser_profile_id(profile_id)
-        except ValueError as exc:
-            return error_response(422, "VALIDATION", "invalid_profile_id", retryable=False, details={"message": str(exc)})
-
-        def _delete() -> tuple[int, dict[str, Any]]:
+        def _sync() -> JSONResponse:
+            principal = _host_browser_owner(request, mutable=True, purpose="browser.profiles.delete")
+            try:
+                valid_id = validate_browser_profile_id(profile_id)
+            except ValueError as exc:
+                return error_response(422, "VALIDATION", "invalid_profile_id", retryable=False, details={"message": str(exc)})
             if is_browser_profile_locked(principal.user_id, valid_id):
-                return 409, {"code": "profile_locked", "message": f"O perfil '{valid_id}' está em uso no momento."}
+                return error_response(409, "CONFLICT", "profile_locked", retryable=False, details={"message": f"O perfil '{valid_id}' está em uso no momento."})
             base = browser_profiles_dir(principal.user_id).resolve()
             target = (base / valid_id).resolve()
             if target.parent != base:
-                return 422, {"code": "invalid_profile_id", "message": "Caminho de perfil inválido."}
+                return error_response(422, "VALIDATION", "invalid_profile_id", retryable=False, details={"message": "Caminho de perfil inválido."})
             if not target.exists():
-                return 404, {"code": "profile_not_found", "message": f"Perfil '{valid_id}' não encontrado."}
+                return error_response(404, "NOT_FOUND", "profile_not_found", retryable=False, details={"message": f"Perfil '{valid_id}' não encontrado."})
             shutil.rmtree(target)
             lock_file = base / f"{valid_id}.lock"
             try:
                 lock_file.unlink(missing_ok=True)
             except OSError:
                 pass
-            return 200, {"deleted": valid_id}
+            return JSONResponse({"deleted": valid_id})
 
-        status, result = await run_in_threadpool(_delete)
-        if status == 409:
-            return error_response(409, "CONFLICT", result["code"], retryable=False, details={"message": result["message"]})
-        if status == 404:
-            return error_response(404, "NOT_FOUND", result["code"], retryable=False, details={"message": result["message"]})
-        if status == 422:
-            return error_response(422, "VALIDATION", result["code"], retryable=False, details={"message": result["message"]})
-        return JSONResponse(result)
+        return await run_in_threadpool(_sync)
 
 
 __all__ = ["register_web_browser_routes"]

@@ -90,6 +90,8 @@ def test_persistence_schema_contains_only_the_durable_boundary_tables():
             "task_board_items",
             "pipeline_runs",
             "pipeline_step_runs",
+            "conversation_permission_grants",
+            "web_search_settings",
         }
 
 

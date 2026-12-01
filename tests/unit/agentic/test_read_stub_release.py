@@ -63,7 +63,7 @@ def test_microcompacting_a_read_result_releases_its_stub() -> None:
         call("c0"), {"role": "tool", "tool_call_id": "c0", "content": "r" * 500, "_read_path": "a.txt"},
         call("c1"), {"role": "tool", "tool_call_id": "c1", "content": "s" * 500, "_read_path": "b.txt"},
     ]
-    runtime._microcompact(messages, keep_recent=0)
+    runtime._microcompact(messages, keep_recent=0, min_tokens_to_clear=0)
     assert runtime._release_read_stubs(messages) == 1
     assert toolset.forgotten == ["a.txt"]
 

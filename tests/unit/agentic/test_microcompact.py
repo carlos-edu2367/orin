@@ -27,14 +27,16 @@ def _runtime(**limits) -> AgenticTurnRuntime:
 
 
 def test_the_eight_newest_results_stay_intact() -> None:
+    from agentos.agentic.compaction import is_microcompact_marker
+
     messages = _conversation(12)
     runtime = _runtime()
     runtime._pinned_index = 0
-    assert runtime._microcompact(messages) == 4
+    assert runtime._microcompact(messages, keep_recent=8, min_tokens_to_clear=0) == 4
     results = [m for m in messages if m.get("role") == "tool"]
-    assert [m["content"] for m in results[:4]] == [MICROCOMPACT_MARKER] * 4
+    assert all(is_microcompact_marker(str(m["content"])) for m in results[:4])
     assert all(str(m["content"]).startswith(f"r{index + 4} ") for index, m in enumerate(results[4:]))
-    assert runtime._microcompact(messages) == 0
+    assert runtime._microcompact(messages, keep_recent=8, min_tokens_to_clear=0) == 0
 
 
 def test_results_after_the_last_tool_call_are_never_cleared() -> None:

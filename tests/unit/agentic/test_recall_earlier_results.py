@@ -20,7 +20,7 @@ from agentos.agentic.runtime import (
     AgenticLimits,
     AgenticTurnRuntime,
 )
-from agentos.agentic.tool_deferral import ALWAYS_LOADED_CODE_TOOLS, CODE_MODE_CORE_TOOLS
+from agentos.agentic.tool_deferral import CODE_MODE_CORE_TOOLS, DEFERRED_TOOLS
 from agentos.agentic.tools.orin.recall_results import RECALL_MAX_CHARS, RECALL_MAX_MATCHES
 from agentos.agentic.tools.orin.working_state import (
     conversation_outputs_dir,
@@ -44,13 +44,11 @@ def _tool_pair(call_id: str, tool_name: str, content: str, args: str = "{}") -> 
     ]
 
 
-def test_recall_earlier_results_is_always_loaded_readonly_and_in_verify_phase() -> None:
+def test_recall_earlier_results_is_deferred_readonly_and_in_verify_phase() -> None:
     assert "recall_earlier_results" in CODE_MODE_CORE_TOOLS
-    assert "recall_earlier_results" in ALWAYS_LOADED_CODE_TOOLS
+    assert "recall_earlier_results" in DEFERRED_TOOLS
     assert "recall_earlier_results" in READ_ONLY_TOOLS
-    assert "recall_earlier_results" in PHASE_TOOLS[Phase.ORIENT]
     assert "recall_earlier_results" in PHASE_TOOLS[Phase.PLAN]
-    assert "recall_earlier_results" in PHASE_TOOLS[Phase.EXECUTE]
     assert "recall_earlier_results" in PHASE_TOOLS[Phase.VERIFY]
     assert "search_mcp_tools" in MICROCOMPACT_NEVER_CLEARED
     assert "recall_earlier_results" in MICROCOMPACT_NEVER_CLEARED
@@ -98,6 +96,8 @@ def test_reversible_microcompact_respects_20k_floor_never_cleared_and_recalls_re
 
     cleared = runtime._microcompact(msgs)
     assert cleared == 2
+    # Auto-discovered into the active tool surface once pruning occurs
+    assert "recall_earlier_results" in {d.name for d in toolset.definitions()}
 
     by_id = {m["tool_call_id"]: str(m["content"]) for m in msgs if m.get("role") == "tool"}
     assert not is_microcompact_marker(by_id["c_mcp_search"])

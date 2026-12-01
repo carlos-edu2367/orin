@@ -235,7 +235,7 @@ def test_refusals_that_wait_on_a_person_never_end_the_turn_as_repeated_failures(
 
 
 def test_a_sensitive_permission_request_never_becomes_a_rule(tmp_path: Path) -> None:
-    from agentos.code_mode.permissions import ToolPermissionBroker
+    from agentos.code_mode.permissions import PermissionDecisionNotAllowedError, ToolPermissionBroker
 
     broker = ToolPermissionBroker(ConversationWorkspace.at_root(tmp_path))
     record = broker.create_permission_request(
@@ -243,6 +243,9 @@ def test_a_sensitive_permission_request_never_becomes_a_rule(tmp_path: Path) -> 
         sensitive={"kinds": ["deploy"], "labels": ["Deploy em produção (vercel)"]},
     )
     assert record["suggested_rule"] is None
+    assert record["offers_standing_rule"] is False
     assert record["sensitive"]["labels"] == ["Deploy em produção (vercel)"]
-    resolved = broker.resolve_request(record["request_id"], decision="allow_always")
+    with pytest.raises(PermissionDecisionNotAllowedError):
+        broker.resolve_request(record["request_id"], decision="allow_always")
+    resolved = broker.resolve_request(record["request_id"], decision="allow_once")
     assert resolved["persisted_rule"] is None

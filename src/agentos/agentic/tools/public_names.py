@@ -491,6 +491,9 @@ class PublicToolNames:
     def name_in(self, name: str) -> str:
         return internal_name(name)
 
+    def name_out(self, internal: str) -> str:
+        return public_name(internal)
+
     def arguments_in(self, internal: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         return arguments_in(internal, arguments)
 
