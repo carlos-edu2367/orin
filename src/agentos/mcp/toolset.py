@@ -810,6 +810,15 @@ class McpToolProvider:
             except McpReauthRequired as error:
                 from .file_servers import redact_secret_values
                 message = redact_secret_values(str(error), secrets.values(), url=config.url)
+                payload.update({
+                    "mcp_reauth": {
+                        "server_id": config.server_id,
+                        "display_name": config.display_name,
+                        "state": "reauth_required",
+                        "oauth_start_url": f"/v1/mcp/servers/{config.server_id}/oauth/start",
+                        "reason": message[:240],
+                    }
+                })
                 return ToolOutcome("failed", message[:240], message[:MAX_MCP_RESULT_CHARS], payload, "MCP_REAUTH_REQUIRED")
             except (McpProtocolError, RuntimeError) as error:
                 from .file_servers import redact_secret_values

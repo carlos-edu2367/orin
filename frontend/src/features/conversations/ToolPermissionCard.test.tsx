@@ -35,7 +35,7 @@ describe('Fase B: ToolPermissionCard, 4 Permission Modes & Rewind UI', () => {
     )
 
     expect(screen.getByTestId('tool-permission-card')).toBeInTheDocument()
-    expect(screen.getByText(/Permissão necessária · edit_file/i)).toBeInTheDocument()
+    expect(screen.getByText(/Permissão necessária · Editar arquivo/i)).toBeInTheDocument()
     expect(screen.getByText(/Arquivo: src\/app\.ts/i)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Sempre permitir no projeto' }))

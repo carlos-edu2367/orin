@@ -33,6 +33,7 @@ class AgentActivityEventType(StrEnum):
     TOOL_STARTED = "tool.started"
     TOOL_PROGRESSED = "tool.progressed"
     TOOL_FINISHED = "tool.finished"
+    TOOLS_PRUNED_TO_CAP = "tools.pruned_to_cap"
     ARTIFACT_CREATED = "artifact.created"
     FILESYSTEM_READ = "filesystem.read"
     FILESYSTEM_WRITE = "filesystem.write"

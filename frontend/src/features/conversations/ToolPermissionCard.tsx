@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { approvalActionPhrase, humanizeToolName } from '../../lib/toolHumanizer'
 import { StructuredDiffView } from './WorkspaceFileCard'
 import {
   OPAQUE_LAUNCH_WARNING,
@@ -23,6 +24,11 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
   const hasStats = request.addedLines !== undefined || request.removedLines !== undefined
   // A production action (deploy, publish, DB write, push) is approved for this command only.
   const sensitive = request.sensitive && request.sensitive.labels.length > 0 ? request.sensitive : null
+  const humanizedTool = humanizeToolName(request.toolName)
+  const actionPhrase = approvalActionPhrase(request.toolName, {
+    path: request.path,
+    command: request.command,
+  })
 
   async function decide(decision: ToolPermissionDecision) {
     if (!canAct || busy || !onDecision) return
@@ -45,20 +51,20 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
       data-active={canAct}
       data-sensitive={sensitive ? 'true' : undefined}
       data-resolved={resolved ?? undefined}
-      aria-label={sensitive ? 'Aprovação de ação em produção' : `Permissão para ${request.toolName}`}
+      aria-label={sensitive ? 'Aprovação de ação em produção' : `Permissão para ${humanizedTool}`}
     >
       <header className="approval-card__header">
         <span className="approval-card__glyph" aria-hidden="true">{sensitive ? '!' : '›_'}</span>
         <div>
-          <strong>{sensitive ? 'Aprovação necessária · ação em produção' : `Permissão necessária · ${request.toolName}`}</strong>
+          <strong title={request.toolName}>
+            {sensitive ? 'Aprovação necessária · ação em produção' : `Permissão necessária · ${humanizedTool}`}
+          </strong>
           <p>
             {sensitive
               ? 'Este comando só roda se você aprovar. A aprovação vale apenas para este comando.'
               : request.path
-                ? `Arquivo: ${request.path}`
-                : request.command
-                  ? `Comando no terminal`
-                  : `Execução de ${request.toolName}`}
+                ? `${actionPhrase} · Arquivo: ${request.path}`
+                : actionPhrase}
             {!sensitive && request.ruleSuggestion ? ` · Regra: ${request.ruleSuggestion}` : ''}
           </p>
         </div>

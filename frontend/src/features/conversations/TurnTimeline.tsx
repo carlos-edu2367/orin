@@ -1,4 +1,6 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
+import { humanizeToolName } from '../../lib/toolHumanizer'
+import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
@@ -89,6 +91,7 @@ export type TurnTimelineProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -237,6 +240,36 @@ function turnModifiedTurnId(items: TimelineRenderItem[]): string | null {
   return null
 }
 
+function extractMcpReauthInfo(event: ConversationActivityEvent): McpReauthInfo | null {
+  const raw = event.payload?.mcp_reauth
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>
+    const serverId = typeof rec.server_id === 'string' ? rec.server_id.trim() : ''
+    const displayName = typeof rec.display_name === 'string' ? rec.display_name.trim() : ''
+    if (serverId && displayName) {
+      return {
+        serverId,
+        displayName,
+        state: typeof rec.state === 'string' ? rec.state : 'reauth_required',
+        oauthStartUrl: typeof rec.oauth_start_url === 'string' ? rec.oauth_start_url : undefined,
+        reason: typeof rec.reason === 'string' ? rec.reason : undefined,
+      }
+    }
+  }
+  if (event.errorCode === 'MCP_REAUTH_REQUIRED') {
+    const slug = typeof event.payload?.mcp_server === 'string' ? event.payload.mcp_server.trim() : ''
+    if (slug) {
+      return {
+        serverId: slug,
+        displayName: humanizeToolName(`mcp__${slug}__`),
+        state: 'reauth_required',
+        reason: event.summary,
+      }
+    }
+  }
+  return null
+}
+
 function formatPermissionReceiptLabel(event: ConversationActivityEvent): string {
   const perm = event.toolPermission as
     | (NonNullable<ConversationActivityEvent['toolPermission']> & { target?: string })
@@ -261,7 +294,8 @@ function formatPermissionReceiptLabel(event: ConversationActivityEvent): string 
   if (toolName === 'write_file') {
     return compactTarget ? `Write(${compactTarget})` : 'Write'
   }
-  return compactTarget ? `${toolName}(${compactTarget})` : toolName
+  const friendly = toolName.startsWith('mcp__') ? humanizeToolName(toolName) : toolName
+  return compactTarget ? `${friendly}(${compactTarget})` : friendly
 }
 
 function ThoughtBlock({
@@ -699,6 +733,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  onRetryMcpTool,
 }: TurnTimelineProps) {
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
@@ -1186,6 +1221,19 @@ export const TurnTimeline = memo(function TurnTimeline({
           </div>
           {cleanText && <p className="via-friend-row__text">{cleanText}</p>}
         </div>
+      )
+    }
+
+    const reauthEvent = group.events.find((ev) => extractMcpReauthInfo(ev) !== null)
+    const reauthInfo = reauthEvent ? extractMcpReauthInfo(reauthEvent) : null
+    if (reauthEvent && reauthInfo) {
+      return (
+        <McpReauthCard
+          info={reauthInfo}
+          turnId={reauthEvent.turnId ?? ''}
+          client={client}
+          onRetryMcpTool={onRetryMcpTool}
+        />
       )
     }
 

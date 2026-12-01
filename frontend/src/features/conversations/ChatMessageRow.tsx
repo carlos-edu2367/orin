@@ -82,6 +82,7 @@ export type ChatMessageRowProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
   isScheduled?: boolean
 }
 
@@ -131,6 +132,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  onRetryMcpTool,
   isScheduled = false,
 }: ChatMessageRowProps) {
   let bodyContent: ReactNode
@@ -193,6 +195,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           onAskAgentToResolveMerge={onAskAgentToResolveMerge}
           friendDeliveries={friendDeliveries}
           onOpenTargetConversation={onOpenTargetConversation}
+          onRetryMcpTool={onRetryMcpTool}
         />
         {missingFinalContent.length > 0 && (
           <MarkdownMessage

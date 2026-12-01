@@ -195,6 +195,12 @@ def test_a_lost_sign_in_becomes_a_reauth_outcome():
     assert outcome.status == "failed"
     assert outcome.error_code == "MCP_REAUTH_REQUIRED"
     assert "Reconecte" in outcome.content
+    reauth = outcome.payload.get("mcp_reauth")
+    assert isinstance(reauth, dict)
+    assert reauth["server_id"] == "s1"
+    assert reauth["display_name"] == "Auryly"
+    assert reauth["state"] == "reauth_required"
+    assert reauth["oauth_start_url"] == "/v1/mcp/servers/s1/oauth/start"
 
 
 def test_calls_to_one_server_never_overlap():

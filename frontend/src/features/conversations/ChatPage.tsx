@@ -1019,6 +1019,14 @@ export function ChatPage() {
   const handleAskAgentToResolveMerge = useCallback((prompt: string) => {
     return sendChatMessage(prompt).then(() => undefined)
   }, [sendChatMessage])
+  const handleRetryMcpTool = useCallback(
+    ({ displayName }: { turnId: string; serverId: string; displayName: string }) => {
+      return sendChatMessage(
+        `Servidor MCP ${displayName} reconectado. Pode tentar novamente a ação anterior.`,
+      ).then(() => undefined)
+    },
+    [sendChatMessage],
+  )
   const visionModel = chooseVisionModel(visionCandidates, effectiveChatProvider ?? provider ?? '', visionSetting)
   const notice = attachmentNotice({
     hasVisualAttachment,
@@ -3394,6 +3402,7 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onRetryMcpTool={handleRetryMcpTool}
                     isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                   />
                 )
@@ -3435,6 +3444,7 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onRetryMcpTool={handleRetryMcpTool}
                   />
                 )
                 : (

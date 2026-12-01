@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useId, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { resumeConversationTurn } from '../../api/conversations'
+import { humanizeToolName } from '../../lib/toolHumanizer'
 import type { ActivityGroup, ConversationActivityEvent } from './activityTypes'
 import { activityStateLabel, formatActivityCount, formatElapsed, isFriendQueuedInputEvent, isWaitingModelEvent, splitActionSummary, toolBatchOverview, toolCalls } from './activitySummary'
 import { AgentMessageBox } from './AgentMessageBox'
@@ -66,10 +67,14 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
   const elapsed = useElapsedSeconds(isTool && running, group.events[0]?.occurredAt)
   const payloadMessage = typeof latestEvent?.payload?.message === 'string' ? latestEvent.payload.message.trim() : ''
   const rawTitle = isTool && !running ? toolBatchOverview(group) : group.label
-  const title =
-    payloadMessage && (!rawTitle || rawTitle === 'Aguardando reconciliação de efeito externo')
-      ? payloadMessage
+  const humanizedRawTitle =
+    rawTitle && (/^mcp__[a-z0-9_-]+__[a-z0-9_-]+$/i.test(rawTitle.trim()) || /^[a-z]+_[a-z0-9_]+$/.test(rawTitle.trim()))
+      ? humanizeToolName(rawTitle)
       : rawTitle
+  const title =
+    payloadMessage && (!humanizedRawTitle || humanizedRawTitle === 'Aguardando reconciliação de efeito externo')
+      ? payloadMessage
+      : humanizedRawTitle
   const resumableTurnId = latestEvent?.turnId
   const isResumablePause = Boolean(
     !isTool &&

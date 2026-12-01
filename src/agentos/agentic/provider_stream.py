@@ -799,7 +799,7 @@ class HTTPProviderStreamTransport:
         if tools:
             payload["tools"] = tools
             if tool_choice is not None:
-                payload["tool_choice"] = str(tool_choice)
+                payload["tool_choice"] = dict(tool_choice) if isinstance(tool_choice, Mapping) else str(tool_choice)
         headers = {"content-type": "application/json"}
         if self._api_key:
             headers["authorization"] = f"Bearer {self._api_key}"
@@ -878,8 +878,26 @@ class HTTPProviderStreamTransport:
             headers["authorization"] = f"Bearer {self._api_key}"
         return f"{self.base_url}/api/chat", headers, payload
 
-    def _request_for(self, messages: list, tools: list, tool_choice: object, requested: object, effort: object = None) -> tuple[str, dict[str, str], dict[str, object]]:
+    def _request_for(
+        self,
+        messages: list,
+        tools: list,
+        tool_choice: object,
+        requested: object,
+        effort: object = None,
+        *,
+        wire_map: Any = None,
+    ) -> tuple[str, dict[str, str], dict[str, object]]:
         self.last_effort_adjustment = None
+        if wire_map is None:
+            from .tool_wire_names import WireToolNameMap
+
+            wire_map = WireToolNameMap()
+        wire_map.register_from_tools_and_messages(tools, messages)
+        if isinstance(tool_choice, Mapping):
+            tool_choice = wire_map.translate_tool_choice(tool_choice)
+        messages = wire_map.translate_messages(messages)
+        tools = wire_map.translate_tools(tools)
         if self.provider == "anthropic":
             endpoint, headers, payload = self._anthropic_request(messages, tools, tool_choice, requested)
         elif self.provider == "ollama":
@@ -1022,12 +1040,16 @@ class HTTPProviderStreamTransport:
                 return
         if effective_cancel is not None and effective_cancel():
             return
+        from .tool_wire_names import WireToolNameMap
+
+        wire_map = WireToolNameMap()
         endpoint, headers, payload = self._request_for(
             list(request.get("messages") or []),
             list(request.get("tools") or []),
             request.get("tool_choice"),
             request.get("max_output_tokens"),
             request.get("effort"),
+            wire_map=wire_map,
         )
         if self.last_effort_adjustment is not None:
             notify_adj = request.get("on_effort_adjusted")
@@ -1100,7 +1122,16 @@ class HTTPProviderStreamTransport:
                             yield pending_limit
                             pending_limit = None
                         emitted_any = True
-                        yield replace(item, sequence=item.sequence + (1 if has_limit else 0))
+                        translated_name = (
+                            wire_map.to_internal(item.tool_name)
+                            if item.kind is StreamKind.TOOL_CALL and item.tool_name
+                            else item.tool_name
+                        )
+                        yield replace(
+                            item,
+                            sequence=item.sequence + (1 if has_limit else 0),
+                            tool_name=translated_name,
+                        )
                     if pending_limit is not None and not _is_cancelled():
                         yield pending_limit
                 finally:

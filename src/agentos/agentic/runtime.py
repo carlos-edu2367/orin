@@ -103,7 +103,13 @@ PLAN_MODE_REMINDER = (
     "(exit_plan_mode) when it is ready."
 )
 BROWSER_TOOL_NAMES: frozenset[str] = frozenset()
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, CODE_MODE_CORE_TOOLS, tool_search_enabled
+from .tool_deferral import (
+    ALWAYS_LOADED_CODE_TOOLS,
+    CODE_MODE_CORE_TOOLS,
+    resolve_provider_tool_cap,
+    select_tools_for_request,
+    tool_search_enabled,
+)
 
 _PIN_UNSET = object()
 
@@ -1989,16 +1995,17 @@ class AgenticTurnRuntime:
                 if active_mcp:
                     allowed.update(active_mcp)
                 try:
-                    return self.toolset.schemas(allowed)
+                    schemas = self.toolset.schemas(allowed)
                 except TypeError:
-                    return self.toolset.schemas()
+                    schemas = self.toolset.schemas()
+                return self._apply_provider_tool_cap(turn, schemas)
             schemas = self.toolset.schemas()
             if self._is_live_or_friend(turn):
                 schemas = [
                     s for s in schemas
                     if str((s.get("function") or {}).get("name") or "") not in {"write_contract", "report_verification"}
                 ]
-            return schemas
+            return self._apply_provider_tool_cap(turn, schemas)
         toolkits = self.contract.toolkits if self.contract is not None else None
         allowed = phases.tools_for(self.phases.current, toolkits)
         if getattr(self.toolset, "_open_verification_findings", None):
@@ -2015,11 +2022,53 @@ class AgenticTurnRuntime:
         if not allowed:
             return []
         try:
-            return self.toolset.schemas(allowed, phases.kinds_for(toolkits, phase=self.phases.current))
+            schemas = self.toolset.schemas(allowed, phases.kinds_for(toolkits, phase=self.phases.current))
         except TypeError:
             # A toolset that predates phase-aware publication still works; it
             # simply publishes everything, as it did before.
-            return self.toolset.schemas()
+            schemas = self.toolset.schemas()
+        return self._apply_provider_tool_cap(turn, schemas)
+
+    def _apply_provider_tool_cap(
+        self,
+        turn: Mapping[str, object],
+        schemas: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        if not schemas:
+            return schemas
+        provider_name = str(turn.get("provider") or getattr(self.provider, "provider", "") or "").strip().lower()
+        eff_settings = getattr(self.toolset, "_effective_settings", None)
+        cap = resolve_provider_tool_cap(provider_name, settings=eff_settings)
+        if len(schemas) <= cap:
+            return schemas
+        discovered = set(getattr(self.toolset, "discovered_tool_names", ()))
+        active_mcp = set(getattr(self.toolset, "active_mcp_tool_names", ()))
+        recent = list(getattr(self.toolset, "_recent_action_tools", ()))
+        kept, pruned = select_tools_for_request(
+            schemas,
+            cap=cap,
+            core_tools=ALWAYS_LOADED_CODE_TOOLS,
+            active_tools=discovered | active_mcp,
+            recent_tools=recent,
+        )
+        if pruned:
+            try:
+                self._activity(
+                    turn,
+                    AgentActivityEventType.TOOLS_PRUNED_TO_CAP,
+                    f"{len(pruned)} ferramenta(s) ocultada(s) pelo limite de {cap} do provedor",
+                    payload={
+                        "provider": provider_name or "default",
+                        "cap": cap,
+                        "total_before": len(schemas),
+                        "kept_count": len(kept),
+                        "pruned_count": len(pruned),
+                        "pruned_tools": pruned[:25],
+                    },
+                )
+            except Exception:
+                pass
+        return kept
 
     def _context_usage(
         self,
