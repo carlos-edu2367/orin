@@ -8,8 +8,72 @@ from pydantic import Field
 
 from agentos.agentic.tools._shared import _schema
 from agentos.agentic.tools.spec import ToolInput, ToolSpec
-from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+from agentos.browser.handoff_store import (
+    TERMINAL_HANDOFF_STATUSES,
+    PostgresBrowserHandoffStore,
+)
 from agentos.browser.secret_filler import SECRET_FIELD_BY_REF
+
+SAFE_HANDOFF_TEXT_FIELDS: tuple[tuple[str, int], ...] = (
+    ("handoff_request_id", 128),
+    ("request_id", 128),
+    ("handoff_kind", 32),
+    ("kind", 32),
+    ("handoff_status", 32),
+    ("status", 32),
+    ("reason", 1000),
+    ("field_label", 255),
+    ("field_ref", 128),
+    ("snapshot_id", 64),
+    ("secret_ending", 32),
+    ("created_at", 64),
+    ("updated_at", 64),
+    ("resolved_at", 64),
+)
+
+
+def sanitize_browser_handoff_object(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return strictly allowlisted, non-sensitive public browser handoff fields (R3-B04)."""
+    if not isinstance(raw, Mapping):
+        return {}
+    from agentos.redaction import redact_text
+
+    out: dict[str, Any] = {}
+    if isinstance(raw.get("waiting_human_handoff"), bool):
+        out["waiting_human_handoff"] = raw["waiting_human_handoff"]
+    if isinstance(raw.get("resolved"), bool):
+        out["resolved"] = raw["resolved"]
+    for key, max_len in SAFE_HANDOFF_TEXT_FIELDS:
+        val = raw.get(key)
+        if isinstance(val, str):
+            cleaned = redact_text(val.strip())[:max_len]
+            if cleaned:
+                out[key] = cleaned
+    return out
+
+
+def sanitize_browser_handoff_payload(raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Sanitize a browser handoff tool/activity payload and its nested blocks by allowlist (R3-B04)."""
+    if not isinstance(raw, Mapping):
+        return {}
+    out = sanitize_browser_handoff_object(raw)
+    if isinstance(raw.get("browser_handoff"), Mapping):
+        nested = sanitize_browser_handoff_object(raw["browser_handoff"])
+        if nested:
+            out["browser_handoff"] = nested
+    if isinstance(raw.get("tool_output"), Mapping):
+        nested_out = sanitize_browser_handoff_object(raw["tool_output"])
+        if nested_out:
+            out["tool_output"] = nested_out
+    if isinstance(raw.get("tool_payload"), Mapping):
+        nested_tp = sanitize_browser_handoff_object(raw["tool_payload"])
+        if isinstance(raw["tool_payload"].get("browser_handoff"), Mapping):
+            nested_tp_bh = sanitize_browser_handoff_object(raw["tool_payload"]["browser_handoff"])
+            if nested_tp_bh:
+                nested_tp["browser_handoff"] = nested_tp_bh
+        if nested_tp:
+            out["tool_payload"] = nested_tp
+    return out
 
 
 class BrowserRequestHelpArgs(ToolInput):
@@ -75,6 +139,7 @@ def await_browser_handoff_if_needed(
     if store is None:
         return outcome
 
+    was_cancelled = False
     try:
         resolved = store.wait_for_resolution(
             request_id,
@@ -90,23 +155,92 @@ def await_browser_handoff_if_needed(
             timeout=timeout,
             is_cancelled=is_cancelled,
         )
-    status = str((resolved or {}).get("status") or "cancelled")
-    kind = str((resolved or {}).get("kind") or payload.get("handoff_kind") or "help")
-    # Never include any secret value; only structured non-sensitive resolution metadata.
+    if callable(is_cancelled):
+        try:
+            was_cancelled = bool(is_cancelled())
+        except Exception:
+            was_cancelled = False
+
+    # Always read the authoritative FINAL status from the store (never rely on a stale 'pending' snapshot).
+    final_row = resolved
+    if (final_row is None or str(final_row.get("status") or "") not in TERMINAL_HANDOFF_STATUSES) and hasattr(
+        store, "get_request"
+    ):
+        try:
+            fresh = store.get_request(request_id)
+            if isinstance(fresh, Mapping):
+                final_row = dict(fresh)
+        except Exception:
+            pass
+
+    raw_status = str((final_row or {}).get("status") or "").strip()
+    if raw_status not in TERMINAL_HANDOFF_STATUSES:
+        # Defensive normalization if a custom/mock store returned a non-terminal status on cancellation.
+        if was_cancelled and hasattr(store, "cancel_request_by_id"):
+            try:
+                closed = store.cancel_request_by_id(request_id, new_status="cancelled")
+                if isinstance(closed, Mapping):
+                    final_row = dict(closed)
+                    raw_status = str(final_row.get("status") or "").strip()
+            except Exception:
+                pass
+        if raw_status not in TERMINAL_HANDOFF_STATUSES:
+            raw_status = "cancelled" if was_cancelled else "expired"
+
+    status = raw_status
+    kind = str((final_row or {}).get("kind") or payload.get("handoff_kind") or "help")
+    is_success_terminal = status in {"released", "secret_submitted", "completed"}
+
+    # Never include any secret value; only strictly allowlisted public resolution metadata (R3-B02, R3-B04).
+    prev_bh = payload.get("browser_handoff") if isinstance(payload.get("browser_handoff"), Mapping) else {}
     result_data: dict[str, Any] = {
         "handoff_request_id": request_id,
         "kind": kind,
         "status": status,
-        "resolved": status in {"released", "secret_submitted"},
+        "resolved": is_success_terminal,
     }
-    if resolved and resolved.get("secret_ending"):
-        result_data["secret_ending"] = resolved["secret_ending"]
-    new_payload = {
-        **dict(payload),
+    if final_row and final_row.get("secret_ending"):
+        result_data["secret_ending"] = str(final_row["secret_ending"])[:32]
+
+    safe_browser_handoff: dict[str, Any] = {
+        "handoff_request_id": request_id,
+        "kind": kind,
+        "status": status,
         "waiting_human_handoff": False,
-        "handoff_status": status,
-        "tool_output": result_data,
+        "resolved": is_success_terminal,
     }
+    for meta_key in (
+        "reason",
+        "field_label",
+        "field_ref",
+        "snapshot_id",
+        "secret_ending",
+        "created_at",
+        "updated_at",
+        "resolved_at",
+    ):
+        val = (final_row or {}).get(meta_key)
+        if val is None or val == "":
+            val = payload.get(meta_key)
+        if val is None or val == "":
+            val = prev_bh.get(meta_key)
+        if isinstance(val, str) and val.strip():
+            safe_browser_handoff[meta_key] = val.strip()
+
+    safe_browser_handoff = sanitize_browser_handoff_object(safe_browser_handoff)
+    new_payload: dict[str, Any] = {
+        "waiting_human_handoff": False,
+        "handoff_request_id": request_id,
+        "handoff_kind": kind,
+        "handoff_status": status,
+        "resolved": is_success_terminal,
+        "browser_handoff": safe_browser_handoff,
+        "tool_output": sanitize_browser_handoff_object(result_data),
+    }
+    for copy_key in ("reason", "field_label", "field_ref", "snapshot_id", "secret_ending", "created_at", "updated_at", "resolved_at"):
+        if copy_key in safe_browser_handoff:
+            new_payload[copy_key] = safe_browser_handoff[copy_key]
+
     if status == "secret_submitted":
         return ToolOutcome(
             "succeeded",
@@ -114,7 +248,7 @@ def await_browser_handoff_if_needed(
             json.dumps(result_data, ensure_ascii=False),
             new_payload,
         )
-    if status == "released":
+    if status in {"released", "completed"}:
         return ToolOutcome(
             "succeeded",
             "Pessoa devolveu o controle do navegador",
@@ -126,7 +260,7 @@ def await_browser_handoff_if_needed(
         f"Handoff do navegador encerrado ({status})",
         json.dumps(result_data, ensure_ascii=False),
         new_payload,
-        "BROWSER_HANDOFF_CANCELLED" if status == "cancelled" else "BROWSER_HANDOFF_EXPIRED",
+        "BROWSER_HANDOFF_CANCELLED" if status in {"cancelled", "interrupted"} else "BROWSER_HANDOFF_EXPIRED",
     )
 
 

@@ -260,6 +260,40 @@ def test_real_chat_worker_browser_handoff_help_and_secret_e2e(tmp_path: Path, mo
         assert snap["state"] == "completed"
         assistant_msgs = [m for m in snap["messages"] if m["role"] == "assistant"]
         assert any("Login concluido com sucesso" in (m.get("content") or "") for m in assistant_msgs)
+
+        # NB-01 & R3-B03: Chat mode (PhaseController=ORIENT) MUST publish browser_request_help and browser_request_secret in req["tools"]
+        first_tools = provider.requests[0].get("tools") or []
+        published_names = {
+            (t.get("function") or {}).get("name") or t.get("name")
+            for t in first_tools
+            if isinstance(t, dict)
+        }
+        assert "browser_request_help" in published_names
+        assert "browser_request_secret" in published_names
+
+        # R3-B02: real persisted tool.finished events MUST reflect final terminal status in both top-level and browser_handoff
+        acts = snap["activities"]
+        help_tf = [
+            a for a in acts
+            if a.get("event_type") == "tool.finished"
+            and (a.get("payload") or {}).get("tool_name") == "browser_request_help"
+        ]
+        assert help_tf
+        help_tf_payload = help_tf[-1]["payload"]
+        assert help_tf_payload.get("waiting_human_handoff") is False
+        assert help_tf_payload.get("handoff_status") == "released"
+        assert (help_tf_payload.get("browser_handoff") or {}).get("status") == "released"
+
+        secret_tf = [
+            a for a in acts
+            if a.get("event_type") == "tool.finished"
+            and (a.get("payload") or {}).get("tool_name") == "browser_request_secret"
+        ]
+        assert secret_tf
+        secret_tf_payload = secret_tf[-1]["payload"]
+        assert secret_tf_payload.get("waiting_human_handoff") is False
+        assert secret_tf_payload.get("handoff_status") == "secret_submitted"
+        assert (secret_tf_payload.get("browser_handoff") or {}).get("status") == "secret_submitted"
     finally:
         engine.dispose()
 
@@ -362,4 +396,342 @@ def test_waiting_browser_handoff_lifecycle_clears_on_resume(tmp_path: Path, monk
         assert sess._actor_lifecycle_state.get(sess.main_agent_id) == "running"
     finally:
         engine.dispose()
+
+
+def test_handoff_state_machine_terminal_states_never_revert(tmp_path: Path) -> None:
+    """R3-B01: state transitions only happen through conditional UPDATE; terminal states never go back."""
+    from agentos.browser.handoff_store import TERMINAL_HANDOFF_STATUSES
+
+    db_path = tmp_path / "sm.db"
+    engine = create_local_engine(f"sqlite+pysqlite:///{db_path.as_posix()}")
+    try:
+        upgrade(engine)
+        store = PostgresBrowserHandoffStore(engine)
+        for terminal in ("released", "cancelled", "secret_submitted", "expired", "interrupted", "completed"):
+            row = store.create_request(
+                conversation_id="conv-sm",
+                turn_id=f"turn-{terminal}",
+                user_id="u1",
+                kind="secret" if terminal == "secret_submitted" else "help",
+                reason=f"Test {terminal}",
+                field_label="Senha" if terminal == "secret_submitted" else None,
+                field_ref="e1" if terminal == "secret_submitted" else None,
+                snapshot_id="s1" if terminal == "secret_submitted" else None,
+            )
+            req_id = row["request_id"]
+            ok, updated = store.transition_request(req_id, terminal)
+            assert ok is True
+            assert updated is not None and updated["status"] == terminal
+            assert updated["resolved_at"] is not None
+            assert terminal in TERMINAL_HANDOFF_STATUSES
+
+            # Attempting to revert or overwrite a terminal state MUST fail and preserve original terminal status
+            ok_back, after_back = store.transition_request(req_id, "pending")
+            assert ok_back is False
+            assert after_back is not None and after_back["status"] == terminal
+
+            after_take = store.take_control("conv-sm", "u1", request_id=req_id)
+            assert after_take["status"] == terminal
+
+            after_rel = store.release_control("conv-sm", "u1", request_id=req_id)
+            assert after_rel is not None and after_rel["status"] == terminal
+
+            after_cancel = store.cancel_request("conv-sm", "u1", request_id=req_id)
+            assert after_cancel is not None and after_cancel["status"] == terminal
+
+            assert store.claim_pending_secret_request("conv-sm", "u1", request_id=req_id) is None
+    finally:
+        engine.dispose()
+
+
+def test_real_chat_worker_http_handoff_four_outcomes_e2e(tmp_path: Path, monkeypatch) -> None:
+    """R3-B01/R3-B02: real ChatWorker.run() HTTP path across user-cancelled, turn-cancelled (with secret endpoint refusal), and expired."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from agentos.api.browser_control_routes import register_browser_control_routes
+    from agentos.persistence.provider_secrets import ProviderSecretCipher
+    import agentos.agentic.tools.browser_control as bc_mod
+
+    monkeypatch.setenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    cipher = ProviderSecretCipher(key=Fernet.generate_key().decode("ascii"))
+
+    def _run_case(case_name: str):
+        db_path = tmp_path / f"http_{case_name}.db"
+        engine = create_local_engine(f"sqlite+pysqlite:///{db_path.as_posix()}")
+        upgrade(engine)
+        _seed_provider(engine, user_id="u1")
+        chat_store = PostgresChatStore(engine)
+        hstore = PostgresBrowserHandoffStore(engine, cipher=cipher)
+        receipt = chat_store.create(
+            user_id="u1",
+            message=f"Caso {case_name}",
+            provider="openai",
+            model_id="gpt-5",
+            idempotency_key=f"r3-http-{case_name}",
+        )
+
+        class _Prov:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def stream(self, req: Any, **kw: Any):
+                self.calls += 1
+                if self.calls == 1:
+                    yield NormalizedStreamItem(
+                        kind=StreamKind.TOOL_CALL,
+                        sequence=1,
+                        tool_call_id=f"call_{case_name}",
+                        tool_name="browser_request_secret",
+                        arguments_delta=json.dumps(
+                            {
+                                "field_label": "Senha",
+                                "ref": "e5",
+                                "snapshot_id": "snap1",
+                                "reason": f"Login {case_name}",
+                            }
+                        ),
+                    )
+                    yield NormalizedStreamItem(kind=StreamKind.FINISH, sequence=2, finish_reason=FinishReason.TOOL_CALLS)
+                    return
+                yield NormalizedStreamItem(kind=StreamKind.TEXT, sequence=1, text=f"Fim {case_name}")
+                yield NormalizedStreamItem(kind=StreamKind.FINISH, sequence=2, finish_reason=FinishReason.STOP)
+
+        worker = ChatWorker(chat_store, workspace_root=str(tmp_path / f"ws_{case_name}"))
+        worker._provider_transport = lambda _t: _Prov()  # type: ignore[method-assign]
+        errs: list[BaseException] = []
+
+        def _target():
+            try:
+                worker.run(receipt.turn_id)
+            except BaseException as exc:  # noqa: BLE001
+                errs.append(exc)
+
+        t = threading.Thread(target=_target, daemon=True)
+        t.start()
+        req = None
+        for _ in range(120):
+            req = hstore.get_active_request(receipt.conversation_id, user_id="u1")
+            if req is not None or not t.is_alive():
+                break
+            time.sleep(0.05)
+        return engine, chat_store, hstore, receipt, req, t, errs
+
+    # 1) User explicitly cancels the handoff
+    eng1, cs1, hs1, r1, req1, t1, errs1 = _run_case("user_cancelled")
+    try:
+        assert req1 is not None
+        hs1.cancel_request(r1.conversation_id, "u1", request_id=req1["request_id"])
+        t1.join(timeout=15.0)
+        assert not t1.is_alive() and not errs1
+        row1 = hs1.get_request(req1["request_id"])
+        assert row1 is not None and row1["status"] == "cancelled" and row1["resolved_at"] is not None
+        snap1 = cs1.get(r1.conversation_id, "u1")
+        tf1 = [a for a in snap1["activities"] if a.get("event_type") == "tool.finished" and (a.get("payload") or {}).get("tool_name") == "browser_request_secret"]
+        assert tf1
+        p1 = tf1[-1]["payload"]
+        assert p1.get("handoff_status") == "cancelled"
+        assert (p1.get("browser_handoff") or {}).get("status") == "cancelled"
+        assert p1.get("error_code") == "BROWSER_HANDOFF_CANCELLED"
+    finally:
+        eng1.dispose()
+
+    # 2) Turn cancelled during wait -> DB marked cancelled, secret endpoint refuses with 409, error_code=BROWSER_HANDOFF_CANCELLED
+    eng2, cs2, hs2, r2, req2, t2, errs2 = _run_case("turn_cancelled")
+    try:
+        assert req2 is not None
+        hs2.upsert_cdp_session(
+            conversation_id=r2.conversation_id,
+            user_id="u1",
+            cdp_port=9222,
+            proxy_port=9223,
+            worker_control_port=9224,
+            control_token="tok-r3",
+            pid=999,
+            status="active",
+        )
+        cs2.request_cancel(r2.conversation_id, "u1")
+        t2.join(timeout=15.0)
+        assert not t2.is_alive() and not errs2
+        row2 = hs2.get_request(req2["request_id"])
+        assert row2 is not None and row2["status"] == "cancelled" and row2["resolved_at"] is not None
+        assert hs2.get_active_request(r2.conversation_id, user_id="u1") is None
+
+        # Secret submission endpoint MUST refuse after turn cancel
+        app = FastAPI()
+        services = SimpleNamespace(
+            engine=eng2,
+            provider_cipher=cipher,
+            browser_handoff_store=hs2,
+            security=SimpleNamespace(authorize=lambda *a, **k: None),
+        )
+        register_browser_control_routes(app, services, principal_for=lambda _req, mutable=False: SimpleNamespace(user_id="u1"))
+        client = TestClient(app)
+        resp = client.post(
+            f"/v1/conversations/{r2.conversation_id}/browser/control/secret",
+            json={
+                "request_id": req2["request_id"],
+                "field_ref": "e5",
+                "snapshot_id": "snap1",
+                "secret_value": "LateSecretAfterCancel!",
+            },
+        )
+        assert resp.status_code == 409
+        assert resp.json()["error"] == "NO_PENDING_SECRET_HANDOFF"
+
+        snap2 = cs2.get(r2.conversation_id, "u1")
+        tf2 = [a for a in snap2["activities"] if a.get("event_type") == "tool.finished" and (a.get("payload") or {}).get("tool_name") == "browser_request_secret"]
+        assert tf2
+        p2 = tf2[-1]["payload"]
+        assert p2.get("handoff_status") == "cancelled"
+        assert (p2.get("browser_handoff") or {}).get("status") == "cancelled"
+        assert p2.get("error_code") == "BROWSER_HANDOFF_CANCELLED"
+    finally:
+        eng2.dispose()
+
+    # 3) Expired (short timeout) -> DB marked expired, error_code=BROWSER_HANDOFF_EXPIRED
+    orig_await = bc_mod.await_browser_handoff_if_needed
+
+    def _short_timeout_await(*args: Any, **kwargs: Any):
+        kwargs["timeout"] = 0.15
+        kwargs["poll_interval"] = 0.02
+        return orig_await(*args, **kwargs)
+
+    monkeypatch.setattr(bc_mod, "await_browser_handoff_if_needed", _short_timeout_await)
+    eng3, cs3, hs3, r3, req3, t3, errs3 = _run_case("expired")
+    try:
+        t3.join(timeout=15.0)
+        assert not t3.is_alive() and not errs3
+        all_reqs = hs3.list_requests(r3.conversation_id, user_id="u1")
+        assert all_reqs and all_reqs[0]["status"] == "expired"
+        snap3 = cs3.get(r3.conversation_id, "u1")
+        tf3 = [a for a in snap3["activities"] if a.get("event_type") == "tool.finished" and (a.get("payload") or {}).get("tool_name") == "browser_request_secret"]
+        assert tf3
+        p3 = tf3[-1]["payload"]
+        assert p3.get("handoff_status") == "expired"
+        assert (p3.get("browser_handoff") or {}).get("status") == "expired"
+        assert p3.get("error_code") == "BROWSER_HANDOFF_EXPIRED"
+    finally:
+        eng3.dispose()
+
+
+def test_real_native_chat_mode_handoff_four_outcomes_e2e(tmp_path: Path, monkeypatch) -> None:
+    """R3-B03: real native RuntimeToolExecutor in Chat mode (PhaseController=ORIENT) publishes handoff tools and handles all 4 outcomes cleanly."""
+    from agentos.agentic.native_turn import RuntimeToolExecutor
+    from agentos.providers.cli_tools_mcp.types import ToolCallRequest
+    import agentos.agentic.tools.browser_control as bc_mod
+
+    monkeypatch.setenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    orig_await = bc_mod.await_browser_handoff_if_needed
+
+    for outcome_mode in ("completed", "user_cancelled", "turn_cancelled", "expired"):
+        db_path = tmp_path / f"native_{outcome_mode}.db"
+        engine = create_local_engine(f"sqlite+pysqlite:///{db_path.as_posix()}")
+        try:
+            upgrade(engine)
+            _seed_provider(engine, user_id="u1")
+            chat_store = PostgresChatStore(engine)
+            hstore = PostgresBrowserHandoffStore(engine)
+            receipt = chat_store.create(
+                user_id="u1",
+                message=f"Native {outcome_mode}",
+                provider="openai",
+                model_id="gpt-5",
+                idempotency_key=f"r3-native-{outcome_mode}",
+            )
+            worker = ChatWorker(chat_store, workspace_root=str(tmp_path / f"ws_n_{outcome_mode}"))
+            turn = chat_store.claim(receipt.turn_id)
+            assert turn is not None
+            worker._kernel_turns.add(str(turn["turn_id"]))
+            sess = worker._build_session_for(turn)
+            rt = sess.build_runtime()
+            rt._pending_verification = None
+            rt._phase_transition_note = None
+            assert rt.phases is not None
+            executor = RuntimeToolExecutor(runtime=rt, turn=sess.turn)
+
+            # Must expose browser_request_help and browser_request_secret in Chat mode (ORIENT phase)
+            spec_names = {s.name for s in executor.list_tools()}
+            assert "BrowserRequestHelp" in spec_names or "browser_request_help" in spec_names
+            assert "BrowserRequestSecret" in spec_names or "browser_request_secret" in spec_names
+
+            if outcome_mode == "expired":
+                monkeypatch.setattr(
+                    bc_mod,
+                    "await_browser_handoff_if_needed",
+                    lambda *a, **k: orig_await(*a, **{**k, "timeout": 0.15, "poll_interval": 0.02}),
+                )
+            else:
+                monkeypatch.setattr(bc_mod, "await_browser_handoff_if_needed", orig_await)
+
+            res_holder: list[Any] = []
+            err_holder: list[BaseException] = []
+
+            def _run_call():
+                try:
+                    res_holder.append(
+                        executor.call_tool(
+                            ToolCallRequest(
+                                name="browser_request_help",
+                                arguments={"reason": f"Native {outcome_mode}"},
+                            )
+                        )
+                    )
+                except BaseException as exc:  # noqa: BLE001
+                    err_holder.append(exc)
+
+            t = threading.Thread(target=_run_call, daemon=True)
+            t.start()
+
+            req = None
+            for _ in range(120):
+                req = hstore.get_active_request(receipt.conversation_id, user_id="u1")
+                if req is not None or not t.is_alive():
+                    break
+                time.sleep(0.05)
+
+            if outcome_mode == "completed":
+                assert req is not None
+                hstore.release_control(receipt.conversation_id, "u1", request_id=req["request_id"])
+            elif outcome_mode == "user_cancelled":
+                assert req is not None
+                hstore.cancel_request(receipt.conversation_id, "u1", request_id=req["request_id"])
+            elif outcome_mode == "turn_cancelled":
+                assert req is not None
+                chat_store.request_cancel(receipt.conversation_id, "u1")
+
+            t.join(timeout=10.0)
+            executor.close()
+            assert not t.is_alive()
+            assert not err_holder, f"Native executor raised in {outcome_mode}: {err_holder}"
+            assert len(res_holder) == 1
+
+            expected_status = {
+                "completed": "released",
+                "user_cancelled": "cancelled",
+                "turn_cancelled": "cancelled",
+                "expired": "expired",
+            }[outcome_mode]
+
+            all_reqs = hstore.list_requests(receipt.conversation_id, user_id="u1")
+            assert all_reqs and all_reqs[0]["status"] == expected_status
+
+            snap = chat_store.get(receipt.conversation_id, "u1")
+            acts = snap["activities"]
+            req_events = [a for a in acts if a.get("event_type") == "browser.handoff.requested"]
+            tf_events = [
+                a
+                for a in acts
+                if a.get("event_type") == "tool.finished"
+                and (a.get("payload") or {}).get("tool_name") == "browser_request_help"
+            ]
+            assert len(req_events) == 1
+            assert len(tf_events) == 1, f"Expected exactly 1 terminal tool.finished in native {outcome_mode}, got {len(tf_events)}"
+            tf_p = tf_events[0]["payload"]
+            assert tf_p.get("waiting_human_handoff") is False
+            assert tf_p.get("handoff_status") == expected_status
+            assert (tf_p.get("browser_handoff") or {}).get("status") == expected_status
+        finally:
+            engine.dispose()
+
 

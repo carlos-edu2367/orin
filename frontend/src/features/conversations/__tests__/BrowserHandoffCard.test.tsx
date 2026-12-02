@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { BrowserHandoffCard, extractBrowserHandoffInfo } from '../BrowserHandoffCard'
+import {
+  BrowserHandoffCard,
+  extractBrowserHandoffInfo,
+  getPendingBrowserHandoffKey,
+} from '../BrowserHandoffCard'
 import { TurnTimeline } from '../TurnTimeline'
 import type { ConversationActivityEvent } from '../activityTypes'
 import type { ApiClient } from '../../../api/client'
@@ -107,5 +111,104 @@ describe('BrowserHandoffCard', () => {
     const btn = screen.getByTestId('browser-handoff-open-tab')
     fireEvent.click(btn)
     expect(onOpenBrowserTab).toHaveBeenCalledTimes(1)
+  })
+
+  it('R3-B02: prefers top-level handoff_status over stale nested status and updates live without frozen useState', () => {
+    const staleNestedEvent: ConversationActivityEvent = {
+      eventId: 'evt-tf-real-1',
+      cursor: '2',
+      type: 'tool.finished',
+      kind: 'tool',
+      state: 'completed',
+      turnId: 'turn-1',
+      agentId: 'main',
+      title: 'Pessoa devolveu o controle',
+      summary: 'Pessoa devolveu o controle',
+      toolName: 'browser_request_help',
+      payload: {
+        tool_name: 'browser_request_help',
+        waiting_human_handoff: false,
+        handoff_request_id: 'bhr_real_999',
+        handoff_kind: 'help',
+        handoff_status: 'released',
+        reason: 'CAPTCHA',
+        browser_handoff: {
+          handoff_request_id: 'bhr_real_999',
+          kind: 'help',
+          status: 'pending',
+          reason: 'CAPTCHA',
+        },
+      },
+    }
+    const info = extractBrowserHandoffInfo(staleNestedEvent)
+    expect(info?.status).toBe('released')
+
+    const { rerender } = render(
+      <BrowserHandoffCard
+        conversationId="conv-1"
+        info={{ requestId: 'bhr_live_1', kind: 'help', reason: 'CAPTCHA', status: 'pending' }}
+      />,
+    )
+    expect(screen.getByTestId('browser-handoff-open-tab')).toBeInTheDocument()
+    expect(screen.queryByTestId('browser-handoff-resolved')).toBeNull()
+
+    // Live SSE update transitions prop status from pending -> released
+    rerender(
+      <BrowserHandoffCard
+        conversationId="conv-1"
+        info={{ requestId: 'bhr_live_1', kind: 'help', reason: 'CAPTCHA', status: 'released' }}
+      />,
+    )
+    expect(screen.queryByTestId('browser-handoff-open-tab')).toBeNull()
+    expect(screen.getByTestId('browser-handoff-resolved').textContent).toContain('Controle devolvido ao Orin')
+  })
+
+  it('R3-B02: getPendingBrowserHandoffKey clears pending handoff when turn.cancelled, turn.failed or turn.completed arrives for that turn', () => {
+    for (const terminalType of ['turn.cancelled', 'turn.failed', 'turn.completed'] as const) {
+      const reqEv: ConversationActivityEvent = {
+        eventId: 'evt-req',
+        cursor: '1',
+        type: 'browser.handoff.requested' as ConversationActivityEvent['type'],
+        kind: 'tool',
+        state: 'waiting_user',
+        turnId: 'turn-alpha',
+        agentId: 'main',
+        title: 'Ajuda',
+        summary: 'Ajuda',
+        payload: {
+          waiting_human_handoff: true,
+          handoff_request_id: 'bhr_alpha',
+          handoff_kind: 'help',
+          reason: '2FA',
+        },
+      }
+      const otherTurnReqEv: ConversationActivityEvent = {
+        ...reqEv,
+        eventId: 'evt-req-beta',
+        cursor: '2',
+        turnId: 'turn-beta',
+        payload: {
+          waiting_human_handoff: true,
+          handoff_request_id: 'bhr_beta',
+          handoff_kind: 'help',
+          reason: 'Outro turno',
+        },
+      }
+      const termEv: ConversationActivityEvent = {
+        eventId: 'evt-term',
+        cursor: '3',
+        type: terminalType,
+        kind: 'lifecycle',
+        state: terminalType === 'turn.completed' ? 'completed' : 'failed',
+        turnId: 'turn-alpha',
+        agentId: 'main',
+        title: 'Encerrado',
+        summary: 'Encerrado',
+      }
+
+      expect(getPendingBrowserHandoffKey([reqEv, termEv])).toBeNull()
+      // Terminating turn-alpha must NOT accidentally clear turn-beta
+      expect(getPendingBrowserHandoffKey([reqEv, otherTurnReqEv, termEv])).toBe('bhr_beta')
+    }
   })
 })

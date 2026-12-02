@@ -17,7 +17,11 @@ from sqlalchemy import select
 
 from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
 from agentos.api.discord_routes import engine_from_services
-from agentos.browser.handoff_store import ACTIVE_HANDOFF_STATUSES, PostgresBrowserHandoffStore
+from agentos.browser.handoff_store import (
+    ACTIVE_HANDOFF_STATUSES,
+    TERMINAL_HANDOFF_STATUSES,
+    PostgresBrowserHandoffStore,
+)
 from agentos.persistence.postgres.schema import conversations
 
 _LOGGER = logging.getLogger(__name__)
@@ -301,7 +305,7 @@ def register_browser_control_routes(
             return JSONResponse(
                 {
                     "conversation_id": conversation_id,
-                    "holder": "human" if (active and active.get("status") == "human") else "agent",
+                    "holder": "human" if (active and active.get("status") in {"human", "taken"}) else "agent",
                     "active_request": active,
                     "session": session_summary,
                 }
@@ -362,7 +366,12 @@ def register_browser_control_routes(
                 request_id=payload.request_id if payload else None,
                 reason=(payload.reason if payload and payload.reason else "Controle manual assumido pelo usuário."),
             )
-            return JSONResponse({"holder": "human", "request": updated})
+            holder = (
+                "human"
+                if updated and str(updated.get("status") or "") not in TERMINAL_HANDOFF_STATUSES
+                else "agent"
+            )
+            return JSONResponse({"holder": holder, "request": updated})
 
         return await run_in_threadpool(_sync)
 

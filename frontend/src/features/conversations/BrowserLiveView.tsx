@@ -53,7 +53,9 @@ export function BrowserLiveView({
         setHolder(next.holder)
         const secretActive =
           next.activeRequest?.kind === 'secret' &&
-          (next.activeRequest.status === 'pending' || next.activeRequest.status === 'human')
+          (next.activeRequest.status === 'pending' ||
+            next.activeRequest.status === 'human' ||
+            next.activeRequest.status === 'taken')
         setScreencastPaused(Boolean(secretActive))
         setError(null)
       } catch {

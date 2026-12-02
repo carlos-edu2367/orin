@@ -1992,16 +1992,31 @@ class RuntimeToolExecutor(ToolExecutor):
                         _handoff_payload.setdefault("waiting_human_handoff", True)
                         _handoff_payload.setdefault("handoff_request_id", res.get("handoff_request_id"))
                         _handoff_payload.setdefault("handoff_kind", res.get("handoff_kind") or "help")
+                        _tool_name_h = str(res.get("name") or "")
+                        _inv_id_h = str(res.get("id") or "")
                         self.runtime._life(
                             self.turn,
                             "waiting_browser_handoff",
-                            tool_name=str(res.get("name") or ""),
-                            invocation_id=str(res.get("id") or ""),
+                            tool_name=_tool_name_h,
+                            invocation_id=_inv_id_h,
                             tool_payload=_handoff_payload,
                         )
                         _ts = getattr(self.runtime, "toolset", None)
                         _hstore = getattr(_ts, "_browser_handoff_store", None)
                         _heng = getattr(getattr(_ts, "_chat_store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "_engine", None)
+
+                        def _handoff_is_cancelled() -> bool:
+                            return bool(
+                                self._closed.is_set()
+                                or self.runtime.cancelled(self.turn)
+                                or self._deadline_exceeded()
+                                or (
+                                    self.handle is not None
+                                    and callable(getattr(self.handle, "is_process_alive", None))
+                                    and not self.handle.is_process_alive()
+                                )
+                            )
+
                         _resolved_out = await_browser_handoff_if_needed(
                             _HandoffOutcome(
                                 str(res.get("status") or "succeeded"),
@@ -2011,16 +2026,34 @@ class RuntimeToolExecutor(ToolExecutor):
                             ),
                             handoff_store=_hstore,
                             engine=_heng,
-                            is_cancelled=lambda: bool(self._cancelled),
+                            is_cancelled=_handoff_is_cancelled,
                             on_heartbeat=lambda: self.runtime._call_turn_heartbeat(self.runtime.store, self.turn),
                         )
                         res["status"] = _resolved_out.status
                         res["content"] = _resolved_out.content
                         res["error_code"] = _resolved_out.error_code
                         res["waiting_human_handoff"] = False
-                        if isinstance(_resolved_out.payload, Mapping):
-                            res["tool_payload"] = dict(_resolved_out.payload)
-                        self.runtime._life(self.turn, "running")
+                        _resolved_payload = (
+                            dict(_resolved_out.payload)
+                            if isinstance(_resolved_out.payload, Mapping)
+                            else {}
+                        )
+                        if _resolved_payload:
+                            res["tool_payload"] = _resolved_payload
+                        # Emit the single authoritative terminal tool_finished event with final store status (R3-B02/R3-B03).
+                        self.runtime._life(
+                            self.turn,
+                            "tool_finished",
+                            tool_name=_tool_name_h,
+                            invocation_id=_inv_id_h,
+                            status=_resolved_out.status,
+                            summary=_resolved_out.summary,
+                            error_code=_resolved_out.error_code,
+                            tool_payload=_resolved_payload,
+                            tool_content=_resolved_out.content,
+                        )
+                        if not _handoff_is_cancelled():
+                            self.runtime._life(self.turn, "running")
                         continue
                     if bool(res.get("wait_for_user")) and str(res.get("name") or "") == "ask_user":
                         had_ask_user_wait = True
@@ -4784,6 +4817,12 @@ class NativeTurnRunner:
                 # the next process's ask_user return "interrupted" at once.
                 if not next_process:
                     executor.close()
+                    close_handoffs = getattr(self.runtime, "_close_turn_browser_handoffs", None)
+                    if callable(close_handoffs):
+                        close_handoffs(
+                            self.turn,
+                            new_status="cancelled" if self.runtime.cancelled(self.turn) else "interrupted",
+                        )
                 if handle is not None:
                     try:
                         handle.close()

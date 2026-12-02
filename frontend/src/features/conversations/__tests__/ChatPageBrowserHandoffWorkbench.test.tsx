@@ -164,7 +164,8 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
 
     return {
       emitResolved() {
-        const ev = makeActivity(convId, 2, 'tool.finished', 'Pessoa devolveu o controle', {
+        // Real backend session.py:2259 tool.finished shape: browser_handoff at top, no synthetic tool_payload.
+        const ev = makeActivity(convId, 2, 'tool.finished', 'Pessoa devolveu o controle do navegador', {
           tool_name: 'browser_request_help',
           invocation_id: 'inv-handoff-1',
           status: 'succeeded',
@@ -172,11 +173,14 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
           handoff_request_id: 'req-handoff-1',
           handoff_kind: 'help',
           handoff_status: 'released',
-          tool_payload: {
-            waiting_human_handoff: false,
+          reason: 'Resolva o CAPTCHA no portal',
+          browser_handoff: {
             handoff_request_id: 'req-handoff-1',
-            handoff_kind: 'help',
-            handoff_status: 'released',
+            kind: 'help',
+            status: 'released',
+            waiting_human_handoff: false,
+            resolved: true,
+            reason: 'Resolva o CAPTCHA no portal',
           },
         })
         pushSse?.(`event: activity\ndata: ${JSON.stringify(ev)}\n\n`)
@@ -214,6 +218,9 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
 
     await waitFor(() => {
       expect(screen.queryByTestId('code-workbench-panel')).toBeNull()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-handoff-resolved')).toBeInTheDocument()
     })
   })
 

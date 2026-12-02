@@ -56,34 +56,71 @@ export function extractBrowserHandoffInfo(
       : null
   if (!waiting || !kind) return null
 
+  const topStatus =
+    typeof eventPayload?.handoff_status === 'string' && eventPayload.handoff_status.trim()
+      ? eventPayload.handoff_status.trim()
+      : typeof payload.handoff_status === 'string' && payload.handoff_status.trim()
+        ? payload.handoff_status.trim()
+        : typeof nested.handoff_status === 'string' && nested.handoff_status.trim()
+          ? nested.handoff_status.trim()
+          : typeof nested.status === 'string' && nested.status.trim()
+            ? nested.status.trim()
+            : typeof payload.status === 'string' && payload.status.trim()
+              ? payload.status.trim()
+              : undefined
+
   return {
-    requestId: String(nested.handoff_request_id ?? nested.request_id ?? payload.handoff_request_id ?? ''),
+    requestId: String(nested.handoff_request_id ?? nested.request_id ?? payload.handoff_request_id ?? eventPayload?.handoff_request_id ?? ''),
     kind,
-    reason: String(nested.reason ?? payload.reason ?? 'Ação humana necessária no navegador.'),
-    fieldLabel: typeof (nested.field_label ?? payload.field_label) === 'string'
-      ? String(nested.field_label ?? payload.field_label)
+    reason: String(nested.reason ?? payload.reason ?? eventPayload?.reason ?? 'Ação humana necessária no navegador.'),
+    fieldLabel: typeof (nested.field_label ?? payload.field_label ?? eventPayload?.field_label) === 'string'
+      ? String(nested.field_label ?? payload.field_label ?? eventPayload?.field_label)
       : undefined,
-    fieldRef: typeof (nested.field_ref ?? payload.field_ref) === 'string'
-      ? String(nested.field_ref ?? payload.field_ref)
+    fieldRef: typeof (nested.field_ref ?? payload.field_ref ?? eventPayload?.field_ref) === 'string'
+      ? String(nested.field_ref ?? payload.field_ref ?? eventPayload?.field_ref)
       : undefined,
-    snapshotId: typeof (nested.snapshot_id ?? payload.snapshot_id) === 'string'
-      ? String(nested.snapshot_id ?? payload.snapshot_id)
+    snapshotId: typeof (nested.snapshot_id ?? payload.snapshot_id ?? eventPayload?.snapshot_id) === 'string'
+      ? String(nested.snapshot_id ?? payload.snapshot_id ?? eventPayload?.snapshot_id)
       : undefined,
-    status: typeof (nested.status ?? payload.handoff_status) === 'string'
-      ? String(nested.status ?? payload.handoff_status)
-      : undefined,
+    status: topStatus,
   }
 }
 
-const TERMINAL_HANDOFF_STATUSES = new Set(['released', 'secret_submitted', 'cancelled', 'expired'])
+const TERMINAL_HANDOFF_STATUSES = new Set([
+  'released',
+  'secret_submitted',
+  'completed',
+  'cancelled',
+  'expired',
+  'interrupted',
+])
+
+const TURN_TERMINAL_EVENT_TYPES = new Set([
+  'turn.cancelled',
+  'turn.failed',
+  'turn.completed',
+])
 
 export function getPendingBrowserHandoffKey(
   events: readonly ConversationActivityEvent[],
 ): string | null {
-  const pending = new Set<string>()
-  let latestPendingKey: string | null = null
+  // Preserve insertion order: key -> turnId (R3-B02).
+  const pendingByKey = new Map<string, string | null>()
 
   for (const event of events) {
+    if (TURN_TERMINAL_EVENT_TYPES.has(event.type)) {
+      if (event.turnId) {
+        for (const [k, tId] of Array.from(pendingByKey.entries())) {
+          if (tId === event.turnId || tId === null) {
+            pendingByKey.delete(k)
+          }
+        }
+      } else {
+        pendingByKey.clear()
+      }
+      continue
+    }
+
     const info = extractBrowserHandoffInfo(event)
     if (!info) continue
     const key = info.requestId || event.invocationId || event.eventId
@@ -97,27 +134,33 @@ export function getPendingBrowserHandoffKey(
       !Array.isArray(eventPayload.tool_payload)
         ? (eventPayload.tool_payload as Record<string, unknown>)
         : null
+    const browserHandoff =
+      eventPayload?.browser_handoff &&
+      typeof eventPayload.browser_handoff === 'object' &&
+      !Array.isArray(eventPayload.browser_handoff)
+        ? (eventPayload.browser_handoff as Record<string, unknown>)
+        : null
     const waitingFlag =
-      toolPayload && 'waiting_human_handoff' in toolPayload
-        ? toolPayload.waiting_human_handoff
-        : eventPayload && 'waiting_human_handoff' in eventPayload
-          ? eventPayload.waiting_human_handoff
-          : undefined
+      eventPayload && 'waiting_human_handoff' in eventPayload
+        ? eventPayload.waiting_human_handoff
+        : toolPayload && 'waiting_human_handoff' in toolPayload
+          ? toolPayload.waiting_human_handoff
+          : browserHandoff && 'waiting_human_handoff' in browserHandoff
+            ? browserHandoff.waiting_human_handoff
+            : undefined
     const isResolved =
       (info.status !== undefined && TERMINAL_HANDOFF_STATUSES.has(info.status)) ||
       waitingFlag === false ||
       (event.type === 'tool.finished' && waitingFlag !== true)
     if (isResolved) {
-      pending.delete(key)
-      if (latestPendingKey === key) {
-        latestPendingKey = pending.size > 0 ? Array.from(pending).pop() ?? null : null
-      }
+      pendingByKey.delete(key)
     } else {
-      pending.add(key)
-      latestPendingKey = key
+      pendingByKey.delete(key)
+      pendingByKey.set(key, event.turnId ?? null)
     }
   }
-  return latestPendingKey
+  const remaining = Array.from(pendingByKey.keys())
+  return remaining.length > 0 ? remaining[remaining.length - 1] : null
 }
 
 export function hasPendingBrowserHandoff(
@@ -142,10 +185,13 @@ export function BrowserHandoffCard({
   const resolvedClient = client ?? createBrowserApiClient()
   const [secretValue, setSecretValue] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [resolvedStatus, setResolvedStatus] = useState<string | null>(
-    info.status && info.status !== 'pending' && info.status !== 'human' ? info.status : null,
-  )
+  const [optimisticResolvedStatus, setOptimisticResolvedStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  // Always derive terminal status from live props/events so SSE updates and reloads never leave the card stuck pending (R3-B02).
+  const propResolvedStatus =
+    info.status && TERMINAL_HANDOFF_STATUSES.has(info.status) ? info.status : null
+  const resolvedStatus = propResolvedStatus ?? optimisticResolvedStatus
 
   const handleSubmitSecret = async (event: FormEvent) => {
     event.preventDefault()
@@ -166,7 +212,7 @@ export function BrowserHandoffCard({
         snapshotId: info.snapshotId,
         secretValue: valueToSend,
       })
-      setResolvedStatus('secret_submitted')
+      setOptimisticResolvedStatus('secret_submitted')
     } catch {
       setError('Falha ao preencher o segredo no navegador. Tente novamente.')
     } finally {
@@ -180,7 +226,7 @@ export function BrowserHandoffCard({
     setError(null)
     try {
       await cancelBrowserControl(resolvedClient, conversationId, info.requestId || null)
-      setResolvedStatus('cancelled')
+      setOptimisticResolvedStatus('cancelled')
     } catch {
       setError('Não foi possível cancelar a solicitação.')
     } finally {
@@ -208,9 +254,13 @@ export function BrowserHandoffCard({
         <p data-testid="browser-handoff-resolved" className="mt-2 text-xs text-[var(--text-secondary)]">
           {resolvedStatus === 'secret_submitted'
             ? 'Segredo enviado com segurança diretamente ao navegador (não gravado no chat).'
-            : resolvedStatus === 'released'
+            : resolvedStatus === 'released' || resolvedStatus === 'completed'
               ? 'Controle devolvido ao Orin.'
-              : 'Solicitação cancelada.'}
+              : resolvedStatus === 'expired'
+                ? 'Solicitação expirada por tempo limite.'
+                : resolvedStatus === 'interrupted'
+                  ? 'Solicitação interrompida.'
+                  : 'Solicitação cancelada.'}
         </p>
       ) : info.kind === 'help' ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">

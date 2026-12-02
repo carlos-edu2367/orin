@@ -1071,10 +1071,45 @@ class AgenticTurnRuntime:
         try:
             return self._run_with_queued_count(turn_id, turn=resolved_turn)
         finally:
+            self._close_turn_browser_handoffs(
+                resolved_turn,
+                new_status="cancelled" if self.cancelled(resolved_turn) else "interrupted",
+            )
             if conv_id:
                 from .background_agents import BACKGROUND_AGENTS
 
                 BACKGROUND_AGENTS.end_turn(conv_id)
+
+    def _close_turn_browser_handoffs(
+        self,
+        turn: Mapping[str, object],
+        *,
+        new_status: str = "interrupted",
+    ) -> int:
+        """Mark any pending/taken handoff for ``turn`` as cancelled/interrupted on turn end (R3-B01)."""
+        turn_id = str(turn.get("turn_id") or "").strip()
+        if not turn_id:
+            return 0
+        conv_id = str(turn.get("conversation_id") or "").strip() or None
+        hstore = getattr(self.toolset, "_browser_handoff_store", None)
+        if hstore is None:
+            eng = (
+                getattr(getattr(self.toolset, "_chat_store", None), "engine", None)
+                or getattr(getattr(self.toolset, "_chat_store", None), "_engine", None)
+                or getattr(self.store, "engine", None)
+                or getattr(self.store, "_engine", None)
+            )
+            if eng is not None:
+                from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+
+                hstore = PostgresBrowserHandoffStore(eng)
+        close_fn = getattr(hstore, "close_turn_handoffs", None)
+        if callable(close_fn):
+            try:
+                return int(close_fn(turn_id=turn_id, conversation_id=conv_id, new_status=new_status) or 0)
+            except Exception:
+                return 0
+        return 0
 
     def _run_with_queued_count(self, turn_id: str, *, turn: dict[str, object] | None = None) -> AgenticRunResult:
         try:
@@ -3615,15 +3650,17 @@ class AgenticTurnRuntime:
                     from .tools.browser_control import await_browser_handoff_if_needed
                     _hstore = getattr(self.toolset, "_browser_handoff_store", None)
                     _heng = getattr(getattr(self.toolset, "_chat_store", None), "engine", None) or getattr(self.store, "engine", None) or getattr(self.store, "_engine", None)
+                    _ts_cancel = getattr(self.toolset, "_cancel_check", None)
                     self._life(turn, "waiting_browser_handoff", tool_name=name, invocation_id=call_id, tool_payload=dict(outcome.payload))
                     outcome = await_browser_handoff_if_needed(
                         outcome,
                         handoff_store=_hstore,
                         engine=_heng,
-                        is_cancelled=getattr(self.toolset, "_cancel_check", None),
+                        is_cancelled=lambda: bool(self.cancelled(turn)) or bool(callable(_ts_cancel) and _ts_cancel()),
                         on_heartbeat=lambda: self._call_turn_heartbeat(self.store, turn),
                     )
-                    self._life(turn, "running")
+                    if not self.cancelled(turn):
+                        self._life(turn, "running")
             except Exception as exc:
                 if is_persistence_error(exc):
                     with checkpoint_lock:
@@ -3781,11 +3818,17 @@ class AgenticTurnRuntime:
                     and outcome.error_code not in POLICY_REFUSAL_CODES
                 ):
                     self._failed_signatures[sig] = outcome.content
-                self._life(
-                    turn, "tool_finished", tool_name=name, invocation_id=call_id, status=outcome.status,
-                    summary=outcome.summary, error_code=outcome.error_code, tool_payload=dict(outcome.payload),
-                    tool_arguments=dict(arguments) if isinstance(arguments, Mapping) else {}, tool_content=outcome.content,
+                _defer_native_handoff_finish = bool(
+                    getattr(self, "_native_handles_browser_handoff", False)
+                    and isinstance(outcome.payload, Mapping)
+                    and outcome.payload.get("waiting_human_handoff")
                 )
+                if not _defer_native_handoff_finish:
+                    self._life(
+                        turn, "tool_finished", tool_name=name, invocation_id=call_id, status=outcome.status,
+                        summary=outcome.summary, error_code=outcome.error_code, tool_payload=dict(outcome.payload),
+                        tool_arguments=dict(arguments) if isinstance(arguments, Mapping) else {}, tool_content=outcome.content,
+                    )
                 if preflight_outcomes[index] is None:
                     self._hooks(turn, "PostToolUse", tool_name=name, status=outcome.status)
                 outcome_data = getattr(outcome, "data", None)
@@ -4612,6 +4655,7 @@ class AgenticTurnRuntime:
         *,
         message: str | None = None,
     ) -> AgenticRunResult:
+        self._close_turn_browser_handoffs(turn, new_status="interrupted")
         self._emit(HookEvent.STOP_FAILURE, error_code=code)
         self._life(turn, "failed", code=code)
         if message:
@@ -4626,6 +4670,7 @@ class AgenticTurnRuntime:
         return AgenticRunResult("failed", iteration, actions, code, message=message)
 
     def _cancel(self, turn: dict[str, object], iteration: int, actions: int) -> AgenticRunResult:
+        self._close_turn_browser_handoffs(turn, new_status="cancelled")
         cancel = getattr(self.provider, "cancel", None)
         if callable(cancel):
             try:

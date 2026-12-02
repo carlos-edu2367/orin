@@ -2247,6 +2247,15 @@ class TurnSession:
             name = str(payload.get("tool_name") or "tool")
             status = str(payload.get("status") or "succeeded")
             extra = dict(payload.get("tool_payload") or {})
+            if (
+                name in {"browser_request_help", "browser_request_secret"}
+                or "browser_handoff" in extra
+                or "handoff_request_id" in extra
+                or "waiting_human_handoff" in extra
+            ):
+                from .tools.browser_control import sanitize_browser_handoff_payload
+
+                extra = sanitize_browser_handoff_payload(extra)
             summary = str(payload.get("summary") or f"{name} {status}")
             if self.cli_options is not None and self.cli_options.transcript:
                 from .cli_turn import capped_text
@@ -2438,10 +2447,14 @@ class TurnSession:
             )
             return
         if state == "waiting_browser_handoff":
+            from .tools.browser_control import sanitize_browser_handoff_object
+            from agentos.redaction import redact_text
+
             raw_tp = payload.get("tool_payload")
-            tp_in = dict(raw_tp) if isinstance(raw_tp, Mapping) else {}
-            bh_in = tp_in.get("browser_handoff") if isinstance(tp_in.get("browser_handoff"), Mapping) else {}
-            tool_name = str(payload.get("tool_name") or tp_in.get("tool_name") or "browser_request_help")
+            tp_in = sanitize_browser_handoff_object(raw_tp if isinstance(raw_tp, Mapping) else {})
+            raw_bh = raw_tp.get("browser_handoff") if isinstance(raw_tp, Mapping) and isinstance(raw_tp.get("browser_handoff"), Mapping) else {}
+            bh_in = sanitize_browser_handoff_object(raw_bh)
+            tool_name = str(payload.get("tool_name") or (raw_tp.get("tool_name") if isinstance(raw_tp, Mapping) else None) or "browser_request_help")
             invocation_id = str(payload.get("invocation_id") or "")
             kind = str(
                 tp_in.get("handoff_kind")
@@ -2453,19 +2466,30 @@ class TurnSession:
             field_label = str(tp_in.get("field_label") or bh_in.get("field_label") or "")
             field_ref = str(tp_in.get("field_ref") or bh_in.get("field_ref") or "")
             snapshot_id = str(tp_in.get("snapshot_id") or bh_in.get("snapshot_id") or "")
+            compact_bh: dict[str, object] = {
+                "handoff_request_id": req_id,
+                "kind": kind,
+                "status": "pending",
+                "waiting_human_handoff": True,
+                "reason": reason,
+            }
             compact_tp: dict[str, object] = {
                 "waiting_human_handoff": True,
                 "handoff_request_id": req_id,
                 "handoff_kind": kind,
+                "handoff_status": "pending",
                 "reason": reason,
             }
             if field_label:
                 compact_tp["field_label"] = field_label
+                compact_bh["field_label"] = field_label
             if field_ref:
                 compact_tp["field_ref"] = field_ref
+                compact_bh["field_ref"] = field_ref
             if snapshot_id:
                 compact_tp["snapshot_id"] = snapshot_id
-            summary = (
+                compact_bh["snapshot_id"] = snapshot_id
+            summary = redact_text(
                 f"Aguardando preenchimento seguro de '{field_label}'"
                 if kind == "secret" and field_label
                 else (reason or "Aguardando ajuda humana no navegador")
@@ -2478,7 +2502,9 @@ class TurnSession:
                 "waiting_human_handoff": True,
                 "handoff_request_id": req_id,
                 "handoff_kind": kind,
+                "handoff_status": "pending",
                 "reason": reason,
+                "browser_handoff": compact_bh,
                 "tool_payload": compact_tp,
             }
             if field_label:
@@ -2647,10 +2673,32 @@ class TurnSession:
             return
         if state == "failed":
             if not is_subagent:
+                hstore = getattr(self, "browser_handoff_store", None)
+                close_fn = getattr(hstore, "close_turn_handoffs", None)
+                if callable(close_fn):
+                    try:
+                        close_fn(
+                            turn_id=str(self.turn.get("turn_id") or ""),
+                            conversation_id=str(self.turn.get("conversation_id") or "") or None,
+                            new_status="interrupted",
+                        )
+                    except Exception:
+                        pass
                 self._record(AgentActivityEventType.TURN_FAILED, "Falhou", {**base, "error_code": payload.get("code")}, agent_id=actor)
             return
         if state == "cancelled":
             if not is_subagent:
+                hstore = getattr(self, "browser_handoff_store", None)
+                close_fn = getattr(hstore, "close_turn_handoffs", None)
+                if callable(close_fn):
+                    try:
+                        close_fn(
+                            turn_id=str(self.turn.get("turn_id") or ""),
+                            conversation_id=str(self.turn.get("conversation_id") or "") or None,
+                            new_status="cancelled",
+                        )
+                    except Exception:
+                        pass
                 self._record(AgentActivityEventType.TURN_FAILED, "Cancelado", {**base, "error_code": "TURN_CANCELLED"}, agent_id=actor)
             return
         if state == "plugin_hook":
