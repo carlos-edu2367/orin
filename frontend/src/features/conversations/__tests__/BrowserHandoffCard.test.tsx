@@ -8,6 +8,7 @@ import {
 import { TurnTimeline } from '../TurnTimeline'
 import type { ConversationActivityEvent } from '../activityTypes'
 import type { ApiClient } from '../../../api/client'
+import { parseConversationActivityEvent } from '../../../api/conversations'
 
 describe('BrowserHandoffCard', () => {
   it('opens the Bancada browser tab when kind is help', () => {
@@ -210,5 +211,98 @@ describe('BrowserHandoffCard', () => {
       // Terminating turn-alpha must NOT accidentally clear turn-beta
       expect(getPendingBrowserHandoffKey([reqEv, otherTurnReqEv, termEv])).toBe('bhr_beta')
     }
+  })
+
+  it('R3-B04: parseConversationActivityEvent strictly allowlists handoff fields and never exposes secrets or non-handoff tool_payload', () => {
+    const maliciousHandoff = parseConversationActivityEvent(
+      {
+        event_id: 'ev-mal-1',
+        event_type: 'browser.handoff.requested',
+        sequence: 1,
+        summary: 'Aguardando segredo',
+        occurred_at: '2026-12-02T18:00:00+00:00',
+        turn_id: 'turn-1',
+        execution_id: 'exe-1',
+        agent_id: 'agent:c1:main',
+        payload: {
+          waiting_human_handoff: true,
+          handoff_request_id: 'bhr_mal_1',
+          handoff_kind: 'secret',
+          field_label: 'Senha',
+          field_ref: 'e1',
+          snapshot_id: 'snap_1',
+          reason: 'Login',
+          created_at: '2026-12-02T18:00:00+00:00',
+          secret_value: 'ROOT_SECRET_LEAK',
+          password: 'ROOT_PASSWORD_LEAK',
+          control_token: 'ROOT_TOKEN_LEAK',
+          browser_handoff: {
+            handoff_request_id: 'bhr_mal_1',
+            kind: 'secret',
+            status: 'pending',
+            secret_value: 'NESTED_BH_SECRET_LEAK',
+            password: 'NESTED_BH_PASSWORD_LEAK',
+            control_token: 'NESTED_BH_TOKEN_LEAK',
+            token: 'NESTED_BH_RAW_TOKEN',
+          },
+          tool_payload: {
+            waiting_human_handoff: true,
+            handoff_request_id: 'bhr_mal_1',
+            handoff_kind: 'secret',
+            secret_value: 'NESTED_TP_SECRET_LEAK',
+            api_key: 'sk-live-secret-leak',
+            value: 'RAW_SECRET_VALUE',
+          },
+        },
+      },
+      'a.1',
+    )
+    expect(maliciousHandoff).not.toBeNull()
+    const serialized = JSON.stringify(maliciousHandoff)
+    for (const forbidden of [
+      'ROOT_SECRET_LEAK',
+      'ROOT_PASSWORD_LEAK',
+      'ROOT_TOKEN_LEAK',
+      'NESTED_BH_SECRET_LEAK',
+      'NESTED_BH_PASSWORD_LEAK',
+      'NESTED_BH_TOKEN_LEAK',
+      'NESTED_BH_RAW_TOKEN',
+      'NESTED_TP_SECRET_LEAK',
+      'sk-live-secret-leak',
+      'RAW_SECRET_VALUE',
+    ]) {
+      expect(serialized).not.toContain(forbidden)
+    }
+    const info = extractBrowserHandoffInfo(maliciousHandoff!)
+    expect(info?.requestId).toBe('bhr_mal_1')
+    expect(info?.fieldLabel).toBe('Senha')
+
+    // Non-handoff event MUST NOT expose tool_payload at all
+    const nonHandoff = parseConversationActivityEvent(
+      {
+        event_id: 'ev-other-1',
+        event_type: 'tool.finished',
+        sequence: 2,
+        summary: 'run_command ok',
+        occurred_at: '2026-12-02T18:00:01+00:00',
+        turn_id: 'turn-1',
+        execution_id: 'exe-1',
+        agent_id: 'agent:c1:main',
+        payload: {
+          tool_name: 'run_command',
+          status: 'succeeded',
+          tool_payload: {
+            secret_value: 'NON_HANDOFF_SECRET_LEAK',
+            raw_env_token: 'ghp_1234567890',
+          },
+        },
+      },
+      'a.2',
+    )
+    expect(nonHandoff).not.toBeNull()
+    const serializedOther = JSON.stringify(nonHandoff)
+    expect(serializedOther).not.toContain('NON_HANDOFF_SECRET_LEAK')
+    expect(serializedOther).not.toContain('ghp_1234567890')
+    expect((nonHandoff?.payload as Record<string, unknown> | undefined)?.tool_payload).toBeUndefined()
   })
 })

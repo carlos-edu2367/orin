@@ -735,3 +735,103 @@ def test_real_native_chat_mode_handoff_four_outcomes_e2e(tmp_path: Path, monkeyp
             engine.dispose()
 
 
+def test_r3_b04_backend_handoff_payload_sanitization_and_r20_redaction(tmp_path: Path, monkeypatch) -> None:
+    """R3-B04 defense-in-depth: backend strips secret/token/password keys and applies R-20 redaction before persisting activity events."""
+    from agentos.agentic.tools.browser_control import sanitize_browser_handoff_payload
+
+    malicious = {
+        "waiting_human_handoff": True,
+        "handoff_request_id": "bhr_sec_1",
+        "handoff_kind": "secret",
+        "reason": "Login usando sk-proj-1234567890abcdefghijklmnop",
+        "field_label": "Senha",
+        "field_ref": "e1",
+        "snapshot_id": "snap_1",
+        "secret_value": "TOP_SECRET_ROOT",
+        "password": "ROOT_PASSWORD",
+        "control_token": "CTRL_TOK_ROOT",
+        "browser_handoff": {
+            "handoff_request_id": "bhr_sec_1",
+            "kind": "secret",
+            "status": "pending",
+            "secret_value": "TOP_SECRET_BH",
+            "token": "TOK_BH",
+            "control_token": "CTRL_BH",
+        },
+        "tool_payload": {
+            "handoff_request_id": "bhr_sec_1",
+            "secret": "TOP_SECRET_TP",
+            "api_key": "ghp_123456789012345678901234567890123456",
+        },
+    }
+    cleaned = sanitize_browser_handoff_payload(malicious)
+    dumped = json.dumps(cleaned)
+    for forbidden in (
+        "TOP_SECRET_ROOT",
+        "ROOT_PASSWORD",
+        "CTRL_TOK_ROOT",
+        "TOP_SECRET_BH",
+        "TOK_BH",
+        "CTRL_BH",
+        "TOP_SECRET_TP",
+        "ghp_123456789012345678901234567890123456",
+        "sk-proj-1234567890abcdefghijklmnop",
+    ):
+        assert forbidden not in dumped
+    assert cleaned["handoff_request_id"] == "bhr_sec_1"
+    assert cleaned["field_label"] == "Senha"
+    assert cleaned["browser_handoff"]["status"] == "pending"
+
+    # Verify session.emit_lifecycle also enforces allowlist on both waiting_browser_handoff and tool_finished
+    monkeypatch.setenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    db_path = tmp_path / "b04_sess.db"
+    engine = create_local_engine(f"sqlite+pysqlite:///{db_path.as_posix()}")
+    try:
+        upgrade(engine)
+        _seed_provider(engine, user_id="u1")
+        chat_store = PostgresChatStore(engine)
+        worker = ChatWorker(chat_store, workspace_root=str(tmp_path / "ws_b04"))
+        receipt = chat_store.create(
+            user_id="u1",
+            message="Teste b04",
+            provider="openai",
+            model_id="gpt-5",
+            idempotency_key="r3-b04-sess",
+        )
+        turn = chat_store.claim(receipt.turn_id)
+        assert turn is not None
+        sess = worker._build_session_for(turn)
+        sess.emit_lifecycle(
+            sess.turn,
+            "waiting_browser_handoff",
+            tool_name="browser_request_secret",
+            invocation_id="inv_b04",
+            tool_payload=malicious,
+        )
+        sess.emit_lifecycle(
+            sess.turn,
+            "tool_finished",
+            tool_name="browser_request_secret",
+            invocation_id="inv_b04",
+            status="succeeded",
+            summary="ok",
+            tool_payload={**malicious, "waiting_human_handoff": False, "handoff_status": "secret_submitted"},
+        )
+        snap = chat_store.get(receipt.conversation_id, "u1")
+        raw_acts = json.dumps(snap["activities"])
+        for forbidden in (
+            "TOP_SECRET_ROOT",
+            "ROOT_PASSWORD",
+            "CTRL_TOK_ROOT",
+            "TOP_SECRET_BH",
+            "TOK_BH",
+            "CTRL_BH",
+            "TOP_SECRET_TP",
+            "sk-proj-1234567890abcdefghijklmnop",
+        ):
+            assert forbidden not in raw_acts
+    finally:
+        engine.dispose()
+
+
+

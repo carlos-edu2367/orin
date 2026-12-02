@@ -1371,33 +1371,65 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
       if (v !== undefined && !(k in extraPayload)) extraPayload[k] = v
     }
   }
-  if (
+  const sanitizeBrowserHandoffFields = (raw: unknown): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const src = raw as Record<string, unknown>
+    const clean: Record<string, unknown> = {}
+    if (typeof src.waiting_human_handoff === 'boolean') {
+      clean.waiting_human_handoff = src.waiting_human_handoff
+    }
+    if (typeof src.resolved === 'boolean') {
+      clean.resolved = src.resolved
+    }
+    const textAllowlist: ReadonlyArray<readonly [string, number]> = [
+      ['handoff_request_id', 128],
+      ['request_id', 128],
+      ['handoff_kind', 32],
+      ['kind', 32],
+      ['handoff_status', 32],
+      ['status', 32],
+      ['reason', 1000],
+      ['field_label', 255],
+      ['field_ref', 128],
+      ['snapshot_id', 64],
+      ['secret_ending', 32],
+      ['created_at', 64],
+      ['updated_at', 64],
+      ['resolved_at', 64],
+    ]
+    for (const [key, maxLen] of textAllowlist) {
+      const value = optionalText(src[key], maxLen)
+      if (value) clean[key] = value
+    }
+    return Object.keys(clean).length > 0 ? clean : undefined
+  }
+  const handoffToolName = optionalText(payload.tool_name, 128)
+  const isBrowserHandoffEvent =
     type === 'browser.handoff.requested' ||
+    handoffToolName === 'browser_request_help' ||
+    handoffToolName === 'browser_request_secret' ||
     payload.waiting_human_handoff !== undefined ||
     payload.handoff_request_id !== undefined ||
-    payload.browser_handoff !== undefined ||
-    (payload.tool_payload && typeof payload.tool_payload === 'object' && !Array.isArray(payload.tool_payload))
-  ) {
-    if (typeof payload.waiting_human_handoff === 'boolean') extraPayload.waiting_human_handoff = payload.waiting_human_handoff
-    const handoffRequestId = optionalText(payload.handoff_request_id, 128)
-    if (handoffRequestId) extraPayload.handoff_request_id = handoffRequestId
-    const handoffKind = optionalText(payload.handoff_kind, 32)
-    if (handoffKind) extraPayload.handoff_kind = handoffKind
-    const handoffStatus = optionalText(payload.handoff_status, 32)
-    if (handoffStatus) extraPayload.handoff_status = handoffStatus
-    const handoffReason = optionalText(payload.reason, 1000)
-    if (handoffReason) extraPayload.reason = handoffReason
-    const fieldLabel = optionalText(payload.field_label, 255)
-    if (fieldLabel) extraPayload.field_label = fieldLabel
-    const fieldRef = optionalText(payload.field_ref, 128)
-    if (fieldRef) extraPayload.field_ref = fieldRef
-    const snapshotId = optionalText(payload.snapshot_id, 64)
-    if (snapshotId) extraPayload.snapshot_id = snapshotId
-    if (payload.browser_handoff && typeof payload.browser_handoff === 'object' && !Array.isArray(payload.browser_handoff)) {
-      extraPayload.browser_handoff = payload.browser_handoff
+    payload.browser_handoff !== undefined
+  if (isBrowserHandoffEvent) {
+    const cleanRoot = sanitizeBrowserHandoffFields(payload)
+    if (cleanRoot) {
+      Object.assign(extraPayload, cleanRoot)
+    }
+    const cleanNestedBh = sanitizeBrowserHandoffFields(payload.browser_handoff)
+    if (cleanNestedBh) {
+      extraPayload.browser_handoff = cleanNestedBh
     }
     if (payload.tool_payload && typeof payload.tool_payload === 'object' && !Array.isArray(payload.tool_payload)) {
-      extraPayload.tool_payload = payload.tool_payload
+      const rawTp = payload.tool_payload as Record<string, unknown>
+      const cleanTp = sanitizeBrowserHandoffFields(rawTp) ?? {}
+      const cleanTpBh = sanitizeBrowserHandoffFields(rawTp.browser_handoff)
+      if (cleanTpBh) {
+        cleanTp.browser_handoff = cleanTpBh
+      }
+      if (Object.keys(cleanTp).length > 0) {
+        extraPayload.tool_payload = cleanTp
+      }
     }
   }
   if (Object.keys(extraPayload).length > 0) {
