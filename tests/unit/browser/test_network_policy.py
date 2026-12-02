@@ -86,3 +86,20 @@ def test_redirect_limit_and_origin_policy_are_enforced() -> None:
         validate_redirect("https://example.com/next", policy, "https://example.com/start", redirect_count=3, maximum_redirects=2)
     with pytest.raises(NetworkPolicyError):
         validate_redirect("https://other.example/next", policy, "https://example.com/start", redirect_count=1, maximum_redirects=2)
+
+
+def test_blocked_loopback_ports_rejected_even_when_allow_loopback_true() -> None:
+    policy = NetworkPolicy(
+        allowed_schemes=("http", "https"),
+        allowed_ports=(),
+        allow_loopback=True,
+        blocked_loopback_ports=frozenset({49200, 20129, 9222}),
+        resolver=lambda host: ("127.0.0.1",),
+    )
+    assert validate_url("http://127.0.0.1:5173/app", policy) == "http://127.0.0.1:5173/app"
+    for blocked_port in (49200, 20129, 9222):
+        with pytest.raises(NetworkPolicyError, match="loopback port denied"):
+            validate_url(f"http://127.0.0.1:{blocked_port}/v1/health", policy)
+        with pytest.raises(NetworkPolicyError, match="loopback port denied"):
+            validate_url(f"http://localhost:{blocked_port}/json", policy)
+

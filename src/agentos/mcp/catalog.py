@@ -173,7 +173,10 @@ CATALOG: tuple[McpCatalogEntry, ...] = (
         transport=McpTransport.STDIO,
         command="npx",
         args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated"),
-        setup_instructions="Requer Node.js (npx) disponível no ambiente. Nenhuma chave ou credencial é necessária.",
+        setup_instructions=(
+            "Requer Node.js (npx) disponível no ambiente. O navegador Chromium gerenciado pelo Orin "
+            "aplica automaticamente a política de rede local via proxy loopback. Nenhuma chave ou credencial é necessária."
+        ),
         keywords=("playwright", "browser", "navegador", "web", "chromium", "automacao", "pagina"),
     ),
 )

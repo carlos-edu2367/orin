@@ -253,6 +253,41 @@ def _is_browser_server(config: McpServerConfig) -> bool:
     return False
 
 
+def _has_cdp_endpoint(config: McpServerConfig) -> bool:
+    for arg in config.args or ():
+        token = str(arg).strip()
+        if token == "--cdp-endpoint" or token.startswith("--cdp-endpoint="):
+            return True
+    return False
+
+
+def _with_cdp_endpoint(config: McpServerConfig, cdp_endpoint: str) -> McpServerConfig:
+    """Attach Playwright MCP to a managed Chromium CDP endpoint (R-67).
+
+    Removes ``--isolated``, ``--user-data-dir`` and any previous ``--cdp-endpoint``
+    because ``CdpBrowserManager`` already owns the Chromium process, user-data-dir
+    and mandatory loopback proxy.
+    """
+    raw_args = list(config.args or ())
+    cleaned: list[str] = []
+    skip_next = False
+    for arg in raw_args:
+        if skip_next:
+            skip_next = False
+            continue
+        token = str(arg).strip()
+        if token == "--isolated" or token.startswith("--isolated="):
+            continue
+        if token in {"--user-data-dir", "--cdp-endpoint"}:
+            skip_next = True
+            continue
+        if token.startswith("--user-data-dir=") or token.startswith("--cdp-endpoint="):
+            continue
+        cleaned.append(arg)
+    cleaned.extend(["--cdp-endpoint", str(cdp_endpoint)])
+    return replace(config, args=tuple(cleaned))
+
+
 def _with_isolated_arg(config: McpServerConfig) -> McpServerConfig:
     """Append ``--isolated`` to ``config.args`` when not already present."""
     args = tuple(config.args or ())
@@ -396,6 +431,7 @@ class McpToolProvider:
         user_id: str | None = None,
         browser_profile_mode: Literal["isolated", "persistent"] = "isolated",
         session_pool: Any | None = None,
+        cdp_manager_factory: Callable[..., Any] | None = None,
     ) -> None:
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
         self._workspace_id: str | None = str(workspace_id).strip() if workspace_id else None
@@ -404,6 +440,7 @@ class McpToolProvider:
             "persistent" if browser_profile_mode == "persistent" else "isolated"
         )
         self._session_pool = session_pool
+        self._cdp_manager_factory = cdp_manager_factory
         self._bundles = [
             (config, self._apply_allowlist(config, tuple(tools)), secrets)
             for config, tools, secrets in bundles
@@ -412,6 +449,7 @@ class McpToolProvider:
         self._oauth = oauth
         self._sessions: dict[SessionKey, Any] = {}
         self._session_profile_locks: dict[SessionKey, tuple[str, str]] = {}
+        self._session_cdp_managers: dict[SessionKey, Any] = {}
         # Subagents run in threads and share this provider; one MCP session is
         # not safe to drive from two threads, and a refresh must not race itself.
         # Browser servers get a dedicated session and lock per (server_id, agent_id).
@@ -695,7 +733,9 @@ class McpToolProvider:
             is_browser = _is_browser_server(config)
             effective_config = _normalize_playwright_package(config) if is_browser else config
             acquired_profile_lock: tuple[str, str] | None = None
+            started_cdp_manager: Any | None = None
             if is_browser:
+                profile_dir: Path | None = None
                 profile_id = (
                     derive_browser_profile_id(self._workspace_id, resolved_key[2])
                     if self._browser_profile_mode == "persistent"
@@ -721,6 +761,46 @@ class McpToolProvider:
                     if acquired_profile_lock is not None:
                         _release_profile_lock(acquired_profile_lock)
                     raise
+                # R-67: launch managed Chromium with mandatory LocalValidatingProxy and
+                # attach @playwright/mcp via --cdp-endpoint when running the real client
+                # (or when a cdp_manager_factory is explicitly injected).
+                use_cdp_manager = (
+                    not _has_cdp_endpoint(effective_config)
+                    and (self._cdp_manager_factory is not None or self._client_factory is build_client)
+                )
+                if use_cdp_manager:
+                    from agentos.browser.cdp_manager import (
+                        CdpBrowserManager,
+                        cdp_manager_enabled,
+                        find_chromium_executable,
+                    )
+
+                    if cdp_manager_enabled():
+                        try:
+                            if self._cdp_manager_factory is not None:
+                                mgr = self._cdp_manager_factory(
+                                    user_data_dir=profile_dir,
+                                    config=effective_config,
+                                )
+                            elif find_chromium_executable() is not None:
+                                mgr = CdpBrowserManager(user_data_dir=profile_dir)
+                            else:
+                                mgr = None
+                            if mgr is not None:
+                                endpoint = mgr.start()
+                                started_cdp_manager = mgr
+                                effective_config = _with_cdp_endpoint(effective_config, endpoint)
+                        except Exception:
+                            if started_cdp_manager is not None:
+                                try:
+                                    started_cdp_manager.close()
+                                except Exception:
+                                    pass
+                                started_cdp_manager = None
+                            if acquired_profile_lock is not None:
+                                _release_profile_lock(acquired_profile_lock)
+                            self._release_browser_slot(resolved_key)
+                            raise
             try:
                 if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
                     client = self._client_factory(
@@ -743,7 +823,14 @@ class McpToolProvider:
                 self._sessions[resolved_key] = client
                 if acquired_profile_lock is not None:
                     self._session_profile_locks[resolved_key] = acquired_profile_lock
+                if started_cdp_manager is not None:
+                    self._session_cdp_managers[resolved_key] = started_cdp_manager
             except Exception:
+                if started_cdp_manager is not None:
+                    try:
+                        started_cdp_manager.close()
+                    except Exception:
+                        pass
                 if acquired_profile_lock is not None:
                     _release_profile_lock(acquired_profile_lock)
                 if is_browser:
@@ -754,15 +841,21 @@ class McpToolProvider:
     def _evict_session(self, key: SessionKey | str) -> None:
         normalized = self._normalize_key(key)
         broken = self._sessions.pop(normalized, None)
+        cdp_mgr = self._session_cdp_managers.pop(normalized, None)
         profile_lock = self._session_profile_locks.pop(normalized, None)
-        if profile_lock is not None:
-            _release_profile_lock(profile_lock)
-        self._release_browser_slot(normalized)
         if broken is not None:
             try:
                 broken.close()
             except Exception:
                 pass
+        if cdp_mgr is not None:
+            try:
+                cdp_mgr.close()
+            except Exception:
+                pass
+        if profile_lock is not None:
+            _release_profile_lock(profile_lock)
+        self._release_browser_slot(normalized)
 
     def release_agent(self, agent_id: str | None) -> None:
         """Close and remove any MCP sessions opened on behalf of ``agent_id``."""
@@ -983,6 +1076,12 @@ class McpToolProvider:
             except Exception:  # closing must never fail a finished turn
                 pass
         self._sessions.clear()
+        for cdp_mgr in list(self._session_cdp_managers.values()):
+            try:
+                cdp_mgr.close()
+            except Exception:
+                pass
+        self._session_cdp_managers.clear()
         for lock_key in list(self._session_profile_locks.values()):
             _release_profile_lock(lock_key)
         self._session_profile_locks.clear()
