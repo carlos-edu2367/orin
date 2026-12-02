@@ -1381,6 +1381,7 @@ class ChatWorker:
 
         learned_limit: int | None = None
         learned_source: str | None = None
+        learned_observed_at = None
         obs_store = self._context_observation_store()
         if obs_store is not None and user_id and provider and model_id:
             try:
@@ -1410,6 +1411,7 @@ class ChatWorker:
                     if not invalidated:
                         learned_limit = obs.observed_limit_tokens
                         learned_source = obs.source
+                        learned_observed_at = obs.observed_at
             except Exception:
                 pass
 
@@ -1440,6 +1442,7 @@ class ChatWorker:
                 managed_window_overrides=managed_overrides,
                 learned_limit=learned_limit,
                 learned_source=learned_source,
+                learned_observed_at=learned_observed_at,
                 account_state=account_state,
                 long_context_with_credits=long_ctx_with_credits,
                 cli_catalog_window=cli_catalog_window,
@@ -1472,6 +1475,7 @@ class ChatWorker:
                 managed_window_overrides=managed_overrides,
                 learned_limit=learned_limit,
                 learned_source=learned_source,
+                learned_observed_at=learned_observed_at,
                 account_state=None,
                 long_context_with_credits=False,
                 cli_catalog_window=None,
@@ -2393,6 +2397,7 @@ class ChatWorker:
                     source: str,
                     *,
                     first_message_tokens: int | None = None,
+                    catalog_window_tokens: int | None = None,
                 ) -> None:
                     cli_ver_str: str | None = None
                     credits_on: bool | None = None
@@ -2413,6 +2418,7 @@ class ChatWorker:
                         first_message_tokens=first_message_tokens,
                         cli_version=cli_ver_str,
                         account_credits_on=credits_on,
+                        catalog_window_tokens=catalog_window_tokens,
                     )
 
                 def _invalidate(provider_name: str, model_id: str) -> bool:

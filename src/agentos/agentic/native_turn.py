@@ -4871,14 +4871,25 @@ class NativeTurnRunner:
         model_id = str(self.turn.get("model_id") or "")
         obs_sink = self.runtime.context_observation_sink
         if callable(obs_sink) and provider and model_id:
+            catalog_win = getattr(cur_limits, "context_window_tokens", None)
             try:
-                obs_sink(
-                    provider,
-                    model_id,
-                    learned_tokens,
-                    learned_source,
-                    first_message_tokens=int(first_n) if first_n > 0 else None,
-                )
+                try:
+                    obs_sink(
+                        provider,
+                        model_id,
+                        learned_tokens,
+                        learned_source,
+                        first_message_tokens=int(first_n) if first_n > 0 else None,
+                        catalog_window_tokens=int(catalog_win) if isinstance(catalog_win, int) and catalog_win > 0 else None,
+                    )
+                except TypeError:
+                    obs_sink(
+                        provider,
+                        model_id,
+                        learned_tokens,
+                        learned_source,
+                        first_message_tokens=int(first_n) if first_n > 0 else None,
+                    )
             except Exception:  # noqa: BLE001 - learning persistence never breaks overflow recovery
                 _LOGGER.debug("context observation learn failed for %s/%s", provider, model_id, exc_info=True)
 

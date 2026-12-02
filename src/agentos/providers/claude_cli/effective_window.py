@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,8 @@ MAX_OVERRIDE_TOKENS = 1_000_000
 DEFAULT_FALLBACK_WINDOW = 200_000
 ACCOUNT_CREDITS_CLAMP_WINDOW = 200_000
 LONG_CONTEXT_1M_WINDOW = 1_000_000
+LEARNED_WINDOW_TTL_SECONDS = 14 * 86400
+LEARNED_WINDOW_MIN_CATALOG_RATIO = 0.60
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _CLAUDE_CLI_PROVIDERS: frozenset[str] = frozenset({"anthropic", "anthropic-cli", "claude-cli", "claude_cli"})
@@ -148,6 +151,8 @@ def effective_window_for(
     managed_window_overrides: Mapping[str, int] | None = None,
     learned_limit: int | None = None,
     learned_source: str | None = None,
+    learned_observed_at: datetime | None = None,
+    now: datetime | None = None,
     account_state: ClaudeAccountState | Any | None = None,
     long_context_with_credits: bool = False,
     cli_catalog_window: int | None = None,
@@ -186,8 +191,32 @@ def effective_window_for(
     # Compute base effective window from Rules 2..6 before applying any project-only lower bound.
     base_window: EffectiveWindow | None = None
 
-    # Rule 2: Active learned window from overflow error (E-RF13)
+    # Rule 2: Active learned window from overflow error (E-RF13 + R-58 14d TTL & 60% floor)
+    cli_win = _positive_int(cli_catalog_window)
+    fixed_win_ref = _positive_int(fixed_catalog_window)
+    catalog_candidates = [w for w in (cli_win, fixed_win_ref) if w is not None]
+    if prov in _CLAUDE_CLI_PROVIDERS and account_state is not None:
+        overage_models_ref = getattr(account_state, "overage_models", ()) or ()
+        if overage_models_ref and is_overage_model(bare, overage_models_ref) and account_credits_enabled(account_state) is False:
+            catalog_candidates.append(ACCOUNT_CREDITS_CLAMP_WINDOW)
+    catalog_ref = min(catalog_candidates) if catalog_candidates else None
     learned = _positive_int(learned_limit)
+    if learned is not None and learned_observed_at is not None:
+        obs_utc = (
+            learned_observed_at.replace(tzinfo=UTC)
+            if learned_observed_at.tzinfo is None
+            else learned_observed_at.astimezone(UTC)
+        )
+        ref_now = (
+            (now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC))
+            if now is not None
+            else datetime.now(UTC)
+        )
+        if (ref_now - obs_utc).total_seconds() > LEARNED_WINDOW_TTL_SECONDS:
+            learned = None
+    if learned is not None and catalog_ref is not None:
+        if learned < int(catalog_ref * LEARNED_WINDOW_MIN_CATALOG_RATIO):
+            learned = None
     if learned is not None:
         if str(learned_source or "").strip().lower() == "estimate":
             detail = f"{_format_tokens_pt(learned)}, estimado após erro do modelo"
@@ -202,7 +231,6 @@ def effective_window_for(
         )
 
     # Rule 3: Claude CLI account credits rule (E-RF28.3 & E-RF31)
-    cli_win = _positive_int(cli_catalog_window)
     if base_window is None and prov in _CLAUDE_CLI_PROVIDERS and account_state is not None:
         overage_models = getattr(account_state, "overage_models", ()) or ()
         credits_on = account_credits_enabled(account_state)

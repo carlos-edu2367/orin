@@ -252,6 +252,7 @@ def register_context_window_routes(
                     managed_window_overrides=managed_overrides,
                     learned_limit=obs.observed_limit_tokens if obs is not None else None,
                     learned_source=obs.source if obs is not None else None,
+                    learned_observed_at=obs.observed_at if obs is not None else None,
                     account_state=account_state if is_claude else None,
                     long_context_with_credits=long_ctx if is_claude else False,
                     cli_catalog_window=cli_win,

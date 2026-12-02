@@ -157,3 +157,149 @@ def test_external_runtime_mcp_loopback_propagates_context_and_two_line_audit(tmp
         engine.dispose()
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "model_id", "client_name"),
+    [
+        ("claude-cli", "claude-sonnet-4-6", "claude-cli-sim"),
+        ("openai-codex", "gpt-5.4-codex", "codex-cli-sim"),
+        ("google-antigravity", "gemini-4-neon-high", "agy-cli-sim"),
+    ],
+)
+def test_external_runtime_d12_across_all_three_clis_preserves_allow_conversation_and_taint_audit(
+    tmp_path: Path,
+    provider_id: str,
+    model_id: str,
+    client_name: str,
+) -> None:
+    """Onda 3 (R-58 / D-12): All 3 external CLIs share conversation grants, taint tracking, and audit rows."""
+    from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+    async def _run() -> None:
+        db_path = tmp_path / f"ext_{provider_id.replace('-', '_')}.db"
+        engine = create_local_engine(f"sqlite:///{db_path.as_posix()}")
+        metadata.create_all(engine)
+        sink = PostgresToolActivitySink(engine)
+        grants = PostgresConversationGrantStore(engine)
+
+        ws = ConversationWorkspace(root=tmp_path / provider_id, conversation_id=f"conv-{provider_id}")
+        (ws.root / "note.txt").write_text("from-workspace", encoding="utf-8")
+
+        conv_id = f"conv-{provider_id}"
+        grants.grant(
+            user_id="user-d12",
+            conversation_id=conv_id,
+            tool_name="write_file",
+            specifier="allowed.txt",
+            workspace_root=str(ws.root),
+            rule_text="Write(allowed.txt)",
+        )
+
+        toolset = AgentToolset(
+            ws,
+            code_mode_active=True,
+            permission_mode=CodePermissionMode.ASK_PERMISSIONS,
+            conversation_id=conv_id,
+            turn_id=f"turn-{provider_id}",
+            user_id="user-d12",
+            execution_id=f"exec-{provider_id}",
+            agent_id=f"agent:{conv_id}:main",
+            correlation_id=f"corr-{provider_id}",
+            initiator_kind="person",
+            interactive_permissions=False,
+            non_interactive_ask="deny",
+            tool_activity_sink=sink,
+            conversation_grant_store=grants,
+            initial_turn_tainted=True,
+        )
+
+        from agentos.conversations.chat import PostgresChatStore
+
+        chat_store = PostgresChatStore(engine)
+        runtime = AgenticTurnRuntime(provider=object(), toolset=toolset, store=chat_store)
+        turn = {
+            "turn_id": f"turn-{provider_id}",
+            "conversation_id": conv_id,
+            "user_id": "user-d12",
+            "execution_id": f"exec-{provider_id}",
+            "user_message_id": "msg-u",
+            "assistant_message_id": "msg-a",
+            "provider": provider_id,
+            "model_id": model_id,
+            "initiator_kind": "person",
+        }
+        executor = RuntimeToolExecutor(runtime, turn=turn)
+        server = TurnToolServer(executor, server_name="orin")
+        handle = await server.start()
+        try:
+            headers = {
+                "Authorization": f"Bearer {handle.token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "MCP-Protocol-Version": "2025-03-26",
+            }
+            async with httpx.AsyncClient() as client:
+                init_resp = await client.post(
+                    handle.url,
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": client_name, "version": "1.0"},
+                        },
+                    },
+                )
+                assert init_resp.status_code == 200
+                session_id = init_resp.headers.get("mcp-session-id") or init_resp.headers.get("Mcp-Session-Id")
+                if session_id:
+                    headers["Mcp-Session-Id"] = session_id
+
+                # 1. Read-only tool passes with intact context
+                read_resp = await client.post(
+                    handle.url,
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "read_file", "arguments": {"path": "note.txt"}},
+                    },
+                )
+                assert read_resp.status_code == 200
+                assert toolset._turn_tainted is True
+
+                # 2. Mutating tool without grant on tainted turn is refused and audited
+                blocked_resp = await client.post(
+                    handle.url,
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "write_file", "arguments": {"path": "other.txt", "content": "nope"}},
+                    },
+                )
+                assert blocked_resp.status_code == 200
+                assert not (ws.root / "other.txt").exists()
+        finally:
+            await handle.close()
+
+        with engine.connect() as conn:
+            rows = conn.execute(
+                sa.select(tool_activity_events).order_by(tool_activity_events.c.id.asc())
+            ).mappings().all()
+
+        assert len(rows) == 4
+        assert all(r["conversation_id"] == conv_id for r in rows)
+        assert all(r["turn_id"] == f"turn-{provider_id}" for r in rows)
+        assert all(r["initiator_kind"] == "person" for r in rows)
+        assert rows[3]["event"]["payload"]["outcome"] == "refused"
+        assert len(grants.list_for_conversation(conv_id)) == 1
+        engine.dispose()
+
+    asyncio.run(_run())
