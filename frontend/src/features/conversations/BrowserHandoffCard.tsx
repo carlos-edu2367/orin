@@ -1,0 +1,214 @@
+import { useState, type FormEvent } from 'react'
+import { createBrowserApiClient, type ApiClient } from '../../api/client'
+import { cancelBrowserControl, submitBrowserSecret } from '../../api/browserControl'
+import type { ConversationActivityEvent } from './activityTypes'
+
+export type BrowserHandoffCardInfo = {
+  requestId: string
+  kind: 'help' | 'secret'
+  reason: string
+  fieldLabel?: string
+  fieldRef?: string
+  snapshotId?: string
+  status?: string
+}
+
+export function extractBrowserHandoffInfo(
+  event: ConversationActivityEvent,
+): BrowserHandoffCardInfo | null {
+  const rawEvent = event as unknown as Record<string, unknown>
+  const payload =
+    (rawEvent.toolPayload && typeof rawEvent.toolPayload === 'object'
+      ? (rawEvent.toolPayload as Record<string, unknown>)
+      : null) ??
+    (rawEvent.tool_payload && typeof rawEvent.tool_payload === 'object'
+      ? (rawEvent.tool_payload as Record<string, unknown>)
+      : null) ??
+    (rawEvent.browserHandoff && typeof rawEvent.browserHandoff === 'object'
+      ? (rawEvent.browserHandoff as Record<string, unknown>)
+      : null)
+
+  if (!payload) return null
+  const nested =
+    payload.browser_handoff && typeof payload.browser_handoff === 'object'
+      ? (payload.browser_handoff as Record<string, unknown>)
+      : payload
+  const waiting = Boolean(payload.waiting_human_handoff || nested.handoff_request_id || nested.request_id)
+  const kind = nested.kind === 'secret' || payload.handoff_kind === 'secret'
+    ? 'secret'
+    : nested.kind === 'help' || payload.handoff_kind === 'help'
+      ? 'help'
+      : null
+  if (!waiting || !kind) return null
+
+  return {
+    requestId: String(nested.handoff_request_id ?? nested.request_id ?? payload.handoff_request_id ?? ''),
+    kind,
+    reason: String(nested.reason ?? payload.reason ?? 'Ação humana necessária no navegador.'),
+    fieldLabel: typeof (nested.field_label ?? payload.field_label) === 'string'
+      ? String(nested.field_label ?? payload.field_label)
+      : undefined,
+    fieldRef: typeof (nested.field_ref ?? payload.field_ref) === 'string'
+      ? String(nested.field_ref ?? payload.field_ref)
+      : undefined,
+    snapshotId: typeof (nested.snapshot_id ?? payload.snapshot_id) === 'string'
+      ? String(nested.snapshot_id ?? payload.snapshot_id)
+      : undefined,
+    status: typeof (nested.status ?? payload.handoff_status) === 'string'
+      ? String(nested.status ?? payload.handoff_status)
+      : undefined,
+  }
+}
+
+export type BrowserHandoffCardProps = {
+  info: BrowserHandoffCardInfo
+  conversationId: string
+  client?: ApiClient
+  onOpenBrowserTab?: () => void
+}
+
+export function BrowserHandoffCard({
+  info,
+  conversationId,
+  client,
+  onOpenBrowserTab,
+}: BrowserHandoffCardProps) {
+  const resolvedClient = client ?? createBrowserApiClient()
+  const [secretValue, setSecretValue] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [resolvedStatus, setResolvedStatus] = useState<string | null>(
+    info.status && info.status !== 'pending' && info.status !== 'human' ? info.status : null,
+  )
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmitSecret = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!secretValue || submitting) return
+    if (!info.fieldRef || !info.snapshotId) {
+      setError('Referência do campo indisponível. Peça ao agente um novo snapshot.')
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    const valueToSend = secretValue
+    // Clear input immediately so secret never lingers in component state.
+    setSecretValue('')
+    try {
+      await submitBrowserSecret(resolvedClient, conversationId, {
+        requestId: info.requestId || null,
+        fieldRef: info.fieldRef,
+        snapshotId: info.snapshotId,
+        secretValue: valueToSend,
+      })
+      setResolvedStatus('secret_submitted')
+    } catch {
+      setError('Falha ao preencher o segredo no navegador. Tente novamente.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleCancel = async () => {
+    if (submitting) return
+    setSubmitting(true)
+    setError(null)
+    try {
+      await cancelBrowserControl(resolvedClient, conversationId, info.requestId || null)
+      setResolvedStatus('cancelled')
+    } catch {
+      setError('Não foi possível cancelar a solicitação.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div
+      data-testid="browser-handoff-card"
+      className="my-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-3 text-sm text-[var(--text-primary)]"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="font-medium text-[var(--text-primary)]">
+            {info.kind === 'secret'
+              ? `Preenchimento seguro: ${info.fieldLabel ?? 'Credencial'}`
+              : 'Ajuda humana solicitada no navegador'}
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">{info.reason}</p>
+        </div>
+      </div>
+
+      {resolvedStatus ? (
+        <p data-testid="browser-handoff-resolved" className="mt-2 text-xs text-[var(--text-secondary)]">
+          {resolvedStatus === 'secret_submitted'
+            ? 'Segredo enviado com segurança diretamente ao navegador (não gravado no chat).'
+            : resolvedStatus === 'released'
+              ? 'Controle devolvido ao Orin.'
+              : 'Solicitação cancelada.'}
+        </p>
+      ) : info.kind === 'help' ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="browser-handoff-open-tab"
+            onClick={() => onOpenBrowserTab?.()}
+            className="rounded border border-[var(--border-subtle)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Abrir Navegador na Bancada
+          </button>
+          <button
+            type="button"
+            data-testid="browser-handoff-cancel"
+            disabled={submitting}
+            onClick={() => void handleCancel()}
+            className="rounded border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+        </div>
+      ) : (
+        <form className="mt-3 flex flex-col gap-2" onSubmit={(e) => void handleSubmitSecret(e)}>
+          <label className="text-xs text-[var(--text-secondary)]">
+            {info.fieldLabel ?? 'Segredo'} (enviado direto ao navegador, nunca gravado no histórico)
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              data-testid="browser-handoff-secret-input"
+              aria-label={info.fieldLabel ?? 'Segredo'}
+              value={secretValue}
+              onChange={(e) => setSecretValue(e.target.value)}
+              className="min-w-48 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              placeholder="Digite o valor com segurança"
+            />
+            <button
+              type="submit"
+              data-testid="browser-handoff-secret-submit"
+              disabled={submitting || !secretValue}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-base)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+            >
+              Enviar ao navegador
+            </button>
+            <button
+              type="button"
+              data-testid="browser-handoff-cancel"
+              disabled={submitting}
+              onClick={() => void handleCancel()}
+              className="rounded border border-[var(--border-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-[var(--status-error)]">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}

@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Annotated, Any, Mapping
 from uuid import uuid4
 
-from fastapi import Body, Depends, FastAPI, File, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -721,6 +721,65 @@ def create_app(services: ApiServices) -> FastAPI:
         if mutable:
             services.security.validate_csrf(principal, request.headers.get("x-csrf-token"), request.headers.get("origin"))
         return principal
+
+    def _is_allowed_ws_origin(origin: str) -> bool:
+        from urllib.parse import urlsplit
+        clean = str(origin or "").strip().rstrip("/")
+        if not clean:
+            return True
+        public_origin = str(getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL") or "").strip().rstrip("/")
+        if public_origin:
+            try:
+                pub = urlsplit(public_origin)
+                got = urlsplit(clean)
+                if pub.scheme.lower() == got.scheme.lower() and pub.netloc.lower() == got.netloc.lower():
+                    return True
+            except Exception:
+                pass
+        if clean.startswith("app://"):
+            return True
+        try:
+            parts = urlsplit(clean)
+            if parts.scheme.lower() in {"http", "https"} and (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}:
+                return True
+        except Exception:
+            return False
+        return False
+
+    def principal_for_websocket(websocket: WebSocket) -> tuple[AuthenticatedPrincipal, str | None]:
+        from .browser_control_routes import WebSocketAuthError
+        if getattr(services.security, "requires_loopback_client", False):
+            client_host = websocket.client.host if websocket.client is not None else None
+            if not _is_loopback_client(client_host):
+                raise WebSocketAuthError(4403, "loopback access is required")
+        origin = websocket.headers.get("origin", "")
+        if origin and not _is_allowed_ws_origin(origin):
+            raise WebSocketAuthError(4403, "origin not allowed")
+        authorization = websocket.headers.get("authorization", "")
+        bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None
+        chosen_subprotocol: str | None = None
+        if bearer is None:
+            raw_proto = websocket.headers.get("sec-websocket-protocol", "")
+            for item in (part.strip() for part in raw_proto.split(",") if part.strip()):
+                if item.startswith("orin.bearer.") and len(item) > len("orin.bearer."):
+                    bearer = item[len("orin.bearer."):]
+                    chosen_subprotocol = item
+                    break
+                if item.startswith("bearer.") and len(item) > len("bearer."):
+                    bearer = item[len("bearer."):]
+                    chosen_subprotocol = item
+                    break
+        try:
+            principal = services.security.authenticate(
+                bearer_token=bearer,
+                session_id=websocket.cookies.get("agentos_session"),
+            )
+        except Exception as exc:
+            raise WebSocketAuthError(4401, "unauthorized") from exc
+        scopes = getattr(principal, "scopes", frozenset())
+        if "password_change" in scopes and "api" not in scopes:
+            raise WebSocketAuthError(4403, "password change required")
+        return principal, chosen_subprotocol
 
     def capability(name: str):
         """Route dependency: FastAPI calls dependencies before validating the
@@ -3577,7 +3636,7 @@ def create_app(services: ApiServices) -> FastAPI:
     from .web_browser_routes import register_web_browser_routes
     register_web_browser_routes(app, services, principal_for, _error)
     from .browser_control_routes import register_browser_control_routes
-    register_browser_control_routes(app, services, principal_for)
+    register_browser_control_routes(app, services, principal_for, principal_for_websocket)
 
     @app.post("/v1/installation/diagnostics")
     async def export_installation_diagnostics(request: Request):

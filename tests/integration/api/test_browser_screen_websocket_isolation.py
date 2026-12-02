@@ -1,0 +1,208 @@
+"""Integration tests for authenticated browser screencast WebSocket isolation & secret pause (Onda 3 / Etapa 3.14 / R-42, R-43)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, insert
+from starlette.websockets import WebSocketDisconnect
+
+from agentos.api.gateway import create_app
+from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+from agentos.persistence.postgres.schema import conversations, metadata
+from agentos.persistence.provider_secrets import ProviderSecretCipher
+
+
+class _FakeScreencastBridge:
+    def __init__(self) -> None:
+        self.started_count = 0
+        self.stopped_count = 0
+        self.dispatched_inputs: list[dict[str, Any]] = []
+        self._frame_sent = False
+
+    async def connect(self) -> bool:
+        return True
+
+    async def start_screencast(self) -> None:
+        self.started_count += 1
+
+    async def stop_screencast(self) -> None:
+        self.stopped_count += 1
+
+    async def next_frame(self, *, timeout: float = 0.1) -> dict[str, Any] | None:
+        if not self._frame_sent:
+            self._frame_sent = True
+            return {"type": "frame", "data": "ZmFrZS1qcGVn", "metadata": {"deviceWidth": 1280, "deviceHeight": 720}}
+        return None
+
+    async def dispatch_input(self, event: dict[str, Any]) -> None:
+        self.dispatched_inputs.append(event)
+
+    async def close(self) -> None:
+        return None
+
+
+def _build_ws_test_app(
+    tmp_path: Path,
+    *,
+    public_origin: str | None = None,
+):
+    db_file = tmp_path / "ws_iso.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db_file}", future=True)
+    metadata.create_all(engine)
+    cipher = ProviderSecretCipher(key="test-key-ws-314")
+    store = PostgresBrowserHandoffStore(engine, cipher=cipher)
+    now = datetime.now(UTC)
+    with engine.begin() as conn:
+        conn.execute(
+            insert(conversations).values(
+                conversation_id="conv-a",
+                user_id="user-a",
+                title="Conv A",
+                provider="anthropic",
+                model_id="claude-sonnet-4-5",
+                state="active",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    bridges: list[_FakeScreencastBridge] = []
+
+    def _factory(**_kw: Any) -> _FakeScreencastBridge:
+        b = _FakeScreencastBridge()
+        bridges.append(b)
+        return b
+
+    tokens = {
+        "tok-a": SimpleNamespace(user_id="user-a", scopes=frozenset({"api"}), credential_ref="cred-a"),
+        "tok-b": SimpleNamespace(user_id="user-b", scopes=frozenset({"api"}), credential_ref="cred-b"),
+    }
+
+    class _Security:
+        requires_loopback_client = False
+
+        def authenticate(self, *, bearer_token=None, session_id=None):
+            key = bearer_token or session_id
+            if key in tokens:
+                return tokens[key]
+            raise PermissionError("bad token")
+
+        def authorize(self, *args, **kwargs):
+            return None
+
+        def validate_csrf(self, *args, **kwargs):
+            return None
+
+    services = SimpleNamespace(
+        engine=engine,
+        security=_Security(),
+        capabilities=SimpleNamespace(require=lambda _name: None, host_folders=False, profile_files=False),
+        browser_handoff_store=store,
+        provider_cipher=cipher,
+        public_origin=public_origin,
+        cdp_screencast_factory=_factory,
+        execution_application=None,
+        conversation_application=None,
+    )
+    app = create_app(services)
+    return app, store, bridges, engine
+
+
+def test_ws_rejects_malicious_origin_and_cross_profile_user_b(tmp_path: Path) -> None:
+    app, _store, _bridges, engine = _build_ws_test_app(tmp_path)
+    client = TestClient(app)
+    try:
+        # 1) Malicious Origin -> 4403
+        with pytest.raises(WebSocketDisconnect) as exc_origin:
+            with client.websocket_connect(
+                "/v1/conversations/conv-a/browser/screen",
+                headers={"Origin": "https://evil.attacker.example", "Authorization": "Bearer tok-a"},
+            ):
+                pass
+        assert exc_origin.value.code == 4403
+
+        # 2) Unauthenticated -> 4401
+        with pytest.raises(WebSocketDisconnect) as exc_unauth:
+            with client.websocket_connect(
+                "/v1/conversations/conv-a/browser/screen",
+                headers={"Origin": "http://127.0.0.1:5173"},
+            ):
+                pass
+        assert exc_unauth.value.code == 4401
+
+        # 3) Profile B trying to open Profile A's conversation -> 4404
+        with pytest.raises(WebSocketDisconnect) as exc_cross:
+            with client.websocket_connect(
+                "/v1/conversations/conv-a/browser/screen",
+                headers={"Origin": "http://127.0.0.1:5173", "Authorization": "Bearer tok-b"},
+            ):
+                pass
+        assert exc_cross.value.code == 4404
+    finally:
+        engine.dispose()
+
+
+def test_ws_server_mode_accepts_public_origin_blocks_input_without_takeover_and_pauses_on_secret(
+    tmp_path: Path,
+) -> None:
+    app, store, bridges, engine = _build_ws_test_app(tmp_path, public_origin="https://orin.example.com")
+    client = TestClient(app)
+    try:
+        # Accepted under ORIN_PUBLIC_URL with bearer subprotocol
+        with client.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Origin": "https://orin.example.com"},
+            subprotocols=["orin.bearer.tok-a"],
+        ) as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "control_state"
+            assert initial["holder"] == "agent"
+            assert initial["secret_paused"] is False
+
+            # Input MUST be rejected while agent holds control
+            ws.send_json({"type": "mouse", "eventType": "mousePressed", "x": 100, "y": 200})
+            resp = ws.receive_json()
+            if resp["type"] == "frame":
+                resp = ws.receive_json()
+            assert resp["type"] == "input_rejected"
+            assert resp["reason"] == "human_control_required"
+            assert bridges[0].dispatched_inputs == []
+
+            # Take human control -> input is accepted and dispatched to CDP
+            store.take_control("conv-a", "user-a")
+            ws.send_json({"type": "mouse", "eventType": "mousePressed", "x": 120, "y": 240})
+            resp2 = ws.receive_json()
+            if resp2["type"] == "frame":
+                resp2 = ws.receive_json()
+            assert resp2["type"] == "input_accepted"
+            assert len(bridges[0].dispatched_inputs) == 1
+
+            # Create pending secret request -> screencast MUST stop and send screencast_paused
+            store.release_control("conv-a", "user-a")
+            store.create_request(
+                conversation_id="conv-a",
+                turn_id="t1",
+                user_id="user-a",
+                kind="secret",
+                source="model",
+                reason="Digite sua senha",
+                field_label="Senha",
+                field_ref="e5",
+                snapshot_id="snap_1",
+            )
+            ws.send_json({"type": "sync"})
+            seen_types: list[dict[str, Any]] = []
+            for _ in range(3):
+                pkt = ws.receive_json()
+                seen_types.append(pkt)
+                if pkt.get("type") == "control_state":
+                    break
+            assert any(p.get("type") == "screencast_paused" and p.get("reason") == "secret_entry" for p in seen_types)
+            assert bridges[0].stopped_count >= 1
+    finally:
+        engine.dispose()

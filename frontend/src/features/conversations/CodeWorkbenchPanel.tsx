@@ -4,6 +4,7 @@ import type { StartConversationPreviewOptions } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
 import type { StructuredPatchHunk } from './activityTypes'
 import { AnsiTerminalView } from './AnsiTerminalView'
+import { BrowserLiveView } from './BrowserLiveView'
 import { StructuredDiffView } from './WorkspaceFileCard'
 import { WorkbenchFileTree } from './WorkbenchFileTree'
 import { fileIconFor } from './workbenchTreeModel'
@@ -28,7 +29,7 @@ export type CodeWorkbenchTerminalEntry = {
   status?: 'running' | 'completed' | 'failed'
 }
 
-export type CodeWorkbenchTab = 'preview' | 'files' | 'terminal'
+export type CodeWorkbenchTab = 'preview' | 'files' | 'terminal' | 'browser'
 
 export type CodeWorkbenchPanelProps = {
   files: readonly CodeWorkbenchFileItem[]
@@ -627,6 +628,16 @@ export function CodeWorkbenchPanel({
           <span>Terminal</span>
           {terminalRunning && <span className="code-workbench__tab-dot is-starting" aria-hidden="true" />}
         </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="workbench-tab-browser"
+          aria-selected={currentTab === 'browser'}
+          className={tabClass('browser')}
+          onClick={() => handleTabSelect('browser')}
+        >
+          <span>Navegador</span>
+        </button>
         {onClose && (
           <button
             type="button"
@@ -1008,6 +1019,12 @@ export function CodeWorkbenchPanel({
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {currentTab === 'browser' && (
+          <div data-testid="workbench-browser-view" className="h-full min-h-64">
+            <BrowserLiveView conversationId={conversationId} />
           </div>
         )}
       </div>

@@ -1,6 +1,7 @@
-"""REST routes for browser human handoff and blind secret submission (R-42 / Etapa 3.13)."""
+"""REST and WebSocket routes for browser human handoff, blind secret submission, and CDP screencast (R-42, R-43 / Etapas 3.13-3.14)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import urllib.error
@@ -8,7 +9,7 @@ import urllib.request
 from collections.abc import Callable
 from typing import Any, Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -16,10 +17,19 @@ from sqlalchemy import select
 
 from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
 from agentos.api.discord_routes import engine_from_services
-from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+from agentos.browser.handoff_store import ACTIVE_HANDOFF_STATUSES, PostgresBrowserHandoffStore
 from agentos.persistence.postgres.schema import conversations
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class WebSocketAuthError(Exception):
+    """Raised by ``principal_for_websocket`` to reject a WebSocket handshake with a deterministic close code."""
+
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(reason)
+        self.code = int(code)
+        self.reason = str(reason)
 
 
 class HandoffRequestPayload(BaseModel):
@@ -114,18 +124,157 @@ def _forward_secret_to_worker(
             data = {"error": "worker_error"}
         return int(exc.code), data
     except Exception as exc:  # noqa: BLE001
-        # Never include body/secret in logs or error strings.
-        _LOGGER.warning("Failed to forward blind secret to worker loopback port %s: %s", worker_control_port, type(exc).__name__)
+        _LOGGER.warning(
+            "Failed to forward blind secret to worker loopback port %s: %s",
+            worker_control_port,
+            type(exc).__name__,
+        )
         return 503, {"error": "WORKER_UNAVAILABLE", "message": "Sessão ativa do navegador indisponível no worker."}
+
+
+def _is_secret_pending(active_request: dict[str, Any] | None) -> bool:
+    if not active_request:
+        return False
+    return (
+        str(active_request.get("kind") or "") == "secret"
+        and str(active_request.get("status") or "") in ACTIVE_HANDOFF_STATUSES
+    )
+
+
+def _is_human_holding(active_request: dict[str, Any] | None, user_id: str) -> bool:
+    if not active_request:
+        return False
+    return (
+        str(active_request.get("status") or "") == "human"
+        and str(active_request.get("held_by") or "") == str(user_id)
+        and str(active_request.get("kind") or "") != "secret"
+    )
+
+
+class _LoopbackCdpScreencastBridge:
+    """Async bridge over a local Chromium CDP page WebSocket for screencast & input dispatch."""
+
+    def __init__(self, cdp_port: int) -> None:
+        self._cdp_port = int(cdp_port)
+        self._ws: Any = None
+        self._cmd_id = 0
+        self._started = False
+
+    async def connect(self) -> bool:
+        ws_url = await run_in_threadpool(self._discover_page_ws_url)
+        if not ws_url:
+            return False
+        try:
+            import websockets
+
+            self._ws = await websockets.connect(ws_url, open_timeout=4.0, close_timeout=2.0)
+            return True
+        except Exception:
+            self._ws = None
+            return False
+
+    def _discover_page_ws_url(self) -> str | None:
+        if self._cdp_port <= 0:
+            return None
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self._cdp_port}/json", timeout=2.0) as resp:  # noqa: S310
+                entries = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            if isinstance(entry, dict) and str(entry.get("type") or "").lower() == "page":
+                url = str(entry.get("webSocketDebuggerUrl") or "").strip()
+                if url:
+                    return url
+        return None
+
+    async def send_cdp(self, method: str, params: dict[str, Any] | None = None) -> None:
+        if self._ws is None:
+            return
+        self._cmd_id += 1
+        await self._ws.send(json.dumps({"id": self._cmd_id, "method": method, "params": params or {}}))
+
+    async def start_screencast(self) -> None:
+        if self._ws is None or self._started:
+            return
+        self._started = True
+        await self.send_cdp(
+            "Page.startScreencast",
+            {"format": "jpeg", "quality": 65, "maxWidth": 1280, "maxHeight": 800, "everyNthFrame": 1},
+        )
+
+    async def stop_screencast(self) -> None:
+        if self._ws is None or not self._started:
+            return
+        self._started = False
+        await self.send_cdp("Page.stopScreencast", {})
+
+    async def next_frame(self, *, timeout: float = 0.25) -> dict[str, Any] | None:
+        if self._ws is None:
+            await asyncio.sleep(timeout)
+            return None
+        try:
+            raw = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return None
+        msg = json.loads(raw)
+        if msg.get("method") == "Page.screencastFrame":
+            params = msg.get("params") or {}
+            session_id = params.get("sessionId")
+            if session_id is not None:
+                await self.send_cdp("Page.screencastFrameAck", {"sessionId": session_id})
+            return {
+                "type": "frame",
+                "data": str(params.get("data") or ""),
+                "metadata": params.get("metadata") or {},
+            }
+        return None
+
+    async def dispatch_input(self, event: dict[str, Any]) -> None:
+        kind = str(event.get("type") or "")
+        if kind == "mouse":
+            await self.send_cdp(
+                "Input.dispatchMouseEvent",
+                {
+                    "type": str(event.get("eventType") or "mousePressed"),
+                    "x": float(event.get("x") or 0),
+                    "y": float(event.get("y") or 0),
+                    "button": str(event.get("button") or "left"),
+                    "clickCount": int(event.get("clickCount") or 1),
+                },
+            )
+        elif kind == "key":
+            await self.send_cdp(
+                "Input.dispatchKeyEvent",
+                {
+                    "type": str(event.get("eventType") or "keyDown"),
+                    "key": str(event.get("key") or ""),
+                    "text": str(event.get("text") or ""),
+                },
+            )
+
+    async def close(self) -> None:
+        if self._ws is not None:
+            try:
+                await self.stop_screencast()
+            except Exception:
+                pass
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self._ws = None
 
 
 def register_browser_control_routes(
     app: FastAPI,
     services: Any,
     principal_for: Callable[..., Any],
-    principal_for_websocket: Callable[..., Any] | None = None,  # noqa: ARG001 - wired in Etapa 3.14
+    principal_for_websocket: Callable[..., Any] | None = None,
 ) -> None:
-    """Register the 6 browser handoff & blind-secret REST endpoints (all OWNED)."""
+    """Register the 6 browser handoff REST routes (OWNED) + authenticated screencast WebSocket."""
 
     @app.get("/v1/conversations/{conversation_id}/browser/control")
     async def get_browser_control(conversation_id: str, request: Request) -> JSONResponse:
@@ -273,7 +422,6 @@ def register_browser_control_routes(
         payload: HandoffSecretPayload,
         request: Request,
     ) -> JSONResponse:
-        # Mark request state so any logging/audit middleware explicitly skips this body.
         request.state.redact_body = True
 
         def _sync() -> JSONResponse:
@@ -311,7 +459,6 @@ def register_browser_control_routes(
                     },
                     status_code=status_code,
                 )
-            # Ensure DB status is updated even if worker had no direct DB handle.
             updated = store.mark_secret_submitted(
                 conversation_id,
                 principal.user_id,
@@ -329,5 +476,148 @@ def register_browser_control_routes(
 
         return await run_in_threadpool(_sync)
 
+    @app.websocket("/v1/conversations/{conversation_id}/browser/screen")
+    async def browser_screen_websocket(websocket: WebSocket, conversation_id: str) -> None:
+        if principal_for_websocket is None:
+            await websocket.close(code=4401, reason="websocket authentication unavailable")
+            return
+        try:
+            auth_result = await run_in_threadpool(principal_for_websocket, websocket)
+        except WebSocketAuthError as exc:
+            await websocket.close(code=exc.code, reason=exc.reason)
+            return
+        except Exception:
+            await websocket.close(code=4401, reason="unauthorized")
+            return
 
-__all__ = ["register_browser_control_routes"]
+        if isinstance(auth_result, tuple):
+            principal, chosen_subprotocol = auth_result
+        else:
+            principal, chosen_subprotocol = auth_result, None
+
+        try:
+            engine = await run_in_threadpool(
+                _require_owned_conversation, services, principal.user_id, conversation_id
+            )
+        except ApplicationNotFoundError:
+            await websocket.close(code=4404, reason="conversation not found")
+            return
+        except Exception:
+            await websocket.close(code=4403, reason="forbidden")
+            return
+
+        await websocket.accept(subprotocol=chosen_subprotocol)
+        store = _handoff_store_for(services, engine)
+        bridge: Any = None
+        factory = getattr(services, "cdp_screencast_factory", None)
+        session = await run_in_threadpool(
+            lambda: store.get_cdp_session(conversation_id, user_id=principal.user_id, decrypt_token=False)
+        )
+        if callable(factory):
+            bridge = factory(conversation_id=conversation_id, user_id=principal.user_id, session=session)
+            if hasattr(bridge, "connect"):
+                await bridge.connect()
+        elif session is not None and str(session.get("status") or "") == "active":
+            candidate = _LoopbackCdpScreencastBridge(int(session.get("cdp_port") or 0))
+            if await candidate.connect():
+                bridge = candidate
+
+        paused_sent = False
+
+        async def _sync_screencast_state() -> dict[str, Any] | None:
+            nonlocal paused_sent
+            active = await run_in_threadpool(
+                lambda: store.get_active_request(conversation_id, user_id=principal.user_id)
+            )
+            if _is_secret_pending(active):
+                if bridge is not None:
+                    await bridge.stop_screencast()
+                if not paused_sent:
+                    paused_sent = True
+                    await websocket.send_json(
+                        {"type": "screencast_paused", "reason": "secret_entry"}
+                    )
+            else:
+                if paused_sent:
+                    paused_sent = False
+                    await websocket.send_json({"type": "screencast_resumed"})
+                if bridge is not None:
+                    await bridge.start_screencast()
+            return active
+
+        try:
+            active_now = await _sync_screencast_state()
+            await websocket.send_json(
+                {
+                    "type": "control_state",
+                    "holder": "human" if _is_human_holding(active_now, principal.user_id) else "agent",
+                    "secret_paused": _is_secret_pending(active_now),
+                    "has_session": bridge is not None,
+                }
+            )
+            while True:
+                active_now = await _sync_screencast_state()
+                recv_task = asyncio.create_task(websocket.receive_text())
+                frame_task = (
+                    asyncio.create_task(bridge.next_frame(timeout=0.1))
+                    if (bridge is not None and not _is_secret_pending(active_now))
+                    else asyncio.create_task(asyncio.sleep(0.1))
+                )
+                done, pending = await asyncio.wait(
+                    {recv_task, frame_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+
+                if recv_task in done:
+                    raw_msg = recv_task.result()
+                    try:
+                        msg = json.loads(raw_msg)
+                    except Exception:
+                        await websocket.send_json({"type": "error", "code": "INVALID_JSON"})
+                        continue
+                    msg_type = str(msg.get("type") or "")
+                    if msg_type == "ping":
+                        await websocket.send_json({"type": "pong"})
+                    elif msg_type == "sync":
+                        active_now = await _sync_screencast_state()
+                        await websocket.send_json(
+                            {
+                                "type": "control_state",
+                                "holder": "human" if _is_human_holding(active_now, principal.user_id) else "agent",
+                                "secret_paused": _is_secret_pending(active_now),
+                                "has_session": bridge is not None,
+                            }
+                        )
+                    elif msg_type in {"mouse", "key"}:
+                        fresh = await run_in_threadpool(
+                            lambda: store.get_active_request(conversation_id, user_id=principal.user_id)
+                        )
+                        if not _is_human_holding(fresh, principal.user_id):
+                            await websocket.send_json(
+                                {"type": "input_rejected", "reason": "human_control_required"}
+                            )
+                        elif bridge is not None:
+                            await bridge.dispatch_input(msg)
+                            await websocket.send_json({"type": "input_accepted", "kind": msg_type})
+                elif frame_task in done:
+                    frame = frame_task.result()
+                    if isinstance(frame, dict) and frame.get("type") == "frame":
+                        if not _is_secret_pending(active_now):
+                            await websocket.send_json(frame)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if bridge is not None and hasattr(bridge, "close"):
+                try:
+                    await bridge.close()
+                except Exception:
+                    pass
+
+
+__all__ = ["WebSocketAuthError", "register_browser_control_routes"]

@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react'
 import { humanizeToolName } from '../../lib/toolHumanizer'
 import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
+import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
@@ -1258,6 +1259,18 @@ export const TurnTimeline = memo(function TurnTimeline({
     const skillProposalInfo = skillProposalEvent ? extractSkillProposalInfo(skillProposalEvent) : null
     if (skillProposalEvent && skillProposalInfo) {
       return <SkillProposalCard info={skillProposalInfo} client={client} />
+    }
+
+    const browserHandoffEvent = group.events.find((ev) => extractBrowserHandoffInfo(ev) !== null)
+    const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
+    if (browserHandoffEvent && browserHandoffInfo) {
+      return (
+        <BrowserHandoffCard
+          info={browserHandoffInfo}
+          conversationId={conversationId ?? ''}
+          client={client}
+        />
+      )
     }
 
     const friendDelivery = extractFriendDeliveryFromEvent(first)
