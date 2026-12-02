@@ -126,23 +126,86 @@ def test_ws_rejects_malicious_origin_and_cross_profile_user_b(tmp_path: Path) ->
                 pass
         assert exc_origin.value.code == 4403
 
-        # 2) Unauthenticated -> 4401
+        # 2) Unauthenticated (same exact origin) -> 4401
         with pytest.raises(WebSocketDisconnect) as exc_unauth:
             with client.websocket_connect(
                 "/v1/conversations/conv-a/browser/screen",
-                headers={"Origin": "http://127.0.0.1:5173"},
+                headers={"Origin": "http://testserver"},
             ):
                 pass
         assert exc_unauth.value.code == 4401
 
-        # 3) Profile B trying to open Profile A's conversation -> 4404
+        # 3) Profile B trying to open Profile A's conversation (same exact origin) -> 4404
         with pytest.raises(WebSocketDisconnect) as exc_cross:
             with client.websocket_connect(
                 "/v1/conversations/conv-a/browser/screen",
-                headers={"Origin": "http://127.0.0.1:5173", "Authorization": "Bearer tok-b"},
+                headers={"Origin": "http://testserver", "Authorization": "Bearer tok-b"},
             ):
                 pass
         assert exc_cross.value.code == 4404
+
+        # 4) B-09: Cross-port localhost CSWSH & unpackaged app:// MUST be rejected with 4403
+        for bad_local_origin in (
+            "http://localhost:3000",
+            "http://127.0.0.1:5173",
+            "app://orin",
+        ):
+            with pytest.raises(WebSocketDisconnect) as exc_cswsh:
+                with client.websocket_connect(
+                    "/v1/conversations/conv-a/browser/screen",
+                    headers={"Origin": bad_local_origin, "Authorization": "Bearer tok-a"},
+                ):
+                    pass
+            assert exc_cswsh.value.code == 4403, f"expected 4403 for {bad_local_origin}"
+    finally:
+        engine.dispose()
+
+
+def test_ws_server_mode_rejects_localhost_and_app_origins(tmp_path: Path, monkeypatch) -> None:
+    """B-09: In RuntimeMode.SERVER / with public_origin, localhost and app:// MUST be rejected."""
+    monkeypatch.setenv("ORIN_ELECTRON_PACKAGED", "1")
+    app, _store, _bridges, engine = _build_ws_test_app(tmp_path, public_origin="https://orin.example.com")
+    client = TestClient(app)
+    try:
+        for bad_origin in (
+            "http://localhost:3000",
+            "http://127.0.0.1:49200",
+            "app://orin",
+            "https://evil.example",
+        ):
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client.websocket_connect(
+                    "/v1/conversations/conv-a/browser/screen",
+                    headers={"Origin": bad_origin, "Authorization": "Bearer tok-a"},
+                ):
+                    pass
+            assert exc.value.code == 4403, f"SERVER mode must reject {bad_origin}"
+    finally:
+        engine.dispose()
+
+
+def test_ws_local_mode_accepts_app_origin_only_when_electron_packaged(tmp_path: Path, monkeypatch) -> None:
+    """B-09: app:// origin is only accepted in local mode when running inside packaged Electron."""
+    app, _store, _bridges, engine = _build_ws_test_app(tmp_path)
+    client = TestClient(app)
+    try:
+        monkeypatch.delenv("ORIN_ELECTRON_PACKAGED", raising=False)
+        monkeypatch.delenv("ORIN_DESKTOP_PACKAGED", raising=False)
+        with pytest.raises(WebSocketDisconnect) as exc_unpacked:
+            with client.websocket_connect(
+                "/v1/conversations/conv-a/browser/screen",
+                headers={"Origin": "app://orin", "Authorization": "Bearer tok-a"},
+            ):
+                pass
+        assert exc_unpacked.value.code == 4403
+
+        monkeypatch.setenv("ORIN_ELECTRON_PACKAGED", "1")
+        with client.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Origin": "app://orin", "Authorization": "Bearer tok-a"},
+        ) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "control_state"
     finally:
         engine.dispose()
 

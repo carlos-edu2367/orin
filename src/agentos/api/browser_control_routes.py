@@ -442,27 +442,66 @@ def register_browser_control_routes(
             if worker_port <= 0 or not control_token:
                 raise ApplicationValidationError("Canal seguro do worker indisponível para esta conversa.")
             secret_raw = payload.secret_value.get_secret_value()
+            # B-08: require an active, pending kind="secret" handoff belonging to this exact
+            # conversation + profile (and matching request_id/field_ref/snapshot_id) and claim it
+            # atomically so it is strictly single-use.
+            claimed = store.claim_pending_secret_request(
+                conversation_id,
+                principal.user_id,
+                request_id=payload.request_id,
+                field_ref=payload.field_ref,
+                snapshot_id=payload.snapshot_id,
+            )
+            if claimed is None:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "NO_PENDING_SECRET_HANDOFF",
+                        "message": "Não há solicitação pendente de preenchimento de segredo compatível para esta conversa.",
+                    },
+                    status_code=409,
+                )
+            claimed_request_id = str(claimed["request_id"])
             status_code, worker_resp = _forward_secret_to_worker(
                 worker_control_port=worker_port,
                 control_token=control_token,
-                request_id=payload.request_id,
+                request_id=claimed_request_id,
                 field_ref=payload.field_ref,
                 snapshot_id=payload.snapshot_id,
                 secret_value=secret_raw,
             )
             if status_code != 200:
+                try:
+                    store.cancel_request(
+                        conversation_id,
+                        principal.user_id,
+                        request_id=claimed_request_id,
+                    )
+                except Exception:
+                    pass
+                safe_error_code = str(worker_resp.get("error") or "SECRET_FILL_FAILED")[:64]
+                safe_messages = {
+                    "SNAPSHOT_STALE": "O estado da página mudou desde o último snapshot. Solicite um novo preenchimento.",
+                    "REF_NOT_FOUND": "O campo solicitado não foi encontrado na página atual.",
+                    "FIELD_NOT_EDITABLE": "O campo selecionado não está editável no navegador.",
+                    "CDP_ERROR": "Falha ao comunicar com o navegador para preencher o campo.",
+                    "SECRET_FILL_FAILED": "Falha ao preencher o segredo no navegador.",
+                }
+                safe_msg = safe_messages.get(safe_error_code, "Falha ao preencher o segredo no navegador.")
+                if secret_raw:
+                    safe_msg = safe_msg.replace(secret_raw, "[REDACTED]")
                 return JSONResponse(
                     {
                         "ok": False,
-                        "error": worker_resp.get("error", "SECRET_FILL_FAILED"),
-                        "message": worker_resp.get("message", "Falha ao preencher o segredo no navegador."),
+                        "error": safe_error_code,
+                        "message": safe_msg,
                     },
                     status_code=status_code,
                 )
             updated = store.mark_secret_submitted(
                 conversation_id,
                 principal.user_id,
-                request_id=payload.request_id,
+                request_id=claimed_request_id,
                 secret_ending=worker_resp.get("secret_ending"),
             )
             return JSONResponse(

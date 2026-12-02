@@ -23,6 +23,43 @@ def _pick_free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _playwright_chromium_candidates() -> list[Path]:
+    roots: list[Path] = []
+    env_pw = str(os.getenv("PLAYWRIGHT_BROWSERS_PATH", "") or "").strip()
+    if env_pw and env_pw != "0":
+        roots.append(Path(env_pw))
+    if os.name == "nt":
+        local_app = os.getenv("LOCALAPPDATA")
+        if local_app:
+            roots.append(Path(local_app) / "ms-playwright")
+    else:
+        home = Path.home()
+        roots.append(home / ".cache" / "ms-playwright")
+        roots.append(home / "Library" / "Caches" / "ms-playwright")
+
+    found: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for pattern in ("chromium-*", "chromium_headless_shell-*"):
+            for entry in sorted(root.glob(pattern), reverse=True):
+                if not entry.is_dir():
+                    continue
+                for rel in (
+                    "chrome-win/chrome.exe",
+                    "chrome-win64/chrome.exe",
+                    "chrome-headless-shell-win64/chrome-headless-shell.exe",
+                    "chrome-linux/chrome",
+                    "chrome-linux64/chrome",
+                    "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+                    "chrome-mac-arm64/Chromium.app/Contents/MacOS/Chromium",
+                ):
+                    cand = entry / rel
+                    if cand.is_file():
+                        found.append(cand)
+    return found
+
+
 def find_chromium_executable() -> str | None:
     """Locate a local Chromium/Chrome/Edge executable usable for CDP."""
     env_bin = str(os.getenv("ORIN_CHROMIUM_PATH", "") or "").strip()
@@ -44,6 +81,9 @@ def find_chromium_executable() -> str | None:
                 candidate = Path(base) / rel
                 if candidate.is_file():
                     return str(candidate)
+    for pw_candidate in _playwright_chromium_candidates():
+        if pw_candidate.is_file():
+            return str(pw_candidate)
     return None
 
 

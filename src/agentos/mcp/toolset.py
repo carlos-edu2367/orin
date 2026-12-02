@@ -484,6 +484,8 @@ class McpToolProvider:
         *,
         workspace_id: str | None = None,
         browser_profile_mode: Literal["isolated", "persistent"] | None = None,
+        conversation_id: str | None = None,
+        handoff_store: Any | None = None,
     ) -> None:
         """The folder browser servers start in and write to (the conversation's workspace); set before the first call."""
         self._workspace_root = os.fspath(workspace_root) if workspace_root else None
@@ -491,6 +493,10 @@ class McpToolProvider:
             self._workspace_id = str(workspace_id).strip() or None
         if browser_profile_mode is not None:
             self._browser_profile_mode = "persistent" if browser_profile_mode == "persistent" else "isolated"
+        if conversation_id is not None and str(conversation_id).strip():
+            self._conversation_id = str(conversation_id).strip()
+        if handoff_store is not None and self._handoff_store is None:
+            self._handoff_store = handoff_store
 
     @staticmethod
     def _apply_allowlist(
@@ -803,7 +809,14 @@ class McpToolProvider:
                                     snapshot_registry=self._snapshot_registry,
                                 )
                             else:
-                                mgr = None
+                                # B-05 / R-67: NEVER fall back to launching @playwright/mcp without
+                                # LocalValidatingProxy (would reopen SSRF against loopback/metadata).
+                                raise RuntimeError(
+                                    "Não foi possível iniciar o navegador seguro do agente: nenhum executável "
+                                    "Chromium, Google Chrome ou Microsoft Edge foi encontrado para rodar sob "
+                                    "proteção do proxy local (LocalValidatingProxy). Instale o Chrome/Edge ou "
+                                    "configure ORIN_CHROMIUM_PATH."
+                                )
                             if mgr is not None:
                                 endpoint = mgr.start()
                                 started_cdp_manager = mgr

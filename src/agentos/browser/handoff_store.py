@@ -43,7 +43,7 @@ class PostgresBrowserHandoffStore:
     def _get_cipher(self) -> ProviderSecretCipher:
         if self._cipher is not None:
             return self._cipher
-        return ProviderSecretCipher.from_environment(required=False)
+        return ProviderSecretCipher.from_environment(required=True)
 
     # -- Handoff requests ---------------------------------------------------
 
@@ -178,6 +178,59 @@ class PostgresBrowserHandoffStore:
         request_id: str | None = None,
     ) -> dict[str, Any] | None:
         return self._resolve(conversation_id, user_id, new_status="cancelled", request_id=request_id)
+
+    def claim_pending_secret_request(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        request_id: str | None = None,
+        field_ref: str | None = None,
+        snapshot_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically claim a pending kind='secret' handoff for single-use submission (B-08)."""
+        now = _utc_now()
+        clean_conv = str(conversation_id)
+        clean_user = str(user_id)
+        clean_req = str(request_id).strip() if request_id else None
+        clean_field = str(field_ref).strip() if field_ref else None
+        clean_snap = str(snapshot_id).strip() if snapshot_id else None
+
+        with self._engine.begin() as conn:
+            stmt = (
+                select(browser_handoff_requests)
+                .where(browser_handoff_requests.c.conversation_id == clean_conv)
+                .where(browser_handoff_requests.c.user_id == clean_user)
+                .where(browser_handoff_requests.c.kind == "secret")
+                .where(browser_handoff_requests.c.status.in_(tuple(ACTIVE_HANDOFF_STATUSES)))
+                .order_by(desc(browser_handoff_requests.c.created_at))
+                .limit(1)
+            )
+            if clean_req:
+                stmt = stmt.where(browser_handoff_requests.c.request_id == clean_req)
+            row = conn.execute(stmt).first()
+            if row is None:
+                return None
+            item = _row_to_dict(row)
+            expected_field = str(item.get("field_ref") or "").strip()
+            expected_snap = str(item.get("snapshot_id") or "").strip()
+            if expected_field and clean_field and expected_field != clean_field:
+                return None
+            if expected_snap and clean_snap and expected_snap != clean_snap:
+                return None
+            target_id = str(item["request_id"])
+            res = conn.execute(
+                update(browser_handoff_requests)
+                .where(browser_handoff_requests.c.request_id == target_id)
+                .where(browser_handoff_requests.c.conversation_id == clean_conv)
+                .where(browser_handoff_requests.c.user_id == clean_user)
+                .where(browser_handoff_requests.c.kind == "secret")
+                .where(browser_handoff_requests.c.status.in_(tuple(ACTIVE_HANDOFF_STATUSES)))
+                .values(status="submitting", updated_at=now)
+            )
+            if int(getattr(res, "rowcount", 0) or 0) != 1:
+                return None
+        return self.get_request(target_id, user_id=clean_user)
 
     def mark_secret_submitted(
         self,

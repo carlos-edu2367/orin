@@ -1692,6 +1692,7 @@ class TurnSession:
         host_folders: bool = True,
         project_store=None,
         chat_store=None,
+        browser_handoff_store=None,
         local_workspaces=None,
         provider_catalog=None,
         on_session_watch: Callable[..., object] | None = None,
@@ -1831,6 +1832,12 @@ class TurnSession:
         self._memory = None
         self.project_store = project_store
         self.chat_store = chat_store
+        if browser_handoff_store is None:
+            _handoff_engine = getattr(chat_store, "_engine", None)
+            if _handoff_engine is not None:
+                from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+                browser_handoff_store = PostgresBrowserHandoffStore(_handoff_engine)
+        self.browser_handoff_store = browser_handoff_store
         if tool_activity_sink is None:
             _sink_engine = getattr(chat_store, "_engine", None)
             if _sink_engine is not None:
@@ -6919,11 +6926,23 @@ class TurnSession:
         if callable(bind) and root is not None:
             workspace_id = resolve_effective_workspace_id(self.turn) if isinstance(getattr(self, "turn", None), Mapping) else None
             mode = self._resolve_browser_profile_mode(workspace_id) if workspace_id else "isolated"
+            conv_id = str(self.turn.get("conversation_id") or "").strip() if isinstance(getattr(self, "turn", None), Mapping) else ""
             try:
-                bind(root, workspace_id=workspace_id, browser_profile_mode=mode)
+                bind(
+                    root,
+                    workspace_id=workspace_id,
+                    browser_profile_mode=mode,
+                    conversation_id=conv_id or None,
+                    handoff_store=self.browser_handoff_store,
+                )
             except TypeError:
                 try:
-                    bind(root)
+                    bind(root, workspace_id=workspace_id, browser_profile_mode=mode)
+                except TypeError:
+                    try:
+                        bind(root)
+                    except Exception:  # noqa: BLE001
+                        pass
                 except Exception:  # noqa: BLE001
                     pass
             except Exception:  # noqa: BLE001 - the server then starts where it used to
@@ -7120,6 +7139,7 @@ class TurnSession:
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
             initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
+            browser_handoff_store=self.browser_handoff_store,
             initial_turn_tainted=bool(initial_turn_tainted),
             taint_policy=eff_taint_policy,
         )
@@ -7774,7 +7794,12 @@ class TurnSession:
                 notes.append(f"- {', '.join(recovered)}: available again")
             if ready:
                 if provider is None:
-                    self.mcp_provider = McpToolProvider(ready)
+                    self.mcp_provider = McpToolProvider(
+                        ready,
+                        user_id=str(self.turn.get("user_id") or "").strip() or None,
+                        conversation_id=str(self.turn.get("conversation_id") or "").strip() or None,
+                        handoff_store=self.browser_handoff_store,
+                    )
                     self._bind_mcp_workspace()
                 else:
                     provider.add_bundles(ready)

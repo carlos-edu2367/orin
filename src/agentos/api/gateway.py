@@ -722,28 +722,69 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.validate_csrf(principal, request.headers.get("x-csrf-token"), request.headers.get("origin"))
         return principal
 
-    def _is_allowed_ws_origin(origin: str) -> bool:
+    def _is_allowed_ws_origin(origin: str, websocket: WebSocket) -> bool:
         from urllib.parse import urlsplit
         clean = str(origin or "").strip().rstrip("/")
         if not clean:
             return True
-        public_origin = str(getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL") or "").strip().rstrip("/")
-        if public_origin:
-            try:
-                pub = urlsplit(public_origin)
-                got = urlsplit(clean)
-                if pub.scheme.lower() == got.scheme.lower() and pub.netloc.lower() == got.netloc.lower():
-                    return True
-            except Exception:
-                pass
-        if clean.startswith("app://"):
-            return True
+        mode_raw = getattr(services, "mode", None)
+        mode_val = str(getattr(mode_raw, "value", mode_raw) or os.getenv("ORIN_MODE") or "").strip().lower()
+        public_origin = str(
+            getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL") or ""
+        ).strip().rstrip("/")
+        is_server_mode = mode_val == "server"
+
         try:
-            parts = urlsplit(clean)
-            if parts.scheme.lower() in {"http", "https"} and (parts.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}:
-                return True
+            got = urlsplit(clean)
         except Exception:
             return False
+
+        # B-09: In RuntimeMode.SERVER or whenever public_origin is configured,
+        # ONLY the exact configured public_origin is allowed (never localhost/app://).
+        if is_server_mode or public_origin:
+            if not public_origin:
+                return False
+            try:
+                pub = urlsplit(public_origin)
+            except Exception:
+                return False
+            return (
+                pub.scheme.lower() == got.scheme.lower()
+                and pub.netloc.lower() == got.netloc.lower()
+            )
+
+        # Local mode: app:// is ONLY allowed inside packaged Electron.
+        if got.scheme.lower() == "app":
+            packaged = str(
+                os.getenv("ORIN_ELECTRON_PACKAGED")
+                or os.getenv("ORIN_DESKTOP_PACKAGED")
+                or ""
+            ).strip().lower()
+            return packaged in {"1", "true", "yes"}
+
+        if got.scheme.lower() not in {"http", "https"}:
+            return False
+
+        # Local mode: accept ONLY the exact origin of the backend serving this WebSocket
+        # (exact host + exact port, preventing cross-port CSWSH from other localhost servers).
+        ws_scheme = str(getattr(websocket.url, "scheme", "") or "").lower()
+        expected_http_scheme = "https" if ws_scheme == "wss" else "http"
+        host_header = str(websocket.headers.get("host") or "").strip().lower()
+        if host_header:
+            if got.scheme.lower() == expected_http_scheme and got.netloc.lower() == host_header:
+                return True
+        backend_host = str(os.getenv("ORIN_BACKEND_HOST") or "").strip().lower()
+        backend_port = str(os.getenv("ORIN_BACKEND_PORT") or "").strip()
+        if backend_host and backend_port.isdigit():
+            expected_netloc = f"{backend_host}:{backend_port}"
+            if got.scheme.lower() == expected_http_scheme and got.netloc.lower() == expected_netloc:
+                return True
+            if (
+                backend_host == "127.0.0.1"
+                and got.scheme.lower() == expected_http_scheme
+                and got.netloc.lower() == f"localhost:{backend_port}"
+            ):
+                return True
         return False
 
     def principal_for_websocket(websocket: WebSocket) -> tuple[AuthenticatedPrincipal, str | None]:
@@ -753,7 +794,7 @@ def create_app(services: ApiServices) -> FastAPI:
             if not _is_loopback_client(client_host):
                 raise WebSocketAuthError(4403, "loopback access is required")
         origin = websocket.headers.get("origin", "")
-        if origin and not _is_allowed_ws_origin(origin):
+        if origin and not _is_allowed_ws_origin(origin, websocket):
             raise WebSocketAuthError(4403, "origin not allowed")
         authorization = websocket.headers.get("authorization", "")
         bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None

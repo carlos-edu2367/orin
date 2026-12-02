@@ -429,10 +429,20 @@ class WorkerControlServer:
                         secret_value=secret_value,
                     )
                 except SecretFillError as exc:
-                    self._send_json(409, {"error": exc.code, "message": exc.message})
+                    safe_msg = str(exc.message or "Falha ao preencher o segredo no navegador.")
+                    if secret_value:
+                        safe_msg = safe_msg.replace(secret_value, "[REDACTED]")
+                    self._send_json(409, {"error": exc.code, "message": safe_msg[:200]})
                     return
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json(500, {"error": "SECRET_FILL_FAILED", "message": str(exc)[:200]})
+                except Exception:  # noqa: BLE001
+                    # B-08: NEVER return or log raw CDP exception messages (may contain secret_value).
+                    self._send_json(
+                        500,
+                        {
+                            "error": "SECRET_FILL_FAILED",
+                            "message": "Falha interna ao preencher o segredo no navegador.",
+                        },
+                    )
                     return
                 if owner._handoff_store is not None:
                     try:

@@ -2151,11 +2151,20 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not load the MCP servers for %s", turn["user_id"])
             mcp_bundles = []
+        try:
+            from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+
+            browser_handoff_store = PostgresBrowserHandoffStore(engine)
+        except Exception:
+            _LOGGER.debug("could not create browser handoff store for %s", turn.get("conversation_id"), exc_info=True)
+            browser_handoff_store = None
         mcp_provider = (
             McpToolProvider(
                 mcp_bundles,
                 oauth=McpOAuth(engine),
                 user_id=str(turn["user_id"]),
+                conversation_id=str(turn["conversation_id"]),
+                handoff_store=browser_handoff_store,
                 session_pool=self._mcp_pool,
             )
             if mcp_bundles
@@ -2178,6 +2187,7 @@ class ChatWorker:
         return TurnSession(
             turn=turn,
             store=_RuntimeStore(self, turn),
+            browser_handoff_store=browser_handoff_store,
             agents_store=ConversationAgentStore(engine, conversation_id=str(turn["conversation_id"]), user_id=str(turn["user_id"])),
             memory_store=PostgresAgentMemoryStore(
                 engine, str(turn["user_id"]), conversation_id=str(turn["conversation_id"]),
