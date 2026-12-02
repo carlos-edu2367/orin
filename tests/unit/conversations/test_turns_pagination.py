@@ -597,3 +597,93 @@ def test_r2_b05_dense_few_turns_over_80_turns_and_legacy_pre_turn_messages(tmp_p
     finally:
         engine.dispose()
 
+
+def test_r3_b05_dense_tail_turn_exceeding_message_limit_recovers_all_44_messages(tmp_path: Path) -> None:
+    """R3-B05: [T1(2), T2(2), T3(40)] with message_limit=30 must make all 44 messages reachable without silent loss."""
+    db_file = tmp_path / "r3_b05_dense_tail.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db_file}", future=True)
+    metadata.create_all(engine)
+    base = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id="conv-dense-tail",
+                    user_id="user-a",
+                    title="Dense tail turn",
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=base,
+                    updated_at=base,
+                )
+            )
+            seq = 0
+            expected_ids: set[str] = set()
+            for ti, count in ((1, 2), (2, 2), (3, 40)):
+                tid = f"dt-{ti}"
+                t_ts = base + timedelta(minutes=ti * 10)
+                first_mid = f"dtm-{ti}-0"
+                last_mid = f"dtm-{ti}-{count - 1}"
+                conn.execute(
+                    insert(conversation_turns).values(
+                        turn_id=tid,
+                        conversation_id="conv-dense-tail",
+                        user_id="user-a",
+                        execution_id=f"ex-{tid}",
+                        user_message_id=first_mid,
+                        assistant_message_id=last_mid,
+                        provider="openai",
+                        model_id="gpt-5",
+                        state="completed",
+                        idempotency_key=f"ik-{tid}",
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                for mi in range(count):
+                    seq += 1
+                    mid = f"dtm-{ti}-{mi}"
+                    expected_ids.add(mid)
+                    conn.execute(
+                        insert(conversation_messages).values(
+                            message_id=mid,
+                            conversation_id="conv-dense-tail",
+                            user_id="user-a",
+                            sequence=seq,
+                            role="user" if mi % 2 == 0 else "assistant",
+                            content=f"msg {ti}.{mi}",
+                            status="completed",
+                            retryable=False,
+                            turn_id=tid,
+                            created_at=t_ts + timedelta(seconds=mi),
+                            updated_at=t_ts + timedelta(seconds=mi),
+                        )
+                    )
+
+        store = PostgresChatStore(engine)
+        snap = store.get("conv-dense-tail", "user-a", message_limit=30)
+        assert snap is not None
+        # Tail turn T3 (40 msgs) must be returned intact so paging by turn never drops dtm-3-0..dtm-3-9
+        assert snap["has_more_turns"] is True
+        assert snap["oldest_turn_cursor"] is not None
+        seen_msgs = {m["message_id"] for m in snap["messages"]}
+        assert len(seen_msgs) == 40
+        assert "dtm-3-0" in seen_msgs and "dtm-3-39" in seen_msgs
+
+        cursor = int(snap["oldest_turn_cursor"])
+        has_more = True
+        while has_more:
+            page = store.list_turns_page("conv-dense-tail", "user-a", limit=20, before_turn_id=cursor)
+            assert len(page["turns"]) > 0
+            seen_msgs.update(m["message_id"] for m in page["messages"])
+            has_more = bool(page["has_more"])
+            cursor = int(page["oldest_turn_cursor"]) if page["oldest_turn_cursor"] else 0
+
+        assert seen_msgs == expected_ids
+        assert len(seen_msgs) == 44
+    finally:
+        engine.dispose()
+
+

@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.engine import Connection, Engine
 
 from agentos.agentic.events import AgentActivityEventType
@@ -29,6 +29,11 @@ _CONTEXT_USAGE_COMPONENTS = (
 )
 
 _SETTLED_TURN_STATES = ("completed", "failed", "cancelled")
+
+# Documented high safety cap when expanding the initial snapshot to include a complete tail turn
+# whose message count exceeds ``message_limit`` (R3-B05). Keeps the turn intact so turn-based
+# pagination (before_turn_id=<pk(last_turn)>) never skips the clipped prefix of the tail turn.
+MAX_TAIL_TURN_EXPANDED_MESSAGES = 500
 
 _ALWAYS_SKIP_EVENTS = (
     "tool.requested",
@@ -1127,6 +1132,84 @@ def query_conversation_snapshot(
                 turn_by_message[str(t["user_message_id"])] = t_id_str
             if t.get("assistant_message_id"):
                 turn_by_message[str(t["assistant_message_id"])] = t_id_str
+
+        # R3-B05: if the newest (tail) turn itself exceeds message_limit, expand the initial window
+        # to bring the entire tail turn (up to MAX_TAIL_TURN_EXPANDED_MESSAGES) so turn pagination
+        # via before_turn_id=<pk(last_turn)> never skips the clipped prefix of that turn.
+        if bounded_msg_limit is not None and has_older_messages and turns and prev_excluded_msg is not None:
+            _excluded_tid = (
+                str(prev_excluded_msg["turn_id"])
+                if prev_excluded_msg.get("turn_id")
+                else turn_by_message.get(str(prev_excluded_msg["message_id"]))
+            )
+            _tail_turn = turns[-1]
+            _tail_turn_id = str(_tail_turn["turn_id"])
+            if _excluded_tid and _excluded_tid == _tail_turn_id:
+                _tail_linked_ids = [
+                    str(_tail_turn[k])
+                    for k in ("user_message_id", "assistant_message_id")
+                    if _tail_turn.get(k)
+                ]
+                _tail_cond = conversation_messages.c.turn_id == _tail_turn_id
+                if _tail_linked_ids:
+                    _tail_cond = or_(_tail_cond, conversation_messages.c.message_id.in_(_tail_linked_ids))
+                _min_tail_seq = c.execute(
+                    select(func.min(conversation_messages.c.sequence)).where(
+                        conversation_messages.c.conversation_id == conversation_id,
+                        _tail_cond,
+                    )
+                ).scalar()
+                if _min_tail_seq is not None:
+                    _expansion_cap = max(bounded_msg_limit, MAX_TAIL_TURN_EXPANDED_MESSAGES)
+                    _tail_desc = c.execute(
+                        select(conversation_messages)
+                        .where(
+                            conversation_messages.c.conversation_id == conversation_id,
+                            conversation_messages.c.sequence >= int(_min_tail_seq),
+                        )
+                        .order_by(conversation_messages.c.sequence.desc())
+                        .limit(_expansion_cap + 1)
+                    ).mappings().all()
+                    if len(_tail_desc) <= _expansion_cap:
+                        messages = list(reversed(_tail_desc))
+                        if messages:
+                            prev_excluded_msg = c.execute(
+                                select(conversation_messages)
+                                .where(
+                                    conversation_messages.c.conversation_id == conversation_id,
+                                    conversation_messages.c.sequence < int(messages[0]["sequence"]),
+                                )
+                                .order_by(conversation_messages.c.sequence.desc())
+                                .limit(1)
+                            ).mappings().first()
+                        else:
+                            prev_excluded_msg = None
+                        has_older_messages = prev_excluded_msg is not None
+                        oldest_message_sequence = int(messages[0]["sequence"]) if (has_older_messages and messages) else None
+                    else:
+                        messages = list(reversed(_tail_desc[:_expansion_cap]))
+                        prev_excluded_msg = _tail_desc[_expansion_cap]
+                        has_older_messages = True
+                        oldest_message_sequence = int(messages[0]["sequence"]) if messages else None
+                    _expanded_msg_ids = [str(m["message_id"]) for m in messages]
+                    if _expanded_msg_ids:
+                        attachment_rows = c.execute(
+                            select(conversation_message_attachments)
+                            .where(
+                                conversation_message_attachments.c.conversation_id == conversation_id,
+                                conversation_message_attachments.c.message_id.in_(_expanded_msg_ids),
+                            )
+                            .order_by(conversation_message_attachments.c.id)
+                        ).mappings().all()
+                        command_rows = c.execute(
+                            select(conversation_message_commands).where(
+                                conversation_message_commands.c.conversation_id == conversation_id,
+                                conversation_message_commands.c.message_id.in_(_expanded_msg_ids),
+                            )
+                        ).mappings().all()
+                    else:
+                        attachment_rows = []
+                        command_rows = []
 
         allowed_activity_turns: set[str] | None = None
         if bounded_msg_limit is not None and has_older_messages:
