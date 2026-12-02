@@ -174,6 +174,7 @@ export function ChatPage() {
   useEffect(() => { composerTextRef.current = message }, [message])
   const [codePermissionMode, setCodePermissionMode] = useState<CodePermissionMode>('ask_permissions')
   const [codeSystemNotifications, setCodeSystemNotifications] = useState(false)
+  const [browserHumanHandoffEnabled, setBrowserHumanHandoffEnabled] = useState(false)
   const codeNoticePrefsRef = useRef({ notify_permissions: true, notify_completion: true, notification_sound: true })
   const [pushNotice, setPushNotice] = useState<PushNotice | null>(null)
   const shownNoticesRef = useRef(new Set<string>())
@@ -579,7 +580,6 @@ export function ChatPage() {
   const [teamPaused, setTeamPaused] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [workbenchTab, setWorkbenchTab] = useState<CodeWorkbenchTab>('preview')
-  const [browserHumanHandoffEnabled, setBrowserHumanHandoffEnabled] = useState(false)
   const [browserHandoffOpenedForKey, setBrowserHandoffOpenedForKey] = useState<string | null>(null)
   const pendingBrowserHandoffKey = useMemo(
     () => (browserHumanHandoffEnabled ? getPendingBrowserHandoffKey(activity.events) : null),

@@ -310,21 +310,26 @@ def test_r4_b04_submit_vs_close_turn_handoffs_50_iterations_concurrency(tmp_path
                 barrier = threading.Barrier(2)
                 submit_out: list[tuple[int, dict[str, Any]]] = []
 
-                def _do_submit(_rid=rid) -> None:
-                    barrier.wait()
+                def _do_submit(
+                    _rid=rid,
+                    _barrier=barrier,
+                    _out=submit_out,
+                    _idx=i,
+                ) -> None:
+                    _barrier.wait()
                     r = client.post(
                         "/v1/conversations/conv-race50/browser/control/secret",
                         json={
                             "request_id": _rid,
                             "field_ref": "e1",
                             "snapshot_id": snap_id,
-                            "secret_value": f"SecretValue#{i}",
+                            "secret_value": f"SecretValue#{_idx}",
                         },
                     )
-                    submit_out.append((r.status_code, r.json()))
+                    _out.append((r.status_code, r.json()))
 
-                def _do_cancel(_tid=turn_id, _idx=i) -> None:
-                    barrier.wait()
+                def _do_cancel(_tid=turn_id, _idx=i, _barrier=barrier) -> None:
+                    _barrier.wait()
                     if _idx % 3 == 1:
                         time.sleep(0.002)
                     elif _idx % 3 == 2:

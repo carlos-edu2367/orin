@@ -27,7 +27,8 @@ function buildDataset(spec: Array<[number, number]>): {
       id: ti,
       turn_id: turnId,
       state: 'completed',
-      code_mode: 'chat',
+      scheduled_by_schedule_id: null,
+      code_mode: null,
       created_at: `2026-12-02T12:${String(ti).padStart(2, '0')}:00.000Z`,
       started_at: `2026-12-02T12:${String(ti).padStart(2, '0')}:00.000Z`,
       finished_at: `2026-12-02T12:${String(ti).padStart(2, '0')}:30.000Z`,
@@ -41,6 +42,8 @@ function buildDataset(spec: Array<[number, number]>): {
         content: `msg ${ti}.${mi}`,
         status: 'completed',
         retryable: false,
+        attachments: [],
+        command: null,
         turn_id: turnId,
       })
     }
