@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, createConversation, getConversation, getConversationTurnsPage, listConversationPermissionGrants, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, revokeConversationPermissionGrant, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
-  type Conversation, type ConversationMessage, type ConversationMode, type ConversationPermissionGrant, type ConversationTurn,
+  cancelConversation, createConversation, listConversationPermissionGrants, listConversations, moveConversationToProject, revokeConversationPermissionGrant, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, submitToolPermission, updateConversationPermissionMode,
+  type Conversation, type ConversationMessage, type ConversationMode, type ConversationPermissionGrant,
   getFriendPersona, updateFriendPersona, syncFriendSoul, listFriendMemories, deleteFriendMemory,
   type FriendPersonaState, type FriendMemoryEntry,
 } from '../../api/conversations'
@@ -20,7 +20,7 @@ import {
 } from '../../api/providers'
 import { deleteUpload, uploadFile } from '../../api/uploads'
 import {
-  getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree, normalizeCodePermissionMode,
+  getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree,
   type CodePermissionMode,
 } from '../../api/codeMode'
 import { attachWorkspaceFolder, detachWorkspaceFolder, inspectWorkspaceFolder, type WorkspaceState } from '../../api/workspace'
@@ -67,14 +67,13 @@ import { LiveVoiceStage, type LiveVoiceTranscriptItem } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
 import { ContextIndicator } from './ContextIndicator'
 import { ChatMessageRow } from './ChatMessageRow'
-import { PushNotificationToast, isFreshNotice, type PushNotice } from './PushNotificationToast'
+import { PushNotificationToast, type PushNotice } from './PushNotificationToast'
 import { StatusLineBar } from './StatusLineBar'
 import { TasksPanel } from './TasksPanel'
 import { SceneView, type SceneAgentControlResult } from './scene/SceneView'
 import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
 import { useTheme } from '../../app/ThemeContext'
-import { noticeForEvent, resolvePermissionRequestId } from '../notifications/agentNotices'
 import { hasPendingAttentionInUi, setActiveScreenPendingAttention } from '../notifications/pendingAttention'
 import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
@@ -90,7 +89,13 @@ import { applyFriendDeliveryStatusEvent, type FriendDeliveryItem } from './Frien
 import { formatTurnWorkDuration } from './activitySummary'
 import type { ConversationActivityEvent, StructuredPatchHunk, ToolPermissionDecision } from './activityTypes'
 import type { UserQuestionAnswer } from './UserQuestionCard'
-import { buildMessageTimelines, resolveTurnId } from './turnTimelineFold'
+import { resolveTurnId } from './turnTimelineFold'
+import { INITIAL_MESSAGE_WINDOW, useConversationStream } from './hooks/useConversationStream'
+import {
+  QUESTION_ANSWERS_HEADER,
+  isQueuedAnswerMessage,
+  useTurnProjection,
+} from './hooks/useTurnProjection'
 import { rootTerminalTurns as computeRootTerminalTurns, terminalConversationState } from './turnLiveness'
 import { BtwCard } from './BtwCard'
 import { useBtwChatControls, useBtwSession } from './useBtwSession'
@@ -104,9 +109,6 @@ import { useSessionStore } from '../sessions/sessionStore'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
-const SNAPSHOT_MESSAGE_LIMIT = 50
-const INITIAL_MESSAGE_WINDOW = 40
-const MESSAGE_WINDOW_STEP = 40
 
 function buildOversizedPromptMessage(rawText: string): string {
   const firstLine = rawText
@@ -146,36 +148,6 @@ const MANAGED_WORKSPACE: WorkspaceState = { kind: 'managed', path: null, folderN
 
 const RUNNING_STATES = new Set(['queued', 'starting', 'running', 'streaming', 'cancelling'])
 
-/** How submitQuestionAnswers starts an answer; the native turn also reads a queued text with it as an answer. */
-const QUESTION_ANSWERS_HEADER = 'Respostas às perguntas do agente:'
-/** Id prefix of the user bubble shown for a free-text message a live turn read from the queue as the answer. */
-const QUEUED_ANSWER_MESSAGE_PREFIX = 'queued-answer-'
-
-function queuedInputId(event: ConversationActivityEvent): string | null {
-  const raw = (event as { queueId?: unknown }).queueId
-    ?? (event as { queue_id?: unknown }).queue_id
-    ?? event.payload?.queue_id
-  return typeof raw === 'string' && raw ? raw : null
-}
-
-/** The back-end delivered a queued input (an ask_user answer or a normal queued message) to the running turn. */
-function isQueuedInputEvent(event: ConversationActivityEvent): boolean {
-  if (event.type === 'turn.queued_input') return true
-  return (event.type === 'turn.started' || event.type === 'TURN_STARTED') && queuedInputId(event) !== null
-}
-
-const isQueuedAnswerMessage = (message: ConversationMessage) => message.message_id.startsWith(QUEUED_ANSWER_MESSAGE_PREFIX)
-
-/** A subagent's plan approval (exit_plan_mode / plan_ready): its leader reads it, the person never decides it. */
-const isSubagentPlanEvent = (event: ConversationActivityEvent) => Boolean(event.parentAgentId) && (
-  Boolean(event.planApproval)
-  || event.type === 'code_mode.plan_ready'
-  || event.tool === 'exit_plan_mode'
-  || event.toolName === 'exit_plan_mode'
-)
-
-/** An ask_user answer (built by submitQuestionAnswers): it shows once, in the question card / tool result, never as a bubble. */
-const isQuestionAnswerMessage = (message: ConversationMessage) => message.role === 'user' && message.content.trimStart().startsWith(QUESTION_ANSWERS_HEADER)
 
 function asProviderName(value: string): ProviderName | null {
   return PROVIDER_NAMES.includes(value as ProviderName) ? value as ProviderName : null
@@ -222,8 +194,6 @@ export function ChatPage() {
   // Queue ids of texts sent here as an answer to an open in-turn question (from its card or the composer).
   const [answerQueueIds, setAnswerQueueIds] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
-  const [loadFailure, setLoadFailure] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [stopping, setStopping] = useState(false)
   // A successful cancel receipt is authoritative even while a stale snapshot
@@ -293,26 +263,11 @@ export function ChatPage() {
   const [chatModelsFailed, setChatModelsFailed] = useState(false)
   const [oversizedInput, setOversizedInput] = useState<{ text: string; attachments: string[] } | null>(null)
   const [sendingOversizedInput, setSendingOversizedInput] = useState(false)
-  const [hasOlderActivities, setHasOlderActivities] = useState(false)
-  const [oldestActivityId, setOldestActivityId] = useState<number | null>(null)
-  const [loadingOlderActivities, setLoadingOlderActivities] = useState(false)
-  const [hasOlderMessages, setHasOlderMessages] = useState(false)
-  const [oldestMessageSequence, setOldestMessageSequence] = useState<number | null>(null)
-  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
-  const [hasMoreTurns, setHasMoreTurns] = useState(false)
-  const [oldestTurnCursor, setOldestTurnCursor] = useState<string | null>(null)
-  const [loadingOlderTurns, setLoadingOlderTurns] = useState(false)
-  const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_MESSAGE_WINDOW)
-  const [historicalMessageIds, setHistoricalMessageIds] = useState<ReadonlySet<string>>(() => new Set())
-
-  const cursorRef = useRef('0')
   const scrollRef = useRef<HTMLDivElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
   // Chat offset when the Cena opened, restored when the reader comes back.
   const chatScrollRestoreRef = useRef<{ conversationId: string; top: number } | null>(null)
-  const loadingOlderRef = useRef(false)
-  const loadingOlderMessagesRef = useRef(false)
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number; activityId?: number | null } | null>(null)
   const autoActivityBlockedIdRef = useRef<number | null>(null)
   const observedContentRef = useRef(new Set<string>())
@@ -320,7 +275,6 @@ export function ChatPage() {
   const userChangedPermissionRef = useRef(false)
   useEffect(() => {
     userChangedPermissionRef.current = false
-    loadingOlderMessagesRef.current = false
     pendingPrependScrollRef.current = null
     autoActivityBlockedIdRef.current = null
   }, [conversationId])
@@ -381,352 +335,58 @@ export function ChatPage() {
     ? `/chats/${encodeURIComponent(conversationId)}`
     : `/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(conversationId)}`
 
-  const loadSnapshot = useCallback(async (resetActivity: boolean) => {
-    const next = await getConversation(client, conversationId, { messageLimit: SNAPSHOT_MESSAGE_LIMIT })
-    if (resetActivity) {
-      setHistoricalMessageIds(new Set(next.messages.map((m) => m.message_id)))
-      setConversation(next)
-      setHasOlderMessages(Boolean(next.has_older_messages))
-      setOldestMessageSequence(next.oldest_message_sequence ?? null)
-      setLoadingOlderMessages(false)
-      loadingOlderMessagesRef.current = false
-      setVisibleMessageCount(INITIAL_MESSAGE_WINDOW)
-    } else {
-      setConversation((current) => {
-        if (!current || current.conversation_id !== next.conversation_id) {
-          setHasOlderMessages(Boolean(next.has_older_messages))
-          setOldestMessageSequence(next.oldest_message_sequence ?? null)
-          return next
-        }
-        if (!next.has_older_messages) {
-          setHasOlderMessages(false)
-          setOldestMessageSequence(null)
-          return next
-        }
-        const nextMsgIds = new Set(next.messages.map((m) => m.message_id))
-        const firstNextSeq = next.messages[0]?.sequence
-        const olderKept = current.messages.filter(
-          (m) =>
-            !nextMsgIds.has(m.message_id) &&
-            (firstNextSeq === undefined || m.sequence === undefined || m.sequence < firstNextSeq),
-        )
-        if (olderKept.length === 0) {
-          setHasOlderMessages(Boolean(next.has_older_messages))
-          setOldestMessageSequence(next.oldest_message_sequence ?? null)
-          return next
-        }
-        const nextTurnMap = new Map<string, ConversationTurn>(next.turns.map((t) => [t.turn_id, t]))
-        const mergedTurns: ConversationTurn[] = []
-        const seenTurnIds = new Set<string>()
-        for (const t of current.turns) {
-          const updated = nextTurnMap.get(t.turn_id) ?? t
-          mergedTurns.push(updated)
-          seenTurnIds.add(t.turn_id)
-        }
-        for (const t of next.turns) {
-          if (!seenTurnIds.has(t.turn_id)) {
-            mergedTurns.push(t)
-          }
-        }
-        return {
-          ...next,
-          messages: [...olderKept, ...next.messages],
-          turns: mergedTurns,
-        }
-      })
-    }
-    if (!userChangedPermissionRef.current) {
-      const resolvedPerm = next.permission_mode ?? (next.mode === 'code' ? 'accept_edits' : 'ask_permissions')
-      setCodePermissionMode(normalizeCodePermissionMode(resolvedPerm))
-    }
-    if (resetActivity) {
-      cursorRef.current = next.activity_cursor
-      setHasOlderActivities(Boolean(next.has_older_activities))
-      setOldestActivityId(next.oldest_activity_id ?? null)
-      setLoadingOlderActivities(false)
-      loadingOlderRef.current = false
-      autoActivityBlockedIdRef.current = null
-      dispatch({ type: 'snapshot', events: next.activities, cursor: next.activity_cursor })
-    } else {
-      // R-34: reconcile snapshot activities both when settled and during RUNNING_STATES without rewinding cursor
-      if (next.activity_cursor && (cursorRef.current === '0' || next.activity_cursor !== '0')) {
-        cursorRef.current = next.activity_cursor
-      }
-      dispatch({
-        type: 'reconcile_snapshot',
-        events: next.activities,
-        cursor: next.activity_cursor,
-        conversationState: next.state,
-      })
-    }
-    return next
-  }, [client, conversationId])
-
-  const loadOlderMessages = useCallback(async (inMemoryHiddenCount = 0) => {
-    if (inMemoryHiddenCount > 0) {
-      const el = scrollRef.current
-      if (el) {
-        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
-      }
-      pinnedRef.current = false
-      setVisibleMessageCount((prev) => prev + MESSAGE_WINDOW_STEP)
-      return
-    }
-    if (!hasOlderMessages || oldestMessageSequence === null || loadingOlderMessagesRef.current) return
-    loadingOlderMessagesRef.current = true
-    setLoadingOlderMessages(true)
-    try {
-      const page = await listOlderConversationMessages(client, conversationId, oldestMessageSequence, MESSAGE_WINDOW_STEP)
-      const el = scrollRef.current
-      if (el) {
-        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
-      }
-      pinnedRef.current = false
-      for (const m of page.messages) {
-        observedContentRef.current.add(`message:${m.message_id}:${m.status}:${m.content.length}`)
-      }
-      if (page.messages.length > 0) {
-        setHistoricalMessageIds((prev) => {
-          const nextIds = new Set(prev)
-          for (const m of page.messages) nextIds.add(m.message_id)
-          return nextIds
-        })
-        setConversation((current) => {
-          if (!current || current.conversation_id !== conversationId) return current
-          const existingIds = new Set(current.messages.map((m) => m.message_id))
-          const prepended = page.messages.filter((m) => !existingIds.has(m.message_id))
-          if (prepended.length === 0) return current
-          const existingTurnIds = new Set(current.turns.map((t) => t.turn_id))
-          const prependedTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
-          setVisibleMessageCount((prev) => prev + prepended.length)
-          return {
-            ...current,
-            messages: [...prepended, ...current.messages],
-            turns: [...prependedTurns, ...current.turns],
-          }
-        })
-      }
-      if (
-        page.messages.length === 0 ||
-        !page.has_older_messages ||
-        page.oldest_message_sequence === null ||
-        page.oldest_message_sequence === oldestMessageSequence
-      ) {
-        setHasOlderMessages(false)
-        setOldestMessageSequence(null)
-      } else {
-        setHasOlderMessages(true)
-        setOldestMessageSequence(page.oldest_message_sequence)
-      }
-    } catch {
-      // Ignore transient pagination errors so the user can retry by scrolling/clicking
-    } finally {
-      loadingOlderMessagesRef.current = false
-      setLoadingOlderMessages(false)
-    }
-  }, [client, conversationId, hasOlderMessages, oldestMessageSequence])
-
-  const loadOlderTurns = useCallback(async () => {
-    if (!conversationId || loadingOlderTurns || !oldestTurnCursor) return
-    setLoadingOlderTurns(true)
-    try {
-      const page = await getConversationTurnsPage(client, conversationId, {
-        limit: 15,
-        beforeTurnId: oldestTurnCursor,
-      })
-      if (page.messages.length > 0 || page.turns.length > 0) {
-        setConversation((prev) => {
-          if (!prev) return prev
-          const existingMsgIds = new Set(prev.messages.map((m) => m.message_id))
-          const freshMsgs = page.messages.filter((m) => !existingMsgIds.has(m.message_id))
-          const existingTurnIds = new Set((prev.turns ?? []).map((t) => t.turn_id))
-          const freshTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
-          return {
-            ...prev,
-            messages: [...freshMsgs, ...prev.messages],
-            turns: [...freshTurns, ...(prev.turns ?? [])],
-          }
-        })
-      }
-      if (page.activities.length > 0) {
-        dispatch({ type: 'prepend_older', events: page.activities })
-      }
-      if (page.unclaimedEvents.length > 0) {
-        dispatch({ type: 'set_unclaimed_events', events: page.unclaimedEvents })
-      }
-      setHasMoreTurns(page.has_more)
-      setOldestTurnCursor(page.oldest_turn_cursor)
-    } catch {
-      // Preserve current turns if pagination fails transiently.
-    } finally {
-      setLoadingOlderTurns(false)
-    }
-  }, [client, conversationId, loadingOlderTurns, oldestTurnCursor])
-
-  const loadOlderActivities = useCallback(async () => {
-    if (!hasOlderActivities || oldestActivityId === null || loadingOlderRef.current) return
-    loadingOlderRef.current = true
-    setLoadingOlderActivities(true)
-    const requestOldestId = oldestActivityId
-    try {
-      const page = await listOlderConversationActivities(client, conversationId, requestOldestId, 150)
-      const scrollEl = scrollRef.current
-      const nextOldest = page.has_older_activities ? page.oldest_activity_id : null
-      if (scrollEl && page.activities.length > 0) {
-        pendingPrependScrollRef.current = {
-          scrollHeight: scrollEl.scrollHeight,
-          scrollTop: scrollEl.scrollTop,
-          activityId: nextOldest,
-        }
-      }
-      if (page.activities.length === 0 || !page.has_older_activities || page.oldest_activity_id === requestOldestId) {
-        if (page.activities.length > 0) {
-          for (const item of page.activities) {
-            observedContentRef.current.add(`activity:${item.eventId}`)
-          }
-          pinnedRef.current = false
-          dispatch({ type: 'prepend_older', events: page.activities })
-        }
-        setHasOlderActivities(false)
-        setOldestActivityId(null)
-      } else {
-        for (const item of page.activities) {
-          observedContentRef.current.add(`activity:${item.eventId}`)
-        }
-        pinnedRef.current = false
-        dispatch({ type: 'prepend_older', events: page.activities })
-        setHasOlderActivities(true)
-        setOldestActivityId(page.oldest_activity_id)
-      }
-    } catch {
-      // Ignore transient pagination errors so the user can retry by scrolling/clicking
-    } finally {
-      loadingOlderRef.current = false
-      setLoadingOlderActivities(false)
-    }
-  }, [client, conversationId, hasOlderActivities, oldestActivityId])
-
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-    let attempts = 0
-    const controller = new AbortController()
-
-    const reconnect = async (): Promise<void> => {
-      if (cancelled) return
-      dispatch({ type: 'connection', connection: 'connecting' })
-      try {
-        await streamConversationEvents(client, conversationId, cursorRef.current, {
-          onEvent: (event) => {
-            cursorRef.current = event.cursor
-            dispatch({ type: 'event', event })
-            if ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && !event.parentAgentId) {
-              noticeSchedulerRef.current?.cancelConversation(conversationId)
-            }
-            const notice = noticeForEvent(event, {
-              mode: conversationModeRef.current,
-              away: windowIsAway(),
-              shownIds: shownNoticesRef.current,
-              system_notifications: codeSystemNotifications,
-              notify_permissions: codeNoticePrefsRef.current.notify_permissions,
-              notify_completion: codeNoticePrefsRef.current.notify_completion,
-              conversationId,
-              projectId: projectIdRef.current ?? null,
-            })
-            if (notice) {
-              const requestId = notice.requestId ?? resolvePermissionRequestId(event)
-              const enrichedNotice = {
-                ...notice,
-                sound: codeNoticePrefsRef.current.notification_sound,
-                conversationId,
-                projectId: projectIdRef.current ?? null,
-                eventType: notice.eventType ?? event.type,
-                turnId: notice.turnId ?? event.turnId ?? null,
-                requestId: requestId ?? null,
-                dedupId: notice.dedupId ?? null,
-              }
-              if (notice.kind === 'done') {
-                noticeSchedulerRef.current?.scheduleCompletion(conversationId, enrichedNotice)
-              } else {
-                noticeSchedulerRef.current?.notifyAttention(conversationId, enrichedNotice)
-              }
-            }
-            // PushNotification: a system notification while the window is hidden, otherwise a toast. Only a
-            // fresh event pops up, once; the timeline keeps the record either way.
-            if (event.type === 'notification.pushed' && event.notificationMessage && isFreshNotice(event.occurredAt)
-              && !shownNoticesRef.current.has(event.eventId)) {
-              shownNoticesRef.current.add(event.eventId)
-              const body = event.notificationMessage
-              const hasPendingApproval = pendingAttentionStateRef.current.pending
-              if (!(!hasPendingApproval && codeSystemNotifications && windowIsAway() && notifySystem({
-                title: 'Orin',
-                body,
-                conversationId,
-                projectId: projectIdRef.current ?? null,
-              }))) {
-                setPushNotice({ id: event.eventId, message: body })
-              }
-            }
-            const terminalState = !event.parentAgentId ? terminalConversationState(event) : null
-            if (terminalState) {
-              setConversation((current) => current === null ? current : {
-                ...current,
-                state: terminalState,
-                turns: current.turns.map((turn) => turn.turn_id === event.turnId
-                  ? { ...turn, state: terminalState, finished_at: turn.finished_at ?? event.occurredAt ?? null }
-                  : turn),
-              })
-              void loadSnapshot(false).catch(() => undefined)
-              window.dispatchEvent(new Event('orin:conversations-updated'))
-            }
-          },
-          onCursor: (cursor) => {
-            cursorRef.current = cursor
-            dispatch({ type: 'cursor', cursor })
-          },
-        }, controller.signal)
-        if (cancelled) return
-        attempts = 0
-        dispatch({ type: 'connection', connection: 'live' })
-        await loadSnapshot(false)
-        timer = window.setTimeout(() => { void reconnect() }, 250)
-      } catch (caught) {
-        if (cancelled || controller.signal.aborted) return
-        if (isResyncError(caught)) {
-          // R-34: non-destructive resync preserves visible events/cursor and reconciles via snapshot merge
-          dispatch({ type: 'resync' })
-          try { await loadSnapshot(false) } catch { setError('Não foi possível ressincronizar esta conversa.') }
-          timer = window.setTimeout(() => { void reconnect() }, 250)
-          return
-        }
-        attempts = Math.min(attempts + 1, 5)
-        dispatch({ type: 'connection', connection: 'degraded' })
-        try { await loadSnapshot(false) } catch { /* the retry below is the recovery */ }
-        timer = window.setTimeout(() => { void reconnect() }, Math.min(5000, 400 * 2 ** attempts))
-      }
-    }
-
-    const start = async () => {
-      setLoadFailure(null)
-      try {
-        await loadSnapshot(true)
-        void listConversations(client).then((list) => { if (!cancelled) setChats(list.items) }).catch(() => undefined)
-        void reconnect()
-      } catch (caught) {
-        if (!cancelled) setLoadFailure(conversationLoadHeadline(caught))
-        if (!cancelled) setError('Não foi possível carregar esta conversa.')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    void start()
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [client, codeSystemNotifications, conversationId, loadAttempt, loadSnapshot])
+  const {
+    loading,
+    setLoading,
+    loadFailure,
+    hasOlderActivities,
+    setHasOlderActivities,
+    oldestActivityId,
+    setOldestActivityId,
+    loadingOlderActivities,
+    hasOlderMessages,
+    setHasOlderMessages,
+    setOldestMessageSequence,
+    loadingOlderMessages,
+    setLoadingOlderMessages,
+    hasMoreTurns,
+    oldestTurnCursor,
+    loadingOlderTurns,
+    visibleMessageCount,
+    setVisibleMessageCount,
+    historicalMessageIds,
+    setHistoricalMessageIds,
+    loadingOlderRef,
+    loadingOlderMessagesRef,
+    loadSnapshot,
+    loadOlderMessages,
+    loadOlderTurns,
+    loadOlderActivities,
+  } = useConversationStream({
+    client,
+    conversationId,
+    loadAttempt,
+    codeSystemNotifications,
+    dispatch,
+    setConversation,
+    setChats,
+    setError,
+    setCodePermissionMode,
+    setPushNotice,
+    terminalConversationState,
+    scrollRef,
+    pinnedRef,
+    pendingPrependScrollRef,
+    autoActivityBlockedIdRef,
+    observedContentRef,
+    userChangedPermissionRef,
+    conversationModeRef,
+    projectIdRef,
+    pendingAttentionStateRef,
+    noticeSchedulerRef,
+    shownNoticesRef,
+    codeNoticePrefsRef,
+  })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1076,81 +736,35 @@ export function ChatPage() {
     visionModelName: visionModel?.model_id ?? null,
   })
 
-  // ask_user answers a live (native) turn read from the queue, derived from the activity so they survive a reload.
-  // A queued-input delivery is the answer when its text is one (submitQuestionAnswers builds them), when its queue
-  // id came from an answer sent here, or when it arrives while the turn waits in the turn for the answer (it then
-  // takes the next queued input as the answer). A normal message queued earlier and delivered before that wait is
-  // not an answer: the question stays open. A question is closed once answered here or by such a delivery; a later
-  // ask_user of the same turn stays open.
-  const { closedQuestionEventIds, answerDeliveries, waitingTurnIds } = useMemo(() => {
-    const closed = new Set(answeredQuestionEventIds)
-    const deliveries: ConversationActivityEvent[] = []
-    const askedByTurn = new Map<string, string[]>()
-    const waitingTurnIds = new Set<string>()
-    for (const event of activity.events) {
-      if (!event.turnId || event.parentAgentId) continue
-      if (event.questions) {
-        askedByTurn.set(event.turnId, [...(askedByTurn.get(event.turnId) ?? []), event.eventId])
-        waitingTurnIds.delete(event.turnId)
-      } else if (event.type === 'turn.waiting_user' && event.payload?.in_turn === true) {
-        waitingTurnIds.add(event.turnId)
-      } else if (isQueuedInputEvent(event)) {
-        const text = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text : ''
-        const queueId = queuedInputId(event)
-        const isAnswer = text.trimStart().startsWith(QUESTION_ANSWERS_HEADER)
-          || (queueId !== null && answerQueueIds.has(queueId))
-          || waitingTurnIds.has(event.turnId)
-        if (!isAnswer) continue
-        for (const eventId of askedByTurn.get(event.turnId) ?? []) closed.add(eventId)
-        askedByTurn.delete(event.turnId)
-        waitingTurnIds.delete(event.turnId)
-        deliveries.push(event)
-      }
-    }
-    // waitingTurnIds: turns the back-end is waiting in for an answer now (a queued text it reads is the answer).
-    return { closedQuestionEventIds: closed, answerDeliveries: deliveries, waitingTurnIds: waitingTurnIds as ReadonlySet<string> }
-  }, [activity.events, answerQueueIds, answeredQuestionEventIds])
-  const answerDeliveryEventIds = useMemo(() => new Set(answerDeliveries.map((event) => event.eventId)), [answerDeliveries])
+  const [resolvedPermissionDecisions, setResolvedPermissionDecisions] = useState<Map<string, 'allowed' | 'denied'>>(() => new Map())
 
-  const messages = useMemo(() => {
-    // An ask_user answer is not a bubble (live or persisted): the question card / tool result already shows it.
-    // A message typed in the composer while a question is pending is an ordinary message and stays.
-    const base = (conversation?.messages ?? []).filter((item) => !isQuestionAnswerMessage(item))
-    // A free-text message the live turn read from the queue as the answer gets one bubble, right after that turn's
-    // assistant message (or at the end), unless the same turn already persisted that text after its assistant
-    // message. A card answer (QUESTION_ANSWERS_HEADER) never does: the card / tool result shows it.
-    const lastAssistantIndexByTurn = new Map<string, number>()
-    base.forEach((item, index) => { if (item.role === 'assistant' && item.turn_id) lastAssistantIndexByTurn.set(item.turn_id, index) })
-    const answersByTurn = new Map<string, ConversationMessage[]>()
-    for (const event of answerDeliveries) {
-      const content = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
-      if (!content || !event.turnId || content.startsWith(QUESTION_ANSWERS_HEADER)) continue
-      const turnId = event.turnId
-      const anchor = lastAssistantIndexByTurn.get(turnId)
-      const persisted = anchor !== undefined && base.slice(anchor + 1).some(
-        (item) => item.role === 'user' && (!item.turn_id || item.turn_id === turnId) && item.content.trim() === content,
-      )
-      if (persisted) continue
-      const answer: ConversationMessage = {
-        message_id: `${QUEUED_ANSWER_MESSAGE_PREFIX}${event.eventId}`, role: 'user', content, status: 'completed', retryable: false, attachments: [], command: null,
-      }
-      answersByTurn.set(turnId, [...(answersByTurn.get(turnId) ?? []), answer])
-    }
-    const withAnswers: ConversationMessage[] = []
-    base.forEach((item, index) => {
-      withAnswers.push(item)
-      if (item.turn_id && lastAssistantIndexByTurn.get(item.turn_id) === index) {
-        withAnswers.push(...(answersByTurn.get(item.turn_id) ?? []))
-        answersByTurn.delete(item.turn_id)
-      }
-    })
-    for (const answers of answersByTurn.values()) withAnswers.push(...answers)
-    // The optimistic echo is dropped as soon as the durable snapshot contains
-    // the same text, so a re-render can never show the message twice.
-    const alreadyDurable = pendingUserMessage !== null
-      && (conversation?.messages ?? []).some((item) => item.role === 'user' && item.content.trim() === pendingUserMessage.content.trim())
-    return pendingUserMessage && !alreadyDurable && !isQuestionAnswerMessage(pendingUserMessage) ? [...withAnswers, pendingUserMessage] : withAnswers
-  }, [answerDeliveries, conversation?.messages, pendingUserMessage])
+  const {
+    closedQuestionEventIds,
+    waitingTurnIds,
+    messages,
+    consolidatedEvents,
+    sceneEvents,
+    hiddenMessageCount,
+    visibleMessages,
+    turnById,
+    scheduledTurnIds,
+    visibleStickyItems,
+    timelinesByMessage,
+    unclaimedEvents,
+    contextUsage,
+    openQuestionTurnIds,
+  } = useTurnProjection({
+    conversation,
+    events: activity.events,
+    answerQueueIds,
+    answeredQuestionEventIds,
+    cancelledTurnIds,
+    resolvedPermissionDecisions,
+    decidedPlanKeys,
+    pendingUserMessage,
+    visibleMessageCount,
+    terminalConversationState,
+  })
 
   if (
     pendingUserMessage !== null &&
@@ -1161,238 +775,10 @@ export function ChatPage() {
     setPendingUserMessage(null)
   }
 
-  const [resolvedPermissionDecisions, setResolvedPermissionDecisions] = useState<Map<string, 'allowed' | 'denied'>>(() => new Map())
-
-  const consolidatedEvents = useMemo(() => {
-    const lastTerminalLifecycleByTurn = new Map<string, string>()
-    const cancelledTurns = new Set<string>(cancelledTurnIds)
-    for (const event of activity.events) {
-      if (event.parentAgentId) continue
-      const term = terminalConversationState(event)
-      if (term === 'cancelled' && event.turnId) {
-        cancelledTurns.add(event.turnId)
-      }
-      if (event.kind === 'lifecycle' && event.turnId && (term === 'completed' || term === 'failed' || term === 'cancelled')) {
-        lastTerminalLifecycleByTurn.set(event.turnId, event.eventId)
-      }
-    }
-    const persistedAnswerTexts = (conversation?.messages ?? []).filter(isQuestionAnswerMessage).map((message) => message.content)
-    const usedAnswers = new Set<number>()
-    const answerByAsk = new Map<string, number>()
-    return activity.events
-      .filter((event) => {
-        // Speech events feed the Live voice, not the visible timeline.
-        if (event.type.startsWith('speak.')) return false
-        if (event.kind === 'lifecycle' && Boolean(event.parentAgentId)) return false
-        if ((event.type === 'delegation.failed' || event.type === 'DELEGATION_FAILED') && event.turnId && cancelledTurns.has(event.turnId)) {
-          return false
-        }
-        const term = terminalConversationState(event)
-        if (event.kind === 'lifecycle' && event.turnId && (term === 'completed' || term === 'failed' || term === 'cancelled')) {
-          const lastId = lastTerminalLifecycleByTurn.get(event.turnId)
-          if (lastId && lastId !== event.eventId) return false
-        }
-        return true
-      })
-      .map((event): ConversationActivityEvent => {
-        if (event.questions) {
-          // The persisted answer is not a bubble (see isQuestionAnswerMessage): its card shows it, also after a
-          // reload. Answers are matched in order, so a question asked twice gets its own answer each time.
-          const firstQuestion = event.questions[0]?.question
-          const askKey = event.invocationId ?? event.eventId
-          let answerIndex = answerByAsk.get(askKey) ?? -1
-          if (!answerByAsk.has(askKey) && firstQuestion) {
-            answerIndex = persistedAnswerTexts.findIndex((text, index) => !usedAnswers.has(index) && text.includes(firstQuestion))
-            answerByAsk.set(askKey, answerIndex)
-            if (answerIndex >= 0) usedAnswers.add(answerIndex)
-          }
-          const answerText = answerIndex >= 0 ? persistedAnswerTexts[answerIndex] : undefined
-          const answered = closedQuestionEventIds.has(event.eventId)
-          if (answered || answerText) {
-            return { ...event, ...(answered ? { questionsAnswered: true } : {}), ...(answerText ? { questionsAnswerText: answerText } : {}) }
-          }
-        }
-        const reqId = event.toolPermission?.requestId
-        const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
-        if (!resolvedState || !event.toolPermission) return event
-        return {
-          ...event,
-          state: resolvedState === 'allowed' ? 'completed' : 'failed',
-          toolPermission: {
-            ...event.toolPermission,
-            state: resolvedState,
-          },
-        }
-      })
-  }, [activity.events, cancelledTurnIds, closedQuestionEventIds, conversation?.messages, resolvedPermissionDecisions])
-
-  const sceneEvents = useMemo(() => {
-    if (closedQuestionEventIds.size === 0 && resolvedPermissionDecisions.size === 0) {
-      return activity.events
-    }
-    return activity.events.map((event): ConversationActivityEvent => {
-      if (event.questions && closedQuestionEventIds.has(event.eventId)) {
-        return { ...event, questionsAnswered: true }
-      }
-      const reqId = event.toolPermission?.requestId
-      const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
-      if (resolvedState && event.toolPermission) {
-        return {
-          ...event,
-          state: resolvedState === 'allowed' ? 'completed' : 'failed',
-          toolPermission: {
-            ...event.toolPermission,
-            state: resolvedState,
-          },
-        }
-      }
-      return event
-    })
-  }, [activity.events, closedQuestionEventIds, resolvedPermissionDecisions])
-
-  const hiddenMessageCount = Math.max(0, messages.length - visibleMessageCount)
-  const visibleMessages = useMemo(
-    () => (hiddenMessageCount > 0 ? messages.slice(hiddenMessageCount) : messages),
-    [hiddenMessageCount, messages],
-  )
-  const conversationTurns = conversation?.turns
-  const turnById = useMemo(
-    () => new Map((conversationTurns ?? []).map((t) => [t.turn_id, t])),
-    [conversationTurns],
-  )
-  const scheduledTurnIds = useMemo(
-    () => new Set((conversationTurns ?? []).filter((t) => Boolean(t.scheduled_by_schedule_id)).map((t) => t.turn_id)),
-    [conversationTurns],
-  )
   const chatModelsByProvider = useMemo(
     () => (effectiveChatProvider ? { [effectiveChatProvider]: chatModels } : undefined),
     [chatModels, effectiveChatProvider],
   )
-  const visibleStickyItems = useMemo(
-    () =>
-      visibleMessages
-        .filter((item) => item.role === 'user' && (item.content.trim().length > 0 || item.attachments.length > 0))
-        .map((item) => ({ id: item.message_id, content: item.content, attachments: item.attachments })),
-    [visibleMessages],
-  )
-
-  // Each visible assistant message gets its own text/action timeline, folded from the
-  // turn it belongs to; a turn no message could claim (still running before
-  // its first delta, or older than the 500-event window) stays visible
-  // through the flat stream below instead of disappearing.
-  const { timelines: timelinesByMessage, claimedTurnIds } = useMemo(
-    () => buildMessageTimelines(visibleMessages, consolidatedEvents),
-    [visibleMessages, consolidatedEvents],
-  )
-  const olderHiddenTurnIds = useMemo(() => {
-    const visibleTurnIds = new Set<string>()
-    let firstVisibleTurnId: string | null = null
-    for (const m of visibleMessages) {
-      if (m.turn_id) {
-        visibleTurnIds.add(m.turn_id)
-        if (!firstVisibleTurnId) firstVisibleTurnId = m.turn_id
-      }
-    }
-    const hidden = new Set<string>()
-    if (hiddenMessageCount > 0) {
-      for (let i = 0; i < hiddenMessageCount; i += 1) {
-        const tid = messages[i]?.turn_id
-        if (tid && !visibleTurnIds.has(tid)) hidden.add(tid)
-      }
-    }
-    if (firstVisibleTurnId && conversationTurns) {
-      for (const t of conversationTurns) {
-        if (t.turn_id === firstVisibleTurnId) break
-        if (!visibleTurnIds.has(t.turn_id)) hidden.add(t.turn_id)
-      }
-    }
-    return hidden
-  }, [conversationTurns, hiddenMessageCount, messages, visibleMessages])
-  const hasTerminalPlaceholderMessage = useMemo(
-    () => visibleMessages.some((m) => m.role === 'assistant' && !m.content.trim() && (m.status === 'cancelled' || m.status === 'failed' || m.status === 'completed')),
-    [visibleMessages],
-  )
-  const unclaimedEvents = useMemo(
-    () => consolidatedEvents.filter((event) => {
-      if (claimedTurnIds.has(event.turnId ?? '') || event.type.startsWith('context.')) return false
-      if (event.turnId && olderHiddenTurnIds.has(event.turnId)) return false
-      const term = terminalConversationState(event)
-      if (hasTerminalPlaceholderMessage && event.kind === 'lifecycle' && (term === 'cancelled' || term === 'failed' || term === 'completed')) {
-        return false
-      }
-      return true
-    }),
-    [consolidatedEvents, claimedTurnIds, olderHiddenTurnIds, hasTerminalPlaceholderMessage],
-  )
-  const contextUsage = useMemo(
-    () => [...activity.events].reverse().find((event) => event.contextUsage)?.contextUsage ?? conversation?.context_usage ?? null,
-    [activity.events, conversation?.context_usage],
-  )
-  const openQuestionTurnIds = useMemo(() => {
-    const terminalTurnIds = new Set(
-      (conversation?.turns ?? [])
-        .filter((turn) => turn.state === 'completed' || turn.state === 'failed' || turn.state === 'cancelled' || cancelledTurnIds.has(turn.turn_id))
-        .map((turn) => turn.turn_id),
-    )
-    const ids = new Set(
-      (conversation?.turns ?? [])
-        .filter((turn) => turn.state === 'waiting_user' && !terminalTurnIds.has(turn.turn_id))
-        .map((turn) => turn.turn_id),
-    )
-    for (const event of activity.events) {
-      if (!event.turnId || terminalTurnIds.has(event.turnId) || decidedPlanKeys.has(event.turnId) || decidedPlanKeys.has(event.eventId)) continue
-      // A subagent's plan (exit_plan_mode) goes back to its leader, never to the person: it opens no decision of the
-      // turn. Counting it stopped `running` while the leader kept working, so the next message started a new turn.
-      if (isSubagentPlanEvent(event)) continue
-      const permReq = event.toolPermission
-      const isResolvedPerm = Boolean(
-        permReq?.requestId &&
-          (resolvedPermissionDecisions.has(permReq.requestId) ||
-            permReq.state === 'allowed' ||
-            permReq.state === 'denied'),
-      )
-      if (
-        !isResolvedPerm && (
-          event.type === 'turn.waiting_user'
-          || event.type === 'code_mode.blocked'
-          || event.type === 'code_mode.plan_ready'
-          || event.type === 'code_mode.decision_required'
-          || event.type === 'tool.permission_required'
-          || Boolean(event.toolPermission)
-          || Boolean(event.planApproval)
-          || Boolean(event.mcpApproval)
-          || Boolean(event.pluginApproval)
-          || Boolean(event.questions)
-          || Boolean((event as { codeSessionProposal?: unknown }).codeSessionProposal)
-          || event.tool === 'exit_plan_mode'
-          || event.toolName === 'exit_plan_mode'
-        )
-      ) {
-        ids.add(event.turnId)
-      }
-      if (answerDeliveryEventIds.has(event.eventId)) {
-        ids.delete(event.turnId)
-      }
-      if (
-        event.type === 'turn.completed'
-        || event.type === 'TURN_COMPLETED'
-        || event.type === 'code_mode.completed'
-        || event.type === 'code_mode.completed_with_caveats'
-        || event.type === 'turn.failed'
-        || event.type === 'TURN_FAILED'
-        || event.type === 'turn.cancelled'
-        || event.type === 'TURN_CANCELLED'
-        || event.type === 'execution.canceled'
-        || event.type === 'EXECUTION_CANCELED'
-      ) {
-        ids.delete(event.turnId)
-      }
-    }
-    for (const key of decidedPlanKeys) {
-      ids.delete(key)
-    }
-    return ids
-  }, [activity.events, answerDeliveryEventIds, cancelledTurnIds, conversation?.turns, decidedPlanKeys, resolvedPermissionDecisions])
 
   const pendingToolPermissions = useMemo<DockToolPermissionRequest[]>(() => {
     const map = new Map<string, DockToolPermissionRequest>()
@@ -4233,16 +3619,5 @@ export function buildAssistantSpeech(
   return items
 }
 
-function conversationLoadHeadline(error: unknown): string {
-  if (error instanceof ApiError && error.status === 404) return 'Esta conversa não está disponível neste workspace.'
-  if (error instanceof ApiError && (error.status === 0 || error.code === 'network_error')) return 'Não foi possível alcançar o backend local. Confirme se o Orin está em execução.'
-  return 'A conversa não pôde ser carregada agora. Tente novamente.'
-}
-
-function isResyncError(value: unknown): boolean {
-  if (!(value instanceof ApiError)) return false
-  const code = value.code.toLowerCase().replaceAll('-', '_')
-  return value.status === 409 || code === 'cursor_invalid' || code === 'invalid_cursor' || code === 'cursor_expired' || code === 'retention_expired' || code === 'sequence_gap'
-}
 
 export type { ConversationActivityEvent }

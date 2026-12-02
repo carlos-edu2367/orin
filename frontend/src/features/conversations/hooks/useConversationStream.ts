@@ -1,0 +1,554 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import type { ApiClient } from '../../../api/client'
+import { ApiError } from '../../../api/errors'
+import {
+  getConversation,
+  getConversationTurnsPage,
+  listConversations,
+  listOlderConversationActivities,
+  listOlderConversationMessages,
+  streamConversationEvents,
+  type Conversation,
+  type ConversationMode,
+  type ConversationTurn,
+} from '../../../api/conversations'
+import { normalizeCodePermissionMode, type CodePermissionMode } from '../../../api/codeMode'
+import type { ActivityAction } from '../activityReducer'
+import type { ConversationActivityEvent } from '../activityTypes'
+import { noticeForEvent, resolvePermissionRequestId } from '../../notifications/agentNotices'
+import type { ConversationNoticeScheduler } from '../../notifications/replyNotice'
+import { notifySystem, windowIsAway } from '../../notifications/systemNotify'
+
+function isFreshNotice(occurredAt?: string | null): boolean {
+  if (!occurredAt) return true
+  const parsed = Date.parse(occurredAt)
+  return Number.isNaN(parsed) || Math.abs(Date.now() - parsed) <= 120_000
+}
+
+export const SNAPSHOT_MESSAGE_LIMIT = 50
+export const INITIAL_MESSAGE_WINDOW = 40
+export const MESSAGE_WINDOW_STEP = 40
+
+export function conversationLoadHeadline(error: unknown): string {
+  if (error instanceof ApiError && error.status === 404) return 'Esta conversa não está disponível neste workspace.'
+  if (error instanceof ApiError && (error.status === 0 || error.code === 'network_error')) {
+    return 'Não foi possível alcançar o backend local. Confirme se o Orin está em execução.'
+  }
+  return 'A conversa não pôde ser carregada agora. Tente novamente.'
+}
+
+export function isResyncError(value: unknown): boolean {
+  if (!(value instanceof ApiError)) return false
+  const code = value.code.toLowerCase().replaceAll('-', '_')
+  return (
+    value.status === 409 ||
+    code === 'cursor_invalid' ||
+    code === 'invalid_cursor' ||
+    code === 'cursor_expired' ||
+    code === 'retention_expired' ||
+    code === 'sequence_gap'
+  )
+}
+
+export type CodeNoticePrefs = {
+  notify_permissions: boolean
+  notify_completion: boolean
+  notification_sound: boolean
+}
+
+export type PendingPrependScroll = {
+  scrollHeight: number
+  scrollTop: number
+  activityId?: number | null
+}
+
+export type UseConversationStreamOptions = {
+  client: ApiClient
+  conversationId: string
+  loadAttempt: number
+  codeSystemNotifications: boolean
+  dispatch: Dispatch<ActivityAction>
+  setConversation: Dispatch<SetStateAction<Conversation | null>>
+  setChats: Dispatch<SetStateAction<Array<{ conversation_id: string; title: string; state: string }>>>
+  setError: Dispatch<SetStateAction<string | null>>
+  setCodePermissionMode: Dispatch<SetStateAction<CodePermissionMode>>
+  setPushNotice: Dispatch<SetStateAction<{ id: string; message: string } | null>>
+  terminalConversationState: (event: ConversationActivityEvent) => Conversation['state'] | null
+  scrollRef: MutableRefObject<HTMLDivElement | null>
+  pinnedRef: MutableRefObject<boolean>
+  pendingPrependScrollRef: MutableRefObject<PendingPrependScroll | null>
+  autoActivityBlockedIdRef: MutableRefObject<number | null>
+  observedContentRef: MutableRefObject<Set<string>>
+  userChangedPermissionRef: MutableRefObject<boolean>
+  conversationModeRef: MutableRefObject<ConversationMode>
+  projectIdRef: MutableRefObject<string | null>
+  pendingAttentionStateRef: MutableRefObject<{ conversationId: string; pending: boolean }>
+  noticeSchedulerRef: MutableRefObject<ConversationNoticeScheduler | null>
+  shownNoticesRef: MutableRefObject<Set<string>>
+  codeNoticePrefsRef: MutableRefObject<CodeNoticePrefs>
+}
+
+export function useConversationStream({
+  client,
+  conversationId,
+  loadAttempt,
+  codeSystemNotifications,
+  dispatch,
+  setConversation,
+  setChats,
+  setError,
+  setCodePermissionMode,
+  setPushNotice,
+  terminalConversationState,
+  scrollRef,
+  pinnedRef,
+  pendingPrependScrollRef,
+  autoActivityBlockedIdRef,
+  observedContentRef,
+  userChangedPermissionRef,
+  conversationModeRef,
+  projectIdRef,
+  pendingAttentionStateRef,
+  noticeSchedulerRef,
+  shownNoticesRef,
+  codeNoticePrefsRef,
+}: UseConversationStreamOptions) {
+  const [loading, setLoading] = useState(true)
+  const [loadFailure, setLoadFailure] = useState<string | null>(null)
+  const [hasOlderActivities, setHasOlderActivities] = useState(false)
+  const [oldestActivityId, setOldestActivityId] = useState<number | null>(null)
+  const [loadingOlderActivities, setLoadingOlderActivities] = useState(false)
+  const [hasOlderMessages, setHasOlderMessages] = useState(false)
+  const [oldestMessageSequence, setOldestMessageSequence] = useState<number | null>(null)
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const [hasMoreTurns, setHasMoreTurns] = useState(false)
+  const [oldestTurnCursor, setOldestTurnCursor] = useState<string | null>(null)
+  const [loadingOlderTurns, setLoadingOlderTurns] = useState(false)
+  const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_MESSAGE_WINDOW)
+  const [historicalMessageIds, setHistoricalMessageIds] = useState<ReadonlySet<string>>(() => new Set())
+
+  const cursorRef = useRef('0')
+  const loadingOlderRef = useRef(false)
+  const loadingOlderMessagesRef = useRef(false)
+  const terminalStateFnRef = useRef(terminalConversationState)
+  useEffect(() => {
+    terminalStateFnRef.current = terminalConversationState
+  }, [terminalConversationState])
+
+  useEffect(() => {
+    loadingOlderMessagesRef.current = false
+  }, [conversationId])
+
+  const loadSnapshot = useCallback(async (resetActivity: boolean) => {
+    const next = await getConversation(client, conversationId, { messageLimit: SNAPSHOT_MESSAGE_LIMIT })
+    if (resetActivity) {
+      setHistoricalMessageIds(new Set(next.messages.map((m) => m.message_id)))
+      setConversation(next)
+      setHasOlderMessages(Boolean(next.has_older_messages))
+      setOldestMessageSequence(next.oldest_message_sequence ?? null)
+      setLoadingOlderMessages(false)
+      loadingOlderMessagesRef.current = false
+      setVisibleMessageCount(INITIAL_MESSAGE_WINDOW)
+    } else {
+      setConversation((current) => {
+        if (!current || current.conversation_id !== next.conversation_id) {
+          setHasOlderMessages(Boolean(next.has_older_messages))
+          setOldestMessageSequence(next.oldest_message_sequence ?? null)
+          return next
+        }
+        if (!next.has_older_messages) {
+          setHasOlderMessages(false)
+          setOldestMessageSequence(null)
+          return next
+        }
+        const nextMsgIds = new Set(next.messages.map((m) => m.message_id))
+        const firstNextSeq = next.messages[0]?.sequence
+        const olderKept = current.messages.filter(
+          (m) =>
+            !nextMsgIds.has(m.message_id) &&
+            (firstNextSeq === undefined || m.sequence === undefined || m.sequence < firstNextSeq),
+        )
+        if (olderKept.length === 0) {
+          setHasOlderMessages(Boolean(next.has_older_messages))
+          setOldestMessageSequence(next.oldest_message_sequence ?? null)
+          return next
+        }
+        const nextTurnMap = new Map<string, ConversationTurn>(next.turns.map((t) => [t.turn_id, t]))
+        const mergedTurns: ConversationTurn[] = []
+        const seenTurnIds = new Set<string>()
+        for (const t of current.turns) {
+          const updated = nextTurnMap.get(t.turn_id) ?? t
+          mergedTurns.push(updated)
+          seenTurnIds.add(t.turn_id)
+        }
+        for (const t of next.turns) {
+          if (!seenTurnIds.has(t.turn_id)) {
+            mergedTurns.push(t)
+          }
+        }
+        return {
+          ...next,
+          messages: [...olderKept, ...next.messages],
+          turns: mergedTurns,
+        }
+      })
+    }
+    if (!userChangedPermissionRef.current) {
+      const resolvedPerm = next.permission_mode ?? (next.mode === 'code' ? 'accept_edits' : 'ask_permissions')
+      setCodePermissionMode(normalizeCodePermissionMode(resolvedPerm))
+    }
+    if (resetActivity) {
+      cursorRef.current = next.activity_cursor
+      setHasOlderActivities(Boolean(next.has_older_activities))
+      setOldestActivityId(next.oldest_activity_id ?? null)
+      setLoadingOlderActivities(false)
+      loadingOlderRef.current = false
+      autoActivityBlockedIdRef.current = null
+      dispatch({ type: 'snapshot', events: next.activities, cursor: next.activity_cursor })
+    } else {
+      // R-34: reconcile snapshot activities both when settled and during RUNNING_STATES without rewinding cursor
+      if (next.activity_cursor && (cursorRef.current === '0' || next.activity_cursor !== '0')) {
+        cursorRef.current = next.activity_cursor
+      }
+      dispatch({
+        type: 'reconcile_snapshot',
+        events: next.activities,
+        cursor: next.activity_cursor,
+        conversationState: next.state,
+      })
+    }
+    return next
+  }, [autoActivityBlockedIdRef, client, conversationId, dispatch, setCodePermissionMode, setConversation, userChangedPermissionRef])
+
+  const loadOlderMessages = useCallback(async (inMemoryHiddenCount = 0) => {
+    if (inMemoryHiddenCount > 0) {
+      const el = scrollRef.current
+      if (el) {
+        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
+      }
+      pinnedRef.current = false
+      setVisibleMessageCount((prev) => prev + MESSAGE_WINDOW_STEP)
+      return
+    }
+    if (!hasOlderMessages || oldestMessageSequence === null || loadingOlderMessagesRef.current) return
+    loadingOlderMessagesRef.current = true
+    setLoadingOlderMessages(true)
+    try {
+      const page = await listOlderConversationMessages(client, conversationId, oldestMessageSequence, MESSAGE_WINDOW_STEP)
+      const el = scrollRef.current
+      if (el) {
+        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
+      }
+      pinnedRef.current = false
+      for (const m of page.messages) {
+        observedContentRef.current.add(`message:${m.message_id}:${m.status}:${m.content.length}`)
+      }
+      if (page.messages.length > 0) {
+        setHistoricalMessageIds((prev) => {
+          const nextIds = new Set(prev)
+          for (const m of page.messages) nextIds.add(m.message_id)
+          return nextIds
+        })
+        setConversation((current) => {
+          if (!current || current.conversation_id !== conversationId) return current
+          const existingIds = new Set(current.messages.map((m) => m.message_id))
+          const prepended = page.messages.filter((m) => !existingIds.has(m.message_id))
+          if (prepended.length === 0) return current
+          const existingTurnIds = new Set(current.turns.map((t) => t.turn_id))
+          const prependedTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
+          setVisibleMessageCount((prev) => prev + prepended.length)
+          return {
+            ...current,
+            messages: [...prepended, ...current.messages],
+            turns: [...prependedTurns, ...current.turns],
+          }
+        })
+      }
+      if (
+        page.messages.length === 0 ||
+        !page.has_older_messages ||
+        page.oldest_message_sequence === null ||
+        page.oldest_message_sequence === oldestMessageSequence
+      ) {
+        setHasOlderMessages(false)
+        setOldestMessageSequence(null)
+      } else {
+        setHasOlderMessages(true)
+        setOldestMessageSequence(page.oldest_message_sequence)
+      }
+    } catch {
+      // Ignore transient pagination errors so the user can retry by scrolling/clicking
+    } finally {
+      loadingOlderMessagesRef.current = false
+      setLoadingOlderMessages(false)
+    }
+  }, [client, conversationId, hasOlderMessages, observedContentRef, oldestMessageSequence, pendingPrependScrollRef, pinnedRef, scrollRef, setConversation])
+
+  const loadOlderTurns = useCallback(async () => {
+    if (!conversationId || loadingOlderTurns || !oldestTurnCursor) return
+    setLoadingOlderTurns(true)
+    try {
+      const page = await getConversationTurnsPage(client, conversationId, {
+        limit: 15,
+        beforeTurnId: oldestTurnCursor,
+      })
+      if (page.messages.length > 0 || page.turns.length > 0) {
+        setConversation((prev) => {
+          if (!prev) return prev
+          const existingMsgIds = new Set(prev.messages.map((m) => m.message_id))
+          const freshMsgs = page.messages.filter((m) => !existingMsgIds.has(m.message_id))
+          const existingTurnIds = new Set((prev.turns ?? []).map((t) => t.turn_id))
+          const freshTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
+          return {
+            ...prev,
+            messages: [...freshMsgs, ...prev.messages],
+            turns: [...freshTurns, ...(prev.turns ?? [])],
+          }
+        })
+      }
+      if (page.activities.length > 0) {
+        dispatch({ type: 'prepend_older', events: page.activities })
+      }
+      if (page.unclaimedEvents.length > 0) {
+        dispatch({ type: 'set_unclaimed_events', events: page.unclaimedEvents })
+      }
+      setHasMoreTurns(page.has_more)
+      setOldestTurnCursor(page.oldest_turn_cursor)
+    } catch {
+      // Preserve current turns if pagination fails transiently.
+    } finally {
+      setLoadingOlderTurns(false)
+    }
+  }, [client, conversationId, dispatch, loadingOlderTurns, oldestTurnCursor, setConversation])
+
+  const loadOlderActivities = useCallback(async () => {
+    if (!hasOlderActivities || oldestActivityId === null || loadingOlderRef.current) return
+    loadingOlderRef.current = true
+    setLoadingOlderActivities(true)
+    const requestOldestId = oldestActivityId
+    try {
+      const page = await listOlderConversationActivities(client, conversationId, requestOldestId, 150)
+      const scrollEl = scrollRef.current
+      const nextOldest = page.has_older_activities ? page.oldest_activity_id : null
+      if (scrollEl && page.activities.length > 0) {
+        pendingPrependScrollRef.current = {
+          scrollHeight: scrollEl.scrollHeight,
+          scrollTop: scrollEl.scrollTop,
+          activityId: nextOldest,
+        }
+      }
+      if (page.activities.length === 0 || !page.has_older_activities || page.oldest_activity_id === requestOldestId) {
+        if (page.activities.length > 0) {
+          for (const item of page.activities) {
+            observedContentRef.current.add(`activity:${item.eventId}`)
+          }
+          pinnedRef.current = false
+          dispatch({ type: 'prepend_older', events: page.activities })
+        }
+        setHasOlderActivities(false)
+        setOldestActivityId(null)
+      } else {
+        for (const item of page.activities) {
+          observedContentRef.current.add(`activity:${item.eventId}`)
+        }
+        pinnedRef.current = false
+        dispatch({ type: 'prepend_older', events: page.activities })
+        setHasOlderActivities(true)
+        setOldestActivityId(page.oldest_activity_id)
+      }
+    } catch {
+      // Ignore transient pagination errors so the user can retry by scrolling/clicking
+    } finally {
+      loadingOlderRef.current = false
+      setLoadingOlderActivities(false)
+    }
+  }, [client, conversationId, dispatch, hasOlderActivities, observedContentRef, oldestActivityId, pendingPrependScrollRef, pinnedRef, scrollRef])
+
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+    let attempts = 0
+    const controller = new AbortController()
+
+    const reconnect = async (): Promise<void> => {
+      if (cancelled) return
+      dispatch({ type: 'connection', connection: 'connecting' })
+      try {
+        await streamConversationEvents(client, conversationId, cursorRef.current, {
+          onEvent: (event) => {
+            cursorRef.current = event.cursor
+            dispatch({ type: 'event', event })
+            if ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && !event.parentAgentId) {
+              noticeSchedulerRef.current?.cancelConversation(conversationId)
+            }
+            const notice = noticeForEvent(event, {
+              mode: conversationModeRef.current,
+              away: windowIsAway(),
+              shownIds: shownNoticesRef.current,
+              system_notifications: codeSystemNotifications,
+              notify_permissions: codeNoticePrefsRef.current.notify_permissions,
+              notify_completion: codeNoticePrefsRef.current.notify_completion,
+              conversationId,
+              projectId: projectIdRef.current ?? null,
+            })
+            if (notice) {
+              const requestId = notice.requestId ?? resolvePermissionRequestId(event)
+              const enrichedNotice = {
+                ...notice,
+                sound: codeNoticePrefsRef.current.notification_sound,
+                conversationId,
+                projectId: projectIdRef.current ?? null,
+                eventType: notice.eventType ?? event.type,
+                turnId: notice.turnId ?? event.turnId ?? null,
+                requestId: requestId ?? null,
+                dedupId: notice.dedupId ?? null,
+              }
+              if (notice.kind === 'done') {
+                noticeSchedulerRef.current?.scheduleCompletion(conversationId, enrichedNotice)
+              } else {
+                noticeSchedulerRef.current?.notifyAttention(conversationId, enrichedNotice)
+              }
+            }
+            if (
+              event.type === 'notification.pushed' &&
+              event.notificationMessage &&
+              isFreshNotice(event.occurredAt) &&
+              !shownNoticesRef.current.has(event.eventId)
+            ) {
+              shownNoticesRef.current.add(event.eventId)
+              const body = event.notificationMessage
+              const hasPendingApproval = pendingAttentionStateRef.current.pending
+              if (
+                !(
+                  !hasPendingApproval &&
+                  codeSystemNotifications &&
+                  windowIsAway() &&
+                  notifySystem({
+                    title: 'Orin',
+                    body,
+                    conversationId,
+                    projectId: projectIdRef.current ?? null,
+                  })
+                )
+              ) {
+                setPushNotice({ id: event.eventId, message: body })
+              }
+            }
+            const terminalState = !event.parentAgentId ? terminalStateFnRef.current(event) : null
+            if (terminalState) {
+              setConversation((current) =>
+                current === null
+                  ? current
+                  : {
+                      ...current,
+                      state: terminalState,
+                      turns: current.turns.map((turn) =>
+                        turn.turn_id === event.turnId
+                          ? { ...turn, state: terminalState, finished_at: turn.finished_at ?? event.occurredAt ?? null }
+                          : turn,
+                      ),
+                    },
+              )
+              void loadSnapshot(false).catch(() => undefined)
+              window.dispatchEvent(new Event('orin:conversations-updated'))
+            }
+          },
+          onCursor: (cursor) => {
+            cursorRef.current = cursor
+            dispatch({ type: 'cursor', cursor })
+          },
+        }, controller.signal)
+        if (cancelled) return
+        attempts = 0
+        dispatch({ type: 'connection', connection: 'live' })
+        await loadSnapshot(false)
+        timer = window.setTimeout(() => { void reconnect() }, 250)
+      } catch (caught) {
+        if (cancelled || controller.signal.aborted) return
+        if (isResyncError(caught)) {
+          // R-34: non-destructive resync preserves visible events/cursor and reconciles via snapshot merge
+          dispatch({ type: 'resync' })
+          try { await loadSnapshot(false) } catch { setError('Não foi possível ressincronizar esta conversa.') }
+          timer = window.setTimeout(() => { void reconnect() }, 250)
+          return
+        }
+        attempts = Math.min(attempts + 1, 5)
+        dispatch({ type: 'connection', connection: 'degraded' })
+        try { await loadSnapshot(false) } catch { /* the retry below is the recovery */ }
+        timer = window.setTimeout(() => { void reconnect() }, Math.min(5000, 400 * 2 ** attempts))
+      }
+    }
+
+    const start = async () => {
+      setLoadFailure(null)
+      try {
+        await loadSnapshot(true)
+        void listConversations(client).then((list) => { if (!cancelled) setChats(list.items) }).catch(() => undefined)
+        void reconnect()
+      } catch (caught) {
+        if (!cancelled) setLoadFailure(conversationLoadHeadline(caught))
+        if (!cancelled) setError('Não foi possível carregar esta conversa.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void start()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [
+    client,
+    codeNoticePrefsRef,
+    codeSystemNotifications,
+    conversationId,
+    conversationModeRef,
+    dispatch,
+    loadAttempt,
+    loadSnapshot,
+    noticeSchedulerRef,
+    pendingAttentionStateRef,
+    projectIdRef,
+    setChats,
+    setConversation,
+    setError,
+    setPushNotice,
+    shownNoticesRef,
+  ])
+
+  return {
+    loading,
+    setLoading,
+    loadFailure,
+    setLoadFailure,
+    hasOlderActivities,
+    setHasOlderActivities,
+    oldestActivityId,
+    setOldestActivityId,
+    loadingOlderActivities,
+    hasOlderMessages,
+    setHasOlderMessages,
+    oldestMessageSequence,
+    setOldestMessageSequence,
+    loadingOlderMessages,
+    setLoadingOlderMessages,
+    hasMoreTurns,
+    setHasMoreTurns,
+    oldestTurnCursor,
+    setOldestTurnCursor,
+    loadingOlderTurns,
+    visibleMessageCount,
+    setVisibleMessageCount,
+    historicalMessageIds,
+    setHistoricalMessageIds,
+    cursorRef,
+    loadingOlderRef,
+    loadingOlderMessagesRef,
+    loadSnapshot,
+    loadOlderMessages,
+    loadOlderTurns,
+    loadOlderActivities,
+  }
+}
