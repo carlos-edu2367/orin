@@ -73,6 +73,7 @@ from .tools.public_names import (
 from agentos.agentic.tools.files import UNREWINDABLE_NOTE
 from agentos.agentic.tools.files.read import ReadTools
 from agentos.agentic.tools.files_delivery import FilesDeliveryTools
+from agentos.agentic.tools.browser_control import BrowserControlTools
 from agentos.agentic.tools.files.write import WriteTools
 from agentos.agentic.tools.files.edit import EditTools
 from agentos.agentic.tools.files.notebook import NotebookTools
@@ -187,7 +188,7 @@ class AgentToolset(
     ActiveInvocation, ToolAuditMixin, ReadTools, WriteTools, EditTools, NotebookTools, FilesDeliveryTools, GlobTools, GrepTools, CodeSearchTools,
     BashTools, PowerShellTools, ShellTaskTools, WorkingStateTools, VerifyTools, ResolveFindingsTools, PipelineTools, FetchTools, WebSearchTools,
     MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
-    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
+    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,
 ):
     """Builds the tool schemas and executes the model's calls.

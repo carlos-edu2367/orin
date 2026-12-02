@@ -92,7 +92,13 @@ def test_local_proxy_allows_dev_loopback_and_blocks_internal_orin_ports_and_priv
             head = sock.recv(4096)
             assert b"200 Connection Established" in head
             sock.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{dev_port}\r\nConnection: close\r\n\r\n".encode())
-            body = sock.recv(4096)
+            body_parts: list[bytes] = []
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                body_parts.append(chunk)
+            body = b"".join(body_parts)
             assert b"hello-dev-server" in body
 
         # 3) Every internal Orin port returns 403 (HTTP & CONNECT)

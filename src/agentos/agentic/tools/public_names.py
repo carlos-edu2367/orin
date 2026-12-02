@@ -38,6 +38,8 @@ PUBLIC_NAMES: dict[str, str] = {
     "task_list": "TaskList",
     "task_claim": "TaskClaim",
     "ask_user": "AskUserQuestion",
+    "browser_request_help": "BrowserRequestHelp",
+    "browser_request_secret": "BrowserRequestSecret",
     "enter_plan_mode": "EnterPlanMode",
     "exit_plan_mode": "ExitPlanMode",
     "enter_worktree": "EnterWorktree",

@@ -3607,6 +3607,21 @@ class AgenticTurnRuntime:
                         outcome = self.toolset.invoke(name, arguments, call_id=call_id)
                     else:
                         outcome = self.toolset.invoke(name, arguments)
+                if (
+                    isinstance(outcome.payload, Mapping)
+                    and outcome.payload.get("waiting_human_handoff")
+                    and not getattr(self, "_native_handles_browser_handoff", False)
+                ):
+                    from .tools.browser_control import await_browser_handoff_if_needed
+                    _hstore = getattr(self.toolset, "_browser_handoff_store", None)
+                    _heng = getattr(getattr(self.toolset, "_chat_store", None), "engine", None) or getattr(self.store, "engine", None) or getattr(self.store, "_engine", None)
+                    self._life(turn, "waiting_browser_handoff", tool_name=name, invocation_id=call_id, tool_payload=dict(outcome.payload))
+                    outcome = await_browser_handoff_if_needed(
+                        outcome,
+                        handoff_store=_hstore,
+                        engine=_heng,
+                        is_cancelled=getattr(self.toolset, "_cancel_check", None),
+                    )
             except Exception as exc:
                 if is_persistence_error(exc):
                     with checkpoint_lock:
@@ -3841,6 +3856,9 @@ class AgenticTurnRuntime:
                     "id": call_id, "name": name, "status": outcome.status,
                     "content": outcome.content, "images": list(outcome.images or []),
                     "wait_for_user": bool(outcome.payload.get("wait_for_user")),
+                    "waiting_human_handoff": bool(outcome.payload.get("waiting_human_handoff")),
+                    "handoff_request_id": outcome.payload.get("handoff_request_id"),
+                    "handoff_kind": outcome.payload.get("handoff_kind"),
                     "error_code": outcome.error_code,
                     "read_path": read_path,
                 }

@@ -3576,6 +3576,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_onboarding_routes(app, services, principal_for)
     from .web_browser_routes import register_web_browser_routes
     register_web_browser_routes(app, services, principal_for, _error)
+    from .browser_control_routes import register_browser_control_routes
+    register_browser_control_routes(app, services, principal_for)
 
     @app.post("/v1/installation/diagnostics")
     async def export_installation_diagnostics(request: Request):

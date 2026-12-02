@@ -432,10 +432,18 @@ class McpToolProvider:
         browser_profile_mode: Literal["isolated", "persistent"] = "isolated",
         session_pool: Any | None = None,
         cdp_manager_factory: Callable[..., Any] | None = None,
+        conversation_id: str | None = None,
+        handoff_store: Any | None = None,
+        snapshot_registry: Any | None = None,
     ) -> None:
+        from agentos.browser.secret_filler import BrowserSnapshotRegistry
+
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
         self._workspace_id: str | None = str(workspace_id).strip() if workspace_id else None
         self._user_id: str | None = str(user_id).strip() if user_id else None
+        self._conversation_id: str = str(conversation_id).strip() if conversation_id else "default"
+        self._handoff_store = handoff_store
+        self._snapshot_registry: BrowserSnapshotRegistry = snapshot_registry or BrowserSnapshotRegistry()
         self._browser_profile_mode: Literal["isolated", "persistent"] = (
             "persistent" if browser_profile_mode == "persistent" else "isolated"
         )
@@ -461,6 +469,10 @@ class McpToolProvider:
         self._browser_cond = threading.Condition()
         # W5: answers a server's request for input during a call: (server slug, request params) -> answer.
         self.elicitation_handler: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None
+
+    @property
+    def snapshot_registry(self) -> Any:
+        return self._snapshot_registry
 
     @property
     def open_session_count(self) -> int:
@@ -783,7 +795,13 @@ class McpToolProvider:
                                     config=effective_config,
                                 )
                             elif find_chromium_executable() is not None:
-                                mgr = CdpBrowserManager(user_data_dir=profile_dir)
+                                mgr = CdpBrowserManager(
+                                    user_data_dir=profile_dir,
+                                    conversation_id=self._conversation_id if self._conversation_id != "default" else None,
+                                    user_id=self._user_id or effective_config.user_id,
+                                    handoff_store=self._handoff_store,
+                                    snapshot_registry=self._snapshot_registry,
+                                )
                             else:
                                 mgr = None
                             if mgr is not None:
@@ -918,6 +936,29 @@ class McpToolProvider:
                 message = redact_secret_values(f"{config.display_name}: {error}", secrets.values(), url=config.url)
                 return ToolOutcome("failed", message[:240], message[:MAX_MCP_RESULT_CHARS], payload, "MCP_UNAVAILABLE")
             text, images = _render(result.content)
+            is_browser = _is_browser_server(config)
+            if is_browser:
+                # R-42 / R-20: apply the worker's in-memory secret masker to every browser tool output
+                # BEFORE framing or returning to the LLM/database.
+                masker = self._snapshot_registry.masker_for(self._conversation_id)
+                text = masker.mask(text)
+                if not result.is_error and tool.name == "browser_snapshot":
+                    cdp_mgr = self._session_cdp_managers.get(key)
+                    cdp_port = int(getattr(cdp_mgr, "cdp_port", 0) or 0) if cdp_mgr is not None else None
+                    snap = self._snapshot_registry.record_snapshot(
+                        self._conversation_id,
+                        text,
+                        cdp_port=cdp_port,
+                    )
+                    payload["snapshot_id"] = snap.snapshot_id
+                    if snap.active_target_id:
+                        payload["active_target_id"] = snap.active_target_id
+                    if self._handoff_store is not None and self._conversation_id != "default":
+                        try:
+                            self._handoff_store.update_latest_snapshot_id(self._conversation_id, snap.snapshot_id)
+                        except Exception:
+                            pass
+                    text = f"snapshot_id: {snap.snapshot_id}\n{text}" if text else f"snapshot_id: {snap.snapshot_id}"
             if result.is_error:
                 summary = f"{config.display_name} recusou {tool.name}"
                 missing = _MISSING_BROWSER.search(text or "")
@@ -1085,6 +1126,7 @@ class McpToolProvider:
         for lock_key in list(self._session_profile_locks.values()):
             _release_profile_lock(lock_key)
         self._session_profile_locks.clear()
+        self._snapshot_registry.clear_conversation(self._conversation_id)
         with self._browser_cond:
             self._browser_keys.clear()
             self._browser_cond.notify_all()

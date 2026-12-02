@@ -1640,6 +1640,47 @@ Index(
     instruction_lint_reports.c.created_at,
 )
 
+browser_handoff_requests = Table(
+    "browser_handoff_requests",
+    metadata,
+    Column("request_id", String(64), primary_key=True),
+    Column("conversation_id", String(255), nullable=False),
+    Column("turn_id", String(255), nullable=False),
+    Column("user_id", String(255), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("source", String(16), nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("field_label", String(255), nullable=True),
+    Column("field_ref", String(128), nullable=True),
+    Column("snapshot_id", String(64), nullable=True),
+    Column("secret_ending", String(32), nullable=True),
+    Column("held_by", String(255), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+)
+Index(
+    "ix_browser_handoff_requests_conv_status",
+    browser_handoff_requests.c.conversation_id,
+    browser_handoff_requests.c.status,
+)
+
+browser_cdp_sessions = Table(
+    "browser_cdp_sessions",
+    metadata,
+    Column("conversation_id", String(255), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("cdp_port", Integer, nullable=False),
+    Column("proxy_port", Integer, nullable=False),
+    Column("worker_control_port", Integer, nullable=False),
+    Column("control_token_ciphertext", Text, nullable=False),
+    Column("latest_snapshot_id", String(64), nullable=True),
+    Column("pid", Integer, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -1708,5 +1749,7 @@ __all__ = [
     "pipeline_step_runs",
     "web_search_settings",
     "instruction_lint_reports",
+    "browser_handoff_requests",
+    "browser_cdp_sessions",
     "create_engine_for_tests",
 ]

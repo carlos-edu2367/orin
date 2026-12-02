@@ -1914,9 +1914,11 @@ class RuntimeToolExecutor(ToolExecutor):
                 self.runtime._native_dispatched_mcp_call_ids = batch_dispatched_mcp
             if batch_wrapper_asks:
                 self.runtime._native_dispatched_mcp_wrapper_asks = batch_wrapper_asks
+            self.runtime._native_handles_browser_handoff = True
             try:
                 results = self.runtime._run_toolset(self.turn, raw_calls)
             finally:
+                self.runtime._native_handles_browser_handoff = False
                 if batch_dispatched_mcp:
                     self.runtime._native_dispatched_mcp_call_ids = None
                 if batch_wrapper_asks:
@@ -1982,6 +1984,33 @@ class RuntimeToolExecutor(ToolExecutor):
                 ):
                     self._deferred_queued_records = []
                 for res in results:
+                    if bool(res.get("waiting_human_handoff")) and res.get("handoff_request_id"):
+                        from .agent_tools import ToolOutcome as _HandoffOutcome
+                        from .tools.browser_control import await_browser_handoff_if_needed
+                        self.runtime._life(self.turn, "waiting_browser_handoff", tool_name=str(res.get("name") or ""), invocation_id=str(res.get("id") or ""))
+                        _ts = getattr(self.runtime, "toolset", None)
+                        _hstore = getattr(_ts, "_browser_handoff_store", None)
+                        _heng = getattr(getattr(_ts, "_chat_store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "_engine", None)
+                        _resolved_out = await_browser_handoff_if_needed(
+                            _HandoffOutcome(
+                                str(res.get("status") or "succeeded"),
+                                "",
+                                str(res.get("content") or ""),
+                                {
+                                    "waiting_human_handoff": True,
+                                    "handoff_request_id": res.get("handoff_request_id"),
+                                    "handoff_kind": res.get("handoff_kind") or "help",
+                                },
+                            ),
+                            handoff_store=_hstore,
+                            engine=_heng,
+                            is_cancelled=lambda: bool(self._cancelled),
+                        )
+                        res["status"] = _resolved_out.status
+                        res["content"] = _resolved_out.content
+                        res["error_code"] = _resolved_out.error_code
+                        res["waiting_human_handoff"] = False
+                        continue
                     if bool(res.get("wait_for_user")) and str(res.get("name") or "") == "ask_user":
                         had_ask_user_wait = True
                         pre_claimed = self._claim_queued_texts()

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .local_proxy import LocalValidatingProxy, default_orin_blocked_loopback_ports
+from .secret_filler import BrowserSnapshotRegistry, CdpCommandCaller, SecretFiller, WorkerControlServer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,6 +115,12 @@ class CdpBrowserManager:
         resolver: Callable[[str], tuple[str, ...]] | None = None,
         popen_factory: Callable[..., Any] | None = None,
         wait_for_cdp: bool = True,
+        conversation_id: str | None = None,
+        user_id: str | None = None,
+        handoff_store: Any | None = None,
+        snapshot_registry: BrowserSnapshotRegistry | None = None,
+        cdp_caller: CdpCommandCaller | None = None,
+        enable_worker_control: bool = True,
     ) -> None:
         self._explicit_user_data_dir = user_data_dir
         self._ephemeral_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -124,13 +131,34 @@ class CdpBrowserManager:
         self._resolver = resolver
         self._popen_factory = popen_factory or subprocess.Popen
         self._wait_for_cdp = wait_for_cdp
+        self._conversation_id = str(conversation_id).strip() if conversation_id else None
+        self._user_id = str(user_id).strip() if user_id else "local"
+        self._handoff_store = handoff_store
+        self._snapshot_registry = snapshot_registry or BrowserSnapshotRegistry()
+        self._cdp_caller = cdp_caller
+        self._enable_worker_control = bool(enable_worker_control)
 
         self._proxy: LocalValidatingProxy | None = None
+        self._control_server: WorkerControlServer | None = None
         self._process: Any = None
         self._job: Any = None
         self._cdp_port: int = 0
         self._command: list[str] = []
         self._closed = False
+
+    @property
+    def snapshot_registry(self) -> BrowserSnapshotRegistry:
+        return self._snapshot_registry
+
+    @property
+    def worker_control_port(self) -> int:
+        if self._control_server is not None and self._control_server.port > 0:
+            return self._control_server.port
+        return int(self._worker_control_port or 0)
+
+    @property
+    def control_token(self) -> str:
+        return self._control_server.control_token if self._control_server is not None else ""
 
     @property
     def cdp_port(self) -> int:
@@ -209,6 +237,36 @@ class CdpBrowserManager:
         self._command = cmd
         self._closed = False
 
+        if self._enable_worker_control and self._conversation_id:
+            filler = SecretFiller(
+                registry=self._snapshot_registry,
+                cdp_port=cdp_port,
+                cdp_caller=self._cdp_caller,
+            )
+            ctrl = WorkerControlServer(
+                conversation_id=self._conversation_id,
+                user_id=self._user_id,
+                secret_filler=filler,
+                handoff_store=self._handoff_store,
+            )
+            ctrl_port = ctrl.start()
+            self._control_server = ctrl
+            proxy.add_blocked_loopback_ports(ctrl_port)
+            if self._handoff_store is not None:
+                try:
+                    self._handoff_store.upsert_cdp_session(
+                        conversation_id=self._conversation_id,
+                        user_id=self._user_id,
+                        cdp_port=cdp_port,
+                        proxy_port=proxy.port,
+                        worker_control_port=ctrl_port,
+                        control_token=ctrl.control_token,
+                        pid=int(getattr(proc, "pid", 0) or 0),
+                        status="active",
+                    )
+                except Exception:
+                    _LOGGER.debug("failed to register browser_cdp_sessions row", exc_info=True)
+
         if self._wait_for_cdp:
             self._wait_until_cdp_ready(cdp_port, timeout=10.0)
 
@@ -230,6 +288,20 @@ class CdpBrowserManager:
         if self._closed:
             return
         self._closed = True
+        ctrl = self._control_server
+        self._control_server = None
+        if ctrl is not None:
+            try:
+                ctrl.stop()
+            except Exception:
+                pass
+        if self._conversation_id:
+            self._snapshot_registry.clear_conversation(self._conversation_id)
+            if self._handoff_store is not None:
+                try:
+                    self._handoff_store.close_cdp_session(self._conversation_id)
+                except Exception:
+                    pass
         proc = self._process
         self._process = None
         if proc is not None:
