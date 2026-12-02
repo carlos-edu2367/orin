@@ -1,0 +1,247 @@
+"""High-water-cursor global SSE event queries for GET /v1/events/global (Etapa 3.20 / R-72).
+
+All queries operate strictly on indexed user-scoped high-water cursors:
+- ``last_activity_id`` on ``conversation_activity_events.id`` (PK + ``user_id``)
+- ``last_schedule_updated_at`` on ``scheduled_chat_tasks.updated_at`` (``ix_scheduled_chat_user``)
+- ``last_lint_report_id`` on ``instruction_lint_reports.id`` (PK + ``user_id``)
+
+This guarantees zero full-table scans on SQLite or PostgreSQL and strict
+per-user isolation.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
+
+from agentos.persistence.postgres.schema import (
+    conversation_activity_events,
+    instruction_lint_reports,
+    scheduled_chat_tasks,
+)
+
+_APPROVAL_EVENT_TYPES = frozenset({
+    "tool.permission.requested",
+    "tool.approval.requested",
+    "plan.approval.requested",
+    "workspace.trust.requested",
+    "mcp.approval.requested",
+    "plugin.approval.requested",
+    "browser.handoff.requested",
+    "user.question.requested",
+})
+
+_NOTIFICATION_EVENT_TYPES = frozenset({
+    "notification.pushed",
+    "friend.delivery",
+    "turn.completed",
+    "turn.failed",
+    "code.session.completed",
+})
+
+
+@dataclass
+class GlobalEventCursors:
+    last_activity_id: int = 0
+    last_schedule_updated_at: datetime | None = None
+    last_lint_report_id: int = 0
+
+
+def initial_global_cursors(
+    engine: Engine,
+    user_id: str,
+    *,
+    last_activity_id: int | None = None,
+    last_schedule_updated_at: datetime | None = None,
+    last_lint_report_id: int | None = None,
+) -> GlobalEventCursors:
+    """Resolve starting high-water cursors for ``user_id`` without scanning full tables."""
+    with engine.connect() as conn:
+        if last_activity_id is None:
+            row = conn.execute(
+                select(func.max(conversation_activity_events.c.id)).where(
+                    conversation_activity_events.c.user_id == user_id
+                )
+            ).scalar()
+            act_id = int(row or 0)
+        else:
+            act_id = max(0, int(last_activity_id))
+
+        if last_schedule_updated_at is None:
+            sched_ts = conn.execute(
+                select(func.max(scheduled_chat_tasks.c.updated_at)).where(
+                    scheduled_chat_tasks.c.user_id == user_id
+                )
+            ).scalar()
+        else:
+            sched_ts = last_schedule_updated_at
+
+        if last_lint_report_id is None:
+            lint_row = conn.execute(
+                select(func.max(instruction_lint_reports.c.id)).where(
+                    instruction_lint_reports.c.user_id == user_id
+                )
+            ).scalar()
+            lint_id = int(lint_row or 0)
+        else:
+            lint_id = max(0, int(last_lint_report_id))
+
+    return GlobalEventCursors(
+        last_activity_id=act_id,
+        last_schedule_updated_at=_aware_or_none(sched_ts),
+        last_lint_report_id=lint_id,
+    )
+
+
+def _aware_or_none(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return None
+
+
+def _iso(value: Any) -> str | None:
+    dt = _aware_or_none(value)
+    return dt.isoformat() if dt is not None else None
+
+
+def _classify_activity_event(event_type: str) -> str:
+    lowered = event_type.strip().lower()
+    if lowered in _APPROVAL_EVENT_TYPES or "approval" in lowered or "permission" in lowered:
+        return "approval.pending"
+    if lowered in _NOTIFICATION_EVENT_TYPES:
+        return "notification.pushed"
+    if lowered.startswith("execution."):
+        return "execution.event"
+    return "activity.updated"
+
+
+def poll_global_events_batch(
+    engine: Engine,
+    user_id: str,
+    cursors: GlobalEventCursors,
+    *,
+    activity_limit: int = 50,
+    schedule_limit: int = 25,
+    lint_limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Fetch new user-scoped global events strictly beyond the high-water cursors."""
+    emitted: list[dict[str, Any]] = []
+    with engine.connect() as conn:
+        # 1. Indexed high-water query on conversation_activity_events.id (user-scoped)
+        act_rows = conn.execute(
+            select(
+                conversation_activity_events.c.id,
+                conversation_activity_events.c.event_id,
+                conversation_activity_events.c.conversation_id,
+                conversation_activity_events.c.execution_id,
+                conversation_activity_events.c.event_type,
+                conversation_activity_events.c.summary,
+                conversation_activity_events.c.created_at,
+            )
+            .where(
+                conversation_activity_events.c.user_id == user_id,
+                conversation_activity_events.c.id > cursors.last_activity_id,
+            )
+            .order_by(conversation_activity_events.c.id.asc())
+            .limit(max(1, min(activity_limit, 200)))
+        ).mappings().all()
+
+        for row in act_rows:
+            row_id = int(row["id"])
+            if row_id > cursors.last_activity_id:
+                cursors.last_activity_id = row_id
+            ev_type = str(row["event_type"] or "")
+            sse_event = _classify_activity_event(ev_type)
+            emitted.append({
+                "id": f"act:{row_id}",
+                "event": sse_event,
+                "data": {
+                    "kind": sse_event,
+                    "activity_id": row_id,
+                    "event_id": str(row["event_id"] or ""),
+                    "conversation_id": str(row["conversation_id"] or ""),
+                    "execution_id": str(row["execution_id"] or ""),
+                    "event_type": ev_type,
+                    "summary": str(row["summary"] or ""),
+                    "created_at": _iso(row["created_at"]),
+                },
+            })
+
+        # 2. Indexed high-water query on scheduled_chat_tasks.updated_at (user-scoped)
+        sched_stmt = (
+            select(
+                scheduled_chat_tasks.c.task_id,
+                scheduled_chat_tasks.c.schedule_id,
+                scheduled_chat_tasks.c.conversation_id,
+                scheduled_chat_tasks.c.project_id,
+                scheduled_chat_tasks.c.updated_at,
+            )
+            .where(scheduled_chat_tasks.c.user_id == user_id)
+            .order_by(scheduled_chat_tasks.c.updated_at.asc())
+            .limit(max(1, min(schedule_limit, 100)))
+        )
+        if cursors.last_schedule_updated_at is not None:
+            sched_stmt = sched_stmt.where(
+                scheduled_chat_tasks.c.updated_at > cursors.last_schedule_updated_at
+            )
+        sched_rows = conn.execute(sched_stmt).mappings().all()
+        for row in sched_rows:
+            row_ts = _aware_or_none(row["updated_at"])
+            if row_ts is not None and (
+                cursors.last_schedule_updated_at is None
+                or row_ts > cursors.last_schedule_updated_at
+            ):
+                cursors.last_schedule_updated_at = row_ts
+            emitted.append({
+                "id": f"sched:{row['task_id']}:{_iso(row_ts) or ''}",
+                "event": "schedule.alert",
+                "data": {
+                    "kind": "schedule.alert",
+                    "task_id": str(row["task_id"] or ""),
+                    "schedule_id": str(row["schedule_id"] or ""),
+                    "conversation_id": row["conversation_id"],
+                    "project_id": row["project_id"],
+                    "updated_at": _iso(row_ts),
+                },
+            })
+
+        # 3. Indexed high-water query on instruction_lint_reports.id (user-scoped)
+        lint_rows = conn.execute(
+            select(
+                instruction_lint_reports.c.id,
+                instruction_lint_reports.c.workspace_key,
+                instruction_lint_reports.c.contradiction_count,
+                instruction_lint_reports.c.created_at,
+            )
+            .where(
+                instruction_lint_reports.c.user_id == user_id,
+                instruction_lint_reports.c.id > cursors.last_lint_report_id,
+            )
+            .order_by(instruction_lint_reports.c.id.asc())
+            .limit(max(1, min(lint_limit, 50)))
+        ).mappings().all()
+        for row in lint_rows:
+            lint_id = int(row["id"])
+            if lint_id > cursors.last_lint_report_id:
+                cursors.last_lint_report_id = lint_id
+            emitted.append({
+                "id": f"lint:{lint_id}",
+                "event": "notification.pushed",
+                "data": {
+                    "kind": "instruction_lint",
+                    "lint_report_id": lint_id,
+                    "workspace_key": str(row["workspace_key"] or ""),
+                    "contradiction_count": int(row["contradiction_count"] or 0),
+                    "created_at": _iso(row["created_at"]),
+                },
+            })
+
+    return emitted

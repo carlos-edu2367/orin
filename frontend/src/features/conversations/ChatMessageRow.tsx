@@ -312,10 +312,13 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     </>
   )
 
+  const isSettled = isTurnFinished && item.status !== 'streaming'
+  const rowClassName = `bubble bubble--${item.role}${isSettled ? ' bubble--settled' : ''}`
+
   if (!animateEntrance) {
     return (
       <article
-        className={`bubble bubble--${item.role}`}
+        className={rowClassName}
         data-sticky-user-id={item.role === 'user' ? item.message_id : undefined}
       >
         {inner}
@@ -325,7 +328,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
 
   return (
     <motion.article
-      className={`bubble bubble--${item.role}`}
+      className={rowClassName}
       data-sticky-user-id={item.role === 'user' ? item.message_id : undefined}
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}

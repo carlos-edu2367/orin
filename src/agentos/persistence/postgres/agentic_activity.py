@@ -267,7 +267,17 @@ class PostgresAgenticActivityStore:
                         raise ValueError("event_id already exists with a different event") from None
                     return False
                 raise ValueError("conversation turn sequence already exists") from None
-            return True
+        try:
+            from agentos.events.signal_bus import get_activity_signal_bus
+
+            extra = [f"conversation:{event.conversation_id}"]
+            if event.execution_id:
+                extra.append(f"execution:{event.execution_id}")
+            get_activity_signal_bus().notify(f"user:{event.user_id}", extra_keys=extra)
+        except Exception:
+            # Never fail activity persistence because of a wakeup hint.
+            pass
+        return True
 
     append = record_event
     insert = record_event

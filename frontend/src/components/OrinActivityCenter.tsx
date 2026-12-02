@@ -32,6 +32,7 @@ import {
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
 import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
+import { createGlobalEventsClient } from '../features/realtime/globalEventsClient'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -943,9 +944,18 @@ export function OrinActivityCenter({
   useEffect(() => {
     mountedRef.current = true
     void refreshActivityCenter()
-    const intervalId = window.setInterval(() => {
-      void refreshActivityCenter()
-    }, POLL_INTERVAL_MS)
+    const globalEvents = createGlobalEventsClient({
+      client: apiClient,
+      pollIntervalMs: POLL_INTERVAL_MS,
+      onEvent: () => {
+        if (!mountedRef.current) return
+        void refreshActivityCenter()
+      },
+      onPollTick: () => {
+        if (!mountedRef.current) return
+        void refreshActivityCenter()
+      },
+    })
 
     const handleRefreshEvent = () => {
       if (suppressSelfRefreshEventRef.current) return
@@ -958,6 +968,7 @@ export function OrinActivityCenter({
 
     return () => {
       mountedRef.current = false
+      globalEvents.stop()
       if (coalesceTimerRef.current !== null) {
         window.clearTimeout(coalesceTimerRef.current)
         coalesceTimerRef.current = null
@@ -965,12 +976,11 @@ export function OrinActivityCenter({
       coalescedNoticesRef.current = []
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
-      window.clearInterval(intervalId)
       window.removeEventListener('orin:conversations-updated', handleRefreshEvent)
       window.removeEventListener('orin:projects-updated', handleRefreshEvent)
       window.removeEventListener('orin:activity-center-refresh', handleRefreshEvent)
     }
-  }, [refreshActivityCenter])
+  }, [apiClient, refreshActivityCenter])
 
   useEffect(() => {
     if (!open) return

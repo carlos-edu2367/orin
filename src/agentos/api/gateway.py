@@ -3590,25 +3590,134 @@ def create_app(services: ApiServices) -> FastAPI:
         return JSONResponse({"events": [_event_json(event) for event in events], "cursor": cursor})
 
     @app.get("/v1/events/streams/{stream_id}")
-    async def sse(stream_id: str, cursor: str, request: Request) -> StreamingResponse:
+    async def sse(
+        stream_id: str,
+        request: Request,
+        cursor: str | None = None,
+        heartbeat_seconds: float = 15.0,
+        max_ticks: int | None = None,
+    ) -> StreamingResponse:
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        effective_cursor = (
+            cursor
+            if cursor is not None and cursor.strip() != ""
+            else (request.headers.get("last-event-id") or "").strip() or "0"
+        )
+        hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
+
         def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str]:
             principal = principal_for(request)
-            events, next_cursor = services.events.read(principal, stream_id, cursor, services.security.revocation_epoch(principal))
+            events, next_cursor = services.events.read(
+                principal, stream_id, effective_cursor, services.security.revocation_epoch(principal)
+            )
             return principal, list(events), next_cursor
 
-        principal, events, next_cursor = await run_in_threadpool(_prepare)
+        principal, initial_events, initial_cursor = await run_in_threadpool(_prepare)
 
         async def body() -> Any:
-            for event in events:
+            bus = get_activity_signal_bus()
+            current_cursor = initial_cursor
+            batch = initial_events
+            ticks = 0
+            while True:
+                for event in batch:
+                    permitted = await run_in_threadpool(
+                        lambda: services.events.delivery_permitted(
+                            principal, stream_id, services.security.revocation_epoch(principal)
+                        )
+                    )
+                    if not permitted:
+                        return
+                    yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json_dumps(_event_json(event))}\n\n"
+                yield f"event: heartbeat\ndata: {json_dumps({'cursor': current_cursor})}\n\n"
+                ticks += 1
+                if max_ticks is not None and ticks >= max_ticks:
+                    return
+                if await request.is_disconnected():
+                    return
+                await bus.wait(f"user:{principal.user_id}", timeout=hb_timeout)
+                if await request.is_disconnected():
+                    return
                 permitted = await run_in_threadpool(
-                    lambda: services.events.delivery_permitted(principal, stream_id, services.security.revocation_epoch(principal))
+                    lambda: services.events.delivery_permitted(
+                        principal, stream_id, services.security.revocation_epoch(principal)
+                    )
                 )
                 if not permitted:
                     return
-                yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json_dumps(_event_json(event))}\n\n"
-            yield f"event: heartbeat\ndata: {json_dumps({'cursor': next_cursor})}\n\n"
+                try:
+                    next_events, current_cursor = await run_in_threadpool(
+                        lambda c=current_cursor: services.events.read(
+                            principal, stream_id, c, services.security.revocation_epoch(principal)
+                        )
+                    )
+                except Exception:
+                    return
+                batch = list(next_events)
 
-        return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(
+            body(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/v1/events/global")
+    async def global_events_sse(
+        request: Request,
+        last_activity_id: int | None = None,
+        last_lint_report_id: int | None = None,
+        heartbeat_seconds: float = 15.0,
+        max_ticks: int | None = None,
+    ) -> StreamingResponse:
+        from agentos.api.global_events import initial_global_cursors, poll_global_events_batch
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        principal = await run_in_threadpool(lambda: principal_for(request))
+        hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
+        engine = getattr(services, "engine", None) or getattr(services.conversations, "_engine", None)
+
+        if engine is not None:
+            cursors = await run_in_threadpool(
+                lambda: initial_global_cursors(
+                    engine,
+                    principal.user_id,
+                    last_activity_id=last_activity_id,
+                    last_lint_report_id=last_lint_report_id,
+                )
+            )
+        else:
+            cursors = None
+
+        async def body() -> Any:
+            bus = get_activity_signal_bus()
+            ticks = 0
+            while True:
+                if engine is not None and cursors is not None:
+                    events = await run_in_threadpool(
+                        lambda: poll_global_events_batch(engine, principal.user_id, cursors)
+                    )
+                    for item in events:
+                        yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
+                hb_payload = {
+                    "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
+                    "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,
+                }
+                yield f"event: heartbeat\ndata: {json_dumps(hb_payload)}\n\n"
+                ticks += 1
+                if max_ticks is not None and ticks >= max_ticks:
+                    return
+                if await request.is_disconnected():
+                    return
+                await bus.wait(f"user:{principal.user_id}", timeout=hb_timeout)
+                if await request.is_disconnected():
+                    return
+
+        return StreamingResponse(
+            body(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     from .auth_routes import register_auth_routes
     register_auth_routes(app, services, principal_for)

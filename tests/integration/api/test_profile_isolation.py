@@ -164,6 +164,7 @@ SCOPED = {
     ("GET", "/v1/agents/{agent_id}/skills"), ("PUT", "/v1/agents/{agent_id}/skills"),
     ("DELETE", "/v1/context/windows/{provider}/{model_id:path}"),
     ("GET", "/v1/quota/stream"),
+    ("GET", "/v1/events/global"),
     ("POST", "/v1/memory/lint"),
     ("GET", "/v1/memory/lint/latest"),
     ("POST", "/v1/memory/consolidate"),
