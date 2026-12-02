@@ -50,6 +50,9 @@ class UpdateScheduledChatRequest(_RequestModel):
     project_id: str | None = Field(default=None, max_length=255)
     state: str | None = Field(default=None, pattern="^(ACTIVE|PAUSED)$")
     misfire_grace_seconds: int | None = Field(default=None, ge=0, le=86400)
+    goal_run_id: str | None = Field(default=None, max_length=64)
+    auto_pause_on_goal_complete: bool | None = None
+    goal_link_consent: bool = False
 
 
 def register_schedule_routes(
@@ -163,6 +166,10 @@ def register_schedule_routes(
                     state=payload.state,
                     misfire_grace_seconds=payload.misfire_grace_seconds,
                     misfire_grace_seconds_set="misfire_grace_seconds" in payload.model_fields_set,
+                    goal_run_id=payload.goal_run_id,
+                    goal_run_id_set="goal_run_id" in payload.model_fields_set,
+                    auto_pause_on_goal_complete=payload.auto_pause_on_goal_complete,
+                    goal_link_consent=payload.goal_link_consent,
                 ),
             )
         except LookupError as error:

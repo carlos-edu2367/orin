@@ -134,6 +134,24 @@ def test_list_completed_conversations_since_and_run_batch_taint(tmp_path: Path):
     assert still_active["status"] == "active"
     assert still_active.get("superseded_by") is None
 
+    # B-03: tainted conversation memory MUST NEVER be saved as active!
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT fact, status, source_kind FROM agent_memories")
+        ).mappings().all()
+    by_fact = {str(r["fact"]): dict(r) for r in rows}
+    tainted_row = next((v for k, v in by_fact.items() if "mysql" in k.lower()), None)
+    clean_row = next((v for k, v in by_fact.items() if "pytest -q" in k.lower()), None)
+    assert tainted_row is not None
+    assert tainted_row["status"] in {"quarantined", "proposed"}
+    assert tainted_row["status"] != "active"
+    assert tainted_row["source_kind"] in {"web", "tool", "file"}
+    assert clean_row is not None
+    assert clean_row["status"] == "active"
+    assert clean_row["source_kind"] == "consolidator"
+
     st = state.status("user_a")
     assert st["last_conversations_processed"] == 2
     assert st["last_conversations_tainted"] == 1

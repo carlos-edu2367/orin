@@ -615,7 +615,10 @@ class GoalController:
                 try:
                     from agentos.scheduler.scheduled_chats import ScheduledChatService
 
-                    ScheduledChatService(engine).pause_for_completed_goal(view.run.run_id)
+                    ScheduledChatService(engine).pause_for_completed_goal(
+                        view.run.run_id,
+                        user_id=view.run.user_id,
+                    )
                 except Exception:  # noqa: BLE001 - pausing linked schedules must never fail goal completion
                     logger.warning("could not pause schedules linked to goal %s", view.run.run_id, exc_info=True)
         self._emit(turn, self._finished_event(self._view(view.run)))

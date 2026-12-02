@@ -671,9 +671,14 @@ class MemoryConsolidator:
         from agentos.memory.provenance import build_write_context_from_turn
 
         confidence = 0.55 if tainted else 0.75
-        turn_state: dict[str, Any] = {"is_consolidator": True, "conversation_id": self.conversation_id}
+        # B-03 / R-54: tainted conversations must NOT mask untrusted external input with
+        # is_consolidator=True; reuse the existing provenance + QuarantinePolicy rule so
+        # memories derived from tainted conversations never enter as status='active'.
+        turn_state: dict[str, Any] = {"conversation_id": self.conversation_id}
         if tainted:
             turn_state["tool_calls"] = [{"tool_name": "web_search"}]
+        else:
+            turn_state["is_consolidator"] = True
         write_ctx = build_write_context_from_turn(
             turn_state,
             actor="consolidator",

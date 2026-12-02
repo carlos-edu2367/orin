@@ -5,15 +5,17 @@ worker remain the only code that executes a model turn.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -21,9 +23,35 @@ from agentos.conversations.chat import PostgresChatStore
 from agentos.redaction import redact_text
 from agentos.scheduler.cron import next_after, parse_cron
 from agentos.persistence.postgres.schema import (
-    conversation_turns, conversations, provider_configurations, provider_model_catalog,
+    conversation_turns, conversations, pipeline_runs, provider_configurations, provider_model_catalog,
     projects, schedule_occurrences, scheduled_chat_tasks, schedules, users,
 )
+
+
+_SQLITE_WRITE_LOCKS_GUARD = threading.Lock()
+_SQLITE_WRITE_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _sqlite_write_lock_for(engine: Engine) -> threading.RLock:
+    key = str(engine.url)
+    with _SQLITE_WRITE_LOCKS_GUARD:
+        lock = _SQLITE_WRITE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _SQLITE_WRITE_LOCKS[key] = lock
+        return lock
+
+
+def _notify_schedule_activity(user_id: str | None) -> None:
+    clean = str(user_id or "").strip()
+    if not clean:
+        return
+    try:
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        get_activity_signal_bus().notify(f"user:{clean}")
+    except Exception:
+        pass
 
 
 RULES = frozenset({"once", "hourly", "daily", "weekly", "cron"})
@@ -302,11 +330,17 @@ class ScheduledChatService:
         rule = self._rule(request, next_fire)
         self._enforce_min_interval(rule, request.timezone, next_fire, source=request.source)
         misfire_policy = self._build_misfire_policy(rule, request.timezone, next_fire, request.misfire_grace_seconds)
-        with self._engine.begin() as connection:
+        with self._write_transaction(user_id) as connection:
             existing = connection.execute(select(schedules).where(schedules.c.user_id == user_id, schedules.c.idempotency_key == idempotency_key)).mappings().first()
             if existing is not None:
                 return self._public(existing)
             self._enforce_max_active(connection, user_id, source=request.source)
+            if clean_goal_run_id is not None:
+                goal_owner = connection.execute(
+                    select(pipeline_runs.c.user_id).where(pipeline_runs.c.run_id == clean_goal_run_id)
+                ).scalar_one_or_none()
+                if goal_owner != user_id:
+                    raise LookupError("goal run not found")
             if request.project_id:
                 project = connection.execute(select(projects.c.workspace_id).where(
                     projects.c.project_id == request.project_id,
@@ -346,6 +380,7 @@ class ScheduledChatService:
                 auto_pause_on_goal_complete=bool(request.auto_pause_on_goal_complete),
                 created_at=now, updated_at=now,
             ))
+        _notify_schedule_activity(user_id)
         return {
             "schedule_id": schedule_id,
             "state": "ACTIVE",
@@ -436,27 +471,67 @@ class ScheduledChatService:
         if active_count >= max_active:
             raise ValueError(f"maximum of {max_active} active schedules reached for this user")
 
-    def pause_for_completed_goal(self, goal_run_id: str) -> int:
+    @contextmanager
+    def _write_transaction(self, user_id: str | None = None) -> Iterator[Any]:
+        """Serialize schedule writes atomically (BEGIN IMMEDIATE on SQLite, advisory lock on Postgres)."""
+        dialect = getattr(getattr(self._engine, "dialect", None), "name", "")
+        if dialect == "sqlite":
+            lock = _sqlite_write_lock_for(self._engine)
+            with lock:
+                with self._engine.connect() as connection:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    try:
+                        yield connection
+                        connection.commit()
+                    except BaseException:
+                        connection.rollback()
+                        raise
+            return
+        with self._engine.begin() as connection:
+            if dialect.startswith("postgresql") and user_id:
+                connection.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                    {"lock_key": f"orin:schedules:{user_id}"},
+                )
+            yield connection
+
+    def pause_for_completed_goal(self, goal_run_id: str, *, user_id: str | None = None) -> int:
         """Pause every ACTIVE schedule linked to ``goal_run_id`` with ``auto_pause_on_goal_complete=True``."""
         clean_id = str(goal_run_id or "").strip()
         if not clean_id:
             return 0
         now = _utc(self._clock())
-        with self._engine.begin() as connection:
-            schedule_ids = connection.execute(
-                select(schedules.c.schedule_id)
+        affected_users: set[str] = set()
+        with self._write_transaction(user_id) as connection:
+            effective_user_id = str(user_id).strip() if user_id else None
+            if not effective_user_id:
+                owner = connection.execute(
+                    select(pipeline_runs.c.user_id).where(pipeline_runs.c.run_id == clean_id)
+                ).scalar_one_or_none()
+                if owner:
+                    effective_user_id = str(owner)
+            where_clauses = [
+                scheduled_chat_tasks.c.goal_run_id == clean_id,
+                scheduled_chat_tasks.c.auto_pause_on_goal_complete.is_(True),
+                schedules.c.state == "ACTIVE",
+            ]
+            if effective_user_id:
+                where_clauses.append(schedules.c.user_id == effective_user_id)
+            rows = connection.execute(
+                select(schedules.c.schedule_id, schedules.c.user_id)
                 .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
-                .where(
-                    scheduled_chat_tasks.c.goal_run_id == clean_id,
-                    scheduled_chat_tasks.c.auto_pause_on_goal_complete.is_(True),
-                    schedules.c.state == "ACTIVE",
-                )
-            ).scalars().all()
-            if not schedule_ids:
+                .where(*where_clauses)
+            ).all()
+            if not rows:
                 return 0
+            schedule_ids = [str(r.schedule_id) for r in rows]
+            affected_users = {str(r.user_id) for r in rows if r.user_id}
             connection.execute(
                 update(schedules)
-                .where(schedules.c.schedule_id.in_(list(schedule_ids)))
+                .where(
+                    schedules.c.schedule_id.in_(schedule_ids),
+                    schedules.c.state == "ACTIVE",
+                )
                 .values(
                     state="PAUSED",
                     next_fire_at=None,
@@ -465,7 +540,11 @@ class ScheduledChatService:
                     updated_at=now,
                 )
             )
-            return len(schedule_ids)
+            for sid in schedule_ids:
+                self._cancel_claimed_occurrences(connection, sid, now)
+        for uid in affected_users:
+            _notify_schedule_activity(uid)
+        return len(schedule_ids)
 
     @staticmethod
     def _validate_misfire_grace_seconds(value: int | None) -> None:
@@ -709,7 +788,7 @@ class ScheduledChatService:
         """Update message, model/provider, recurrence, timezone, project, misfire grace, or ACTIVE/PAUSED state."""
         self._validate_misfire_grace_seconds(patch.misfire_grace_seconds)
         now = _utc(self._clock())
-        with self._engine.begin() as connection:
+        with self._write_transaction(user_id) as connection:
             row = connection.execute(
                 select(
                     schedules,
@@ -719,6 +798,8 @@ class ScheduledChatService:
                     scheduled_chat_tasks.c.provider,
                     scheduled_chat_tasks.c.model_id,
                     scheduled_chat_tasks.c.conversation_id,
+                    scheduled_chat_tasks.c.goal_run_id,
+                    scheduled_chat_tasks.c.auto_pause_on_goal_complete,
                 )
                 .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
                 .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
@@ -885,6 +966,25 @@ class ScheduledChatService:
             )
             if new_state == "PAUSED":
                 self._cancel_claimed_occurrences(connection, schedule_id, now)
+            if patch.goal_run_id_set:
+                new_goal_run_id = str(patch.goal_run_id or "").strip() or None
+                if new_goal_run_id is not None:
+                    if new_goal_run_id != row["goal_run_id"] and (source != "user" or not patch.goal_link_consent):
+                        raise ValueError("linking a schedule to a /goal requires explicit user consent from the UI")
+                    goal_owner = connection.execute(
+                        select(pipeline_runs.c.user_id).where(pipeline_runs.c.run_id == new_goal_run_id)
+                    ).scalar_one_or_none()
+                    if goal_owner != user_id:
+                        raise LookupError("goal run not found")
+            else:
+                new_goal_run_id = row["goal_run_id"]
+
+            new_auto_pause_on_goal_complete = (
+                bool(patch.auto_pause_on_goal_complete)
+                if patch.auto_pause_on_goal_complete is not None
+                else bool(row["auto_pause_on_goal_complete"])
+            )
+
             connection.execute(
                 update(scheduled_chat_tasks)
                 .where(scheduled_chat_tasks.c.schedule_id == schedule_id, scheduled_chat_tasks.c.user_id == user_id)
@@ -893,6 +993,8 @@ class ScheduledChatService:
                     provider=new_provider,
                     model_id=new_model_id,
                     project_id=new_project_id,
+                    goal_run_id=new_goal_run_id,
+                    auto_pause_on_goal_complete=new_auto_pause_on_goal_complete,
                     updated_at=now,
                 )
             )
@@ -904,11 +1006,14 @@ class ScheduledChatService:
                     scheduled_chat_tasks.c.provider,
                     scheduled_chat_tasks.c.model_id,
                     scheduled_chat_tasks.c.conversation_id,
+                    scheduled_chat_tasks.c.goal_run_id,
+                    scheduled_chat_tasks.c.auto_pause_on_goal_complete,
                 )
                 .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
                 .where(schedules.c.schedule_id == schedule_id, schedules.c.user_id == user_id)
             ).mappings().one()
             enriched = self._enrich_rows(connection, user_id, [updated_row])
+        _notify_schedule_activity(user_id)
         return enriched[0] if enriched else self._public(updated_row)
 
     def list_for_conversation(self, user_id: str, conversation_id: str, *, sources: tuple[str, ...]) -> list[dict[str, object]]:
@@ -1282,6 +1387,11 @@ class ScheduledChatService:
         expected_fence: int | None = None,
     ) -> bool:
         with self._engine.connect() as connection:
+            schedule_state = connection.execute(
+                select(schedules.c.state).where(schedules.c.schedule_id == schedule_id)
+            ).scalar_one_or_none()
+            if str(schedule_state or "") in {"PAUSED", "CANCELLED"}:
+                return False
             occurrence = connection.execute(select(schedule_occurrences).where(schedule_occurrences.c.occurrence_id == occurrence_id)).mappings().first()
             if occurrence is None or occurrence["execution_id"] or str(occurrence["state"]) != "CLAIMED":
                 return False
