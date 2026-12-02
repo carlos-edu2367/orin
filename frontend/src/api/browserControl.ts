@@ -158,7 +158,7 @@ export async function submitBrowserSecret(
       if (!rec) throw invalidResponseError()
       return {
         ok: Boolean(rec.ok),
-        status: String(rec.status ?? 'secret_submitted'),
+        status: String(rec.status ?? 'completed'),
         secretEnding: typeof rec.secret_ending === 'string' ? rec.secret_ending : null,
       }
     },

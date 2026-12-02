@@ -261,7 +261,15 @@ def test_real_chat_worker_browser_handoff_help_and_secret_e2e(tmp_path: Path, mo
             e.get("event") == "approval.pending" for e in global_events_2
         ), f"Expected approval.pending for secret handoff, got {global_events_2}"
 
-        # Resolve secret handoff (blind fill simulated via store) -> worker must resume & finish
+        # Resolve secret handoff (blind fill simulated via canonical pending -> submitting -> completed)
+        claimed_sec = hstore.claim_pending_secret_request(
+            receipt.conversation_id,
+            "u1",
+            request_id=secret_req["request_id"],
+            field_ref="e42",
+            snapshot_id="snap_r2_1",
+        )
+        assert claimed_sec is not None and claimed_sec["status"] == "submitting"
         hstore.mark_secret_submitted(
             receipt.conversation_id,
             "u1",
@@ -299,8 +307,8 @@ def test_real_chat_worker_browser_handoff_help_and_secret_e2e(tmp_path: Path, mo
         assert help_tf
         help_tf_payload = help_tf[-1]["payload"]
         assert help_tf_payload.get("waiting_human_handoff") is False
-        assert help_tf_payload.get("handoff_status") == "released"
-        assert (help_tf_payload.get("browser_handoff") or {}).get("status") == "released"
+        assert help_tf_payload.get("handoff_status") == "completed"
+        assert (help_tf_payload.get("browser_handoff") or {}).get("status") == "completed"
 
         secret_tf = [
             a for a in acts
@@ -310,8 +318,8 @@ def test_real_chat_worker_browser_handoff_help_and_secret_e2e(tmp_path: Path, mo
         assert secret_tf
         secret_tf_payload = secret_tf[-1]["payload"]
         assert secret_tf_payload.get("waiting_human_handoff") is False
-        assert secret_tf_payload.get("handoff_status") == "secret_submitted"
-        assert (secret_tf_payload.get("browser_handoff") or {}).get("status") == "secret_submitted"
+        assert secret_tf_payload.get("handoff_status") == "completed"
+        assert (secret_tf_payload.get("browser_handoff") or {}).get("status") == "completed"
     finally:
         engine.dispose()
 
@@ -425,16 +433,13 @@ def test_handoff_state_machine_terminal_states_never_revert(tmp_path: Path) -> N
     try:
         upgrade(engine)
         store = PostgresBrowserHandoffStore(engine)
-        for terminal in ("released", "cancelled", "secret_submitted", "expired", "interrupted", "completed"):
+        for terminal in ("completed", "cancelled", "expired", "interrupted"):
             row = store.create_request(
                 conversation_id="conv-sm",
                 turn_id=f"turn-{terminal}",
                 user_id="u1",
-                kind="secret" if terminal == "secret_submitted" else "help",
+                kind="help",
                 reason=f"Test {terminal}",
-                field_label="Senha" if terminal == "secret_submitted" else None,
-                field_ref="e1" if terminal == "secret_submitted" else None,
-                snapshot_id="s1" if terminal == "secret_submitted" else None,
             )
             req_id = row["request_id"]
             ok, updated = store.transition_request(req_id, terminal)
@@ -730,7 +735,7 @@ def test_real_native_chat_mode_handoff_four_outcomes_e2e(tmp_path: Path, monkeyp
             assert len(res_holder) == 1
 
             expected_status = {
-                "completed": "released",
+                "completed": "completed",
                 "user_cancelled": "cancelled",
                 "turn_cancelled": "cancelled",
                 "expired": "expired",

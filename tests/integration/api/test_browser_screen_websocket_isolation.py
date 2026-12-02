@@ -404,3 +404,92 @@ def test_r2_b04_ws_rejects_missing_or_blank_origin_with_cookie_and_server_withou
     finally:
         eng_srv_nopub.dispose()
 
+
+def test_r4_b02_b03_ws_stays_paused_during_submitting_and_accepts_canonical_taken(tmp_path: Path) -> None:
+    """R4-B02 & R4-B03: screencast stays paused during status='submitting' with zero frames leaked,
+    and canonical status='taken' behaves identically to legacy 'human' on REST and WS.
+    """
+    app, store, bridges, engine = _build_ws_test_app(tmp_path)
+    client = TestClient(app)
+    try:
+        # 1. Secret handoff: pending -> submitting MUST keep screencast paused and emit zero frames
+        sec = store.create_request(
+            conversation_id="conv-a",
+            turn_id="t-sub",
+            user_id="user-a",
+            kind="secret",
+            reason="Senha",
+            field_label="Senha",
+            field_ref="e1",
+            snapshot_id="s1",
+        )
+        with client.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Authorization": "Bearer tok-a", "Origin": "http://testserver"},
+        ) as ws:
+            m1 = ws.receive_json()
+            m2 = ws.receive_json()
+            assert m1["type"] == "screencast_paused"
+            assert m2["type"] == "control_state" and m2["secret_paused"] is True
+
+            claimed = store.claim_pending_secret_request(
+                "conv-a", "user-a", request_id=sec["request_id"], field_ref="e1", snapshot_id="s1"
+            )
+            assert claimed is not None and claimed["status"] == "submitting"
+
+            g_sub = client.get(
+                "/v1/conversations/conv-a/browser/control",
+                headers={"Authorization": "Bearer tok-a"},
+            ).json()
+            assert g_sub["active_request"] is not None
+            assert g_sub["active_request"]["status"] == "submitting"
+
+            ws.send_json({"type": "sync"})
+            sync_msg = ws.receive_json()
+            assert sync_msg["type"] == "control_state"
+            assert sync_msg["secret_paused"] is True
+            assert sync_msg["holder"] == "agent"
+            assert bridges and bridges[-1].started_count == 0
+
+            # Complete secret -> now screencast resumes
+            transitioned, done = store.complete_secret_request(
+                "conv-a", "user-a", request_id=sec["request_id"], secret_ending="••42"
+            )
+            assert transitioned is True and done is not None and done["status"] == "completed"
+
+        # 2. Canonical 'taken' status matches REST holder='human' and WS input_accepted
+        help_req = store.create_request(
+            conversation_id="conv-a",
+            turn_id="t-taken",
+            user_id="user-a",
+            kind="help",
+            reason="CAPTCHA",
+        )
+        moved, after_taken = store.transition_request(
+            help_req["request_id"], "taken", held_by="user-a", user_id="user-a"
+        )
+        assert moved is True and after_taken is not None and after_taken["status"] == "taken"
+        g_taken = client.get(
+            "/v1/conversations/conv-a/browser/control",
+            headers={"Authorization": "Bearer tok-a"},
+        ).json()
+        assert g_taken["holder"] == "human"
+
+        with client.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Authorization": "Bearer tok-a", "Origin": "http://testserver"},
+        ) as ws:
+            ctrl = ws.receive_json()
+            assert ctrl["type"] == "control_state"
+            assert ctrl["holder"] == "human"
+            assert ctrl["secret_paused"] is False
+            ws.send_json({"type": "mouse", "eventType": "mousePressed", "x": 10, "y": 20})
+            # Next message may be a frame or input_accepted; drain up to 3 messages
+            replies = [ws.receive_json()]
+            if replies[0]["type"] == "frame":
+                replies.append(ws.receive_json())
+            assert any(r.get("type") == "input_accepted" for r in replies), f"Expected input_accepted, got {replies}"
+    finally:
+        engine.dispose()
+
+

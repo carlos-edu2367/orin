@@ -54,8 +54,9 @@ export function BrowserLiveView({
         const secretActive =
           next.activeRequest?.kind === 'secret' &&
           (next.activeRequest.status === 'pending' ||
-            next.activeRequest.status === 'human' ||
-            next.activeRequest.status === 'taken')
+            next.activeRequest.status === 'taken' ||
+            next.activeRequest.status === 'submitting' ||
+            next.activeRequest.status === 'human')
         setScreencastPaused(Boolean(secretActive))
         setError(null)
       } catch {

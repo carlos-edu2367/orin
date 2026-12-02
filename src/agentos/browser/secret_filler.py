@@ -421,6 +421,22 @@ class WorkerControlServer:
                 if not field_ref or not snapshot_id or not secret_value:
                     self._send_json(422, {"error": "missing_fields"})
                     return
+                # R4-B04: check handoff status right before CDP injection so a concurrent turn
+                # cancellation / expiration NEVER injects a secret after closing.
+                if owner._handoff_store is not None and request_id:
+                    current_req = owner._handoff_store.get_request(request_id, user_id=owner._user_id)
+                    if current_req is None or str(current_req.get("status") or "") != "submitting":
+                        actual_status = str((current_req or {}).get("status") or "cancelled")
+                        self._send_json(
+                            409,
+                            {
+                                "ok": False,
+                                "error": "HANDOFF_CLOSED_DURING_SUBMIT",
+                                "status": actual_status,
+                                "message": "A solicitação foi encerrada antes do preenchimento no navegador.",
+                            },
+                        )
+                        return
                 try:
                     result = owner._filler.fill_secret(
                         conversation_id=owner._conversation_id,
@@ -444,21 +460,13 @@ class WorkerControlServer:
                         },
                     )
                     return
-                if owner._handoff_store is not None:
-                    try:
-                        owner._handoff_store.mark_secret_submitted(
-                            owner._conversation_id,
-                            owner._user_id,
-                            request_id=request_id,
-                            secret_ending=result.get("secret_ending"),
-                        )
-                    except Exception:
-                        _LOGGER.debug("failed to mark secret_submitted in handoff_store", exc_info=True)
+                # The authoritative submitting -> completed conditional UPDATE lives in the API route
+                # POST /browser/control/secret so rowcount == 1 is the single source of truth (R4-B04).
                 self._send_json(
                     200,
                     {
                         "ok": True,
-                        "status": "secret_submitted",
+                        "status": "filled",
                         "secret_ending": result.get("secret_ending"),
                     },
                 )

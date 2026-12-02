@@ -300,7 +300,7 @@ def test_cross_process_backend_to_worker_secret_flow_masks_echo_and_never_persis
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
-        assert body["status"] == "secret_submitted"
+        assert body["status"] == "completed"
         assert echo_secret not in json.dumps(body)
 
         # 4) Next browser_snapshot echoes the secret -> masked to [REDACTED] before returning to LLM
@@ -348,7 +348,7 @@ def test_cooperative_handoff_wait_resumes_on_release_and_secret_submitted(tmp_pa
 
     assert resumed.status == "succeeded"
     assert resumed.payload["waiting_human_handoff"] is False
-    assert resumed.payload["handoff_status"] == "released"
+    assert resumed.payload["handoff_status"] == "completed"
     parsed = json.loads(resumed.content)
-    assert parsed["status"] == "released" and parsed["resolved"] is True
+    assert parsed["status"] == "completed" and parsed["resolved"] is True
     engine.dispose()

@@ -212,7 +212,7 @@ export function BrowserHandoffCard({
         snapshotId: info.snapshotId,
         secretValue: valueToSend,
       })
-      setOptimisticResolvedStatus('secret_submitted')
+      setOptimisticResolvedStatus('completed')
     } catch {
       setError('Falha ao preencher o segredo no navegador. Tente novamente.')
     } finally {
@@ -252,7 +252,8 @@ export function BrowserHandoffCard({
 
       {resolvedStatus ? (
         <p data-testid="browser-handoff-resolved" className="mt-2 text-xs text-[var(--text-secondary)]">
-          {resolvedStatus === 'secret_submitted'
+          {(resolvedStatus === 'completed' || resolvedStatus === 'secret_submitted') &&
+          info.kind === 'secret'
             ? 'Segredo enviado com segurança diretamente ao navegador (não gravado no chat).'
             : resolvedStatus === 'released' || resolvedStatus === 'completed'
               ? 'Controle devolvido ao Orin.'

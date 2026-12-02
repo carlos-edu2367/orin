@@ -18,9 +18,9 @@ from sqlalchemy import select
 from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
 from agentos.api.discord_routes import engine_from_services
 from agentos.browser.handoff_store import (
-    ACTIVE_HANDOFF_STATUSES,
-    TERMINAL_HANDOFF_STATUSES,
     PostgresBrowserHandoffStore,
+    is_human_holding_handoff,
+    is_secret_handoff_active,
 )
 from agentos.persistence.postgres.schema import conversations
 
@@ -137,22 +137,11 @@ def _forward_secret_to_worker(
 
 
 def _is_secret_pending(active_request: dict[str, Any] | None) -> bool:
-    if not active_request:
-        return False
-    return (
-        str(active_request.get("kind") or "") == "secret"
-        and str(active_request.get("status") or "") in ACTIVE_HANDOFF_STATUSES
-    )
+    return is_secret_handoff_active(active_request)
 
 
 def _is_human_holding(active_request: dict[str, Any] | None, user_id: str) -> bool:
-    if not active_request:
-        return False
-    return (
-        str(active_request.get("status") or "") == "human"
-        and str(active_request.get("held_by") or "") == str(user_id)
-        and str(active_request.get("kind") or "") != "secret"
-    )
+    return is_human_holding_handoff(active_request, user_id=user_id)
 
 
 class _LoopbackCdpScreencastBridge:
@@ -305,7 +294,7 @@ def register_browser_control_routes(
             return JSONResponse(
                 {
                     "conversation_id": conversation_id,
-                    "holder": "human" if (active and active.get("status") in {"human", "taken"}) else "agent",
+                    "holder": "human" if _is_human_holding(active, principal.user_id) else "agent",
                     "active_request": active,
                     "session": session_summary,
                 }
@@ -366,11 +355,18 @@ def register_browser_control_routes(
                 request_id=payload.request_id if payload else None,
                 reason=(payload.reason if payload and payload.reason else "Controle manual assumido pelo usuário."),
             )
-            holder = (
-                "human"
-                if updated and str(updated.get("status") or "") not in TERMINAL_HANDOFF_STATUSES
-                else "agent"
-            )
+            if updated and str(updated.get("kind") or "").strip().lower() == "secret":
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "holder": "agent",
+                        "error": "CANNOT_TAKE_SECRET_HANDOFF",
+                        "message": "Não é possível assumir controle manual durante uma solicitação de segredo.",
+                        "request": updated,
+                    },
+                    status_code=409,
+                )
+            holder = "human" if _is_human_holding(updated, principal.user_id) else "agent"
             return JSONResponse({"holder": holder, "request": updated})
 
         return await run_in_threadpool(_sync)
@@ -462,15 +458,37 @@ def register_browser_control_routes(
                 snapshot_id=payload.snapshot_id,
             )
             if claimed is None:
+                existing = (
+                    store.get_request(payload.request_id, user_id=principal.user_id)
+                    if payload.request_id
+                    else None
+                )
+                actual_status = str((existing or {}).get("status") or "")
                 return JSONResponse(
                     {
                         "ok": False,
                         "error": "NO_PENDING_SECRET_HANDOFF",
+                        **({"status": actual_status} if actual_status else {}),
                         "message": "Não há solicitação pendente de preenchimento de segredo compatível para esta conversa.",
                     },
                     status_code=409,
                 )
             claimed_request_id = str(claimed["request_id"])
+            # R4-B04: re-check right before invoking the worker so a turn closed in the race
+            # never triggers CDP injection.
+            current_before_cdp = store.get_request(claimed_request_id, user_id=principal.user_id)
+            if current_before_cdp is None or str(current_before_cdp.get("status") or "") != "submitting":
+                actual_status = str((current_before_cdp or {}).get("status") or "cancelled")
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "HANDOFF_CLOSED_DURING_SUBMIT",
+                        "status": actual_status,
+                        "message": "A solicitação foi encerrada antes do preenchimento no navegador.",
+                        "request": current_before_cdp,
+                    },
+                    status_code=409,
+                )
             status_code, worker_resp = _forward_secret_to_worker(
                 worker_control_port=worker_port,
                 control_token=control_token,
@@ -480,6 +498,20 @@ def register_browser_control_routes(
                 secret_value=secret_raw,
             )
             if status_code != 200:
+                safe_error_code = str(worker_resp.get("error") or "SECRET_FILL_FAILED")[:64]
+                if safe_error_code == "HANDOFF_CLOSED_DURING_SUBMIT":
+                    latest = store.get_request(claimed_request_id, user_id=principal.user_id)
+                    actual_status = str((latest or {}).get("status") or worker_resp.get("status") or "cancelled")
+                    return JSONResponse(
+                        {
+                            "ok": False,
+                            "error": "HANDOFF_CLOSED_DURING_SUBMIT",
+                            "status": actual_status,
+                            "message": "A solicitação foi encerrada antes da conclusão do preenchimento.",
+                            "request": latest,
+                        },
+                        status_code=409,
+                    )
                 try:
                     store.cancel_request(
                         conversation_id,
@@ -488,7 +520,6 @@ def register_browser_control_routes(
                     )
                 except Exception:
                     pass
-                safe_error_code = str(worker_resp.get("error") or "SECRET_FILL_FAILED")[:64]
                 safe_messages = {
                     "SNAPSHOT_STALE": "O estado da página mudou desde o último snapshot. Solicite um novo preenchimento.",
                     "REF_NOT_FOUND": "O campo solicitado não foi encontrado na página atual.",
@@ -507,16 +538,30 @@ def register_browser_control_routes(
                     },
                     status_code=status_code,
                 )
-            updated = store.mark_secret_submitted(
+            # R4-B04: only respond HTTP 200 when the conditional submitting -> completed UPDATE
+            # affected 1 row; if the turn closed concurrently, return HTTP 409 with the real status.
+            transitioned, updated = store.complete_secret_request(
                 conversation_id,
                 principal.user_id,
                 request_id=claimed_request_id,
                 secret_ending=worker_resp.get("secret_ending"),
             )
+            if not transitioned or updated is None or str(updated.get("status") or "") != "completed":
+                actual_status = str((updated or {}).get("status") or "cancelled")
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "HANDOFF_CLOSED_DURING_SUBMIT",
+                        "status": actual_status,
+                        "message": "A solicitação foi encerrada antes da conclusão do preenchimento.",
+                        "request": updated,
+                    },
+                    status_code=409,
+                )
             return JSONResponse(
                 {
                     "ok": True,
-                    "status": "secret_submitted",
+                    "status": "completed",
                     "secret_ending": worker_resp.get("secret_ending"),
                     "request": updated,
                 }

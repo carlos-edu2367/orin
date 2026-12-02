@@ -12,45 +12,118 @@ from sqlalchemy.engine import Engine
 from agentos.persistence.postgres.schema import browser_cdp_sessions, browser_handoff_requests
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 
-# Single state machine for ``browser_handoff_requests`` (R3-B01/R3-B02/R3-B03):
-#   pending -> human/taken -> submitting -> released | secret_submitted | completed | cancelled | expired | interrupted
-# Every transition goes through ``transition_request`` (or ``close_turn_handoffs``) with a conditional
-# ``WHERE status IN (...)`` clause; terminal states NEVER transition back.
-ACTIVE_HANDOFF_STATUSES: frozenset[str] = frozenset({"pending", "human", "taken"})
-IN_FLIGHT_HANDOFF_STATUSES: frozenset[str] = frozenset({"pending", "human", "taken", "submitting"})
+# Single canonical state machine for ``browser_handoff_requests`` (R4-B02/R4-B03/R4-B04):
+#   help:   pending -> taken -> completed (or cancelled | expired | interrupted)
+#   secret: pending -> submitting -> completed (or cancelled | expired | interrupted)
+# Every write persists ONLY canonical statuses. Legacy names ("human", "released",
+# "secret_submitted") are read-only aliases normalized by ``normalize_handoff_status``.
+ACTIVE_HANDOFF_STATUSES: frozenset[str] = frozenset({"pending", "taken", "submitting"})
+IN_FLIGHT_HANDOFF_STATUSES: frozenset[str] = ACTIVE_HANDOFF_STATUSES
 TERMINAL_HANDOFF_STATUSES: frozenset[str] = frozenset(
-    {"released", "secret_submitted", "completed", "cancelled", "expired", "interrupted"}
+    {"completed", "cancelled", "expired", "interrupted"}
 )
+CANONICAL_HANDOFF_STATUSES: frozenset[str] = ACTIVE_HANDOFF_STATUSES | TERMINAL_HANDOFF_STATUSES
+LEGACY_HANDOFF_STATUS_ALIASES: Mapping[str, str] = {
+    "human": "taken",
+    "released": "completed",
+    "secret_submitted": "completed",
+}
+
+ALLOWED_HANDOFF_TRANSITIONS_BY_KIND: Mapping[str, Mapping[str, frozenset[str]]] = {
+    "help": {
+        "pending": frozenset({"taken", "completed", "cancelled", "expired", "interrupted"}),
+        "taken": frozenset({"taken", "completed", "cancelled", "expired", "interrupted"}),
+        "completed": frozenset(),
+        "cancelled": frozenset(),
+        "expired": frozenset(),
+        "interrupted": frozenset(),
+    },
+    "secret": {
+        "pending": frozenset({"submitting", "cancelled", "expired", "interrupted"}),
+        "submitting": frozenset({"completed", "cancelled", "expired", "interrupted"}),
+        "completed": frozenset(),
+        "cancelled": frozenset(),
+        "expired": frozenset(),
+        "interrupted": frozenset(),
+    },
+}
+
+# Union view kept for callers that inspect transitions without kind context.
 ALLOWED_HANDOFF_TRANSITIONS: Mapping[str, frozenset[str]] = {
-    "pending": frozenset(
-        {"human", "taken", "submitting", "released", "secret_submitted", "completed", "cancelled", "expired", "interrupted"}
-    ),
-    "human": frozenset(
-        {"human", "taken", "submitting", "released", "secret_submitted", "completed", "cancelled", "expired", "interrupted"}
-    ),
-    "taken": frozenset(
-        {"human", "taken", "submitting", "released", "secret_submitted", "completed", "cancelled", "expired", "interrupted"}
-    ),
-    "submitting": frozenset({"secret_submitted", "completed", "cancelled", "expired", "interrupted"}),
-    "released": frozenset(),
-    "secret_submitted": frozenset(),
+    "pending": frozenset({"taken", "submitting", "completed", "cancelled", "expired", "interrupted"}),
+    "taken": frozenset({"taken", "completed", "cancelled", "expired", "interrupted"}),
+    "submitting": frozenset({"completed", "cancelled", "expired", "interrupted"}),
     "completed": frozenset(),
     "cancelled": frozenset(),
     "expired": frozenset(),
     "interrupted": frozenset(),
 }
+
 VALID_HANDOFF_KINDS: frozenset[str] = frozenset({"help", "secret"})
 VALID_HANDOFF_SOURCES: frozenset[str] = frozenset({"model", "manual", "challenge"})
+
+
+def normalize_handoff_status(status: str | None) -> str:
+    """Map legacy read aliases ('human', 'released', 'secret_submitted') to canonical statuses."""
+    raw = str(status or "").strip().lower()
+    return LEGACY_HANDOFF_STATUS_ALIASES.get(raw, raw)
+
+
+def _expand_status_filter(statuses: Collection[str]) -> tuple[str, ...]:
+    """Expand canonical statuses to also match any legacy DB rows on read/WHERE clauses."""
+    canonical = {normalize_handoff_status(s) for s in statuses if str(s or "").strip()}
+    expanded = set(canonical)
+    for legacy, canon in LEGACY_HANDOFF_STATUS_ALIASES.items():
+        if canon in canonical:
+            expanded.add(legacy)
+    return tuple(sorted(expanded))
+
+
+def is_active_handoff_status(status: str | None) -> bool:
+    return normalize_handoff_status(status) in ACTIVE_HANDOFF_STATUSES
+
+
+def is_terminal_handoff_status(status: str | None) -> bool:
+    return normalize_handoff_status(status) in TERMINAL_HANDOFF_STATUSES
+
+
+def is_human_holding_handoff(
+    request: Mapping[str, Any] | None,
+    *,
+    user_id: str | None = None,
+) -> bool:
+    """Single source of truth for whether a human currently holds manual browser control (R4-B03)."""
+    if not request:
+        return False
+    if str(request.get("kind") or "").strip().lower() != "help":
+        return False
+    if normalize_handoff_status(str(request.get("status") or "")) != "taken":
+        return False
+    if user_id is not None and str(request.get("held_by") or "") != str(user_id):
+        return False
+    return True
+
+
+def is_secret_handoff_active(request: Mapping[str, Any] | None) -> bool:
+    """Single source of truth for whether live screencast MUST be paused for secret entry (R4-B02)."""
+    if not request:
+        return False
+    return (
+        str(request.get("kind") or "").strip().lower() == "secret"
+        and is_active_handoff_status(str(request.get("status") or ""))
+    )
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _row_to_dict(row: Any) -> dict[str, Any]:
+def _row_to_dict(row: Any, *, normalize_status: bool = True) -> dict[str, Any]:
     if row is None:
         return {}
     mapping = dict(row._mapping)
+    if normalize_status and "status" in mapping and mapping["status"] is not None:
+        mapping["status"] = normalize_handoff_status(str(mapping["status"]))
     for key in ("created_at", "updated_at", "resolved_at"):
         val = mapping.get(key)
         if isinstance(val, datetime):
@@ -90,6 +163,9 @@ class PostgresBrowserHandoffStore:
         clean_kind = str(kind or "help").strip().lower()
         if clean_kind not in VALID_HANDOFF_KINDS:
             raise ValueError(f"invalid handoff kind: {kind!r}")
+        clean_status = str(status if status is not None else "pending").strip().lower()
+        if clean_status != "pending":
+            raise ValueError(f"create_request only accepts initial status 'pending', got {status!r}")
         clean_source = str(source or "model").strip().lower()
         if clean_source not in VALID_HANDOFF_SOURCES:
             clean_source = "model"
@@ -101,7 +177,7 @@ class PostgresBrowserHandoffStore:
             "turn_id": str(turn_id or ""),
             "user_id": str(user_id),
             "kind": clean_kind,
-            "status": str(status),
+            "status": "pending",
             "source": clean_source,
             "reason": str(reason or "").strip()[:2000],
             "field_label": (str(field_label).strip()[:255] if field_label else None),
@@ -115,7 +191,11 @@ class PostgresBrowserHandoffStore:
         }
         with self._engine.begin() as conn:
             conn.execute(insert(browser_handoff_requests).values(**row_values))
-        return self.get_request(request_id) or {**row_values, "created_at": now.isoformat(), "updated_at": now.isoformat()}
+        return self.get_request(request_id) or {
+            **row_values,
+            "created_at": now.isoformat(),
+            "updated_at": now.isoformat(),
+        }
 
     def get_request(self, request_id: str, *, user_id: str | None = None) -> dict[str, Any] | None:
         stmt = select(browser_handoff_requests).where(browser_handoff_requests.c.request_id == str(request_id))
@@ -129,7 +209,7 @@ class PostgresBrowserHandoffStore:
         stmt = (
             select(browser_handoff_requests)
             .where(browser_handoff_requests.c.conversation_id == str(conversation_id))
-            .where(browser_handoff_requests.c.status.in_(tuple(ACTIVE_HANDOFF_STATUSES)))
+            .where(browser_handoff_requests.c.status.in_(_expand_status_filter(ACTIVE_HANDOFF_STATUSES)))
             .order_by(desc(browser_handoff_requests.c.created_at))
             .limit(1)
         )
@@ -139,7 +219,9 @@ class PostgresBrowserHandoffStore:
             row = conn.execute(stmt).first()
         return _row_to_dict(row) if row is not None else None
 
-    def list_requests(self, conversation_id: str, *, user_id: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    def list_requests(
+        self, conversation_id: str, *, user_id: str | None = None, limit: int = 20
+    ) -> list[dict[str, Any]]:
         stmt = (
             select(browser_handoff_requests)
             .where(browser_handoff_requests.c.conversation_id == str(conversation_id))
@@ -166,21 +248,34 @@ class PostgresBrowserHandoffStore:
     ) -> tuple[bool, dict[str, Any] | None]:
         """Single guarded state transition on ``browser_handoff_requests``.
 
-        Enforces ``ALLOWED_HANDOFF_TRANSITIONS`` with a conditional ``WHERE status IN (...)``
-        SQL update so terminal states can never transition back or be overwritten by races.
+        Enforces ``ALLOWED_HANDOFF_TRANSITIONS_BY_KIND`` with a conditional
+        ``WHERE kind = :kind AND status IN (...)`` SQL update and writes ONLY
+        canonical statuses so terminal states never transition back and
+        cross-kind transitions are impossible.
         """
-        target_status = str(to_status or "").strip()
-        if target_status not in ALLOWED_HANDOFF_TRANSITIONS:
+        target_status = normalize_handoff_status(to_status)
+        if target_status not in CANONICAL_HANDOFF_STATUSES:
             raise ValueError(f"invalid handoff target status: {to_status!r}")
+
+        current = self.get_request(request_id, user_id=user_id)
+        if current is None:
+            return False, None
+        effective_kind = str(current.get("kind") or "").strip().lower()
+        if kind is not None and effective_kind != str(kind).strip().lower():
+            return False, current
+        kind_table = ALLOWED_HANDOFF_TRANSITIONS_BY_KIND.get(effective_kind)
+        if kind_table is None:
+            return False, current
+
         valid_from = {
             src
-            for src, allowed in ALLOWED_HANDOFF_TRANSITIONS.items()
+            for src, allowed in kind_table.items()
             if target_status in allowed
         }
         if from_statuses is not None:
-            valid_from &= {str(s) for s in from_statuses}
+            valid_from &= {normalize_handoff_status(str(s)) for s in from_statuses}
         if not valid_from:
-            return False, self.get_request(request_id, user_id=user_id)
+            return False, current
 
         now = _utc_now()
         values: dict[str, Any] = {
@@ -197,14 +292,13 @@ class PostgresBrowserHandoffStore:
         stmt = (
             update(browser_handoff_requests)
             .where(browser_handoff_requests.c.request_id == str(request_id))
-            .where(browser_handoff_requests.c.status.in_(tuple(sorted(valid_from))))
+            .where(browser_handoff_requests.c.kind == effective_kind)
+            .where(browser_handoff_requests.c.status.in_(_expand_status_filter(valid_from)))
         )
         if user_id is not None:
             stmt = stmt.where(browser_handoff_requests.c.user_id == str(user_id))
         if conversation_id is not None:
             stmt = stmt.where(browser_handoff_requests.c.conversation_id == str(conversation_id))
-        if kind is not None:
-            stmt = stmt.where(browser_handoff_requests.c.kind == str(kind))
 
         with self._engine.begin() as conn:
             res = conn.execute(stmt.values(**values))
@@ -218,18 +312,18 @@ class PostgresBrowserHandoffStore:
         conversation_id: str | None = None,
         new_status: str = "interrupted",
     ) -> int:
-        """Close any non-terminal handoff belonging to ``turn_id`` on turn cancel/failure/exit."""
+        """Close any active handoff belonging to ``turn_id`` on turn cancel/failure/exit."""
         clean_turn = str(turn_id or "").strip()
         if not clean_turn:
             return 0
-        target_status = str(new_status or "interrupted").strip()
+        target_status = normalize_handoff_status(new_status or "interrupted")
         if target_status not in {"cancelled", "interrupted", "expired"}:
             raise ValueError(f"invalid turn-close handoff status: {new_status!r}")
         now = _utc_now()
         stmt = (
             update(browser_handoff_requests)
             .where(browser_handoff_requests.c.turn_id == clean_turn)
-            .where(browser_handoff_requests.c.status.in_(tuple(sorted(IN_FLIGHT_HANDOFF_STATUSES))))
+            .where(browser_handoff_requests.c.status.in_(_expand_status_filter(ACTIVE_HANDOFF_STATUSES)))
         )
         if conversation_id:
             stmt = stmt.where(browser_handoff_requests.c.conversation_id == str(conversation_id))
@@ -245,21 +339,21 @@ class PostgresBrowserHandoffStore:
         *,
         new_status: str = "cancelled",
     ) -> dict[str, Any] | None:
-        """Atomically mark a non-terminal handoff as ``cancelled`` or ``interrupted``."""
+        """Atomically mark an active handoff as ``cancelled`` or ``interrupted``."""
         target_status = "interrupted" if str(new_status) == "interrupted" else "cancelled"
         _, row = self.transition_request(
             request_id,
             target_status,
-            from_statuses=IN_FLIGHT_HANDOFF_STATUSES,
+            from_statuses=ACTIVE_HANDOFF_STATUSES,
         )
         return row
 
     def expire_request(self, request_id: str) -> dict[str, Any] | None:
-        """Atomically mark a non-terminal handoff as ``expired``."""
+        """Atomically mark an active handoff as ``expired``."""
         _, row = self.transition_request(
             request_id,
             "expired",
-            from_statuses=IN_FLIGHT_HANDOFF_STATUSES,
+            from_statuses=ACTIVE_HANDOFF_STATUSES,
         )
         return row
 
@@ -277,25 +371,38 @@ class PostgresBrowserHandoffStore:
             else self.get_active_request(conversation_id, user_id=user_id)
         )
         if target is None or target.get("conversation_id") != str(conversation_id):
-            return self.create_request(
+            created = self.create_request(
                 conversation_id=conversation_id,
                 turn_id="",
                 user_id=user_id,
                 kind="help",
                 source="manual",
                 reason=reason,
-                status="human",
+                status="pending",
+            )
+            _, taken = self.transition_request(
+                str(created["request_id"]),
+                "taken",
+                from_statuses={"pending"},
+                user_id=user_id,
+                conversation_id=conversation_id,
+                kind="help",
                 held_by=user_id,
             )
-        # Terminal requests NEVER transition back to active/human.
-        if str(target.get("status") or "") in TERMINAL_HANDOFF_STATUSES:
+            return taken or created
+        # Terminal requests NEVER transition back to active/taken.
+        if is_terminal_handoff_status(str(target.get("status") or "")):
+            return target
+        # R4-B03: kind='secret' NEVER transitions to 'taken' (refused without mutating).
+        if str(target.get("kind") or "").strip().lower() != "help":
             return target
         _, updated = self.transition_request(
             str(target["request_id"]),
-            "human",
-            from_statuses=ACTIVE_HANDOFF_STATUSES,
+            "taken",
+            from_statuses={"pending", "taken"},
             user_id=user_id,
             conversation_id=conversation_id,
+            kind="help",
             held_by=user_id,
         )
         return updated or target
@@ -307,7 +414,35 @@ class PostgresBrowserHandoffStore:
         *,
         request_id: str | None = None,
     ) -> dict[str, Any] | None:
-        return self._resolve(conversation_id, user_id, new_status="released", request_id=request_id)
+        target = (
+            self.get_request(request_id, user_id=user_id)
+            if request_id
+            else self.get_active_request(conversation_id, user_id=user_id)
+        )
+        if target is None or target.get("conversation_id") != str(conversation_id):
+            return None
+        target_kind = str(target.get("kind") or "").strip().lower()
+        if target_kind == "secret":
+            # R4-B03: releasing a secret request without submitting a secret NEVER succeeds;
+            # it transitions explicitly to 'cancelled'.
+            _, updated = self.transition_request(
+                str(target["request_id"]),
+                "cancelled",
+                from_statuses=ACTIVE_HANDOFF_STATUSES,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                kind="secret",
+            )
+            return updated
+        _, updated = self.transition_request(
+            str(target["request_id"]),
+            "completed",
+            from_statuses={"pending", "taken"},
+            user_id=user_id,
+            conversation_id=conversation_id,
+            kind="help",
+        )
+        return updated
 
     def cancel_request(
         self,
@@ -327,7 +462,7 @@ class PostgresBrowserHandoffStore:
         field_ref: str | None = None,
         snapshot_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Atomically claim a pending kind='secret' handoff for single-use submission (B-08)."""
+        """Atomically claim a pending kind='secret' handoff (pending -> submitting) for single-use submission."""
         clean_conv = str(conversation_id)
         clean_user = str(user_id)
         clean_req = str(request_id).strip() if request_id else None
@@ -340,7 +475,7 @@ class PostgresBrowserHandoffStore:
                 .where(browser_handoff_requests.c.conversation_id == clean_conv)
                 .where(browser_handoff_requests.c.user_id == clean_user)
                 .where(browser_handoff_requests.c.kind == "secret")
-                .where(browser_handoff_requests.c.status.in_(tuple(sorted(ACTIVE_HANDOFF_STATUSES))))
+                .where(browser_handoff_requests.c.status == "pending")
                 .order_by(desc(browser_handoff_requests.c.created_at))
                 .limit(1)
             )
@@ -360,12 +495,43 @@ class PostgresBrowserHandoffStore:
         transitioned, claimed = self.transition_request(
             target_id,
             "submitting",
-            from_statuses=ACTIVE_HANDOFF_STATUSES,
+            from_statuses={"pending"},
             user_id=clean_user,
             conversation_id=clean_conv,
             kind="secret",
         )
         return claimed if transitioned else None
+
+    def complete_secret_request(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        request_id: str | None = None,
+        secret_ending: str | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically complete a claimed kind='secret' handoff (submitting -> completed) (R4-B03/R4-B04).
+
+        Returns ``(transitioned, current_row)`` where ``transitioned`` is True ONLY when the
+        conditional SQL UPDATE ``WHERE kind='secret' AND status='submitting'`` affected 1 row.
+        """
+        target = (
+            self.get_request(request_id, user_id=user_id)
+            if request_id
+            else self.get_active_request(conversation_id, user_id=user_id)
+        )
+        if target is None or target.get("conversation_id") != str(conversation_id):
+            return False, None
+        safe_ending = str(secret_ending).strip()[:32] if secret_ending else None
+        return self.transition_request(
+            str(target["request_id"]),
+            "completed",
+            from_statuses={"submitting"},
+            user_id=user_id,
+            conversation_id=conversation_id,
+            kind="secret",
+            secret_ending=safe_ending,
+        )
 
     def mark_secret_submitted(
         self,
@@ -375,15 +541,14 @@ class PostgresBrowserHandoffStore:
         request_id: str | None = None,
         secret_ending: str | None = None,
     ) -> dict[str, Any] | None:
-        # Never persist the secret value itself; only an optional safe non-sensitive ending mask.
-        safe_ending = str(secret_ending).strip()[:32] if secret_ending else None
-        return self._resolve(
+        """Complete a claimed kind='secret' handoff; returns the row only when submitting->completed succeeded."""
+        transitioned, updated = self.complete_secret_request(
             conversation_id,
             user_id,
-            new_status="secret_submitted",
             request_id=request_id,
-            secret_ending=safe_ending,
+            secret_ending=secret_ending,
         )
+        return updated if transitioned else None
 
     def _resolve(
         self,
@@ -393,6 +558,7 @@ class PostgresBrowserHandoffStore:
         new_status: str,
         request_id: str | None = None,
         secret_ending: str | None = None,
+        kind: str | None = None,
     ) -> dict[str, Any] | None:
         target = (
             self.get_request(request_id, user_id=user_id)
@@ -404,9 +570,10 @@ class PostgresBrowserHandoffStore:
         _, updated = self.transition_request(
             str(target["request_id"]),
             str(new_status),
-            from_statuses=IN_FLIGHT_HANDOFF_STATUSES,
+            from_statuses=ACTIVE_HANDOFF_STATUSES,
             user_id=user_id,
             conversation_id=conversation_id,
+            kind=kind,
             secret_ending=secret_ending,
         )
         return updated
@@ -432,7 +599,7 @@ class PostgresBrowserHandoffStore:
             if callable(is_cancelled) and is_cancelled():
                 return self.cancel_request_by_id(request_id, new_status="cancelled")
             row = self.get_request(request_id)
-            if row is None or str(row.get("status") or "") in TERMINAL_HANDOFF_STATUSES:
+            if row is None or is_terminal_handoff_status(str(row.get("status") or "")):
                 return row
             if time.monotonic() >= deadline:
                 return self.expire_request(request_id)
@@ -449,7 +616,7 @@ class PostgresBrowserHandoffStore:
         proxy_port: int,
         worker_control_port: int,
         control_token: str,
-        pid: int,
+        pid: int = 0,
         status: str = "active",
         latest_snapshot_id: str | None = None,
     ) -> dict[str, Any]:
@@ -509,7 +676,7 @@ class PostgresBrowserHandoffStore:
             row = conn.execute(stmt).first()
         if row is None:
             return None
-        data = _row_to_dict(row)
+        data = _row_to_dict(row, normalize_status=False)
         if decrypt_token:
             raw_ct = str(data.get("control_token_ciphertext") or "")
             data["control_token"] = self._get_cipher().decrypt(raw_ct) if raw_ct else ""
@@ -536,8 +703,18 @@ class PostgresBrowserHandoffStore:
 
 __all__ = [
     "ACTIVE_HANDOFF_STATUSES",
+    "ALLOWED_HANDOFF_TRANSITIONS",
+    "ALLOWED_HANDOFF_TRANSITIONS_BY_KIND",
+    "CANONICAL_HANDOFF_STATUSES",
+    "IN_FLIGHT_HANDOFF_STATUSES",
+    "LEGACY_HANDOFF_STATUS_ALIASES",
     "PostgresBrowserHandoffStore",
     "TERMINAL_HANDOFF_STATUSES",
     "VALID_HANDOFF_KINDS",
     "VALID_HANDOFF_SOURCES",
+    "is_active_handoff_status",
+    "is_human_holding_handoff",
+    "is_secret_handoff_active",
+    "is_terminal_handoff_status",
+    "normalize_handoff_status",
 ]
