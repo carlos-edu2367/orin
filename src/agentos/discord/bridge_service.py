@@ -45,6 +45,8 @@ from agentos.uploads.staging import UploadStaging
 import inspect
 import mimetypes
 
+from agentos.channels.adapter import ChannelDecisionCard, ChannelProgressUpdate
+from .adapter import DiscordChannelAdapter
 from .audio_transcriber import (
     DiscordAudioTranscriber,
     DiscordAudioTranscriptionError,
@@ -678,15 +680,18 @@ class SessionWatchCoordinator:
 
         # 1. Live Progress Card creation or debounced PATCH (skipped for unsolicited `code_auto` unless card already exists)
         if rest_client is not None and channel_id and (not is_auto_watch or progress_msg_id):
+            adapter = self._bridge._channel_adapter_for(rest_client)
             embed = build_live_progress_embed(snapshot)
             if is_terminal:
                 if progress_msg_id:
                     try:
-                        await rest_client.edit_message(
+                        await adapter.upsert_progress(
                             channel_id,
-                            progress_msg_id,
-                            embeds=[embed],
-                            components=build_progress_components(None, active=False),
+                            ChannelProgressUpdate(
+                                message_id=progress_msg_id,
+                                embed=embed,
+                                components=build_progress_components(None, active=False),
+                            ),
                         )
                         watch_updates["last_digest_hash"] = digest_hash
                         watch_updates["last_patched_at"] = now
@@ -699,13 +704,16 @@ class SessionWatchCoordinator:
                         )
                 elif not target_turn_missing:
                     try:
-                        sent = await rest_client.send_message(
+                        created_id = await adapter.upsert_progress(
                             channel_id,
-                            embeds=[embed],
-                            components=[],
+                            ChannelProgressUpdate(
+                                message_id=None,
+                                embed=embed,
+                                components=[],
+                            ),
                         )
-                        if sent.get("id"):
-                            progress_msg_id = str(sent["id"])
+                        if created_id:
+                            progress_msg_id = created_id
                             watch_updates["discord_progress_message_id"] = progress_msg_id
                             watch_updates["last_digest_hash"] = digest_hash
                             watch_updates["last_patched_at"] = now
@@ -737,15 +745,18 @@ class SessionWatchCoordinator:
                     components = build_progress_components(stop_binding_id, active=True)
                     if will_send:
                         try:
-                            sent = await rest_client.send_message(
+                            created_id = await adapter.upsert_progress(
                                 channel_id,
-                                embeds=[embed],
-                                components=components,
+                                ChannelProgressUpdate(
+                                    message_id=None,
+                                    embed=embed,
+                                    components=components,
+                                ),
                             )
                             self._patch_backoff_until.pop(watch.watch_id, None)
                             self._patch_failures.pop(watch.watch_id, None)
-                            if sent.get("id"):
-                                progress_msg_id = str(sent["id"])
+                            if created_id:
+                                progress_msg_id = created_id
                                 watch_updates["discord_progress_message_id"] = progress_msg_id
                                 watch_updates["last_digest_hash"] = digest_hash
                                 watch_updates["last_patched_at"] = now
@@ -761,11 +772,13 @@ class SessionWatchCoordinator:
                             _LOGGER.warning("Could not create progress card for watch %s", watch.watch_id, exc_info=True)
                     elif will_edit and progress_msg_id:
                         try:
-                            await rest_client.edit_message(
+                            await adapter.upsert_progress(
                                 channel_id,
-                                progress_msg_id,
-                                embeds=[embed],
-                                components=components,
+                                ChannelProgressUpdate(
+                                    message_id=progress_msg_id,
+                                    embed=embed,
+                                    components=components,
+                                ),
                             )
                             self._patch_backoff_until.pop(watch.watch_id, None)
                             self._patch_failures.pop(watch.watch_id, None)
@@ -937,6 +950,9 @@ class DiscordBridgeService:
     def _get_rest_client(self, user_id: str) -> DiscordRestClient | None:
         runner = self._runners.get(user_id)
         return runner.rest_client if runner is not None else None
+
+    def _channel_adapter_for(self, rest_client: DiscordRestClient) -> DiscordChannelAdapter:
+        return DiscordChannelAdapter(rest_client)
 
     def _managed_root_for(self, user_id: str) -> Path:
         if self._workspace_root is not None:
@@ -1342,7 +1358,7 @@ class DiscordBridgeService:
                         raise DiscordAttachmentError(
                             f"O arquivo `{filename}` excede o orçamento total de anexos por mensagem ({total_limit} bytes)."
                         )
-                    file_bytes = await rest_client.download_attachment(att_url, max_bytes=remaining_budget)
+                    file_bytes = await self._channel_adapter_for(rest_client).fetch_audio(att_url, max_bytes=remaining_budget)
                     total_downloaded_bytes += len(file_bytes)
 
                     classified_kind: str | None = None
@@ -2025,31 +2041,28 @@ class DiscordBridgeService:
         if outgoing_files and attached_tokens:
             cleaned_text = strip_attached_workspace_links(cleaned_text, attached_tokens)
 
-        chunks = split_discord_markdown(cleaned_text)
-
         turn_state = str(target_turn.get("state") or conversation_snapshot.get("state") or "").strip().lower()
-        if not chunks and not outgoing_files:
+        delivery_text = cleaned_text
+        if not split_discord_markdown(delivery_text) and not outgoing_files:
             if turn_state in {"failed", "error"}:
                 err_code = str(target_turn.get("error") or target_turn.get("error_code") or "falha na execução").strip()
-                chunks = [f"⚠️ Não foi possível concluir o turno do Orin Friend ({err_code})."]
+                delivery_text = f"⚠️ Não foi possível concluir o turno do Orin Friend ({err_code})."
             elif turn_state != "waiting_user":
-                chunks = ["✅ Concluído."]
+                delivery_text = "✅ Concluído."
 
-        for idx, chunk in enumerate(chunks):
-            is_first = idx == 0
-            is_last = idx == len(chunks) - 1
-            await rest_client.send_message(
+        adapter = self._channel_adapter_for(rest_client)
+        if delivery_text.strip():
+            await adapter.send_text(
                 channel_id,
-                content=chunk,
-                files=outgoing_files if is_last and outgoing_files else None,
-                reply_to_message_id=reply_to_message_id if is_first else None,
+                delivery_text,
+                reply_to_message_id=reply_to_message_id,
+                attachments=outgoing_files,
             )
-
-        if not chunks and outgoing_files:
-            await rest_client.send_message(
+        elif outgoing_files:
+            await adapter.send_attachments(
                 channel_id,
-                content="",
-                files=outgoing_files,
+                outgoing_files,
+                caption="",
                 reply_to_message_id=reply_to_message_id,
             )
 
@@ -3969,19 +3982,20 @@ class DiscordBridgeService:
             "conversation_id": target_conversation_id,
         }
         embed, components = build_decision_card(prompt_data, bindings)
+        adapter = self._channel_adapter_for(rest_client)
         try:
-            sent = await rest_client.send_message(
-                channel_id,
-                embeds=[embed],
-                components=components,
+            msg_id = (
+                await adapter.publish_decision_card(
+                    channel_id,
+                    ChannelDecisionCard(embed=embed, components=components),
+                )
+                or ""
             )
         except Exception:
             _LOGGER.warning("Could not send decision card to Discord channel %s", channel_id, exc_info=True)
             if raise_on_error:
                 raise
             return None
-
-        msg_id = str(sent.get("id") or "").strip()
         if msg_id and bindings:
             await asyncio.to_thread(
                 self.discord_store.attach_binding_message,

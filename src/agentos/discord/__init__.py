@@ -1,6 +1,7 @@
 """Discord Gateway/REST bridge and session watch persistence for Orin Friend."""
 from __future__ import annotations
 
+from .adapter import DiscordChannelAdapter
 from .audio_transcriber import (
     AUDIO_EXTENSIONS,
     DISCORD_VOICE_MESSAGE_FLAG,
@@ -105,6 +106,7 @@ __all__ = [
     "DiscordAudioTranscriptionError",
     "DiscordBotConfig",
     "DiscordBridgeService",
+    "DiscordChannelAdapter",
     "DiscordFileAttachment",
     "DiscordGatewayClient",
     "DiscordInteractionBinding",

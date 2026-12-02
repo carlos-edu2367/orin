@@ -1113,3 +1113,107 @@ async def test_redteam_regressions_nonblocking_wakeup_outgoing_file_hardening_an
         release_slow_wakeup.set()
         await bridge.stop()
 
+
+def test_characterization_decision_flows_tool_permission_plan_and_session_answer(
+    bridge_env: dict[str, Any],
+) -> None:
+    """Characterization tests pinning _resolve_tool_permission, _submit_plan_decision, and _submit_session_answer (Etapa 3.21)."""
+    chat_store = bridge_env["chat_store"]
+    workspaces_root = bridge_env["workspaces_root"]
+    user_id = "user-char-321"
+
+    bridge = DiscordBridgeService(
+        discord_store=bridge_env["discord_store"],
+        chat_application=bridge_env["chat_app"],
+        uploads=bridge_env["uploads"],
+        workspace_root=workspaces_root,
+        rest_client_factory=bridge_env["rest_factory"],
+    )
+
+    # 1. _resolve_tool_permission: resolves allow_once on broker & rejects invalid standing rule on requires_human
+    receipt = chat_store.create(
+        user_id=user_id,
+        message="Iniciar sessão code",
+        provider="openai",
+        model_id="gpt-5",
+        idempotency_key="char_perm_1",
+        code_mode="code",
+        permission_mode="plan_mode",
+    )
+    conv_id = receipt.conversation_id
+    ws_dir = workspaces_root / conv_id
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    broker = ToolPermissionBroker(ws_dir)
+
+    req_human = broker.create_request(
+        conversation_id=conv_id,
+        turn_id=receipt.turn_id,
+        tool_name="forget_memory",
+        arguments={"memory_id": "m-char-1"},
+        requires_human=True,
+    )
+    rejected = bridge._resolve_tool_permission(
+        user_id,
+        conv_id,
+        request_id=req_human["request_id"],
+        decision="allow_always",
+        workspace_root_hint=str(ws_dir),
+    )
+    assert rejected["status"] == "rejected"
+    assert rejected["error_code"] == "STANDING_RULE_NOT_ALLOWED"
+
+    approved = bridge._resolve_tool_permission(
+        user_id,
+        conv_id,
+        request_id=req_human["request_id"],
+        decision="allow_once",
+        workspace_root_hint=str(ws_dir),
+    )
+    assert approved["decision"] == "allow_once"
+    assert approved["allowed"] is True
+
+    # 2. _submit_plan_decision: approving in plan_mode switches permission_mode -> accept_edits and opens a new turn
+    claimed = chat_store.claim(receipt.turn_id)
+    assert claimed is not None
+    chat_store.delta(claimed, "Plano pronto.")
+    chat_store.finish(claimed)
+
+    new_plan_turn_id = bridge._submit_plan_decision(
+        user_id=user_id,
+        target_conversation_id=conv_id,
+        decision="approve",
+        feedback="Pode executar",
+        binding_id="bind-plan-1",
+        channel_id="222333444555666777",
+    )
+    assert new_plan_turn_id
+    updated_conv = chat_store.get(conv_id, user_id)
+    assert updated_conv["permission_mode"] == "accept_edits"
+
+    # 3. _submit_session_answer: when idle creates a new turn; when live enqueues input into the live turn
+    plan_claimed = chat_store.claim(new_plan_turn_id)
+    assert plan_claimed is not None
+    # Live turn path: enqueue_input/enqueue returns empty string (stayed in live turn)
+    live_res = bridge._submit_session_answer(
+        user_id=user_id,
+        target_conversation_id=conv_id,
+        answer_text="Opção A",
+        binding_id="bind-ans-live",
+        channel_id="222333444555666777",
+    )
+    assert live_res == ""
+
+    # Finish live turn -> idle path opens a fresh turn
+    chat_store.delta(plan_claimed, "Concluído.")
+    chat_store.finish(plan_claimed)
+    idle_turn_id = bridge._submit_session_answer(
+        user_id=user_id,
+        target_conversation_id=conv_id,
+        answer_text="Continuar fase 2",
+        binding_id="bind-ans-idle",
+        channel_id="222333444555666777",
+    )
+    assert idle_turn_id
+    assert idle_turn_id != new_plan_turn_id
+
+
