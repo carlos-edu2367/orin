@@ -361,6 +361,12 @@ class _RuntimeStore:
         checker = getattr(self._store, "has_external_tool_calls", None)
         return bool(checker(conversation_id)) if callable(checker) else False
 
+    def list_completed_conversations_since(self, user_id: str, since: Any, *, limit: int = 50):
+        lister = getattr(self._store, "list_completed_conversations_since", None)
+        if not callable(lister):
+            return []
+        return lister(user_id, since, limit=limit)
+
 
 class _ConversationContextManager:
     """Reference-only context adapter for the conversational Kernel boundary."""

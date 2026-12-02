@@ -209,6 +209,8 @@ class ConsolidationState:
             "last_error": rec.get("last_error"),
             "last_memories_proposed": int(rec.get("last_memories_proposed") or 0),
             "last_skills_proposed": int(rec.get("last_skills_proposed") or 0),
+            "last_conversations_processed": int(rec.get("last_conversations_processed") or 0),
+            "last_conversations_tainted": int(rec.get("last_conversations_tainted") or 0),
             "last_trigger_source": rec.get("last_trigger_source"),
             "turns": int(rec.get("turns") or 0),
         }
@@ -249,9 +251,11 @@ class ConsolidationState:
         now: datetime | None = None,
         memories_proposed: int = 0,
         skills_proposed: int = 0,
+        conversations_processed: int = 0,
+        conversations_tainted: int = 0,
         trigger_source: str = "automatic",
     ) -> dict[str, Any]:
-        """Record a successful consolidation, updating ``last_run`` and resetting ``turns`` (R-33)."""
+        """Record a successful consolidation, updating ``last_run`` and resetting ``turns`` (R-33, R-54)."""
         current_now = now or datetime.now(UTC)
         with _LOCK, _file_lock(self.path) as locked:
             if not locked:
@@ -267,6 +271,8 @@ class ConsolidationState:
                 "last_error": None,
                 "last_memories_proposed": max(0, int(memories_proposed)),
                 "last_skills_proposed": max(0, int(skills_proposed)),
+                "last_conversations_processed": max(0, int(conversations_processed)),
+                "last_conversations_tainted": max(0, int(conversations_tainted)),
                 "last_trigger_source": str(trigger_source or "automatic"),
             }
             data[user_id] = updated
@@ -660,12 +666,16 @@ class MemoryConsolidator:
         kind: str,
         scope: str | None,
         is_legacy: bool,
+        tainted: bool = False,
     ) -> dict[str, Any] | None:
         from agentos.memory.provenance import build_write_context_from_turn
 
-        confidence = 0.75
+        confidence = 0.55 if tainted else 0.75
+        turn_state: dict[str, Any] = {"is_consolidator": True, "conversation_id": self.conversation_id}
+        if tainted:
+            turn_state["tool_calls"] = [{"tool_name": "web_search"}]
         write_ctx = build_write_context_from_turn(
-            {"is_consolidator": True, "conversation_id": self.conversation_id},
+            turn_state,
             actor="consolidator",
         )
         if not is_legacy and scope in VALID_MEMORY_SCOPES:
@@ -678,6 +688,7 @@ class MemoryConsolidator:
                     source="consolidation",
                     scope_type=scope,
                     context=write_ctx,
+                    quarantine_enabled=True if tainted else None,
                 )
                 return dict(res) if isinstance(res, Mapping) else {"created": True}
             except TypeError:
@@ -689,10 +700,22 @@ class MemoryConsolidator:
                         confidence=confidence,
                         source="consolidation",
                         scope_type=scope,
+                        context=write_ctx,
                     )
                     return dict(res) if isinstance(res, Mapping) else {"created": True}
                 except TypeError:
-                    pass
+                    try:
+                        res = self.memory_store.save(
+                            fact,
+                            tags,
+                            kind=kind,
+                            confidence=confidence,
+                            source="consolidation",
+                            scope_type=scope,
+                        )
+                        return dict(res) if isinstance(res, Mapping) else {"created": True}
+                    except TypeError:
+                        pass
         try:
             res = self.memory_store.save(
                 fact,
@@ -701,17 +724,29 @@ class MemoryConsolidator:
                 confidence=confidence,
                 source="consolidation",
                 context=write_ctx,
+                quarantine_enabled=True if tainted else None,
             )
             return dict(res) if isinstance(res, Mapping) else {"created": True}
         except TypeError:
-            res = self.memory_store.save(
-                fact,
-                tags,
-                kind=kind,
-                confidence=confidence,
-                source="consolidation",
-            )
-            return dict(res) if isinstance(res, Mapping) else {"created": True}
+            try:
+                res = self.memory_store.save(
+                    fact,
+                    tags,
+                    kind=kind,
+                    confidence=confidence,
+                    source="consolidation",
+                    context=write_ctx,
+                )
+                return dict(res) if isinstance(res, Mapping) else {"created": True}
+            except TypeError:
+                res = self.memory_store.save(
+                    fact,
+                    tags,
+                    kind=kind,
+                    confidence=confidence,
+                    source="consolidation",
+                )
+                return dict(res) if isinstance(res, Mapping) else {"created": True}
 
     def run(
         self,
@@ -811,6 +846,7 @@ class MemoryConsolidator:
                     kind=kind,
                     scope=scope,
                     is_legacy=is_legacy,
+                    tainted=bool(had_untrusted_external_input),
                 )
             except Exception:  # noqa: BLE001 - one bad fact never stops the rest
                 continue
@@ -848,7 +884,7 @@ class MemoryConsolidator:
                     pass
 
         supersede_fn = getattr(self.memory_store, "supersede_memory", None)
-        if callable(supersede_fn):
+        if callable(supersede_fn) and not bool(had_untrusted_external_input):
             for sup in parsed["supersedes"]:
                 old_id = str(sup.get("old_memory_id") or "").strip()
                 new_idx = sup.get("new_fact_index")
@@ -903,6 +939,84 @@ class MemoryConsolidator:
                             pass
 
         return saved
+
+    def run_batch(
+        self,
+        user_id: str,
+        conversations: Sequence[Mapping[str, Any]],
+        *,
+        now: datetime | None = None,
+        state: ConsolidationState | None = None,
+        trigger_source: str = "automatic",
+        existing_memories: Sequence[Mapping[str, Any]] | None = None,
+        existing_skills: Sequence[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Consolidate a batch of completed conversations since ``last_run`` with per-conversation taint tracking (R-54).
+
+        Updates ``last_run`` via ``state.complete_run(...)`` ONLY if every conversation succeeds.
+        On failure, releases the lock via ``state.release_run(...)`` without advancing ``last_run``.
+        """
+        self.user_id = str(user_id or self.user_id or "")
+        total_memories = 0
+        total_skills = 0
+        processed = 0
+        tainted_count = 0
+        orig_conv_id = self.conversation_id
+        orig_project_id = self.project_id
+
+        try:
+            for item in conversations:
+                if not isinstance(item, Mapping):
+                    continue
+                history = item.get("history")
+                if not isinstance(history, Sequence) or not history:
+                    continue
+                tool_ledger_raw = item.get("tool_ledger")
+                tool_ledger = tuple(tool_ledger_raw) if isinstance(tool_ledger_raw, Sequence) else ()
+                explicit_taint = bool(item.get("had_untrusted_external_input"))
+                is_tainted = explicit_taint or bool(_has_untrusted_external_input(history, tool_ledger))
+                if is_tainted:
+                    tainted_count += 1
+                self.conversation_id = str(item.get("conversation_id") or orig_conv_id or "") or None
+                if "project_id" in item:
+                    self.project_id = str(item.get("project_id") or "") or None
+                saved = self.run(
+                    history,
+                    tool_ledger=tool_ledger,
+                    had_untrusted_external_input=is_tainted,
+                    existing_memories=existing_memories,
+                    existing_skills=existing_skills,
+                )
+                total_memories += int(saved or 0)
+                total_skills += int(getattr(self, "last_skills_proposed", 0) or 0)
+                processed += 1
+        except Exception as exc:
+            if state is not None:
+                state.release_run(self.user_id, error=str(exc), now=now)
+            raise
+        finally:
+            self.conversation_id = orig_conv_id
+            self.project_id = orig_project_id
+
+        self.last_skills_proposed = total_skills
+        self.last_conversations_processed = processed
+        self.last_conversations_tainted = tainted_count
+        if state is not None:
+            state.complete_run(
+                self.user_id,
+                now=now,
+                memories_proposed=total_memories,
+                skills_proposed=total_skills,
+                conversations_processed=processed,
+                conversations_tainted=tainted_count,
+                trigger_source=trigger_source,
+            )
+        return {
+            "conversations_processed": processed,
+            "conversations_tainted": tainted_count,
+            "memories_proposed": total_memories,
+            "skills_proposed": total_skills,
+        }
 
 
 __all__ = [

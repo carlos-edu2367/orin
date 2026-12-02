@@ -8481,15 +8481,29 @@ class TurnSession:
                     on_skill_proposed=_on_skill_proposed,
                     available_tools=available_tools,
                 )
-                saved_count = consolidator.run(
-                    history,
-                    tool_ledger=tool_ledger,
-                    had_untrusted_external_input=True if external_taint else None,
-                )
+                batch_conversations: list[dict[str, Any]] = []
+                lister = getattr(self.store, "list_completed_conversations_since", None)
+                if callable(lister):
+                    try:
+                        last_run_iso = state.status(user_id).get("last_run")
+                        batch_conversations = list(lister(user_id, last_run_iso, limit=50))
+                    except Exception:  # noqa: BLE001
+                        batch_conversations = []
+                if not batch_conversations:
+                    batch_conversations = [{
+                        "conversation_id": conversation_id,
+                        "project_id": project_id,
+                        "history": history,
+                        "tool_ledger": tool_ledger,
+                        "had_untrusted_external_input": bool(external_taint),
+                    }]
+                batch_summary = consolidator.run_batch(user_id, batch_conversations)
                 state.complete_run(
                     user_id,
-                    memories_proposed=int(saved_count or 0),
-                    skills_proposed=int(getattr(consolidator, "last_skills_proposed", 0)),
+                    memories_proposed=int(batch_summary["memories_proposed"]),
+                    skills_proposed=int(batch_summary["skills_proposed"]),
+                    conversations_processed=int(batch_summary["conversations_processed"]),
+                    conversations_tainted=int(batch_summary["conversations_tainted"]),
                     trigger_source="automatic",
                 )
             except Exception as exc:  # noqa: BLE001 - consolidation is best effort

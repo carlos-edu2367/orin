@@ -2186,6 +2186,85 @@ class PostgresChatStore:
             limit=limit,
         )
 
+    def list_completed_conversations_since(
+        self,
+        user_id: str,
+        since: datetime | str | None,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """Return completed conversations for ``user_id`` with turns finished since ``since`` in ascending order (R-54)."""
+        safe_limit = max(1, min(int(limit), 200))
+        since_dt: datetime | None = None
+        if isinstance(since, datetime):
+            since_dt = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+        elif isinstance(since, str) and since.strip():
+            raw = since.strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(raw)
+                since_dt = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+            except ValueError:
+                since_dt = None
+
+        conditions = [
+            conversation_turns.c.user_id == str(user_id),
+            conversation_turns.c.state == "completed",
+        ]
+        if since_dt is not None:
+            conditions.append(
+                (conversation_turns.c.finished_at >= since_dt)
+                | (
+                    conversation_turns.c.finished_at.is_(None)
+                    & (conversation_turns.c.created_at >= since_dt)
+                )
+            )
+        with self._engine.connect() as conn:
+            turn_rows = conn.execute(
+                select(conversation_turns)
+                .where(*conditions)
+                .order_by(conversation_turns.c.finished_at.asc(), conversation_turns.c.id.asc())
+            ).mappings().all()
+
+        # Keep the latest completed turn per conversation, ordered chronologically ascending by first/latest completion.
+        by_conv: dict[str, dict[str, object]] = {}
+        conv_order: list[str] = []
+        for row in turn_rows:
+            cid = str(row["conversation_id"])
+            if cid not in by_conv:
+                conv_order.append(cid)
+            by_conv[cid] = dict(row)
+
+        results: list[dict[str, object]] = []
+        for cid in conv_order[:safe_limit]:
+            turn = by_conv[cid]
+            try:
+                history = list(self.history_for_turn(turn))
+            except Exception:
+                history = []
+            try:
+                ledger = list(self.tool_ledger(turn, limit=200))
+            except Exception:
+                ledger = []
+            try:
+                ext_taint = bool(self.has_external_tool_calls(cid))
+            except Exception:
+                ext_taint = False
+            ts = turn.get("finished_at") or turn.get("created_at")
+            results.append({
+                "conversation_id": cid,
+                "turn_id": str(turn.get("turn_id") or ""),
+                "project_id": turn.get("project_id"),
+                "provider": turn.get("provider"),
+                "model_id": turn.get("model_id"),
+                "completed_at": ts.isoformat() if isinstance(ts, datetime) else (str(ts) if ts else None),
+                "history": history,
+                "tool_ledger": ledger,
+                "had_untrusted_external_input": ext_taint,
+            })
+        return results
+
     @classmethod
     def _query_activity_window(
         cls,
@@ -4433,6 +4512,9 @@ class ChatApplication:
 
     def has_external_tool_calls(self, conversation_id: str) -> bool:
         return self.store.has_external_tool_calls(conversation_id)
+
+    def list_completed_conversations_since(self, user_id: str, since: datetime | str | None, *, limit: int = 50) -> list[dict[str, object]]:
+        return self.store.list_completed_conversations_since(user_id, since, limit=limit)
     def ensure_friend_conversation(self, user_id: str, **kwargs):
         return self.store.ensure_friend_conversation(user_id, **kwargs)
     def list(self, user_id: str, *, mode: str | None = None):
