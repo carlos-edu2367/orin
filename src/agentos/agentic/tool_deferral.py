@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 CODE_MODE_CORE_TOOLS: frozenset[str] = frozenset({
-    "read_file", "view_file", "transcribe_pdf", "write_file", "edit_file", "notebook_edit",
+    "read_file", "view_file", "transcribe_pdf", "write_file", "edit_file", "notebook_edit", "send_file",
     "glob_files", "list_files", "search_files", "search_code", "project_map",
     "run_command", "powershell", "read_process_output", "stop_process", "verify_project",
     "enter_worktree", "exit_worktree", "preview_start", "preview_open", "preview_stop", "preview_logs",

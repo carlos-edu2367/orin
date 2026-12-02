@@ -7,6 +7,7 @@ from agentos.agentic.tools.files.read import SPECS as _files_read
 from agentos.agentic.tools.files.write import SPECS as _files_write
 from agentos.agentic.tools.files.edit import SPECS as _files_edit
 from agentos.agentic.tools.files.notebook import SPECS as _files_notebook
+from agentos.agentic.tools.files_delivery import SPECS as _files_delivery
 from agentos.agentic.tools.search.glob import SPECS as _search_glob
 from agentos.agentic.tools.search.grep import SPECS as _search_grep
 from agentos.agentic.tools.planning.plan_mode import SPECS as _planning_plan_mode
@@ -50,6 +51,7 @@ def default_registry() -> ToolRegistry:
         *_files_write,
         *_files_edit,
         *_files_notebook,
+        *_files_delivery,
         *_search_glob,
         *_search_grep,
         *_planning_plan_mode,

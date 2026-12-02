@@ -28,6 +28,7 @@ MAX_APPROVAL_DEPTH = MAX_ACTION_DEPTH + 2
 MAX_APPROVAL_ITEMS = 1600
 MAX_APPROVAL_TEXT = 2000
 MAX_CODE_PROPOSAL_TEXT = 16000
+MAX_OUTPUT_CHUNK_TEXT = 16_384
 _LARGE_BUDGET_KEYS = frozenset({
     "questions", "plugin", "server", "structured_patch", "artifacts",
     "permission_request", "todos", "code_session_proposal",
@@ -217,6 +218,17 @@ def _bounded(
                         if is_code_proposal
                         else (MAX_USER_QUESTION_TEXT if is_questions else MAX_APPROVAL_TEXT)
                     ),
+                    parent_key=normalized_key,
+                )
+            elif depth == 0 and key == "output_chunk" and isinstance(item, str):
+                result[key] = _bounded(
+                    item,
+                    depth=depth + 1,
+                    count=count,
+                    redact=redact,
+                    depth_limit=depth_limit,
+                    item_limit=item_limit,
+                    text_limit=MAX_OUTPUT_CHUNK_TEXT,
                     parent_key=normalized_key,
                 )
             elif depth == 0 and key in {"output_tail", "plan_content"} and isinstance(item, str):

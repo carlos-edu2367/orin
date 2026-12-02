@@ -1207,6 +1207,22 @@ export const TurnTimeline = memo(function TurnTimeline({
       )
     }
 
+    const deliveredEvent = group.events.find((ev) => {
+      const wf = ev.payload?.workspace_file
+      return wf && typeof wf === 'object' && typeof (wf as Record<string, unknown>).path === 'string'
+    })
+    if (deliveredEvent && conversationId) {
+      const wf = deliveredEvent.payload!.workspace_file as Record<string, unknown>
+      const wfPath = String(wf.path)
+      return (
+        <WorkspaceFileCard
+          reference={{ conversationId, path: wfPath }}
+          client={client}
+          onPreview={onPreview}
+        />
+      )
+    }
+
     if (first.toolPermission) {
       return renderToolPermissionTimelineNode(first, group)
     }

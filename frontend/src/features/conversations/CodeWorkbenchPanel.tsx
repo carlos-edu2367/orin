@@ -3,6 +3,7 @@ import { OPAQUE_LAUNCH_WARNING } from './activityTypes'
 import type { StartConversationPreviewOptions } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
 import type { StructuredPatchHunk } from './activityTypes'
+import { AnsiTerminalView } from './AnsiTerminalView'
 import { StructuredDiffView } from './WorkspaceFileCard'
 import { WorkbenchFileTree } from './WorkbenchFileTree'
 import { fileIconFor } from './workbenchTreeModel'
@@ -23,6 +24,7 @@ export type CodeWorkbenchTerminalEntry = {
   id: string
   command: string
   output?: string
+  chunks?: readonly string[]
   status?: 'running' | 'completed' | 'failed'
 }
 
@@ -995,8 +997,12 @@ export function CodeWorkbenchPanel({
                         {statusLabelForTerminal(entry.status)}
                       </span>
                     </header>
-                    {entry.output && (
-                      <pre className="code-workbench__terminal-output">{entry.output}</pre>
+                    {(entry.output || (entry.chunks && entry.chunks.length > 0)) && (
+                      <AnsiTerminalView
+                        output={entry.output}
+                        chunks={entry.chunks}
+                        testId={`workbench-terminal-ansi-${entry.id}`}
+                      />
                     )}
                   </article>
                 ))}

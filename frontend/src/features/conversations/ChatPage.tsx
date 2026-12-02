@@ -2764,6 +2764,7 @@ export function ChatPage() {
         const command = event.command ?? event.bashOutput?.command ?? event.label ?? 'command'
         const stdout = event.bashOutput?.stdout
         const stderr = event.bashOutput?.stderr
+        const rawChunk = typeof event.payload?.output_chunk === 'string' ? event.payload.output_chunk : ''
         const output = [stdout, stderr, event.outputTail].filter(Boolean).join('\n') || undefined
         const status: CodeWorkbenchTerminalEntry['status'] =
           event.state === 'failed'
@@ -2771,12 +2772,28 @@ export function ChatPage() {
             : event.state === 'working' || event.state === 'queued'
               ? 'running'
               : 'completed'
-        terminalList.push({
-          id: event.eventId || `term-${terminalList.length}`,
-          command,
-          output,
-          status,
-        })
+        const invKey = typeof event.payload?.invocation_id === 'string' && event.payload.invocation_id
+          ? event.payload.invocation_id
+          : null
+        const existingIdx = invKey ? terminalList.findIndex((item) => item.id === invKey) : -1
+        if (existingIdx >= 0) {
+          const prev = terminalList[existingIdx]
+          const nextChunks = rawChunk ? [...(prev.chunks ?? []), rawChunk] : prev.chunks
+          terminalList[existingIdx] = {
+            ...prev,
+            output: output ?? prev.output,
+            chunks: nextChunks,
+            status,
+          }
+        } else {
+          terminalList.push({
+            id: invKey || event.eventId || `term-${terminalList.length}`,
+            command,
+            output,
+            ...(rawChunk ? { chunks: [rawChunk] } : {}),
+            status,
+          })
+        }
       }
     }
 

@@ -1463,7 +1463,13 @@ def create_app(services: ApiServices) -> FastAPI:
         except WorkspaceError as error:
             raise ApplicationNotFoundError(conversation_id) from error
         if not target.is_file(): raise ApplicationNotFoundError(conversation_id)
-        return FileResponse(target, media_type=media_type_for(target), filename=target.name, content_disposition_type=disposition, headers={"X-Content-Type-Options": "nosniff"})
+        from .file_download import resolve_safe_download
+        eff_media, _eff_disp, headers = resolve_safe_download(
+            target.name,
+            media_type_for(target),
+            disposition=disposition,
+        )
+        return FileResponse(target, media_type=eff_media, headers=headers)
 
     @app.post("/v1/conversations/{conversation_id}/files/{path:path}/open", dependencies=[capability("open_in_desktop_app")])
     def open_conversation_file(conversation_id: str, path: str, request: Request) -> JSONResponse:

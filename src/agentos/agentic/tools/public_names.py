@@ -24,6 +24,7 @@ PUBLIC_NAMES: dict[str, str] = {
     "write_file": "Write",
     "edit_file": "Edit",
     "notebook_edit": "NotebookEdit",
+    "send_file": "SendFile",
     "glob_files": "Glob",
     "search_files": "Grep",
     "run_command": "Bash",

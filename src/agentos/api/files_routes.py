@@ -94,7 +94,18 @@ def register_files_routes(app: FastAPI, services, principal_for: Callable[..., A
             return target, media_type_for(target)
 
         target, media_type = await run_in_threadpool(_resolve)
-        return FileResponse(target, media_type=media_type, filename=target.name, content_disposition_type="attachment", headers={"X-Content-Type-Options": "nosniff"})
+        from .file_download import resolve_safe_download
+
+        eff_media, eff_disp, headers = resolve_safe_download(
+            target.name,
+            media_type,
+            disposition="attachment",
+        )
+        return FileResponse(
+            target,
+            media_type=eff_media,
+            headers=headers,
+        )
 
 
 __all__ = ["register_files_routes"]
