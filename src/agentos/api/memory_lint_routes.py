@@ -116,7 +116,14 @@ def persist_instruction_lint_report(
             )
         )
         pk = result.inserted_primary_key
-        return int(pk[0]) if pk else 0
+        report_id = int(pk[0]) if pk else 0
+    try:
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        get_activity_signal_bus().notify(f"user:{user_id}")
+    except Exception:
+        pass
+    return report_id
 
 
 def get_latest_instruction_lint_report(engine: Any, user_id: str) -> dict[str, Any] | None:

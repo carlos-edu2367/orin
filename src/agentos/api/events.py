@@ -63,6 +63,30 @@ class InMemoryClientEventStream:
         binding = self._bindings.get(stream_id)
         return bool(binding and binding.user_id == principal.user_id and binding.credential_ref == principal.credential_ref and binding.epoch == epoch)
 
+    def resolve_sse_cursor(
+        self,
+        principal: AuthenticatedPrincipal,
+        stream_id: str,
+        raw_cursor: str | None,
+        epoch: int,
+    ) -> str:
+        """Resolve an optional SSE cursor or ``Last-Event-ID`` into a signed stream cursor (B-14)."""
+        binding = self._bindings.get(stream_id)
+        if binding is None or binding.user_id != principal.user_id or binding.credential_ref != principal.credential_ref:
+            raise PermissionError("stream is not available")
+        if binding.epoch != epoch:
+            raise PermissionError("stream authorization has been revoked")
+        clean = str(raw_cursor or "").strip()
+        if not clean or clean == "0":
+            return self._cursor(principal, binding, 0)
+        if clean.startswith("c."):
+            self._parse_cursor(principal, binding, clean)
+            return clean
+        for event in self._events:
+            if event.event_id == clean and event.execution_id in binding.execution_ids:
+                return self._cursor(principal, binding, event.sequence)
+        return self._cursor(principal, binding, 0)
+
     def read(self, principal: AuthenticatedPrincipal, stream_id: str, cursor: str, epoch: int, maximum_events: int = 100) -> tuple[list[ClientEvent], str]:
         binding = self._bindings.get(stream_id)
         if binding is None or binding.user_id != principal.user_id or binding.credential_ref != principal.credential_ref:

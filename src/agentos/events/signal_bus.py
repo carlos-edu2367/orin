@@ -32,8 +32,15 @@ class ActivitySignalBus:
     def __init__(self, *, pulse_path: Path | None = None, poll_interval_seconds: float = 0.35) -> None:
         self._lock = threading.Lock()
         self._waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+        self._generations: dict[str, int] = {}
+        self._consumed_generations: dict[str, int] = {}
         self._pulse_path: Path | None = pulse_path if pulse_path is not None else _default_pulse_path()
         self._poll_interval = max(0.02, float(poll_interval_seconds))
+
+    def generation(self, key: str) -> int:
+        """Return the current monotonic notification generation for ``key``."""
+        with self._lock:
+            return self._generations.get(key, 0)
 
     @property
     def pulse_path(self) -> Path | None:
@@ -75,6 +82,7 @@ class ActivitySignalBus:
             for k in keys:
                 if not k:
                     continue
+                self._generations[k] = self._generations.get(k, 0) + 1
                 bucket = self._waiters.get(k)
                 if bucket:
                     for loop, evt in list(bucket):
@@ -111,15 +119,27 @@ class ActivitySignalBus:
         *,
         timeout: float = 15.0,
         poll_interval_seconds: float | None = None,
+        since_generation: int | None = None,
     ) -> bool:
         """Wait until ``notify(key)`` is called, pulse mtime advances, or ``timeout`` expires.
 
-        Returns ``True`` if woken by an event/pulse, ``False`` on timeout.
+        When ``since_generation`` is supplied (or a notification arrived after the
+        previous wait completed), returns immediately to eliminate missed-wakeup races.
         """
         loop = asyncio.get_running_loop()
         event = asyncio.Event()
         entry = (loop, event)
         with self._lock:
+            current_gen = self._generations.get(key, 0)
+            if since_generation is not None:
+                if current_gen > since_generation:
+                    self._consumed_generations[key] = max(self._consumed_generations.get(key, 0), current_gen)
+                    return True
+            else:
+                consumed = self._consumed_generations.get(key, 0)
+                if current_gen > consumed:
+                    self._consumed_generations[key] = current_gen
+                    return True
             self._waiters.setdefault(key, set()).add(entry)
 
         step = self._poll_interval if poll_interval_seconds is None else max(0.01, float(poll_interval_seconds))
@@ -133,6 +153,11 @@ class ActivitySignalBus:
                 wait_slice = min(remaining, step)
                 try:
                     await asyncio.wait_for(event.wait(), timeout=wait_slice)
+                    with self._lock:
+                        self._consumed_generations[key] = max(
+                            self._consumed_generations.get(key, 0),
+                            self._generations.get(key, 0),
+                        )
                     return True
                 except asyncio.TimeoutError:
                     current_mtime = self._read_pulse_mtime()

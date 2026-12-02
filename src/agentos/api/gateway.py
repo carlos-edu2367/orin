@@ -3753,26 +3753,34 @@ def create_app(services: ApiServices) -> FastAPI:
     ) -> StreamingResponse:
         from agentos.events.signal_bus import get_activity_signal_bus
 
-        effective_cursor = (
-            cursor
-            if cursor is not None and cursor.strip() != ""
-            else (request.headers.get("last-event-id") or "").strip() or "0"
-        )
+        explicit_cursor = cursor.strip() if cursor is not None and cursor.strip() != "" else None
+        last_event_id = (request.headers.get("last-event-id") or "").strip() or None
         hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
 
-        def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str]:
+        def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str, int]:
             principal = principal_for(request)
-            events, next_cursor = services.events.read(
-                principal, stream_id, effective_cursor, services.security.revocation_epoch(principal)
-            )
-            return principal, list(events), next_cursor
+            services.security.authorize(principal, action="events.read", resource_id=stream_id, purpose="events.stream")
+            epoch = services.security.revocation_epoch(principal)
+            if explicit_cursor is not None:
+                resolved_cursor = explicit_cursor
+            else:
+                resolver = getattr(services.events, "resolve_sse_cursor", None)
+                if callable(resolver):
+                    resolved_cursor = resolver(principal, stream_id, last_event_id, epoch)
+                else:
+                    resolved_cursor = last_event_id or "0"
+            bus_gen = get_activity_signal_bus().generation(f"user:{principal.user_id}")
+            events, next_cursor = services.events.read(principal, stream_id, resolved_cursor, epoch)
+            return principal, list(events), next_cursor, bus_gen
 
-        principal, initial_events, initial_cursor = await run_in_threadpool(_prepare)
+        principal, initial_events, initial_cursor, initial_gen = await run_in_threadpool(_prepare)
 
         async def body() -> Any:
             bus = get_activity_signal_bus()
+            user_key = f"user:{principal.user_id}"
             current_cursor = initial_cursor
             batch = initial_events
+            last_gen = initial_gen
             ticks = 0
             while True:
                 for event in batch:
@@ -3790,7 +3798,7 @@ def create_app(services: ApiServices) -> FastAPI:
                     return
                 if await request.is_disconnected():
                     return
-                await bus.wait(f"user:{principal.user_id}", timeout=hb_timeout)
+                await bus.wait(user_key, timeout=hb_timeout, since_generation=last_gen)
                 if await request.is_disconnected():
                     return
                 permitted = await run_in_threadpool(
@@ -3800,6 +3808,7 @@ def create_app(services: ApiServices) -> FastAPI:
                 )
                 if not permitted:
                     return
+                last_gen = bus.generation(user_key)
                 try:
                     next_events, current_cursor = await run_in_threadpool(
                         lambda c=current_cursor: services.events.read(
@@ -3827,31 +3836,96 @@ def create_app(services: ApiServices) -> FastAPI:
         from agentos.api.global_events import initial_global_cursors, poll_global_events_batch
         from agentos.events.signal_bus import get_activity_signal_bus
 
-        principal = await run_in_threadpool(lambda: principal_for(request))
+        def _parse_global_last_event_id(
+            raw: str,
+            explicit_act: int | None,
+            explicit_lint: int | None,
+        ) -> tuple[int | None, int | None]:
+            act_id = explicit_act
+            lint_id = explicit_lint
+            clean = raw.strip()
+            if clean.startswith("act:") and act_id is None:
+                try:
+                    act_id = max(0, int(clean[4:]))
+                except ValueError:
+                    pass
+            elif clean.startswith("lint:") and lint_id is None:
+                try:
+                    lint_id = max(0, int(clean[5:]))
+                except ValueError:
+                    pass
+            return act_id, lint_id
+
+        eff_act_id, eff_lint_id = _parse_global_last_event_id(
+            request.headers.get("last-event-id") or "",
+            last_activity_id,
+            last_lint_report_id,
+        )
+
+        def _prepare_global() -> tuple[AuthenticatedPrincipal, int]:
+            p = principal_for(request)
+            services.security.authorize(p, action="events.read", resource_id=None, purpose="events.global")
+            epoch_fn = getattr(services.security, "revocation_epoch", None)
+            epoch = int(epoch_fn(p)) if callable(epoch_fn) else 0
+            return p, epoch
+
+        principal, initial_epoch = await run_in_threadpool(_prepare_global)
         hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
-        engine = getattr(services, "engine", None) or getattr(services.conversations, "_engine", None)
+        engine = (
+            getattr(services, "engine", None)
+            or getattr(getattr(services, "conversation_application", None), "_engine", None)
+            or getattr(getattr(getattr(services, "conversation_application", None), "store", None), "_engine", None)
+            or getattr(getattr(services, "events", None), "_engine", None)
+            or getattr(getattr(services, "conversations", None), "_engine", None)
+        )
 
         if engine is not None:
             cursors = await run_in_threadpool(
                 lambda: initial_global_cursors(
                     engine,
                     principal.user_id,
-                    last_activity_id=last_activity_id,
-                    last_lint_report_id=last_lint_report_id,
+                    last_activity_id=eff_act_id,
+                    last_lint_report_id=eff_lint_id,
                 )
             )
         else:
             cursors = None
 
+        def _still_authorized() -> bool:
+            epoch_fn = getattr(services.security, "revocation_epoch", None)
+            if callable(epoch_fn):
+                try:
+                    if int(epoch_fn(principal)) != initial_epoch:
+                        return False
+                except Exception:
+                    return False
+            try:
+                refreshed = principal_for(request)
+                if refreshed.user_id != principal.user_id:
+                    return False
+                services.security.authorize(refreshed, action="events.read", resource_id=None, purpose="events.global")
+                return True
+            except Exception:
+                return False
+
         async def body() -> Any:
             bus = get_activity_signal_bus()
+            user_key = f"user:{principal.user_id}"
             ticks = 0
             while True:
+                if ticks > 0:
+                    ok = await run_in_threadpool(_still_authorized)
+                    if not ok:
+                        return
+                poll_gen = bus.generation(user_key)
                 if engine is not None and cursors is not None:
                     events = await run_in_threadpool(
                         lambda: poll_global_events_batch(engine, principal.user_id, cursors)
                     )
                     for item in events:
+                        ok = await run_in_threadpool(_still_authorized)
+                        if not ok:
+                            return
                         yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
                 hb_payload = {
                     "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
@@ -3863,7 +3937,7 @@ def create_app(services: ApiServices) -> FastAPI:
                     return
                 if await request.is_disconnected():
                     return
-                await bus.wait(f"user:{principal.user_id}", timeout=hb_timeout)
+                await bus.wait(user_key, timeout=hb_timeout, since_generation=poll_gen)
                 if await request.is_disconnected():
                     return
 

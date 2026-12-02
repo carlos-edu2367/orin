@@ -272,6 +272,13 @@ class PostgresTransactionalPersistence:
             except Exception:
                 session.rollback()
                 return TransactionIndeterminate(request.transaction_id)
+            if request.outbox and request.context.user_id:
+                try:
+                    from agentos.events.signal_bus import get_activity_signal_bus
+
+                    get_activity_signal_bus().notify(f"user:{request.context.user_id}")
+                except Exception:
+                    pass
             if self._commit_hook is not None:
                 try:
                     self._commit_hook(request)

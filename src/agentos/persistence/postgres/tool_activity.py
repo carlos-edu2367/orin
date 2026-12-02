@@ -351,6 +351,12 @@ def record_activity_exported(
                 created_at=now,
             )
         )
+    try:
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        get_activity_signal_bus().notify(f"user:{user_id}")
+    except Exception:
+        pass
     return event_id
 
 
@@ -388,6 +394,13 @@ class PostgresToolActivitySink:
                     created_at=datetime.now(UTC),
                 )
             )
+        if context.user_id:
+            try:
+                from agentos.events.signal_bus import get_activity_signal_bus
+
+                get_activity_signal_bus().notify(f"user:{context.user_id}")
+            except Exception:
+                pass
 
     def _insert_attempt_row(
         self,
@@ -437,6 +450,13 @@ class PostgresToolActivitySink:
                     created_at=now,
                 )
             )
+        uid = str(user_id or "local-user")
+        try:
+            from agentos.events.signal_bus import get_activity_signal_bus
+
+            get_activity_signal_bus().notify(f"user:{uid}")
+        except Exception:
+            pass
         return event_id
 
     def record_attempt_decision(
