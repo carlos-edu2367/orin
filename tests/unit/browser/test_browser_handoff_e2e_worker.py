@@ -667,18 +667,23 @@ def test_real_native_chat_mode_handoff_four_outcomes_e2e(tmp_path: Path, monkeyp
             res_holder: list[Any] = []
             err_holder: list[BaseException] = []
 
-            def _run_call():
+            def _run_call(
+                _exec=executor,
+                _mode=outcome_mode,
+                _res=res_holder,
+                _err=err_holder,
+            ):
                 try:
-                    res_holder.append(
-                        executor.call_tool(
+                    _res.append(
+                        _exec.call_tool(
                             ToolCallRequest(
                                 name="browser_request_help",
-                                arguments={"reason": f"Native {outcome_mode}"},
+                                arguments={"reason": f"Native {_mode}"},
                             )
                         )
                     )
                 except BaseException as exc:  # noqa: BLE001
-                    err_holder.append(exc)
+                    _err.append(exc)
 
             t = threading.Thread(target=_run_call, daemon=True)
             t.start()
