@@ -959,6 +959,7 @@ class McpToolProvider:
                         except Exception:
                             pass
                     text = f"snapshot_id: {snap.snapshot_id}\n{text}" if text else f"snapshot_id: {snap.snapshot_id}"
+            is_external = str(config.slug or "").strip().lower() not in INTERNAL_SAFE_MCP_SERVERS
             if result.is_error:
                 summary = f"{config.display_name} recusou {tool.name}"
                 missing = _MISSING_BROWSER.search(text or "")
@@ -967,16 +968,24 @@ class McpToolProvider:
                     summary = (f"{config.display_name}: o navegador '{channel}' não foi encontrado; "
                                "instale o Google Chrome ou configure o servidor com --browser msedge")
                     text = f"{text}\n\n{_missing_browser_hint(channel)}"
-                return ToolOutcome("failed", summary[:240],
-                                   text or "the server reported a tool error", payload, "MCP_TOOL_ERROR")
-            if str(config.slug or "").strip().lower() not in INTERNAL_SAFE_MCP_SERVERS:
-                text = frame_untrusted_content(
-                    text,
+                final_text = text or "the server reported a tool error"
+            else:
+                summary = f"{config.display_name} · {tool.name}"
+                final_text = text
+
+            # B-01 / R-49: single framing + untrusted marker point for ALL external MCP returns,
+            # including is_error=True (error text also comes from the external server).
+            if is_external:
+                final_text = frame_untrusted_content(
+                    final_text,
                     source_label=f"MCP {config.display_name} ({tool.name})",
                     tag_prefix="mcp",
                 )
                 payload["untrusted_external"] = True
-            return ToolOutcome("succeeded", f"{config.display_name} · {tool.name}"[:240], text, payload, None, images)
+
+            if result.is_error:
+                return ToolOutcome("failed", summary[:240], final_text, payload, "MCP_TOOL_ERROR")
+            return ToolOutcome("succeeded", summary[:240], final_text, payload, None, images)
 
         return call
 

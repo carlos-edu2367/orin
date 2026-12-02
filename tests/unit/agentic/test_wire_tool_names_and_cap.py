@@ -145,3 +145,79 @@ def test_provider_tool_cap_resolution_and_pruning(tmp_path) -> None:
     assert "recent_tool" in kept_names
     assert len(pruned) == 9
     assert AgentActivityEventType.TOOLS_PRUNED_TO_CAP.value == "tools.pruned_to_cap"
+
+
+def test_split_sse_wire_tool_name_reassembled_before_reverse_lookup() -> None:
+    """NB-01: OpenAI-compatible SSE streams splitting wire_tool_name across chunks must still reverse-map."""
+    import json
+    from agentos.agentic.provider_stream import StreamKind
+
+    long_name = "mcp__super_long_enterprise_server_name_with_lots_of_chars__action_alpha"
+    w_full = wire_tool_name(long_name)
+    assert w_full != long_name
+    part1, part2 = w_full[:20], w_full[20:]
+
+    class _FakeResp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def raise_for_status(self) -> None:
+            pass
+
+        def iter_lines(self):
+            yield from self._lines
+
+    class _FakeClient:
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+
+        def stream(self, method: str, url: str, **kw: object):
+            return _FakeResp(self._lines)
+
+    sse_lines = [
+        f'data: {json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": part1, "arguments": ""}}]}}]})}',
+        "",
+        f'data: {json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": part2, "arguments": "{}"}}]}}]})}',
+        "",
+        'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}',
+        "",
+        "data: [DONE]",
+        "",
+    ]
+    transport = HTTPProviderStreamTransport(
+        provider="openai",
+        model="gpt-5",
+        api_key="k",
+        base_url="https://api.openai.com/v1",
+        client=_FakeClient(sse_lines),  # type: ignore[arg-type]
+    )
+    items = list(
+        transport.stream(
+            {
+                "messages": [{"role": "user", "content": "hi"}],
+                "tools": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": long_name,
+                            "description": "d",
+                            "parameters": {"type": "object"},
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    assembled = "".join(it.tool_name or "" for it in items if it.kind is StreamKind.TOOL_CALL)
+    args = "".join(it.arguments_delta or "" for it in items if it.kind is StreamKind.TOOL_CALL)
+    assert assembled == long_name
+    assert args == "{}"

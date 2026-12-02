@@ -1234,6 +1234,7 @@ class AgentToolset(
             or self._permission_mode.value == "dont_ask"
             or name.startswith("mcp__")
             or definition.destructive
+            or bool(getattr(definition, "requires_human", False))
             or not self._non_interactive_ask_allowed
             or self._turn_tainted
         ):
@@ -1269,7 +1270,7 @@ class AgentToolset(
                     PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE
                     if (
                         self._permission_mode.value == "dont_ask"
-                        and decision_meta["layer"] in {"dont_ask", "ask", "protected_path", "destructive_hint", "taint"}
+                        and decision_meta["layer"] in {"dont_ask", "ask", "protected_path", "destructive_hint", "taint", "requires_human"}
                     )
                     else PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE
                 )
@@ -1401,7 +1402,7 @@ class AgentToolset(
                         conversation_id=self.conversation_id,
                         permission_mode=self._permission_mode,
                         emit_request=self._on_permission_request,
-                        allow_rule_suggestion=not definition.destructive,
+                        allow_rule_suggestion=not (definition.destructive or bool(getattr(definition, "requires_human", False))),
                         attempt_id=attempt_id,
                         initiator_kind=self._initiator_kind,
                         requires_human=bool(decision.requires_human),
@@ -1636,11 +1637,13 @@ class AgentToolset(
             if bg_notice and len(outcome.content) + len(bg_notice) <= limit:
                 outcome.content += bg_notice
         self._observe_mutation_outcome(name, arguments, outcome)
-        if outcome.status == "succeeded":
-            from agentos.permissions.taint import is_untrusted_tool_name
+        from agentos.permissions.taint import is_untrusted_tool_name
 
-            if is_untrusted_tool_name(name) or outcome.payload.get("untrusted_external") is True:
-                self._turn_tainted = True
+        if (
+            outcome.payload.get("untrusted_external") is True
+            or (is_untrusted_tool_name(name) and bool(outcome.content))
+        ):
+            self._turn_tainted = True
         outcome.payload.setdefault("attempt_id", attempt_id)
         outcome.payload.setdefault("initiator_kind", self._initiator_kind)
         return outcome

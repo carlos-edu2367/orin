@@ -62,6 +62,18 @@ class WireToolNameMap:
         clean = str(wire or "")
         return self._wire_to_internal.get(clean, clean)
 
+    def has_translations(self) -> bool:
+        return any(wire != internal for wire, internal in self._wire_to_internal.items())
+
+    def is_translated_prefix(self, partial: str) -> bool:
+        clean = str(partial or "")
+        if not clean:
+            return False
+        return any(
+            wire != internal and wire != clean and wire.startswith(clean)
+            for wire, internal in self._wire_to_internal.items()
+        )
+
     def register_from_tools_and_messages(
         self,
         tools: Sequence[Mapping[str, Any]],
