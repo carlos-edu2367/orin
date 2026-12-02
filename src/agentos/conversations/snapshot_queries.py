@@ -1064,6 +1064,7 @@ def query_conversation_snapshot(
                 )
             ).scalar_one_or_none()
 
+        prev_excluded_msg: Mapping[str, object] | None = None
         if bounded_msg_limit is not None:
             desc_messages = c.execute(
                 select(conversation_messages)
@@ -1072,6 +1073,8 @@ def query_conversation_snapshot(
                 .limit(bounded_msg_limit + 1)
             ).mappings().all()
             has_older_messages = len(desc_messages) > bounded_msg_limit
+            if has_older_messages:
+                prev_excluded_msg = desc_messages[bounded_msg_limit]
             messages = list(reversed(desc_messages[:bounded_msg_limit]))
             if has_older_messages and messages:
                 oldest_message_sequence = int(messages[0]["sequence"])
@@ -1114,7 +1117,7 @@ def query_conversation_snapshot(
         turns = c.execute(
             select(conversation_turns)
             .where(conversation_turns.c.conversation_id == conversation_id)
-            .order_by(conversation_turns.c.created_at)
+            .order_by(conversation_turns.c.created_at, conversation_turns.c.id)
         ).mappings().all()
 
         turn_by_message: dict[str, str] = {}
@@ -1262,30 +1265,53 @@ def query_conversation_snapshot(
     turns_for_payload: Sequence[Mapping[str, object]] = turns
     has_more_turns = False
     oldest_turn_cursor: str | None = None
-    if bounded_msg_limit is not None and has_older_messages and len(turns) > 80:
-        keep_turn_ids = {
+    if bounded_msg_limit is not None and has_older_messages and turns:
+        # Restrict turns_for_payload to a contiguous suffix of turns that are
+        # completely inside the loaded message window so calling
+        # /turns?before_turn_id=<oldest_turn_cursor> always returns earlier turns
+        # (including any partially-clipped boundary turn) and never yields an
+        # empty page while older history remains (R2-B05).
+        loaded_turn_ids = {
             str(m["turn_id"])
             for m in serialized_messages
             if m.get("turn_id")
         }
-        keep_turn_ids.update(
-            str(a["turn_id"])
-            for a in activities
-            if a.get("turn_id")
+        excluded_turn_id = (
+            str(prev_excluded_msg["turn_id"])
+            if prev_excluded_msg is not None and prev_excluded_msg.get("turn_id")
+            else (
+                turn_by_message.get(str(prev_excluded_msg["message_id"]))
+                if prev_excluded_msg is not None
+                else None
+            )
         )
-        for t in turns[-60:]:
-            keep_turn_ids.add(str(t["turn_id"]))
-        for t in turns:
-            if str(t.get("state") or "") not in _SETTLED_TURN_STATES or t.get("code_mode") == "code":
-                keep_turn_ids.add(str(t["turn_id"]))
-        turns_for_payload = [t for t in turns if str(t["turn_id"]) in keep_turn_ids]
-        has_more_turns = len(turns_for_payload) < len(turns)
+        start_idx: int | None = None
+        for idx, t in enumerate(turns):
+            if str(t["turn_id"]) in loaded_turn_ids:
+                start_idx = idx
+                break
+        if start_idx is not None:
+            if (
+                excluded_turn_id
+                and str(turns[start_idx]["turn_id"]) == excluded_turn_id
+                and start_idx + 1 < len(turns)
+            ):
+                start_idx += 1
+            if len(turns) > 80:
+                start_idx = max(start_idx, len(turns) - 60)
+            turns_for_payload = turns[start_idx:]
+        elif len(turns) > 80:
+            turns_for_payload = turns[-60:]
+
     if turns_for_payload:
-        first_turn_pk = turns_for_payload[0].get("id")
-        if first_turn_pk is not None:
-            oldest_turn_cursor = str(int(first_turn_pk))
-            if not has_more_turns and has_older_messages:
-                has_more_turns = True
+        payload_pks = [int(t["id"]) for t in turns_for_payload if t.get("id") is not None]
+        if payload_pks:
+            first_pk_int = min(payload_pks)
+            oldest_turn_cursor = str(first_pk_int)
+            has_more_turns = any(
+                t.get("id") is not None and int(t["id"]) < first_pk_int
+                for t in turns
+            )
 
     return {
         "conversation_id": conv["conversation_id"],

@@ -297,3 +297,303 @@ def test_b11_btw_between_pages_and_pre_turn_messages_never_lost(tmp_path: Path) 
         assert snap["oldest_turn_cursor"] is not None
     finally:
         engine.dispose()
+
+
+def test_r2_b05_dense_few_turns_over_80_turns_and_legacy_pre_turn_messages(tmp_path: Path) -> None:
+    """R2-B05:
+    1) Dense conversation with <=80 turns (5 turns x 12 msgs = 60 msgs, message_limit=30):
+       has_more_turns=True points at oldest completely returned turn and /turns?before_turn_id=...
+       returns all earlier turns and messages (never 0 rows while history stays hidden).
+    2) Long conversation (>80 turns: 95 turns x 2 msgs = 190 msgs, message_limit=30):
+       paging with before_turn_id always brings turns until has_more=False with 100% coverage.
+    3) Few turns (3 turns) + many legacy pre-turn messages (40 msgs with turn_id=NULL):
+       - when all 3 turns fit in the snapshot window, has_more_turns=False (no dead button)
+         and has_older_messages=True loads the remaining legacy messages;
+       - when an earlier turn is excluded from the snapshot, /turns?before_turn_id=...
+         loads that turn AND all 40 pre-turn legacy messages so nothing stays hidden.
+    """
+    db_file = tmp_path / "r2_b05_pag.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db_file}", future=True)
+    metadata.create_all(engine)
+    base = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    try:
+        with engine.begin() as conn:
+            # --- 1. Dense few-turns conversation: 5 turns x 12 msgs = 60 msgs ---
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id="conv-dense",
+                    user_id="user-a",
+                    title="Dense 5 turns",
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=base,
+                    updated_at=base,
+                )
+            )
+            seq = 0
+            for ti in range(1, 6):
+                tid = f"d-turn-{ti}"
+                t_ts = base + timedelta(minutes=ti * 10)
+                first_mid = f"d-m-{ti}-0"
+                last_mid = f"d-m-{ti}-11"
+                conn.execute(
+                    insert(conversation_turns).values(
+                        turn_id=tid,
+                        conversation_id="conv-dense",
+                        user_id="user-a",
+                        execution_id=f"ex-{tid}",
+                        user_message_id=first_mid,
+                        assistant_message_id=last_mid,
+                        provider="openai",
+                        model_id="gpt-5",
+                        state="completed",
+                        idempotency_key=f"ik-{tid}",
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                for mi in range(12):
+                    seq += 1
+                    conn.execute(
+                        insert(conversation_messages).values(
+                            message_id=f"d-m-{ti}-{mi}",
+                            conversation_id="conv-dense",
+                            user_id="user-a",
+                            sequence=seq,
+                            role="user" if mi % 2 == 0 else "assistant",
+                            content=f"dense {ti}.{mi}",
+                            status="completed",
+                            retryable=False,
+                            turn_id=tid,
+                            created_at=t_ts + timedelta(seconds=mi),
+                            updated_at=t_ts + timedelta(seconds=mi),
+                        )
+                    )
+
+            # --- 2. >80 turns conversation: 95 turns x 2 msgs = 190 msgs ---
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id="conv-long",
+                    user_id="user-a",
+                    title="Long 95 turns",
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=base,
+                    updated_at=base,
+                )
+            )
+            seq = 0
+            for ti in range(1, 96):
+                tid = f"l-turn-{ti}"
+                t_ts = base + timedelta(minutes=ti)
+                um_id = f"l-u-{ti}"
+                am_id = f"l-a-{ti}"
+                conn.execute(
+                    insert(conversation_turns).values(
+                        turn_id=tid,
+                        conversation_id="conv-long",
+                        user_id="user-a",
+                        execution_id=f"ex-{tid}",
+                        user_message_id=um_id,
+                        assistant_message_id=am_id,
+                        provider="openai",
+                        model_id="gpt-5",
+                        state="completed",
+                        idempotency_key=f"ik-{tid}",
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                seq += 1
+                conn.execute(
+                    insert(conversation_messages).values(
+                        message_id=um_id,
+                        conversation_id="conv-long",
+                        user_id="user-a",
+                        sequence=seq,
+                        role="user",
+                        content=f"u{ti}",
+                        status="completed",
+                        retryable=False,
+                        turn_id=tid,
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                seq += 1
+                conn.execute(
+                    insert(conversation_messages).values(
+                        message_id=am_id,
+                        conversation_id="conv-long",
+                        user_id="user-a",
+                        sequence=seq,
+                        role="assistant",
+                        content=f"a{ti}",
+                        status="completed",
+                        retryable=False,
+                        turn_id=tid,
+                        created_at=t_ts + timedelta(seconds=5),
+                        updated_at=t_ts + timedelta(seconds=5),
+                    )
+                )
+
+            # --- 3. Few turns (3) + 40 legacy pre-turn messages (turn_id=NULL) ---
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id="conv-preturn",
+                    user_id="user-a",
+                    title="Legacy + 3 turns",
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=base,
+                    updated_at=base,
+                )
+            )
+            seq = 0
+            for li in range(1, 41):
+                seq += 1
+                ts = base + timedelta(seconds=li)
+                conn.execute(
+                    insert(conversation_messages).values(
+                        message_id=f"pre-{li}",
+                        conversation_id="conv-preturn",
+                        user_id="user-a",
+                        sequence=seq,
+                        role="user" if li % 2 == 1 else "assistant",
+                        content=f"legacy msg {li}",
+                        status="completed",
+                        retryable=False,
+                        turn_id=None,
+                        created_at=ts,
+                        updated_at=ts,
+                    )
+                )
+            for ti in range(1, 4):
+                tid = f"p-turn-{ti}"
+                t_ts = base + timedelta(minutes=10 + ti)
+                um_id = f"p-u-{ti}"
+                am_id = f"p-a-{ti}"
+                conn.execute(
+                    insert(conversation_turns).values(
+                        turn_id=tid,
+                        conversation_id="conv-preturn",
+                        user_id="user-a",
+                        execution_id=f"ex-{tid}",
+                        user_message_id=um_id,
+                        assistant_message_id=am_id,
+                        provider="openai",
+                        model_id="gpt-5",
+                        state="completed",
+                        idempotency_key=f"ik-{tid}",
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                seq += 1
+                conn.execute(
+                    insert(conversation_messages).values(
+                        message_id=um_id,
+                        conversation_id="conv-preturn",
+                        user_id="user-a",
+                        sequence=seq,
+                        role="user",
+                        content=f"pu{ti}",
+                        status="completed",
+                        retryable=False,
+                        turn_id=tid,
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                seq += 1
+                conn.execute(
+                    insert(conversation_messages).values(
+                        message_id=am_id,
+                        conversation_id="conv-preturn",
+                        user_id="user-a",
+                        sequence=seq,
+                        role="assistant",
+                        content=f"pa{ti}",
+                        status="completed",
+                        retryable=False,
+                        turn_id=tid,
+                        created_at=t_ts + timedelta(seconds=5),
+                        updated_at=t_ts + timedelta(seconds=5),
+                    )
+                )
+
+        store = PostgresChatStore(engine)
+
+        # Assert 1: Dense few-turns conversation
+        snap_dense = store.get("conv-dense", "user-a", message_limit=30)
+        assert snap_dense["has_more_turns"] is True
+        assert snap_dense["oldest_turn_cursor"] is not None
+        seen_dense_msgs = {m["message_id"] for m in snap_dense["messages"]}
+        cursor = int(snap_dense["oldest_turn_cursor"])
+        has_more = True
+        while has_more:
+            page = store.list_turns_page("conv-dense", "user-a", limit=20, before_turn_id=cursor)
+            assert len(page["turns"]) > 0, "load older turns must never return 0 turns while has_more_turns=True"
+            seen_dense_msgs.update(m["message_id"] for m in page["messages"])
+            has_more = bool(page["has_more"])
+            cursor = int(page["oldest_turn_cursor"]) if page["oldest_turn_cursor"] else 0
+        assert len(seen_dense_msgs) == 60
+
+        # Assert 2: >80 turns conversation (95 turns, 190 msgs)
+        snap_long = store.get("conv-long", "user-a", message_limit=30)
+        assert snap_long["has_more_turns"] is True
+        seen_long_turns = {t["turn_id"] for t in snap_long["turns"]}
+        seen_long_msgs = {m["message_id"] for m in snap_long["messages"]}
+        cursor = int(snap_long["oldest_turn_cursor"])
+        has_more = True
+        pages_loaded = 0
+        while has_more:
+            page = store.list_turns_page("conv-long", "user-a", limit=20, before_turn_id=cursor)
+            assert len(page["turns"]) > 0
+            assert len(page["messages"]) > 0
+            seen_long_turns.update(t["turn_id"] for t in page["turns"])
+            seen_long_msgs.update(m["message_id"] for m in page["messages"])
+            has_more = bool(page["has_more"])
+            cursor = int(page["oldest_turn_cursor"]) if page["oldest_turn_cursor"] else 0
+            pages_loaded += 1
+        assert pages_loaded >= 4
+        assert len(seen_long_turns) == 95
+        assert len(seen_long_msgs) == 190
+
+        # Assert 3a: Few turns + 40 legacy pre-turn msgs, snapshot covers all 3 turns
+        snap_pre_all = store.get("conv-preturn", "user-a", message_limit=20)
+        assert snap_pre_all["has_more_turns"] is False  # no dead "load older turns" button!
+        assert snap_pre_all["has_older_messages"] is True
+        seen_pre_msgs = {m["message_id"] for m in snap_pre_all["messages"]}
+        before_seq = snap_pre_all["oldest_message_sequence"]
+        has_older = True
+        while has_older:
+            older_page = store.list_older_messages("conv-preturn", "user-a", before_sequence=before_seq, limit=15)
+            assert len(older_page["messages"]) > 0
+            seen_pre_msgs.update(m["message_id"] for m in older_page["messages"])
+            has_older = bool(older_page["has_older_messages"])
+            before_seq = older_page["oldest_message_sequence"]
+        assert len(seen_pre_msgs) == 46
+
+        # Assert 3b: Few turns + 40 legacy pre-turn msgs, snapshot excludes turn 1
+        snap_pre_partial = store.get("conv-preturn", "user-a", message_limit=4)
+        assert snap_pre_partial["has_more_turns"] is True
+        seen_pre_b = {m["message_id"] for m in snap_pre_partial["messages"]}
+        page_pre = store.list_turns_page(
+            "conv-preturn",
+            "user-a",
+            limit=20,
+            before_turn_id=int(snap_pre_partial["oldest_turn_cursor"]),
+        )
+        assert len(page_pre["turns"]) == 1
+        assert page_pre["has_more"] is False
+        seen_pre_b.update(m["message_id"] for m in page_pre["messages"])
+        assert len(seen_pre_b) == 46
+        assert "pre-1" in seen_pre_b and "pre-40" in seen_pre_b
+    finally:
+        engine.dispose()
+
