@@ -92,12 +92,63 @@ CONTEXT_COMPACTION_THRESHOLD = 0.82
 CONTEXT_COMPACTION_KEEP_UNITS = 6
 PLAN_MODE_REMINDER_EVERY = 5
 TODO_REMINDER_EVERY = 8
-STATUS_NUDGE_MIN_TOOL_ROUNDS = 8
+STATUS_NUDGE_MIN_TOOL_ROUNDS = 5
 STATUS_NUDGE_WINDOW_SECONDS = 180.0
 STATUS_NUDGE_REMINDER = (
     "You have run several tool rounds without updating the user. "
     "Write one brief status line on your current phase and progress."
 )
+LAST_STEP_NOTICE = (
+    "You are on the penultimate step of this turn's budget. "
+    "Avoid starting new exploratory work; wrap up and prepare a clear final response."
+)
+PROMISE_NUDGE_REMINDER = (
+    "Your previous reply promised a next action instead of executing it. "
+    "Either invoke the needed tool right now or provide the concrete final answer directly."
+)
+NATIVE_COMPLETION_CHECKLIST_REMINDER = (
+    "Before concluding this native turn, verify your completion checklist: "
+    "(1) all requested changes are actually written and verified, "
+    "(2) no promised steps were left unexecuted, and "
+    "(3) report exact files and test results concisely."
+)
+_PROMISE_PATTERNS = (
+    "vou verificar",
+    "vou checar",
+    "vou analisar",
+    "vou rodar",
+    "vou executar",
+    "vou inspecionar",
+    "vou procurar",
+    "deixe-me verificar",
+    "deixa eu verificar",
+    "aguarde enquanto",
+    "i will check",
+    "i'll check",
+    "let me check",
+    "let me inspect",
+    "i will run",
+    "i'll run",
+    "i will verify",
+    "i'll verify",
+    "i'll look into",
+)
+
+
+def looks_like_unfulfilled_promise(text: str) -> bool:
+    """Detect a short reply that promises future tool work instead of doing it (R-48)."""
+    clean = " ".join(str(text or "").strip().split())
+    if not clean or len(clean) > 600 or "```" in str(text or ""):
+        return False
+    lowered = clean.lower()
+    return any(pat in lowered for pat in _PROMISE_PATTERNS)
+
+
+def build_native_completion_checklist(action_count: int, writes_count: int = 0) -> str | None:
+    """Return the native-runtime completion checklist reminder when work was performed (R-48)."""
+    if action_count <= 0 and writes_count <= 0:
+        return None
+    return NATIVE_COMPLETION_CHECKLIST_REMINDER
 PLAN_MODE_REMINDER = (
     "Plan mode is on: explore and read only, change nothing, and finish by presenting the plan with ExitPlanMode "
     "(exit_plan_mode) when it is ready."
@@ -513,6 +564,7 @@ class AgenticTurnRuntime:
         self._started_mono = time.monotonic()
         self._last_visible_text_at: datetime | None = None
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
         self._last_status_nudge_at: datetime | None = None
         self._max_tokens_recoveries = 0
         self._stream_resumes_used = 0
@@ -558,6 +610,7 @@ class AgenticTurnRuntime:
         self._consecutive_tool_failures: dict[str, int] = {}
         self._succeeded_reads: dict[str, tuple[str, int]] = {}
         self._writes = 0
+        self._pinned_index: int | None = None
         self._toolset_state_lock = threading.RLock()
 
     def close(self) -> None:
@@ -585,6 +638,7 @@ class AgenticTurnRuntime:
     def _note_visible_text(self) -> None:
         self._last_visible_text_at = self.clock()
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
 
     def _note_tool_round(self) -> None:
         if self._last_visible_text_at is None:
@@ -593,7 +647,11 @@ class AgenticTurnRuntime:
         self._maybe_add_status_nudge()
 
     def _maybe_add_status_nudge(self) -> None:
-        if self.reminders is None or self._silent_tool_rounds < STATUS_NUDGE_MIN_TOOL_ROUNDS:
+        if (
+            self.reminders is None
+            or self._progress_nudge_sent_in_streak
+            or self._silent_tool_rounds < STATUS_NUDGE_MIN_TOOL_ROUNDS
+        ):
             return
         now = self.clock()
         anchor = self._last_visible_text_at or self._started_at or now
@@ -606,6 +664,7 @@ class AgenticTurnRuntime:
             return
         if self.reminders.add("status_nudge", STATUS_NUDGE_REMINDER, key="status_nudge"):
             self._last_status_nudge_at = now
+            self._progress_nudge_sent_in_streak = True
 
     def _add_periodic_reminders(self) -> None:
         """Plan mode and an open todo list are restated every few model requests, as Claude Code does."""
@@ -1044,6 +1103,7 @@ class AgenticTurnRuntime:
         self._started_mono = time.monotonic()
         self._last_visible_text_at: datetime | None = None
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
         self._last_status_nudge_at: datetime | None = None
         self._max_tokens_recoveries = 0
         self._output_cap = None
@@ -1083,6 +1143,7 @@ class AgenticTurnRuntime:
         provider_retries = 0
         reactive_compacted = False
         empty_response_retries = 0
+        promise_nudge_retries = 0
         total_tokens = 0
         total_cost = Decimal("0")
         model_turns = 0
@@ -1167,6 +1228,16 @@ class AgenticTurnRuntime:
                 (self.limits.max_iterations is not None and iteration == self.limits.max_iterations)
                 or (self.phases is not None and self.phases.is_final)
             )
+            penultimate_iteration = (
+                (self.limits.max_iterations is not None and self.limits.max_iterations >= 2 and iteration == self.limits.max_iterations - 1)
+                or (
+                    self.limits.safety_max_tool_rounds is not None
+                    and self.limits.safety_max_tool_rounds >= 2
+                    and tool_rounds == self.limits.safety_max_tool_rounds - 1
+                )
+            )
+            if penultimate_iteration and self.reminders is not None:
+                self.reminders.add("last_step_notice", LAST_STEP_NOTICE, key="last_step_notice")
             self._check_external_changes(turn)
             self._inject_reminders(messages)
             self._sync_recall_tool_for_markers(messages)
@@ -1795,6 +1866,19 @@ class AgenticTurnRuntime:
                         ),
                     })
                     self._life(turn, "running")
+                continue
+            if (
+                has_text
+                and not is_subagent
+                and not final_iteration
+                and promise_nudge_retries < 1
+                and looks_like_unfulfilled_promise("".join(text_parts))
+            ):
+                promise_nudge_retries += 1
+                self._effect_finished(turn, provider_effect_id, state="APPLIED", private_result={"outcome": "promise_nudge"})
+                messages.append({"role": "assistant", "content": "".join(text_parts)})
+                messages.append({"role": "user", "content": system_reminder(PROMISE_NUDGE_REMINDER), "_reminder": True})
+                self._life(turn, "running")
                 continue
             if (finish is not None or has_text) and not (final_iteration and not has_text):
                 gate_action = self._get_verification_gate().evaluate_turn_end(
@@ -4496,12 +4580,27 @@ class AgenticTurnRuntime:
         self._settle_quality(turn, "waiting_user", "SAFETY_TOOL_ROUNDS")
         return AgenticRunResult("waiting_user", iteration, actions, "SAFETY_TOOL_ROUNDS")
 
-    def _fail(self, turn: dict[str, object], code: str, iteration: int, actions: int) -> AgenticRunResult:
+    def _fail(
+        self,
+        turn: dict[str, object],
+        code: str,
+        iteration: int,
+        actions: int,
+        *,
+        message: str | None = None,
+    ) -> AgenticRunResult:
         self._emit(HookEvent.STOP_FAILURE, error_code=code)
         self._life(turn, "failed", code=code)
+        if message:
+            append_fn = getattr(self.store, "append_delta", None)
+            if callable(append_fn):
+                try:
+                    append_fn(turn, message)
+                except Exception:
+                    pass
         self.store.finish(turn, failed=True, code=code)
         self._settle_quality(turn, "failed", code)
-        return AgenticRunResult("failed", iteration, actions, code)
+        return AgenticRunResult("failed", iteration, actions, code, message=message)
 
     def _cancel(self, turn: dict[str, object], iteration: int, actions: int) -> AgenticRunResult:
         cancel = getattr(self.provider, "cancel", None)

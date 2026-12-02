@@ -3792,6 +3792,16 @@ export function ChatPage() {
           onRunCommand={(text) => void submit(text)}
           onQueue={() => void queueMessage()}
           onSendNow={() => void sendNow(message)}
+          queuedCount={queue.length}
+          queuedPreview={queue[0]?.content}
+          onInterruptAndResend={() => {
+            const first = queue[0]
+            if (first) {
+              void sendNow(first.content, first.queueId)
+            } else if (message.trim()) {
+              void sendNow(message)
+            }
+          }}
           onOpenRewind={() => void openRewind()}
           codeMode={conversationMode}
           conversationMode={conversationMode}

@@ -216,7 +216,7 @@ def test_idle_reaping_kills_idle_in_flight_zero_and_protects_in_flight_nonzero(
     )
     sink = _RecordingSink()
     t0 = 2000.0
-    offsets = [299.0, 300.0, 449.0, 450.0]
+    offsets = [299.0, 300.0, 399.0, 400.0]
     idx = [0]
 
     def _clock() -> float:
@@ -233,7 +233,7 @@ def test_idle_reaping_kills_idle_in_flight_zero_and_protects_in_flight_nonzero(
         with pytest.raises(ProviderTransportError) as exc_info:
             handle.run_until_result(sink)
         assert exc_info.value.end_reason == "idle_timeout"
-        assert "450s" in str(exc_info.value)
+        assert "400s" in str(exc_info.value)
         assert sink.waiting_models == [(300, True)]
         assert handle.is_process_alive() is False
         assert q.telemetry()["reaped_total"] == 1

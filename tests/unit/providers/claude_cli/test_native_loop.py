@@ -716,6 +716,7 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
     assert ClaudeCliAdapter.capabilities.idle_timeout_seconds == 180
     assert ClaudeCliAdapter.capabilities.max_tool_call_seconds is None
     assert AntigravityCliAdapter.capabilities.idle_timeout_seconds == 300
+    assert AntigravityCliAdapter.capabilities.idle_extension_seconds == 100
     assert AntigravityCliAdapter.capabilities.max_tool_call_seconds == 180
     assert CodexCliAdapter.capabilities.idle_timeout_seconds == 300
     assert CodexCliAdapter.capabilities.max_tool_call_seconds is None
@@ -739,7 +740,7 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
     assert handle._effective_idle_timeout_seconds() == 300.0
 
     t0 = 1000.0
-    scripted_offsets = [180.0, 299.0, 300.0, 449.0, 450.0]
+    scripted_offsets = [180.0, 299.0, 300.0, 399.0, 400.0]
     step_idx = [0]
     alive_at_180: list[bool] = []
     waiting_at_180: list[list[tuple[int, bool]]] = []
@@ -766,7 +767,7 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
         assert waiting_at_180 == [[]]
         assert sink.waiting_models == [(300, True)]
         assert exc_info.value.end_reason == "idle_timeout"
-        assert "450s" in str(exc_info.value)
+        assert "400s" in str(exc_info.value)
     finally:
         handle.close()
 

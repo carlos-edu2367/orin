@@ -72,10 +72,11 @@ class AntigravityCliAdapter:
         persistent_stdin=True,
         reports_tool_inventory=True,
         forbidden_item_kinds=FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS,
-        # Calibrated from orin.db telemetry and bounded to 300s (R-41 / D-11):
-        # plus one +50% waiting_model extension (150s -> 450s total silence with in_flight == 0)
+        # Calibrated from orin.db telemetry and bounded to 300s (R-41 / D-11),
+        # plus one single +100s waiting_model extension (R-74 -> 400s total silence with in_flight == 0)
         # while active tool calls (in_flight > 0) remain exempt from idle reaping.
         idle_timeout_seconds=300,
+        idle_extension_seconds=100,
         max_tool_call_seconds=180,
         # agy 1.5.x cuts a longer USER_INPUT at the end (re-checked on 1.5.4: 300 KB lost the question).
         max_user_message_bytes=190_791,

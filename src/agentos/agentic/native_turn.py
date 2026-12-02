@@ -101,6 +101,11 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 BATCH_GATHER_SECONDS: float = 0.1
+MAX_EMPTY_TURN_RETRIES = 2
+EMPTY_TURN_REMINDER = (
+    "[Sistema] Sua resposta anterior veio vazia e sem chamadas de ferramentas. "
+    "Continue a tarefa usando as ferramentas disponíveis ou forneça uma resposta direta ao usuário."
+)
 # When the stream did not say which assistant message an edit and a read belong to,
 # a read whose result was delivered longer ago than this is treated as seen by the
 # model: a new model round takes longer than that.
@@ -3756,6 +3761,7 @@ class NativeTurnRunner:
         process_count = 0
         verify_gate_attempts = 0
         text_tool_corrections = 0
+        empty_turn_retries = 0
         closing_sent = False
         resume_session_id: str | None = None
         initial_user_images_pending = bool(initial_user_image_paths)
@@ -4378,6 +4384,56 @@ class NativeTurnRunner:
                             self.runtime._life(self.turn, "running")
                             next_process = True
                             break
+
+                    # R-48: Empty-turn guard for native runtime (up to 2 reminders, then explicit error; subagents exempt)
+                    settled_reply = (sink.settled_assistant_text() or "").strip()
+                    if (
+                        not settled_reply
+                        and not is_subagent_turn
+                        and not closing_sent
+                        and not self.runtime.cancelled(self.turn)
+                    ):
+                        if empty_turn_retries < MAX_EMPTY_TURN_RETRIES:
+                            empty_turn_retries += 1
+                            reminder_body = EMPTY_TURN_REMINDER
+                            if persistent_stdin:
+                                try:
+                                    handle.send_user([{"type": "text", "text": reminder_body}])
+                                except (RuntimeError, NativeLoopUnavailable):
+                                    pass
+                                else:
+                                    sink.reset_for_new_message()
+                                    self.runtime._life(self.turn, "running")
+                                    continue
+                            self.runtime._effect_finished(
+                                self.turn,
+                                provider_effect_id,
+                                state="APPLIED",
+                                private_result={"outcome": "empty_turn_retry"},
+                            )
+                            if supports_session_resume and resume_session_id:
+                                user_content = [{"type": "text", "text": reminder_body}]
+                            else:
+                                self.messages.append({"role": "user", "content": reminder_body, "_synthetic_continuation": True})
+                                user_content = self._build_initial_user_content(tool_schemas)
+                            sink.reset_for_new_message()
+                            self.runtime._life(self.turn, "running")
+                            next_process = True
+                            break
+                        self.runtime._effect_finished(
+                            self.turn,
+                            provider_effect_id,
+                            state="APPLIED",
+                            error_code="EMPTY_MODEL_RESPONSE",
+                            private_result={"outcome": "empty_turn_failed"},
+                        )
+                        return self.runtime._fail(
+                            self.turn,
+                            "EMPTY_MODEL_RESPONSE",
+                            process_count,
+                            executor.action_count,
+                            message="O modelo retornou respostas vazias consecutivas sem executar ferramentas.",
+                        )
 
                     self.runtime._effect_finished(
                         self.turn,

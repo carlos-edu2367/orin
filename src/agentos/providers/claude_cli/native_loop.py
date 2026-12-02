@@ -1112,13 +1112,21 @@ class NativeTurnHandle:
                     idle_deadline = now + idle_timeout
                     idle_extended = False
                 elif now >= idle_deadline:
+                    caps = getattr(self._adapter, "capabilities", None)
+                    cap_ext = getattr(caps, "idle_extension_seconds", None)
+                    extension = (
+                        float(cap_ext)
+                        if cap_ext is not None
+                        else (idle_timeout / 2.0)
+                    )
                     if (
                         not idle_extended
+                        and extension > 0
                         and self._proc.poll() is None
                         and now < self._deadline_monotonic
                     ):
                         idle_extended = True
-                        idle_deadline = now + (idle_timeout / 2.0)
+                        idle_deadline = now + extension
                         elapsed_idle = max(
                             int(idle_timeout),
                             int(round(now - idle_started_at)),
