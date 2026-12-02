@@ -399,8 +399,17 @@ test('B-12: desktop:set-voice-active tracks owners and only re-enables backgroun
     assert.equal(await setVoice(appSender, false, 'chat-voice:c1'), true)
     assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
 
-    // Owner 1 releases -> zero owners left -> throttling re-enabled (true)
+    // Owner 3 (live-voice) acquires, then Owner 1 (wake-word) releases -> throttling MUST stay OFF while live-voice holds
+    assert.equal(await setVoice(appSender, true, 'live-voice'), true)
     assert.equal(await setVoice(appSender, false, 'global-wake-word'), true)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
+
+    // External origin cannot clear active voice owners
+    assert.equal(await setVoice({ senderFrame: { url: 'https://evil.example/' } }, false, 'live-voice'), false)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
+
+    // Last owner (live-voice) releases -> zero owners left -> throttling re-enabled (true)
+    assert.equal(await setVoice(appSender, false, 'live-voice'), true)
     assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), true)
   })
 })

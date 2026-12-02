@@ -6933,7 +6933,7 @@ class TurnSession:
                     workspace_id=workspace_id,
                     browser_profile_mode=mode,
                     conversation_id=conv_id or None,
-                    handoff_store=self.browser_handoff_store,
+                    handoff_store=getattr(self, "browser_handoff_store", None),
                 )
             except TypeError:
                 try:
@@ -7139,7 +7139,7 @@ class TurnSession:
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
             initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
-            browser_handoff_store=self.browser_handoff_store,
+            browser_handoff_store=getattr(self, "browser_handoff_store", None),
             initial_turn_tainted=bool(initial_turn_tainted),
             taint_policy=eff_taint_policy,
         )
@@ -7798,7 +7798,7 @@ class TurnSession:
                         ready,
                         user_id=str(self.turn.get("user_id") or "").strip() or None,
                         conversation_id=str(self.turn.get("conversation_id") or "").strip() or None,
-                        handoff_store=self.browser_handoff_store,
+                        handoff_store=getattr(self, "browser_handoff_store", None),
                     )
                     self._bind_mcp_workspace()
                 else:

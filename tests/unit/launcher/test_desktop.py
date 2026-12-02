@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import io
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -137,10 +139,13 @@ def test_electron_main_and_preload_support_background_wake_live_voice() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     main_cjs = (repo_root / "desktop" / "electron" / "main.cjs").read_text(encoding="utf-8")
     preload_cjs = (repo_root / "desktop" / "electron" / "preload.cjs").read_text(encoding="utf-8")
+    voice_owners_cjs = repo_root / "desktop" / "electron" / "voice_owners.cjs"
 
+    assert voice_owners_cjs.exists()
     assert "backgroundThrottling: true" in main_cjs
+    assert "require('./voice_owners.cjs')" in main_cjs
     assert "'desktop:set-voice-active'" in main_cjs
-    assert "setBackgroundThrottling(!Boolean(active))" in main_cjs
+    assert "setBackgroundThrottling(shouldThrottleBackground)" in main_cjs
     assert "'desktop:wake-live-voice'" in main_cjs
     assert "wakeWindowToForeground" in main_cjs
     assert "wakeToLiveFriend" in preload_cjs
@@ -148,6 +153,46 @@ def test_electron_main_and_preload_support_background_wake_live_voice() -> None:
     assert "'desktop:set-voice-active'" in preload_cjs
     assert "onToggleLiveVoice" in preload_cjs
     assert "'desktop:toggle-live-voice'" in preload_cjs
+
+    node = shutil.which("node")
+    assert node is not None, "node is required to verify Electron voice owner behavior"
+
+    # Prove pure voice owner refcount behavior: throttling stays OFF while any owner
+    # (wake-word, live-voice, chat) holds it, and only turns back ON when the last releases.
+    probe = subprocess.run(
+        [
+            node,
+            "-e",
+            (
+                "const { createVoiceOwnerTracker } = require(process.argv[1]);"
+                "const t = createVoiceOwnerTracker();"
+                "const steps = ["
+                "  t.setActive(true, 'global-wake-word'),"
+                "  t.setActive(false, 'chat-voice:c1'),"
+                "  t.setActive(true, 'live-voice'),"
+                "  t.setActive(false, 'global-wake-word'),"
+                "  t.setActive(false, 'live-voice'),"
+                "];"
+                "console.log(JSON.stringify(steps));"
+            ),
+            str(voice_owners_cjs),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    steps = json.loads(probe.stdout)
+    assert [s["shouldThrottleBackground"] for s in steps] == [False, False, False, False, True]
+    assert [s["activeCount"] for s in steps] == [1, 1, 2, 1, 0]
+
+    # Prove the real Electron main.cjs IPC handler wires voiceOwners to webContents.setBackgroundThrottling.
+    ipc_test = subprocess.run(
+        [node, "--test", "--test-name-pattern=B-12", str(repo_root / "desktop" / "tests" / "main.test.cjs")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ipc_test.returncode == 0, f"desktop B-12 IPC test failed:\n{ipc_test.stdout}\n{ipc_test.stderr}"
 
 
 def test_electron_main_and_preload_support_deep_link_and_renderer_recovery() -> None:

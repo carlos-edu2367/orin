@@ -21,6 +21,7 @@ const {
   updateRelease,
   updateReleaseFromStatus,
 } = require('./update_helpers.cjs')
+const { createVoiceOwnerTracker } = require('./voice_owners.cjs')
 
 const statusFile = argumentValue('--status-file')
 const devtools = process.argv.includes('--devtools')
@@ -246,22 +247,17 @@ function registerIpc() {
     wakeWindowToForeground()
     return true
   })
-  const activeVoiceOwners = new Set()
+  const voiceOwners = createVoiceOwnerTracker()
   ipcMain.handle('desktop:set-voice-active', (event, active, ownerId) => {
     if (!fromApp(event)) return false
-    const key = typeof ownerId === 'string' && ownerId.trim() ? ownerId.trim() : 'default'
-    if (Boolean(active)) {
-      activeVoiceOwners.add(key)
-    } else {
-      activeVoiceOwners.delete(key)
-    }
+    const { shouldThrottleBackground } = voiceOwners.setActive(active, ownerId)
     if (
       mainWindow &&
       !mainWindow.isDestroyed() &&
       mainWindow.webContents &&
       typeof mainWindow.webContents.setBackgroundThrottling === 'function'
     ) {
-      mainWindow.webContents.setBackgroundThrottling(activeVoiceOwners.size === 0)
+      mainWindow.webContents.setBackgroundThrottling(shouldThrottleBackground)
     }
     return true
   })
