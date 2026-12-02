@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -1681,6 +1682,19 @@ browser_cdp_sessions = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+discord_channel_routes = Table(
+    "discord_channel_routes",
+    metadata,
+    Column("user_id", String(255), nullable=False),
+    Column("channel_id", String(64), nullable=False),
+    Column("thread_id", String(64), nullable=False, server_default=""),
+    Column("conversation_id", String(255), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("user_id", "channel_id", "thread_id", name="pk_discord_channel_routes"),
+)
+Index("ix_discord_channel_routes_conversation", discord_channel_routes.c.conversation_id)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -1751,5 +1765,6 @@ __all__ = [
     "instruction_lint_reports",
     "browser_handoff_requests",
     "browser_cdp_sessions",
+    "discord_channel_routes",
     "create_engine_for_tests",
 ]

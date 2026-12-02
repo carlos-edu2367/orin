@@ -46,7 +46,13 @@ import inspect
 import mimetypes
 
 from agentos.channels.adapter import ChannelDecisionCard, ChannelProgressUpdate
+from agentos.channels.routing import ChannelConversationRouter
 from .adapter import DiscordChannelAdapter
+from .slash_commands import (
+    SLASH_COMMAND_DEFINITIONS,
+    handle_slash_command,
+    slash_commands_schema_hash,
+)
 from .audio_transcriber import (
     DiscordAudioTranscriber,
     DiscordAudioTranscriptionError,
@@ -928,6 +934,11 @@ class DiscordBridgeService:
         self._runners: dict[str, _UserDiscordRunner] = {}
         self._disconnected_statuses: dict[str, DiscordRuntimeStatus] = {}
         self._friend_locks: dict[str, asyncio.Lock] = {}
+        self._registered_command_hashes: set[tuple[str, str, str]] = set()
+        self.channel_router = ChannelConversationRouter(
+            discord_store=self.discord_store,
+            chat_store=self.chat_store,
+        )
         self._lifecycle_lock = asyncio.Lock()
         self._started = False
         self._user_stopped_watches: set[str] = set()
@@ -1216,6 +1227,18 @@ class DiscordBridgeService:
         runner = self._runners.get(user_id)
         if runner is not None and updated_cfg is not None:
             runner.config = updated_cfg
+        if app_id and runner is not None and hasattr(runner.rest_client, "register_application_commands"):
+            schema_hash = slash_commands_schema_hash(SLASH_COMMAND_DEFINITIONS)
+            reg_key = (app_id, "", schema_hash)
+            if reg_key not in self._registered_command_hashes:
+                try:
+                    await runner.rest_client.register_application_commands(
+                        app_id,
+                        SLASH_COMMAND_DEFINITIONS,
+                    )
+                    self._registered_command_hashes.add(reg_key)
+                except Exception:
+                    _LOGGER.warning("Could not register Discord slash commands for app_id=%s", app_id, exc_info=True)
 
     # ------------------------------------------------------------------
     # Inbound MESSAGE_CREATE -> Orin Friend
@@ -1252,14 +1275,26 @@ class DiscordBridgeService:
             )
             return None
 
-        # 3. Validate DM (guild_id is None) or allowed channel
+        # 3. Validate DM (guild_id is None) or allowed channel (or thread under allowed channel)
         channel_id = str(data.get("channel_id") or "").strip()
         if not channel_id:
             return None
         guild_id = data.get("guild_id")
         is_dm = guild_id is None or str(guild_id).strip() == ""
-        if not is_dm and channel_id not in config.allowed_channel_ids:
+        thread_obj = data.get("thread") if isinstance(data.get("thread"), Mapping) else {}
+        channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
+        parent_channel_id = str(
+            data.get("parent_id")
+            or channel_obj.get("parent_id")
+            or thread_obj.get("parent_id")
+            or ""
+        ).strip()
+        if not is_dm and channel_id not in config.allowed_channel_ids and (
+            not parent_channel_id or parent_channel_id not in config.allowed_channel_ids
+        ):
             return None
+        route_channel_id = parent_channel_id or channel_id
+        route_thread_id = channel_id if parent_channel_id else ""
 
         # 4. Update default_notify_channel_id if changed
         if channel_id != config.default_notify_channel_id:
@@ -1293,8 +1328,16 @@ class DiscordBridgeService:
         if not raw_content and not attachments_list:
             return None
 
-        # 5. Serialize turns and attachment staging on the Orin Friend conversation with per-user lock
-        friend_lock = self._friend_lock_for(user_id)
+        # 5. Resolve routed conversation (DM -> Friend; channel/thread -> persisted route) and lock per conversation
+        routed_conv = await asyncio.to_thread(
+            self._resolve_channel_conversation,
+            user_id=user_id,
+            channel_id=route_channel_id,
+            thread_id=route_thread_id,
+            is_dm=is_dm,
+        )
+        routed_cid = str(routed_conv["conversation_id"])
+        friend_lock = self.channel_router.lock_for(routed_cid)
         async with friend_lock:
             staged_upload_ids: list[str] = []
             non_audio_staged_count = 0
@@ -1430,10 +1473,12 @@ class DiscordBridgeService:
                 audio_errors=audio_errors,
             )
 
-            friend_conv = await asyncio.to_thread(self._ensure_friend_conversation_with_model, user_id)
+            friend_conv = routed_conv
             friend_cid = str(friend_conv["conversation_id"])
-            provider = str(friend_conv["provider"])
-            model_id = str(friend_conv["model_id"])
+            provider = str(friend_conv.get("provider") or "")
+            model_id = str(friend_conv.get("model_id") or "")
+            if not provider or not model_id:
+                provider, model_id = await asyncio.to_thread(self._resolve_configured_friend_model, user_id)
 
             # Wait if there is already a turn running/queued on the PC for Orin Friend
             await self._wait_for_active_friend_turns(
@@ -1610,6 +1655,48 @@ class DiscordBridgeService:
 
         composed = "\n\n".join(p for p in parts if p.strip()).strip()
         return composed or DEFAULT_ATTACHMENT_ONLY_PROMPT
+
+    def _resolve_channel_conversation(
+        self,
+        *,
+        user_id: str,
+        channel_id: str,
+        thread_id: str = "",
+        is_dm: bool = True,
+    ) -> dict[str, Any]:
+        def _create_channel_conv(uid: str, ch: str, th: str) -> dict[str, Any]:
+            provider, model_id = self._resolve_configured_friend_model(uid)
+            title = f"Discord #{ch}" + (f" ({th})" if th else "")
+            if hasattr(self.chat_store, "create_conversation"):
+                created = self.chat_store.create_conversation(
+                    user_id=uid,
+                    title=title,
+                    provider=provider,
+                    model_id=model_id,
+                    mode="chat",
+                )
+                return dict(created)
+            receipt = self.chat_store.create(
+                user_id=uid,
+                message=f"Conversa iniciada para {title}",
+                provider=provider,
+                model_id=model_id,
+                idempotency_key=f"discord:channel:init:{uid}:{ch}:{th}:{uuid4().hex}",
+                code_mode="chat",
+            )
+            conv = dict(self.chat_store.get(receipt.conversation_id, uid))
+            conv.setdefault("provider", provider)
+            conv.setdefault("model_id", model_id)
+            return conv
+
+        return self.channel_router.resolve_conversation(
+            user_id=user_id,
+            channel_id=channel_id,
+            thread_id=thread_id,
+            is_dm=is_dm,
+            ensure_friend_fn=self._ensure_friend_conversation_with_model,
+            create_channel_conversation_fn=_create_channel_conv,
+        )
 
     def _ensure_friend_conversation_with_model(self, user_id: str) -> dict[str, Any]:
         """Ensure the singleton Orin Friend conversation and verify its `(provider, model_id)` is configured."""
@@ -2449,6 +2536,36 @@ class DiscordBridgeService:
             except Exception:
                 _LOGGER.debug("Could not send unauthorized interaction ACK", exc_info=True)
             return {"status": "unauthorized"}
+
+        guild_id = data.get("guild_id")
+        is_dm_interaction = guild_id is None or str(guild_id).strip() == ""
+        if not is_dm_interaction and config.allowed_channel_ids:
+            inter_channel_id = str(data.get("channel_id") or "").strip()
+            inter_channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
+            inter_parent_id = str(inter_channel_obj.get("parent_id") or "").strip()
+            if (
+                inter_channel_id not in config.allowed_channel_ids
+                and (not inter_parent_id or inter_parent_id not in config.allowed_channel_ids)
+            ):
+                try:
+                    await rest_client.ack_interaction(
+                        interaction_id,
+                        interaction_token,
+                        response_type=4,
+                        data={"content": "Canal não autorizado.", "flags": 64},
+                    )
+                except Exception:
+                    _LOGGER.debug("Could not send unauthorized channel interaction ACK", exc_info=True)
+                return {"status": "unauthorized_channel"}
+
+        if int(data.get("type") or 0) == 2:
+            return await handle_slash_command(
+                self,
+                user_id=user_id,
+                data=data,
+                config=config,
+                rest_client=rest_client,
+            )
 
         interaction_data = data.get("data") if isinstance(data.get("data"), Mapping) else {}
         component_type = int(interaction_data.get("component_type") or 2)

@@ -7,10 +7,12 @@ from .adapter import (
     ChannelDecisionCard,
     ChannelProgressUpdate,
 )
+from .routing import ChannelConversationRouter
 
 __all__ = [
     "ChannelAdapter",
     "ChannelAttachment",
+    "ChannelConversationRouter",
     "ChannelDecisionCard",
     "ChannelProgressUpdate",
 ]

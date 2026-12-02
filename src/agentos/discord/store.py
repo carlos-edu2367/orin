@@ -26,10 +26,21 @@ from sqlalchemy.exc import IntegrityError
 
 from agentos.persistence.postgres.schema import (
     discord_bot_configs,
+    discord_channel_routes,
     discord_interaction_bindings,
     friend_session_watches,
 )
 from agentos.persistence.provider_secrets import ProviderSecretCipher
+
+@dataclass(frozen=True, slots=True)
+class DiscordChannelRoute:
+    user_id: str
+    channel_id: str
+    thread_id: str
+    conversation_id: str
+    created_at: datetime
+    updated_at: datetime
+
 
 _SNOWFLAKE_RE = re.compile(r"^[0-9]{17,20}$")
 
@@ -1069,3 +1080,109 @@ class PostgresDiscordStore:
                 )
             )
         return int(result.rowcount or 0)
+
+    # ------------------------------------------------------------------
+    # Persistent channel/thread -> conversation routing (0080 / R-71)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_channel_route(row: Mapping[str, Any]) -> DiscordChannelRoute:
+        return DiscordChannelRoute(
+            user_id=str(row["user_id"]),
+            channel_id=str(row["channel_id"]),
+            thread_id=str(row["thread_id"] or ""),
+            conversation_id=str(row["conversation_id"]),
+            created_at=_as_aware(row["created_at"]) or _now(),
+            updated_at=_as_aware(row["updated_at"]) or _now(),
+        )
+
+    def get_channel_route(
+        self,
+        user_id: str,
+        channel_id: str,
+        *,
+        thread_id: str = "",
+    ) -> DiscordChannelRoute | None:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_ch = _require_non_empty_str(channel_id, "channel_id", max_len=64)
+        clean_th = str(thread_id or "").strip()[:64]
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(discord_channel_routes).where(
+                        discord_channel_routes.c.user_id == clean_uid,
+                        discord_channel_routes.c.channel_id == clean_ch,
+                        discord_channel_routes.c.thread_id == clean_th,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return self._row_to_channel_route(row) if row is not None else None
+
+    def upsert_channel_route(
+        self,
+        user_id: str,
+        channel_id: str,
+        conversation_id: str,
+        *,
+        thread_id: str = "",
+    ) -> DiscordChannelRoute:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_ch = _require_non_empty_str(channel_id, "channel_id", max_len=64)
+        clean_cid = _require_non_empty_str(conversation_id, "conversation_id")
+        clean_th = str(thread_id or "").strip()[:64]
+        now = _now()
+        with self._engine.begin() as conn:
+            updated = conn.execute(
+                update(discord_channel_routes)
+                .where(
+                    discord_channel_routes.c.user_id == clean_uid,
+                    discord_channel_routes.c.channel_id == clean_ch,
+                    discord_channel_routes.c.thread_id == clean_th,
+                )
+                .values(conversation_id=clean_cid, updated_at=now)
+            )
+            if updated.rowcount == 0:
+                conn.execute(
+                    discord_channel_routes.insert().values(
+                        user_id=clean_uid,
+                        channel_id=clean_ch,
+                        thread_id=clean_th,
+                        conversation_id=clean_cid,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            row = (
+                conn.execute(
+                    select(discord_channel_routes).where(
+                        discord_channel_routes.c.user_id == clean_uid,
+                        discord_channel_routes.c.channel_id == clean_ch,
+                        discord_channel_routes.c.thread_id == clean_th,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        return self._row_to_channel_route(row)
+
+    def delete_channel_route(
+        self,
+        user_id: str,
+        channel_id: str,
+        *,
+        thread_id: str = "",
+    ) -> bool:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_ch = _require_non_empty_str(channel_id, "channel_id", max_len=64)
+        clean_th = str(thread_id or "").strip()[:64]
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                delete(discord_channel_routes).where(
+                    discord_channel_routes.c.user_id == clean_uid,
+                    discord_channel_routes.c.channel_id == clean_ch,
+                    discord_channel_routes.c.thread_id == clean_th,
+                )
+            )
+        return int(result.rowcount or 0) > 0
