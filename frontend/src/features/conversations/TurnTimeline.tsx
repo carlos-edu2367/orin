@@ -4,6 +4,8 @@ import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
+import { useTheme } from '../../app/ThemeContext'
+import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
 import { CaveatsNotice, UnverifiedNotice } from './CodeModeCard'
@@ -688,6 +690,31 @@ function ParallelSubagentsGroup({
       </div>
       <div className="space-y-1.5">{children}</div>
     </div>
+  )
+}
+
+function PacedMarkdownBlock({
+  content,
+  streaming,
+  conversationId,
+  client,
+  onPreview,
+}: {
+  content: string
+  streaming: boolean
+  conversationId?: string
+  client?: ApiClient
+  onPreview?: WorkspaceFilePreviewHandler
+}) {
+  const { reduceMotion } = useTheme()
+  const paced = usePacedReveal(content, { streaming, reduceMotion })
+  return (
+    <MarkdownMessage
+      content={paced}
+      conversationId={conversationId}
+      client={client}
+      onPreview={onPreview}
+    />
   )
 }
 
@@ -1553,6 +1580,10 @@ export const TurnTimeline = memo(function TurnTimeline({
       )}
       {(() => {
         const timelineNodes: ReactNode[] = []
+        let lastTextIndex = -1
+        for (let i = 0; i < resolvedItems.length; i += 1) {
+          if (resolvedItems[i].kind === 'text') lastTextIndex = i
+        }
         let idx = 0
         while (idx < resolvedItems.length) {
           const item = resolvedItems[idx]
@@ -1669,8 +1700,9 @@ export const TurnTimeline = memo(function TurnTimeline({
           if (item.kind === 'text') {
             timelineNodes.push(
               <div key={item.id} className="turn-timeline__text">
-                <MarkdownMessage
+                <PacedMarkdownBlock
                   content={item.content}
+                  streaming={!turnCompleted && idx === lastTextIndex}
                   conversationId={conversationId}
                   client={client}
                   onPreview={onPreview}

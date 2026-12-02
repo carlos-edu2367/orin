@@ -23,6 +23,7 @@ interface OrinDesktopBridge {
   }) => Promise<boolean>
   onOpenConversation?: (callback: (target: { conversationId: string; projectId?: string | null }) => void) => () => void
   wakeToLiveFriend?: () => Promise<boolean>
+  setVoiceActive?: (active: boolean) => Promise<boolean>
   onToggleLiveVoice?: (callback: () => void) => () => void
 }
 

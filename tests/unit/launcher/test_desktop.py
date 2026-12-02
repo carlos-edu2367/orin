@@ -138,10 +138,14 @@ def test_electron_main_and_preload_support_background_wake_live_voice() -> None:
     main_cjs = (repo_root / "desktop" / "electron" / "main.cjs").read_text(encoding="utf-8")
     preload_cjs = (repo_root / "desktop" / "electron" / "preload.cjs").read_text(encoding="utf-8")
 
-    assert "backgroundThrottling: false" in main_cjs
+    assert "backgroundThrottling: true" in main_cjs
+    assert "'desktop:set-voice-active'" in main_cjs
+    assert "setBackgroundThrottling(!Boolean(active))" in main_cjs
     assert "'desktop:wake-live-voice'" in main_cjs
     assert "wakeWindowToForeground" in main_cjs
     assert "wakeToLiveFriend" in preload_cjs
+    assert "setVoiceActive" in preload_cjs
+    assert "'desktop:set-voice-active'" in preload_cjs
     assert "onToggleLiveVoice" in preload_cjs
     assert "'desktop:toggle-live-voice'" in preload_cjs
 

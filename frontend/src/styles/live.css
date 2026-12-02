@@ -830,6 +830,11 @@ html[data-desktop="true"] .live-stage__top {
   animation: live-orb-blink 5.2s infinite;
 }
 
+.live-orb--css[data-paused='true'] .live-orb__body,
+.live-orb--css[data-paused='true'] .live-orb__eye {
+  animation-play-state: paused;
+}
+
 .live-orb[data-phase='muted'] .live-orb__eye { transform: scaleY(0.15); animation: none; }
 .live-orb[data-phase='speaking'] .live-orb__eye { transform: scaleY(0.75); }
 .live-orb[data-phase='interrupted'] .live-orb__eye { transform: scale(1.2); }

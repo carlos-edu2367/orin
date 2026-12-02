@@ -160,6 +160,17 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
     }
   }, [companionName, triggerWakeIntoFriendLive])
 
+  // Keep Electron background throttling disabled only while wake-word or live voice is active (R-47 / DT-03).
+  useEffect(() => {
+    const active = Boolean(prefs.wakeWordEnabled || stageOpen)
+    void window.orinDesktop?.setVoiceActive?.(active)
+    return () => {
+      if (active) {
+        void window.orinDesktop?.setVoiceActive?.(false)
+      }
+    }
+  }, [prefs.wakeWordEnabled, stageOpen])
+
   // Background standby microphone + VAD loop (paused whenever LiveVoiceStage is open or wakeWordEnabled is false).
   useEffect(() => {
     if (!prefs.wakeWordEnabled || stageOpen) return

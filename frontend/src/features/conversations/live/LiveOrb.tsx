@@ -137,8 +137,33 @@ function hexToRgb(hex: string): [number, number, number] {
 function CssOrb({ phase, theme, level, size, animate }: { phase: LiveVoicePhase; theme: string; level: () => number; size: number; animate: boolean }) {
   const ref = useRef<HTMLDivElement | null>(null)
   const palette = orbTheme(theme)
+  const [paused, setPaused] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return false
+    const hidden = document.visibilityState === 'hidden'
+    const unfocused = typeof document.hasFocus === 'function' ? !document.hasFocus() : false
+    return hidden || unfocused
+  })
+
   useEffect(() => {
-    if (!animate) return
+    const updatePaused = () => {
+      const hidden = document.visibilityState === 'hidden'
+      const unfocused = typeof document.hasFocus === 'function' ? !document.hasFocus() : false
+      setPaused(hidden || unfocused)
+    }
+    const onBlur = () => setPaused(true)
+    const onFocus = () => setPaused(document.visibilityState === 'hidden')
+    document.addEventListener('visibilitychange', updatePaused)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', updatePaused)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!animate || paused) return
     let frame = 0
     const tick = () => {
       ref.current?.style.setProperty('--orb-level', level().toFixed(3))
@@ -146,7 +171,8 @@ function CssOrb({ phase, theme, level, size, animate }: { phase: LiveVoicePhase;
     }
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
-  }, [animate, level])
+  }, [animate, level, paused])
+
   const style = {
     width: size,
     height: size,
@@ -156,7 +182,14 @@ function CssOrb({ phase, theme, level, size, animate }: { phase: LiveVoicePhase;
     '--orb-glow': palette.glow,
   } as CSSProperties
   return (
-    <div ref={ref} className="live-orb live-orb--css" data-phase={phase} data-animate={animate ? 'true' : 'false'} style={style}>
+    <div
+      ref={ref}
+      className="live-orb live-orb--css"
+      data-phase={phase}
+      data-animate={animate ? 'true' : 'false'}
+      data-paused={paused ? 'true' : 'false'}
+      style={style}
+    >
       <div className="live-orb__body" />
       <div className="live-orb__eyes" aria-hidden="true">
         <span className="live-orb__eye" />

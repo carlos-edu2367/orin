@@ -112,7 +112,7 @@ app.whenReady().then(async () => {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false,
+      backgroundThrottling: true,
     },
   })
   protectNavigation(mainWindow)
@@ -229,6 +229,18 @@ function registerIpc() {
   ipcMain.handle('desktop:wake-live-voice', (event) => {
     if (!fromApp(event)) return false
     wakeWindowToForeground()
+    return true
+  })
+  ipcMain.handle('desktop:set-voice-active', (event, active) => {
+    if (!fromApp(event)) return false
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.webContents &&
+      typeof mainWindow.webContents.setBackgroundThrottling === 'function'
+    ) {
+      mainWindow.webContents.setBackgroundThrottling(!Boolean(active))
+    }
     return true
   })
 }
