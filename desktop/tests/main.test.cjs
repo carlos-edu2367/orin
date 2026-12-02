@@ -53,10 +53,12 @@ function runMainScenario(fn) {
       this.sent = []
       this.currentUrl = SPLASH_URL
       this.windowOpenHandler = null
+      this.backgroundThrottlingCalls = []
     }
     getURL() { return this.currentUrl }
     send(channel, ...args) { this.sent.push({ channel, args }) }
     setWindowOpenHandler(h) { this.windowOpenHandler = h }
+    setBackgroundThrottling(enabled) { this.backgroundThrottlingCalls.push(Boolean(enabled)) }
     openDevTools() {}
   }
 
@@ -372,5 +374,33 @@ test('R-77: checkForUpdate usa /v1/installation/status, bandeja oferece Verifica
     const rollbackHandler = ctx.ipcHandlers.get('desktop:apply-rollback')
     assert.equal(typeof rollbackHandler, 'function', 'desktop:apply-rollback IPC must be registered')
     assert.equal(await rollbackHandler({ senderFrame: { url: 'https://evil.example/' } }, { restoreDb: true }), false)
+  })
+})
+
+test('B-12: desktop:set-voice-active tracks owners and only re-enables backgroundThrottling when zero owners remain', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const win = ctx.getWindow()
+    const setVoice = ctx.ipcHandlers.get('desktop:set-voice-active')
+    const appSender = { senderFrame: { url: 'http://127.0.0.1:49200/' } }
+
+    // Owner 1 (wake-word) acquires -> throttling OFF (false)
+    assert.equal(await setVoice(appSender, true, 'global-wake-word'), true)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
+
+    // Owner 2 (chat) releases while wake-word is still active -> throttling MUST stay OFF (false)
+    assert.equal(await setVoice(appSender, false, 'chat-voice:c1'), true)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
+
+    // Owner 2 acquires then releases -> throttling still OFF while Owner 1 holds
+    assert.equal(await setVoice(appSender, true, 'chat-voice:c1'), true)
+    assert.equal(await setVoice(appSender, false, 'chat-voice:c1'), true)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), false)
+
+    // Owner 1 releases -> zero owners left -> throttling re-enabled (true)
+    assert.equal(await setVoice(appSender, false, 'global-wake-word'), true)
+    assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), true)
   })
 })

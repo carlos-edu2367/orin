@@ -17,26 +17,41 @@ export function extractBrowserHandoffInfo(
   event: ConversationActivityEvent,
 ): BrowserHandoffCardInfo | null {
   const rawEvent = event as unknown as Record<string, unknown>
+  const eventPayload =
+    event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+      ? (event.payload as Record<string, unknown>)
+      : null
+
+  const asObj = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null
+
+  // B-10: read the real backend ConversationActivityEvent.payload format first
+  // (payload.tool_payload / payload.browser_handoff / payload direct), keeping root fallbacks.
   const payload =
-    (rawEvent.toolPayload && typeof rawEvent.toolPayload === 'object'
-      ? (rawEvent.toolPayload as Record<string, unknown>)
-      : null) ??
-    (rawEvent.tool_payload && typeof rawEvent.tool_payload === 'object'
-      ? (rawEvent.tool_payload as Record<string, unknown>)
-      : null) ??
-    (rawEvent.browserHandoff && typeof rawEvent.browserHandoff === 'object'
-      ? (rawEvent.browserHandoff as Record<string, unknown>)
-      : null)
+    asObj(eventPayload?.tool_payload) ??
+    asObj(eventPayload?.toolPayload) ??
+    asObj(eventPayload?.browser_handoff) ??
+    asObj(eventPayload?.browserHandoff) ??
+    asObj(rawEvent.toolPayload) ??
+    asObj(rawEvent.tool_payload) ??
+    asObj(rawEvent.browserHandoff) ??
+    asObj(rawEvent.browser_handoff) ??
+    eventPayload
 
   if (!payload) return null
-  const nested =
-    payload.browser_handoff && typeof payload.browser_handoff === 'object'
-      ? (payload.browser_handoff as Record<string, unknown>)
-      : payload
-  const waiting = Boolean(payload.waiting_human_handoff || nested.handoff_request_id || nested.request_id)
-  const kind = nested.kind === 'secret' || payload.handoff_kind === 'secret'
+  const nested = asObj(payload.browser_handoff) ?? asObj(payload.browserHandoff) ?? payload
+  const waiting = Boolean(
+    payload.waiting_human_handoff ||
+      nested.waiting_human_handoff ||
+      nested.handoff_request_id ||
+      nested.request_id ||
+      payload.handoff_request_id,
+  )
+  const kind = nested.kind === 'secret' || payload.handoff_kind === 'secret' || nested.handoff_kind === 'secret'
     ? 'secret'
-    : nested.kind === 'help' || payload.handoff_kind === 'help'
+    : nested.kind === 'help' || payload.handoff_kind === 'help' || nested.handoff_kind === 'help'
       ? 'help'
       : null
   if (!waiting || !kind) return null

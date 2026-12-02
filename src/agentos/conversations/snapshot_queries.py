@@ -1260,6 +1260,8 @@ def query_conversation_snapshot(
     ]
 
     turns_for_payload: Sequence[Mapping[str, object]] = turns
+    has_more_turns = False
+    oldest_turn_cursor: str | None = None
     if bounded_msg_limit is not None and has_older_messages and len(turns) > 80:
         keep_turn_ids = {
             str(m["turn_id"])
@@ -1277,6 +1279,13 @@ def query_conversation_snapshot(
             if str(t.get("state") or "") not in _SETTLED_TURN_STATES or t.get("code_mode") == "code":
                 keep_turn_ids.add(str(t["turn_id"]))
         turns_for_payload = [t for t in turns if str(t["turn_id"]) in keep_turn_ids]
+        has_more_turns = len(turns_for_payload) < len(turns)
+    if turns_for_payload:
+        first_turn_pk = turns_for_payload[0].get("id")
+        if first_turn_pk is not None:
+            oldest_turn_cursor = str(int(first_turn_pk))
+            if not has_more_turns and has_older_messages:
+                has_more_turns = True
 
     return {
         "conversation_id": conv["conversation_id"],
@@ -1291,6 +1300,8 @@ def query_conversation_snapshot(
         "messages": serialized_messages,
         "has_older_messages": has_older_messages,
         "oldest_message_sequence": oldest_message_sequence,
+        "has_more_turns": has_more_turns,
+        "oldest_turn_cursor": oldest_turn_cursor,
         "turns": _serialize_turns(turns_for_payload),
         "activities": activities,
         "activity_cursor": activity_cursor,
@@ -1502,24 +1513,35 @@ def query_conversation_turns_page(
                 linked_msg_ids.add(aid)
                 turn_by_message[aid] = t_id_str
 
-        # Collect messages linked to these turns + /btw or unlinked messages inside the time window
+        # Collect messages linked to these turns + /btw or unlinked messages inside a gap-free
+        # temporal partition: (-inf, t_p1) U [t_p1, t_p2) U ... U [t_pn, +inf) (B-11 / R-44).
         msg_rows: list[Mapping[str, object]] = []
         if turns:
             oldest_ts = turns[0]["created_at"]
             newest_ts = turns[-1]["created_at"]
+            upper_bound_ts = None
+            if before_turn_id is not None:
+                upper_bound_ts = c.execute(
+                    select(conversation_turns.c.created_at).where(
+                        conversation_turns.c.conversation_id == conversation_id,
+                        conversation_turns.c.user_id == user_id,
+                        conversation_turns.c.id == int(before_turn_id),
+                    )
+                ).scalar_one_or_none()
             msg_cond = conversation_messages.c.turn_id.in_(turn_ids)
             if linked_msg_ids:
                 msg_cond = msg_cond | conversation_messages.c.message_id.in_(sorted(linked_msg_ids))
-            if before_turn_id is None:
-                btw_cond = conversation_messages.c.turn_id.is_(None) & (
-                    conversation_messages.c.created_at >= oldest_ts
-                )
-            else:
-                btw_cond = (
-                    conversation_messages.c.turn_id.is_(None)
-                    & (conversation_messages.c.created_at >= oldest_ts)
-                    & (conversation_messages.c.created_at <= newest_ts)
-                )
+            btw_cond = conversation_messages.c.turn_id.is_(None)
+            if has_more:
+                # More older turns remain -> bound lower edge at oldest_ts (older pages own < oldest_ts).
+                btw_cond = btw_cond & (conversation_messages.c.created_at >= oldest_ts)
+            # When not has_more (earliest page), omit lower bound so pre-turn messages (< oldest_ts) are included.
+            if before_turn_id is not None:
+                if upper_bound_ts is not None:
+                    # Exclusive upper bound at the next newer page's oldest turn -> captures /btw between pages.
+                    btw_cond = btw_cond & (conversation_messages.c.created_at < upper_bound_ts)
+                else:
+                    btw_cond = btw_cond & (conversation_messages.c.created_at <= newest_ts)
             msg_rows = (
                 c.execute(
                     select(conversation_messages)

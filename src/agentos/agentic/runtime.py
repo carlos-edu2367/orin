@@ -3862,6 +3862,8 @@ class AgenticTurnRuntime:
                     "error_code": outcome.error_code,
                     "read_path": read_path,
                 }
+                if outcome.payload.get("waiting_human_handoff"):
+                    res_entry["tool_payload"] = dict(outcome.payload)
                 if read_key_meta is not None:
                     res_entry["read_key"] = read_key_meta
                     res_entry["read_full"] = bool(read_full_meta)

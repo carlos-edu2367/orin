@@ -246,15 +246,22 @@ function registerIpc() {
     wakeWindowToForeground()
     return true
   })
-  ipcMain.handle('desktop:set-voice-active', (event, active) => {
+  const activeVoiceOwners = new Set()
+  ipcMain.handle('desktop:set-voice-active', (event, active, ownerId) => {
     if (!fromApp(event)) return false
+    const key = typeof ownerId === 'string' && ownerId.trim() ? ownerId.trim() : 'default'
+    if (Boolean(active)) {
+      activeVoiceOwners.add(key)
+    } else {
+      activeVoiceOwners.delete(key)
+    }
     if (
       mainWindow &&
       !mainWindow.isDestroyed() &&
       mainWindow.webContents &&
       typeof mainWindow.webContents.setBackgroundThrottling === 'function'
     ) {
-      mainWindow.webContents.setBackgroundThrottling(!Boolean(active))
+      mainWindow.webContents.setBackgroundThrottling(activeVoiceOwners.size === 0)
     }
     return true
   })

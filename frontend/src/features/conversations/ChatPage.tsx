@@ -577,6 +577,10 @@ export function ChatPage() {
   const [teamPaused, setTeamPaused] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [workbenchTab, setWorkbenchTab] = useState<CodeWorkbenchTab>('preview')
+  const handleOpenBrowserTab = useCallback(() => {
+    setWorkbenchOpen(true)
+    setWorkbenchTab('browser')
+  }, [])
   const [selectedWorkbenchFile, setSelectedWorkbenchFile] = useState<string | null>(null)
   const [changedFilesExpanded, setChangedFilesExpanded] = useState(false)
   const [selectionFor, setSelectionFor] = useState('')
@@ -2507,6 +2511,7 @@ export function ChatPage() {
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
                     onRetryMcpTool={handleRetryMcpTool}
+                    onOpenBrowserTab={handleOpenBrowserTab}
                     isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                   />
                 )
@@ -2549,6 +2554,7 @@ export function ChatPage() {
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
                     onRetryMcpTool={handleRetryMcpTool}
+                    onOpenBrowserTab={handleOpenBrowserTab}
                   />
                 )
                 : (

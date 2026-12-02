@@ -83,6 +83,7 @@ export type ChatMessageRowProps = {
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
   onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
+  onOpenBrowserTab?: () => void
   isScheduled?: boolean
 }
 
@@ -133,6 +134,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   friendDeliveries,
   onOpenTargetConversation,
   onRetryMcpTool,
+  onOpenBrowserTab,
   isScheduled = false,
 }: ChatMessageRowProps) {
   let bodyContent: ReactNode
@@ -196,6 +198,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           friendDeliveries={friendDeliveries}
           onOpenTargetConversation={onOpenTargetConversation}
           onRetryMcpTool={onRetryMcpTool}
+          onOpenBrowserTab={onOpenBrowserTab}
         />
         {missingFinalContent.length > 0 && (
           <MarkdownMessage

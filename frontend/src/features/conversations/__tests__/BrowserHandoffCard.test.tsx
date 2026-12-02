@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { BrowserHandoffCard } from '../BrowserHandoffCard'
+import { BrowserHandoffCard, extractBrowserHandoffInfo } from '../BrowserHandoffCard'
+import { TurnTimeline } from '../TurnTimeline'
+import type { ConversationActivityEvent } from '../activityTypes'
 import type { ApiClient } from '../../../api/client'
 
 describe('BrowserHandoffCard', () => {
@@ -61,5 +63,49 @@ describe('BrowserHandoffCard', () => {
     )
     expect(screen.getByTestId('browser-handoff-resolved').textContent).toContain('não gravado no chat')
     expect(document.body.textContent ?? '').not.toContain('MyBlindSecret!123')
+  })
+
+  it('B-10: extracts real backend event.payload.tool_payload format and wires onOpenBrowserTab through TurnTimeline', () => {
+    const realBackendEvent: ConversationActivityEvent = {
+      eventId: 'evt-handoff-1',
+      cursor: '1',
+      type: 'waiting_browser_handoff' as ConversationActivityEvent['type'],
+      kind: 'tool',
+      state: 'waiting_user',
+      turnId: 'turn-1',
+      agentId: 'main',
+      title: 'Aguardando ajuda humana no navegador',
+      summary: 'Aguardando ajuda humana no navegador',
+      toolName: 'browser_request_help',
+      payload: {
+        tool_name: 'browser_request_help',
+        invocation_id: 'call_1',
+        tool_payload: {
+          waiting_human_handoff: true,
+          handoff_request_id: 'bhr_real_123',
+          handoff_kind: 'help',
+          reason: 'Resolva o desafio 2FA no navegador',
+        },
+      },
+    }
+
+    const extracted = extractBrowserHandoffInfo(realBackendEvent)
+    expect(extracted).not.toBeNull()
+    expect(extracted?.requestId).toBe('bhr_real_123')
+    expect(extracted?.kind).toBe('help')
+    expect(extracted?.reason).toContain('2FA')
+
+    const onOpenBrowserTab = vi.fn()
+    render(
+      <TurnTimeline
+        events={[realBackendEvent]}
+        conversationId="conv-1"
+        mode="code"
+        onOpenBrowserTab={onOpenBrowserTab}
+      />,
+    )
+    const btn = screen.getByTestId('browser-handoff-open-tab')
+    fireEvent.click(btn)
+    expect(onOpenBrowserTab).toHaveBeenCalledTimes(1)
   })
 })

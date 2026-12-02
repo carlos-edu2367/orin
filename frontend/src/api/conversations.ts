@@ -80,6 +80,8 @@ export type Conversation = {
   oldest_activity_id?: number | null
   has_older_messages?: boolean
   oldest_message_sequence?: number | null
+  has_more_turns?: boolean
+  oldest_turn_cursor?: string | null
   workspace: WorkspaceState
   context_usage: ContextUsage | null
 }
@@ -1914,6 +1916,13 @@ export function parseConversation(value: unknown): Conversation {
       typeof data.oldest_message_sequence === 'number' && Number.isFinite(data.oldest_message_sequence)
         ? data.oldest_message_sequence
         : null,
+    has_more_turns: data.has_more_turns === true,
+    oldest_turn_cursor:
+      typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim().length > 0
+        ? data.oldest_turn_cursor.trim()
+        : typeof data.oldest_turn_cursor === 'number' && Number.isFinite(data.oldest_turn_cursor)
+          ? String(data.oldest_turn_cursor)
+          : null,
     workspace: parsedWorkspace,
     context_usage: parseContextUsage(data.context_usage),
     messages: parseConversationMessagesList(data.messages),

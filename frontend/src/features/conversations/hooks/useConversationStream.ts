@@ -146,6 +146,9 @@ export function useConversationStream({
       setConversation(next)
       setHasOlderMessages(Boolean(next.has_older_messages))
       setOldestMessageSequence(next.oldest_message_sequence ?? null)
+      setHasMoreTurns(Boolean(next.has_more_turns))
+      setOldestTurnCursor(next.oldest_turn_cursor ?? null)
+      setLoadingOlderTurns(false)
       setLoadingOlderMessages(false)
       loadingOlderMessagesRef.current = false
       setVisibleMessageCount(INITIAL_MESSAGE_WINDOW)
@@ -154,6 +157,8 @@ export function useConversationStream({
         if (!current || current.conversation_id !== next.conversation_id) {
           setHasOlderMessages(Boolean(next.has_older_messages))
           setOldestMessageSequence(next.oldest_message_sequence ?? null)
+          setHasMoreTurns(Boolean(next.has_more_turns))
+          setOldestTurnCursor(next.oldest_turn_cursor ?? null)
           return next
         }
         if (!next.has_older_messages) {

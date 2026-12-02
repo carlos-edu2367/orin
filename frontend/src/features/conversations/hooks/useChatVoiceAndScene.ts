@@ -12,6 +12,7 @@ import {
 } from '../../../api/conversations'
 import type { ConversationActivityEvent } from '../activityTypes'
 import type { LiveVoiceTranscriptItem } from '../LiveVoiceStage'
+import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
 
 export type UseChatVoiceAndSceneOptions = {
   client: ApiClient
@@ -52,16 +53,15 @@ export function useChatVoiceAndScene({
 
   const voiceActive = Boolean(liveVoiceOpen || wakeWordEnabled)
 
-  // Notify Electron desktop bridge when voice/wake-word activity changes (Etapa 3.19 DT-03).
+  // Notify Electron desktop bridge through owner-tracked coordinator so opening/closing
+  // a chat never cancels wake-word or live voice held by another owner (B-12 / DT-03).
   useEffect(() => {
-    const bridge = (window as { orinDesktop?: { setVoiceActive?: (active: boolean) => void } }).orinDesktop
-    bridge?.setVoiceActive?.(voiceActive)
+    const ownerId = `chat-voice:${conversationId || 'active'}`
+    setVoiceKeepAwake(ownerId, voiceActive)
     return () => {
-      if (voiceActive) {
-        bridge?.setVoiceActive?.(false)
-      }
+      setVoiceKeepAwake(ownerId, false)
     }
-  }, [voiceActive])
+  }, [conversationId, voiceActive])
 
   // Auto-open LiveVoiceStage when navigated from background wake word (`?live=1` or `orin:open-friend-live`).
   useEffect(() => {

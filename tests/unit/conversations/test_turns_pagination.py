@@ -234,3 +234,68 @@ def test_turns_endpoint_validates_cursor_and_legacy_routes_emit_deprecation_head
         assert r_old_act.headers.get("deprecation") == "true"
     finally:
         engine.dispose()
+
+
+def test_b11_btw_between_pages_and_pre_turn_messages_never_lost(tmp_path: Path) -> None:
+    """B-11: /btw message between pages and pre-turn welcome message MUST appear across turn pagination."""
+    from agentos.conversations.snapshot_queries import query_conversation_snapshot
+
+    engine = _seed_conversation_with_turns(tmp_path)
+    base = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                insert(conversation_messages).values(
+                    message_id="msg-pre-turn",
+                    conversation_id="conv-1",
+                    user_id="user-a",
+                    sequence=0,
+                    role="assistant",
+                    content="Welcome pre-turn",
+                    status="completed",
+                    retryable=False,
+                    turn_id=None,
+                    created_at=base - timedelta(minutes=5),
+                    updated_at=base - timedelta(minutes=5),
+                )
+            )
+            conn.execute(
+                insert(conversation_messages).values(
+                    message_id="msg-btw-boundary",
+                    conversation_id="conv-1",
+                    user_id="user-a",
+                    sequence=999,
+                    role="assistant",
+                    content="/btw boundary note",
+                    status="completed",
+                    retryable=False,
+                    turn_id=None,
+                    created_at=base + timedelta(minutes=7),
+                    updated_at=base + timedelta(minutes=7),
+                )
+            )
+
+        p1 = query_conversation_turns_page(engine, None, "conv-1", "user-a", limit=2, before_turn_id=None)
+        p2 = query_conversation_turns_page(
+            engine, None, "conv-1", "user-a", limit=2, before_turn_id=int(str(p1["oldest_turn_cursor"]))
+        )
+        p3 = query_conversation_turns_page(
+            engine, None, "conv-1", "user-a", limit=2, before_turn_id=int(str(p2["oldest_turn_cursor"]))
+        )
+
+        all_msg_ids = (
+            {m["message_id"] for m in p1["messages"]}
+            | {m["message_id"] for m in p2["messages"]}
+            | {m["message_id"] for m in p3["messages"]}
+        )
+        assert "msg-btw-boundary" in all_msg_ids
+        assert "msg-btw-boundary" in {m["message_id"] for m in p2["messages"]}
+        assert "msg-pre-turn" in all_msg_ids
+        assert "msg-pre-turn" in {m["message_id"] for m in p3["messages"]}
+
+        snap = PostgresChatStore(engine).get("conv-1", "user-a", message_limit=4)
+        assert snap is not None
+        assert snap["has_more_turns"] is True
+        assert snap["oldest_turn_cursor"] is not None
+    finally:
+        engine.dispose()

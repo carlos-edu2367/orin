@@ -1987,7 +1987,18 @@ class RuntimeToolExecutor(ToolExecutor):
                     if bool(res.get("waiting_human_handoff")) and res.get("handoff_request_id"):
                         from .agent_tools import ToolOutcome as _HandoffOutcome
                         from .tools.browser_control import await_browser_handoff_if_needed
-                        self.runtime._life(self.turn, "waiting_browser_handoff", tool_name=str(res.get("name") or ""), invocation_id=str(res.get("id") or ""))
+                        _raw_handoff_payload = res.get("tool_payload")
+                        _handoff_payload = dict(_raw_handoff_payload) if isinstance(_raw_handoff_payload, Mapping) else {}
+                        _handoff_payload.setdefault("waiting_human_handoff", True)
+                        _handoff_payload.setdefault("handoff_request_id", res.get("handoff_request_id"))
+                        _handoff_payload.setdefault("handoff_kind", res.get("handoff_kind") or "help")
+                        self.runtime._life(
+                            self.turn,
+                            "waiting_browser_handoff",
+                            tool_name=str(res.get("name") or ""),
+                            invocation_id=str(res.get("id") or ""),
+                            tool_payload=_handoff_payload,
+                        )
                         _ts = getattr(self.runtime, "toolset", None)
                         _hstore = getattr(_ts, "_browser_handoff_store", None)
                         _heng = getattr(getattr(_ts, "_chat_store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "_engine", None)
@@ -1996,11 +2007,7 @@ class RuntimeToolExecutor(ToolExecutor):
                                 str(res.get("status") or "succeeded"),
                                 "",
                                 str(res.get("content") or ""),
-                                {
-                                    "waiting_human_handoff": True,
-                                    "handoff_request_id": res.get("handoff_request_id"),
-                                    "handoff_kind": res.get("handoff_kind") or "help",
-                                },
+                                _handoff_payload,
                             ),
                             handoff_store=_hstore,
                             engine=_heng,

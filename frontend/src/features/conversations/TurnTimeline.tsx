@@ -96,6 +96,7 @@ export type TurnTimelineProps = {
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
   onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
+  onOpenBrowserTab?: () => void
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -763,6 +764,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   friendDeliveries,
   onOpenTargetConversation,
   onRetryMcpTool,
+  onOpenBrowserTab,
 }: TurnTimelineProps) {
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
@@ -1296,6 +1298,7 @@ export const TurnTimeline = memo(function TurnTimeline({
           info={browserHandoffInfo}
           conversationId={conversationId ?? ''}
           client={client}
+          onOpenBrowserTab={onOpenBrowserTab}
         />
       )
     }

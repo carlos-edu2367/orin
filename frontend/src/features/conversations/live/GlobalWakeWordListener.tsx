@@ -9,6 +9,7 @@ import {
   type LiveVoiceCapabilities,
 } from '../../../api/liveVoice'
 import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
+import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
 import { EnergyVad, LIVE_FRAME_MS, MicCapture } from './liveAudio'
 import {
   loadLiveVoicePrefs,
@@ -163,11 +164,9 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
   // Keep Electron background throttling disabled only while wake-word or live voice is active (R-47 / DT-03).
   useEffect(() => {
     const active = Boolean(prefs.wakeWordEnabled || stageOpen)
-    void window.orinDesktop?.setVoiceActive?.(active)
+    setVoiceKeepAwake('global-wake-word', active)
     return () => {
-      if (active) {
-        void window.orinDesktop?.setVoiceActive?.(false)
-      }
+      setVoiceKeepAwake('global-wake-word', false)
     }
   }, [prefs.wakeWordEnabled, stageOpen])
 
