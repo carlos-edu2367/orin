@@ -38,6 +38,17 @@ from agentos.persistence.provider_secrets import ProviderSecretCipher
 from agentos.persistence.sqlite import create_local_engine
 
 
+@pytest.fixture(autouse=True)
+def _enable_browser_human_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "orin_cfg_handoff"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg))
+
+
 def _seed_conv(engine: Any, conversation_id: str, user_id: str = "u1") -> None:
     now = datetime.now(UTC)
     with engine.begin() as conn:

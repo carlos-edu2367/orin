@@ -22,6 +22,7 @@ from agentos.browser.handoff_store import (
     is_human_holding_handoff,
     is_secret_handoff_active,
 )
+from agentos.settings.keys_web_browser import is_browser_human_handoff_enabled
 from agentos.persistence.postgres.schema import conversations
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,6 +135,23 @@ def _forward_secret_to_worker(
             type(exc).__name__,
         )
         return 503, {"error": "WORKER_UNAVAILABLE", "message": "Sessão ativa do navegador indisponível no worker."}
+
+
+def _is_human_handoff_enabled(services: Any) -> bool:
+    override = getattr(services, "browser_human_handoff_enabled", None)
+    if isinstance(override, bool):
+        return override
+    return is_browser_human_handoff_enabled(None)
+
+
+def _disabled_handoff_response() -> JSONResponse:
+    return JSONResponse(
+        {
+            "error": "not_found",
+            "message": "Handoff humano no navegador está desabilitado.",
+        },
+        status_code=404,
+    )
 
 
 def _is_secret_pending(active_request: dict[str, Any] | None) -> bool:
@@ -272,6 +290,8 @@ def register_browser_control_routes(
     @app.get("/v1/conversations/{conversation_id}/browser/control")
     async def get_browser_control(conversation_id: str, request: Request) -> JSONResponse:
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request)
             services.security.authorize(
                 principal,
@@ -309,6 +329,8 @@ def register_browser_control_routes(
         request: Request,
     ) -> JSONResponse:
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -340,6 +362,8 @@ def register_browser_control_routes(
         payload: HandoffActionPayload | None = None,
     ) -> JSONResponse:
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -378,6 +402,8 @@ def register_browser_control_routes(
         payload: HandoffActionPayload | None = None,
     ) -> JSONResponse:
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -403,6 +429,8 @@ def register_browser_control_routes(
         payload: HandoffActionPayload | None = None,
     ) -> JSONResponse:
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -430,6 +458,8 @@ def register_browser_control_routes(
         request.state.redact_body = True
 
         def _sync() -> JSONResponse:
+            if not _is_human_handoff_enabled(services):
+                return _disabled_handoff_response()
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -571,6 +601,9 @@ def register_browser_control_routes(
 
     @app.websocket("/v1/conversations/{conversation_id}/browser/screen")
     async def browser_screen_websocket(websocket: WebSocket, conversation_id: str) -> None:
+        if not await run_in_threadpool(_is_human_handoff_enabled, services):
+            await websocket.close(code=4404, reason="not found")
+            return
         if principal_for_websocket is None:
             await websocket.close(code=4401, reason="websocket authentication unavailable")
             return

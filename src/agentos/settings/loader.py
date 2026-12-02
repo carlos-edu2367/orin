@@ -55,6 +55,8 @@ ALWAYS_IGNORED_FROM_PROJECT = (
     "schedules",  # R-55/R-56: a repository may never relax schedule interval/cap or redirect failure notifications
     "shell.env",  # R-04: a repository may never relax shell/preview secret isolation
     "db",  # R-79: a repository may never toggle local database retention or auto-pruning
+    "browser.humanHandoff",  # R-42/R-43: a repository may never enable human browser handoff
+    "browser.humanHandoff.enabled",
 )
 # Ignored until the user trusts the workspace: they run code or widen permissions.
 UNTRUSTED_IGNORED_FROM_PROJECT = (

@@ -31,6 +31,18 @@ from agentos.persistence.postgres.schema import (
 )
 from agentos.persistence.sqlite import create_local_engine
 from agentos.workers.chat import ChatWorker
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _enable_browser_human_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "orin_cfg_handoff"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg))
 
 
 def _seed_provider(engine: Any, *, user_id: str = "u1", include_browser_server: bool = True) -> None:

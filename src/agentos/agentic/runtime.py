@@ -2160,9 +2160,14 @@ class AgenticTurnRuntime:
         return self._apply_provider_tool_cap(turn, schemas)
 
     def _browser_handoff_active(self) -> bool:
-        """True only when both browser_handoff_store and an active browser MCP server exist (R4-B01)."""
+        """True only when browser.humanHandoff.enabled, browser_handoff_store and an active browser MCP server exist."""
+        from agentos.settings.keys_web_browser import is_browser_human_handoff_enabled
+
         toolset = self.toolset
         if toolset is None or getattr(toolset, "_browser_handoff_store", None) is None:
+            return False
+        eff = getattr(toolset, "_effective_settings", None) or getattr(self, "effective_settings", None)
+        if not is_browser_human_handoff_enabled(eff):
             return False
         mcp_provider = getattr(toolset, "_mcp_provider", None)
         if mcp_provider is None:

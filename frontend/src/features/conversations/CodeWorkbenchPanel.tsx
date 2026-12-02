@@ -38,6 +38,8 @@ export type CodeWorkbenchPanelProps = {
   onTabChange?: (tab: CodeWorkbenchTab) => void
   /** Optional allowlist of visible tabs (e.g. ['browser'] in Chat mode during a browser handoff). */
   allowedTabs?: readonly CodeWorkbenchTab[]
+  /** Enables the Navegador tab for human browser handoff (default false; controlled by browser.humanHandoff.enabled). */
+  browserHumanHandoffEnabled?: boolean
   initialPreviewUrl?: string | null
   /** Preview server reported by the agent (PreviewStart / PreviewOpen); wins over initialPreviewUrl. */
   preview?: CodeWorkbenchPreviewState | null
@@ -285,6 +287,7 @@ export function CodeWorkbenchPanel({
   activeTab,
   onTabChange,
   allowedTabs,
+  browserHumanHandoffEnabled = false,
   initialPreviewUrl,
   preview: previewProp = null,
   fileChangeToken = null,
@@ -454,10 +457,16 @@ export function CodeWorkbenchPanel({
   const autoReload = autoReloadOverride ?? !hmrDetected
   const showFrame = Boolean(frameUrl) && !previewStarting && !previewFailed
 
-  const visibleTabs = useMemo<readonly CodeWorkbenchTab[]>(
-    () => (allowedTabs && allowedTabs.length > 0 ? allowedTabs : ['preview', 'files', 'terminal', 'browser']),
-    [allowedTabs],
-  )
+  const visibleTabs = useMemo<readonly CodeWorkbenchTab[]>(() => {
+    if (allowedTabs && allowedTabs.length > 0) {
+      return browserHumanHandoffEnabled
+        ? allowedTabs
+        : allowedTabs.filter((tab) => tab !== 'browser')
+    }
+    return browserHumanHandoffEnabled
+      ? ['preview', 'files', 'terminal', 'browser']
+      : ['preview', 'files', 'terminal']
+  }, [allowedTabs, browserHumanHandoffEnabled])
   const requestedTab: CodeWorkbenchTab = activeTab ?? internalTab
   const currentTab: CodeWorkbenchTab = visibleTabs.includes(requestedTab)
     ? requestedTab

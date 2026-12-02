@@ -386,6 +386,7 @@ export function ChatPage() {
     void getCodeModeSettings(client, controller.signal).then((settings) => {
       if (!controller.signal.aborted) {
         setCodeSystemNotifications(settings.system_notifications)
+        setBrowserHumanHandoffEnabled(settings.browser_human_handoff_enabled === true)
         codeNoticePrefsRef.current = {
           notify_permissions: settings.notify_permissions !== false,
           notify_completion: settings.notify_completion !== false,
@@ -578,12 +579,14 @@ export function ChatPage() {
   const [teamPaused, setTeamPaused] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [workbenchTab, setWorkbenchTab] = useState<CodeWorkbenchTab>('preview')
+  const [browserHumanHandoffEnabled, setBrowserHumanHandoffEnabled] = useState(false)
   const [browserHandoffOpenedForKey, setBrowserHandoffOpenedForKey] = useState<string | null>(null)
   const pendingBrowserHandoffKey = useMemo(
-    () => getPendingBrowserHandoffKey(activity.events),
-    [activity.events],
+    () => (browserHumanHandoffEnabled ? getPendingBrowserHandoffKey(activity.events) : null),
+    [activity.events, browserHumanHandoffEnabled],
   )
   const handleOpenBrowserTab = useCallback(() => {
+    if (!browserHumanHandoffEnabled) return
     if (conversationMode === 'code') {
       setWorkbenchOpen(true)
       setWorkbenchTab('browser')
@@ -593,7 +596,7 @@ export function ChatPage() {
       setBrowserHandoffOpenedForKey(pendingBrowserHandoffKey)
       setWorkbenchTab('browser')
     }
-  }, [conversationMode, pendingBrowserHandoffKey])
+  }, [browserHumanHandoffEnabled, conversationMode, pendingBrowserHandoffKey])
   const [selectedWorkbenchFile, setSelectedWorkbenchFile] = useState<string | null>(null)
   const [changedFilesExpanded, setChangedFilesExpanded] = useState(false)
   const [selectionFor, setSelectionFor] = useState('')
@@ -1876,6 +1879,7 @@ export function ChatPage() {
   }, [conversationMode, running, workbenchPreview?.token])
 
   const showBrowserOnlyWorkbench =
+    browserHumanHandoffEnabled &&
     conversationMode !== 'code' &&
     pendingBrowserHandoffKey !== null &&
     browserHandoffOpenedForKey === pendingBrowserHandoffKey
@@ -2531,6 +2535,7 @@ export function ChatPage() {
                     onOpenTargetConversation={openTargetConversation}
                     onRetryMcpTool={handleRetryMcpTool}
                     onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                     isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                   />
                 )
@@ -2574,6 +2579,7 @@ export function ChatPage() {
                     onOpenTargetConversation={openTargetConversation}
                     onRetryMcpTool={handleRetryMcpTool}
                     onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                   />
                 )
                 : (
@@ -2602,6 +2608,7 @@ export function ChatPage() {
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
                     onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                   />
                 )
             })()}
@@ -2994,6 +3001,7 @@ export function ChatPage() {
             activeTab={showBrowserOnlyWorkbench ? 'browser' : workbenchTab}
             onTabChange={setWorkbenchTab}
             allowedTabs={showBrowserOnlyWorkbench ? ['browser'] : undefined}
+            browserHumanHandoffEnabled={browserHumanHandoffEnabled}
             initialPreviewUrl={detectedPreviewUrl}
             preview={workbenchPreview ?? null}
             conversationId={conversationId}

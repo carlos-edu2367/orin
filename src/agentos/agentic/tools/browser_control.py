@@ -265,6 +265,14 @@ def await_browser_handoff_if_needed(
     )
 
 
+def browser_human_handoff_enabled_for_toolset(toolset: object) -> bool:
+    """True only when user setting ``browser.humanHandoff.enabled`` is explicitly True."""
+    from agentos.settings.keys_web_browser import is_browser_human_handoff_enabled
+
+    eff = getattr(toolset, "_effective_settings", None)
+    return is_browser_human_handoff_enabled(eff)
+
+
 class BrowserControlTools:
     """Mixin on ``AgentToolset`` exposing ``browser_request_help`` and ``browser_request_secret``."""
 
@@ -304,6 +312,13 @@ class BrowserControlTools:
         clean_reason = str(reason or "").strip()
         if not clean_reason:
             return ToolOutcome("failed", "Motivo obrigatório", "Informe o motivo do pedido de ajuda no navegador.", {}, "INVALID_ARGUMENTS")
+        if not browser_human_handoff_enabled_for_toolset(self):
+            return ToolOutcome(
+                "failed",
+                "Handoff humano no navegador está desabilitado nas configurações.",
+                "",
+                error_code="BROWSER_HANDOFF_DISABLED",
+            )
         store, conv_id, turn_id, user_id = self._browser_handoff_context()
         if store is None or not conv_id:
             return ToolOutcome(
@@ -356,6 +371,13 @@ class BrowserControlTools:
                 "Informe field_label, ref, snapshot_id e reason.",
                 {},
                 "INVALID_ARGUMENTS",
+            )
+        if not browser_human_handoff_enabled_for_toolset(self):
+            return ToolOutcome(
+                "failed",
+                "Handoff humano no navegador está desabilitado nas configurações.",
+                "",
+                error_code="BROWSER_HANDOFF_DISABLED",
             )
         store, conv_id, turn_id, user_id = self._browser_handoff_context()
         if store is None or not conv_id:
@@ -425,7 +447,10 @@ SPECS: tuple[ToolSpec, ...] = (
         kind="interaction",
         read_only=False,
         policy_tags=("interaction", "browser"),
-        available=lambda ts: getattr(ts, "_browser_handoff_store", None) is not None,
+        available=lambda ts: (
+            getattr(ts, "_browser_handoff_store", None) is not None
+            and browser_human_handoff_enabled_for_toolset(ts)
+        ),
         input_model=BrowserRequestHelpArgs,
         order=755,
     ),
@@ -461,7 +486,10 @@ SPECS: tuple[ToolSpec, ...] = (
         kind="interaction",
         read_only=False,
         policy_tags=("interaction", "browser", "secret"),
-        available=lambda ts: getattr(ts, "_browser_handoff_store", None) is not None,
+        available=lambda ts: (
+            getattr(ts, "_browser_handoff_store", None) is not None
+            and browser_human_handoff_enabled_for_toolset(ts)
+        ),
         input_model=BrowserRequestSecretArgs,
         order=756,
     ),

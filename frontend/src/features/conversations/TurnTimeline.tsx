@@ -97,6 +97,7 @@ export type TurnTimelineProps = {
   onOpenTargetConversation?: (conversationId: string) => void
   onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
   onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -765,6 +766,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   onOpenTargetConversation,
   onRetryMcpTool,
   onOpenBrowserTab,
+  browserHumanHandoffEnabled = false,
 }: TurnTimelineProps) {
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
@@ -1290,17 +1292,19 @@ export const TurnTimeline = memo(function TurnTimeline({
       return <SkillProposalCard info={skillProposalInfo} client={client} />
     }
 
-    const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
-    const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
-    if (browserHandoffEvent && browserHandoffInfo) {
-      return (
-        <BrowserHandoffCard
-          info={browserHandoffInfo}
-          conversationId={conversationId ?? ''}
-          client={client}
-          onOpenBrowserTab={onOpenBrowserTab}
-        />
-      )
+    if (browserHumanHandoffEnabled) {
+      const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
+      const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
+      if (browserHandoffEvent && browserHandoffInfo) {
+        return (
+          <BrowserHandoffCard
+            info={browserHandoffInfo}
+            conversationId={conversationId ?? ''}
+            client={client}
+            onOpenBrowserTab={onOpenBrowserTab}
+          />
+        )
+      }
     }
 
     const friendDelivery = extractFriendDeliveryFromEvent(first)

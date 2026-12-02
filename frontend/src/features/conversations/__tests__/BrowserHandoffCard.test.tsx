@@ -107,6 +107,7 @@ describe('BrowserHandoffCard', () => {
         conversationId="conv-1"
         mode="code"
         onOpenBrowserTab={onOpenBrowserTab}
+        browserHumanHandoffEnabled={true}
       />,
     )
     const btn = screen.getByTestId('browser-handoff-open-tab')

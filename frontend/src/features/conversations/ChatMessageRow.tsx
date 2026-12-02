@@ -84,6 +84,7 @@ export type ChatMessageRowProps = {
   onOpenTargetConversation?: (conversationId: string) => void
   onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
   onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
   isScheduled?: boolean
 }
 
@@ -135,6 +136,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onOpenTargetConversation,
   onRetryMcpTool,
   onOpenBrowserTab,
+  browserHumanHandoffEnabled = false,
   isScheduled = false,
 }: ChatMessageRowProps) {
   let bodyContent: ReactNode
@@ -199,6 +201,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           onOpenTargetConversation={onOpenTargetConversation}
           onRetryMcpTool={onRetryMcpTool}
           onOpenBrowserTab={onOpenBrowserTab}
+          browserHumanHandoffEnabled={browserHumanHandoffEnabled}
         />
         {missingFinalContent.length > 0 && (
           <MarkdownMessage

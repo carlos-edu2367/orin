@@ -40,6 +40,17 @@ from agentos.persistence.postgres.schema import conversations, metadata
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 
 
+@pytest.fixture(autouse=True)
+def _enable_browser_human_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = tmp_path / "orin_cfg_handoff"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg))
+
+
 def _make_sqlite_engine(tmp_path: Path):
     db_file = tmp_path / "handoff.db"
     engine = create_engine(f"sqlite+pysqlite:///{db_file}", future=True)

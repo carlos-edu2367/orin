@@ -17,6 +17,19 @@ from agentos.persistence.postgres.schema import conversations, metadata
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 
 
+@pytest.fixture(autouse=True)
+def _enable_browser_human_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    cfg = tmp_path / "orin_cfg_handoff"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg))
+
+
 class _FakeScreencastBridge:
     def __init__(self) -> None:
         self.started_count = 0

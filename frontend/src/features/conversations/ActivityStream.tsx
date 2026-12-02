@@ -41,6 +41,7 @@ export type CodeSessionProposalContext = {
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
   onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
 }
 
 type ActivityStreamProps = {
@@ -70,6 +71,7 @@ type ActivityStreamProps = {
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
   onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
 }
 
 const DEFAULT_LIMIT = 120
@@ -107,6 +109,7 @@ export function ActivityStream({
   friendDeliveries,
   onOpenTargetConversation,
   onOpenBrowserTab,
+  browserHumanHandoffEnabled = false,
 }: ActivityStreamProps) {
   const groups = useMemo(() => {
     const summarized = summarizeActivities(events)
@@ -146,6 +149,7 @@ export function ActivityStream({
                 friendDeliveries,
                 onOpenTargetConversation,
                 onOpenBrowserTab,
+                browserHumanHandoffEnabled,
               },
             )}
           </li>
@@ -171,17 +175,19 @@ export function renderActivityGroup(
   codeSessionContext?: CodeSessionProposalContext,
 ) {
   const first = group.events[0]
-  const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
-  const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
-  if (browserHandoffEvent && browserHandoffInfo) {
-    return (
-      <BrowserHandoffCard
-        info={browserHandoffInfo}
-        conversationId={conversationId ?? ''}
-        client={codeSessionContext?.client}
-        onOpenBrowserTab={codeSessionContext?.onOpenBrowserTab}
-      />
-    )
+  if (codeSessionContext?.browserHumanHandoffEnabled) {
+    const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
+    const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
+    if (browserHandoffEvent && browserHandoffInfo) {
+      return (
+        <BrowserHandoffCard
+          info={browserHandoffInfo}
+          conversationId={conversationId ?? ''}
+          client={codeSessionContext?.client}
+          onOpenBrowserTab={codeSessionContext?.onOpenBrowserTab}
+        />
+      )
+    }
   }
   if (first.toolPermission) {
     const latest = group.events[group.events.length - 1] ?? first

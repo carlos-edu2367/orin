@@ -38,6 +38,19 @@ from agentos.persistence.postgres.schema import (
 from agentos.persistence.sqlite import create_local_engine
 
 
+@pytest.fixture(autouse=True)
+def _enable_browser_human_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    cfg = tmp_path / "orin_cfg_handoff"
+    cfg.mkdir(exist_ok=True)
+    (cfg / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg))
+
+
 def test_b05_missing_chromium_fails_closed_without_proxy_bypass(tmp_path: Path, monkeypatch) -> None:
     """B-05: when find_chromium_executable() returns None, Playwright MCP MUST fail closed."""
     monkeypatch.setenv("ORIN_BROWSER_CDP_MANAGER", "1")

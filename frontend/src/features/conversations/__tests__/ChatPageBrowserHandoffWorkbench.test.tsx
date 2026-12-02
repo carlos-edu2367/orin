@@ -51,12 +51,23 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
     ;(globalThis as unknown as { WebSocket: unknown }).WebSocket = originalWebSocket
   })
 
-  function setupHarness(mode: 'chat' | 'code', convId: string) {
+  function setupHarness(mode: 'chat' | 'code', convId: string, handoffEnabled = true) {
     let pushSse: ((chunk: string) => void) | null = null
     const encoder = new TextEncoder()
 
     globalThis.fetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : String(input)
+      if (url.endsWith('/v1/code-mode/settings')) {
+        return new Response(
+          JSON.stringify({
+            autonomy: 'approval_required',
+            system_notifications: false,
+            monitoring_enabled: false,
+            browser_human_handoff_enabled: handoffEnabled,
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        )
+      }
       if (url.includes('/events?')) {
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
@@ -254,5 +265,35 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
       expect(screen.getByTestId('code-workbench-panel')).toBeInTheDocument()
     })
     expect(screen.getByTestId('workbench-tab-browser')).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('hides BrowserHandoffCard and Navegador tab by default when browser.humanHandoff.enabled is false', async () => {
+    const user = userEvent.setup()
+    const convId = 'chat_r4_flag_off'
+    setupHarness('code', convId, false)
+
+    render(
+      <MemoryRouter initialEntries={[`/chats/${convId}`]}>
+        <Routes>
+          <Route path="/chats/:conversationId" element={<ChatPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Entre no portal e faça login')).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId('browser-handoff-card')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Abrir Navegador na Bancada/i })).toBeNull()
+
+    // Open Bancada in Code mode: Preview, Files and Terminal are present, but Navegador is hidden!
+    await user.click(screen.getByTestId('code-workbench-toggle'))
+    await waitFor(() => {
+      expect(screen.getByTestId('code-workbench-panel')).toBeInTheDocument()
+    })
+    expect(screen.getByTestId('workbench-tab-preview')).toBeInTheDocument()
+    expect(screen.getByTestId('workbench-tab-files')).toBeInTheDocument()
+    expect(screen.getByTestId('workbench-tab-terminal')).toBeInTheDocument()
+    expect(screen.queryByTestId('workbench-tab-browser')).toBeNull()
   })
 })
