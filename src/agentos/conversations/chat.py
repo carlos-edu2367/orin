@@ -685,6 +685,7 @@ _INTERACTIVE_ACTIVITY_EVENT_TYPES: frozenset[str] = frozenset({
     AgentActivityEventType.CODE_MODE_DECISION_REQUIRED.value,
     AgentActivityEventType.WORKSPACE_TRUST_REQUIRED.value,
     AgentActivityEventType.TURN_WAITING_USER.value,
+    AgentActivityEventType.BROWSER_HANDOFF_REQUESTED.value,
 })
 
 TRANSIENT_SETTLED_EVENT_TYPES: tuple[str, ...] = (

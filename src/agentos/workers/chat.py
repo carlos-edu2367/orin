@@ -511,6 +511,15 @@ class ChatWorker:
         mcp_pool: McpSessionPool | None = None,
     ) -> None:
         self.store, self._executions, self._queries = store, ExecutionApplicationAdapter(store._engine), ExecutionQueryAdapter(store._engine)
+        if (
+            isinstance(store, PostgresChatStore)
+            and getattr(store, "activity_store", None) is None
+            and getattr(getattr(store, "_engine", None), "url", None) is not None
+        ):
+            store.activity_store = PostgresAgenticActivityStore(
+                store._engine,
+                activity_cursor_fallback(store._engine),
+            )
         self._journal = PostgresExecutionJournal(store._engine)
         self._reconciliation_turns: set[str] = set()
         self._kernel_turns: set[str] = set()

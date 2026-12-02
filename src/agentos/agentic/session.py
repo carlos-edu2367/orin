@@ -2134,7 +2134,7 @@ class TurnSession:
         ):
             actor_states[actor] = state
             actor_keys.pop(actor, None)
-            if state in {"waiting_user", "waiting_user_in_turn", "completed", "failed", "cancelled"}:
+            if state in {"waiting_user", "waiting_user_in_turn", "waiting_browser_handoff", "completed", "failed", "cancelled"}:
                 actor_running_active.discard(actor)
         if state == "thinking_delta":
             delta_text = str(payload.get("delta") or "")
@@ -2435,6 +2435,64 @@ class TurnSession:
                 "Aguardando sua resposta",
                 {**base, "in_turn": True},
                 agent_id=actor,
+            )
+            return
+        if state == "waiting_browser_handoff":
+            raw_tp = payload.get("tool_payload")
+            tp_in = dict(raw_tp) if isinstance(raw_tp, Mapping) else {}
+            bh_in = tp_in.get("browser_handoff") if isinstance(tp_in.get("browser_handoff"), Mapping) else {}
+            tool_name = str(payload.get("tool_name") or tp_in.get("tool_name") or "browser_request_help")
+            invocation_id = str(payload.get("invocation_id") or "")
+            kind = str(
+                tp_in.get("handoff_kind")
+                or bh_in.get("kind")
+                or ("secret" if tool_name == "browser_request_secret" else "help")
+            )
+            req_id = str(tp_in.get("handoff_request_id") or bh_in.get("handoff_request_id") or "")
+            reason = str(tp_in.get("reason") or bh_in.get("reason") or "")
+            field_label = str(tp_in.get("field_label") or bh_in.get("field_label") or "")
+            field_ref = str(tp_in.get("field_ref") or bh_in.get("field_ref") or "")
+            snapshot_id = str(tp_in.get("snapshot_id") or bh_in.get("snapshot_id") or "")
+            compact_tp: dict[str, object] = {
+                "waiting_human_handoff": True,
+                "handoff_request_id": req_id,
+                "handoff_kind": kind,
+                "reason": reason,
+            }
+            if field_label:
+                compact_tp["field_label"] = field_label
+            if field_ref:
+                compact_tp["field_ref"] = field_ref
+            if snapshot_id:
+                compact_tp["snapshot_id"] = snapshot_id
+            summary = (
+                f"Aguardando preenchimento seguro de '{field_label}'"
+                if kind == "secret" and field_label
+                else (reason or "Aguardando ajuda humana no navegador")
+            )[:240]
+            handoff_event_payload: dict[str, object] = {
+                **base,
+                "in_turn": True,
+                "tool_name": tool_name,
+                "invocation_id": invocation_id,
+                "waiting_human_handoff": True,
+                "handoff_request_id": req_id,
+                "handoff_kind": kind,
+                "reason": reason,
+                "tool_payload": compact_tp,
+            }
+            if field_label:
+                handoff_event_payload["field_label"] = field_label
+            if field_ref:
+                handoff_event_payload["field_ref"] = field_ref
+            if snapshot_id:
+                handoff_event_payload["snapshot_id"] = snapshot_id
+            self._record(
+                AgentActivityEventType.BROWSER_HANDOFF_REQUESTED,
+                summary,
+                handoff_event_payload,
+                agent_id=actor,
+                parent_agent_id=self._parent_of(actor) if is_subagent else None,
             )
             return
         if state == "code_verification":

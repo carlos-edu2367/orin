@@ -43,6 +43,7 @@ class AgentActivityEventType(StrEnum):
     BROWSER_STARTED = "browser.started"
     BROWSER_NAVIGATED = "browser.navigated"
     BROWSER_ARTIFACT = "browser.artifact"
+    BROWSER_HANDOFF_REQUESTED = "browser.handoff.requested"
     AGENT_CREATED = "agent.created"
     MEMORY_LEARNED = "memory.learned"
     MEMORY_CONFLICT = "memory.conflict"

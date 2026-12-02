@@ -54,6 +54,7 @@ def await_browser_handoff_if_needed(
     handoff_store: PostgresBrowserHandoffStore | None = None,
     engine: Any | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    on_heartbeat: Callable[[], None] | None = None,
     poll_interval: float = 0.25,
     timeout: float = 600.0,
 ) -> Any:
@@ -74,12 +75,21 @@ def await_browser_handoff_if_needed(
     if store is None:
         return outcome
 
-    resolved = store.wait_for_resolution(
-        request_id,
-        poll_interval=poll_interval,
-        timeout=timeout,
-        is_cancelled=is_cancelled,
-    )
+    try:
+        resolved = store.wait_for_resolution(
+            request_id,
+            poll_interval=poll_interval,
+            timeout=timeout,
+            is_cancelled=is_cancelled,
+            on_heartbeat=on_heartbeat,
+        )
+    except TypeError:
+        resolved = store.wait_for_resolution(
+            request_id,
+            poll_interval=poll_interval,
+            timeout=timeout,
+            is_cancelled=is_cancelled,
+        )
     status = str((resolved or {}).get("status") or "cancelled")
     kind = str((resolved or {}).get("kind") or payload.get("handoff_kind") or "help")
     # Never include any secret value; only structured non-sensitive resolution metadata.
@@ -132,14 +142,21 @@ class BrowserControlTools:
                 store = PostgresBrowserHandoffStore(engine)
         ctx = getattr(self, "_lifecycle_context", None) or {}
         conv_id = str(
-            getattr(self, "_browser_conversation_id", None)
+            getattr(self, "conversation_id", None)
+            or getattr(self, "_conversation_id", None)
+            or getattr(self, "_browser_conversation_id", None)
             or ctx.get("conversation_id")
             or getattr(getattr(self, "workspace", None), "conversation_id", "")
             or ""
         ).strip()
-        turn_id = str(ctx.get("turn_id") or "").strip()
+        turn_id = str(
+            getattr(self, "turn_id", None)
+            or ctx.get("turn_id")
+            or ""
+        ).strip()
         user_id = str(
-            getattr(self, "_project_user_id", None)
+            getattr(self, "_user_id", None)
+            or getattr(self, "_project_user_id", None)
             or getattr(self, "_skill_user_id", None)
             or ctx.get("user_id")
             or "local"
@@ -153,17 +170,23 @@ class BrowserControlTools:
         if not clean_reason:
             return ToolOutcome("failed", "Motivo obrigatório", "Informe o motivo do pedido de ajuda no navegador.", {}, "INVALID_ARGUMENTS")
         store, conv_id, turn_id, user_id = self._browser_handoff_context()
-        request_id = ""
-        if store is not None and conv_id:
-            row = store.create_request(
-                conversation_id=conv_id,
-                turn_id=turn_id,
-                user_id=user_id,
-                kind="help",
-                source="model",
-                reason=clean_reason,
+        if store is None or not conv_id:
+            return ToolOutcome(
+                "failed",
+                "Handoff de navegador indisponível",
+                "Não foi possível iniciar o pedido de ajuda humana no navegador sem contexto de conversa ativo.",
+                {},
+                "BROWSER_HANDOFF_UNAVAILABLE",
             )
-            request_id = str(row["request_id"])
+        row = store.create_request(
+            conversation_id=conv_id,
+            turn_id=turn_id,
+            user_id=user_id,
+            kind="help",
+            source="model",
+            reason=clean_reason,
+        )
+        request_id = str(row["request_id"])
         data = {
             "handoff_request_id": request_id,
             "kind": "help",
@@ -200,20 +223,26 @@ class BrowserControlTools:
                 "INVALID_ARGUMENTS",
             )
         store, conv_id, turn_id, user_id = self._browser_handoff_context()
-        request_id = ""
-        if store is not None and conv_id:
-            row = store.create_request(
-                conversation_id=conv_id,
-                turn_id=turn_id,
-                user_id=user_id,
-                kind="secret",
-                source="model",
-                reason=clean_reason,
-                field_label=label,
-                field_ref=clean_ref,
-                snapshot_id=clean_snap,
+        if store is None or not conv_id:
+            return ToolOutcome(
+                "failed",
+                "Handoff de navegador indisponível",
+                "Não foi possível solicitar preenchimento seguro sem contexto de conversa ativo.",
+                {},
+                "BROWSER_HANDOFF_UNAVAILABLE",
             )
-            request_id = str(row["request_id"])
+        row = store.create_request(
+            conversation_id=conv_id,
+            turn_id=turn_id,
+            user_id=user_id,
+            kind="secret",
+            source="model",
+            reason=clean_reason,
+            field_label=label,
+            field_ref=clean_ref,
+            snapshot_id=clean_snap,
+        )
+        request_id = str(row["request_id"])
         data = {
             "handoff_request_id": request_id,
             "kind": "secret",

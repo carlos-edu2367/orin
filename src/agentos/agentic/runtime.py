@@ -3621,7 +3621,9 @@ class AgenticTurnRuntime:
                         handoff_store=_hstore,
                         engine=_heng,
                         is_cancelled=getattr(self.toolset, "_cancel_check", None),
+                        on_heartbeat=lambda: self._call_turn_heartbeat(self.store, turn),
                     )
+                    self._life(turn, "running")
             except Exception as exc:
                 if is_persistence_error(exc):
                     with checkpoint_lock:
@@ -4095,6 +4097,7 @@ class AgenticTurnRuntime:
         "waiting_subagents",
         "waiting_user",
         "waiting_user_in_turn",
+        "waiting_browser_handoff",
         "retrying",
         "provider_waiting",
         "thinking",

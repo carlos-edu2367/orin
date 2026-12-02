@@ -290,11 +290,17 @@ class PostgresBrowserHandoffStore:
         poll_interval: float = 0.25,
         timeout: float = 600.0,
         is_cancelled: Callable[[], bool] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
     ) -> dict[str, Any] | None:
         """Cooperatively poll until ``request_id`` reaches a terminal status or cancellation."""
         deadline = time.monotonic() + max(0.05, float(timeout))
         sleep_step = max(0.01, min(float(poll_interval), 1.0))
         while True:
+            if callable(on_heartbeat):
+                try:
+                    on_heartbeat()
+                except Exception:
+                    pass
             if callable(is_cancelled) and is_cancelled():
                 return self.get_request(request_id)
             row = self.get_request(request_id)

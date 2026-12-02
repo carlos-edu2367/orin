@@ -2012,11 +2012,15 @@ class RuntimeToolExecutor(ToolExecutor):
                             handoff_store=_hstore,
                             engine=_heng,
                             is_cancelled=lambda: bool(self._cancelled),
+                            on_heartbeat=lambda: self.runtime._call_turn_heartbeat(self.runtime.store, self.turn),
                         )
                         res["status"] = _resolved_out.status
                         res["content"] = _resolved_out.content
                         res["error_code"] = _resolved_out.error_code
                         res["waiting_human_handoff"] = False
+                        if isinstance(_resolved_out.payload, Mapping):
+                            res["tool_payload"] = dict(_resolved_out.payload)
+                        self.runtime._life(self.turn, "running")
                         continue
                     if bool(res.get("wait_for_user")) and str(res.get("name") or "") == "ask_user":
                         had_ask_user_wait = True
