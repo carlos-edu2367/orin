@@ -1440,3 +1440,257 @@ def query_older_activities(
         "has_older_activities": has_older,
         "oldest_activity_id": oldest_id,
     }
+
+
+def query_conversation_turns_page(
+    engine: Engine,
+    activity_store: Any,
+    conversation_id: str,
+    user_id: str,
+    *,
+    limit: int = 15,
+    before_turn_id: int | None = None,
+) -> dict[str, object]:
+    """Turn-based pagination using ``conversation_turns.c.id`` as the single cursor (R-44).
+
+    Preserves:
+    - Legacy messages without ``turn_id`` linked through ``user_message_id``/``assistant_message_id``
+    - ``/btw`` / unlinked messages whose ``created_at`` falls inside the turn window (or after the newest turn on the first page)
+    - Subagent activity events (preserving ``parent_agent_id``) with R-35 segment collapse
+    - ``unclaimedEvents`` on the newest page (``before_turn_id is None``) for active turns without a finalized message
+    """
+    bounded_limit = min(max(int(limit), 1), 100)
+    with engine.connect() as c:
+        conv = c.execute(
+            select(conversations.c.conversation_id).where(
+                conversations.c.conversation_id == conversation_id,
+                conversations.c.user_id == user_id,
+            )
+        ).first()
+        if conv is None:
+            raise ApplicationNotFoundError(conversation_id)
+
+        turn_stmt = select(conversation_turns).where(
+            conversation_turns.c.conversation_id == conversation_id,
+            conversation_turns.c.user_id == user_id,
+        )
+        if before_turn_id is not None:
+            turn_stmt = turn_stmt.where(conversation_turns.c.id < int(before_turn_id))
+        desc_turns = (
+            c.execute(
+                turn_stmt.order_by(conversation_turns.c.id.desc()).limit(bounded_limit + 1)
+            )
+            .mappings()
+            .all()
+        )
+        has_more = len(desc_turns) > bounded_limit
+        turns = list(reversed(desc_turns[:bounded_limit]))
+        oldest_turn_cursor = str(int(turns[0]["id"])) if turns else None
+
+        turn_ids = [str(t["turn_id"]) for t in turns]
+        turn_id_set = set(turn_ids)
+        linked_msg_ids: set[str] = set()
+        turn_by_message: dict[str, str] = {}
+        for t in turns:
+            t_id_str = str(t["turn_id"])
+            if t.get("user_message_id"):
+                uid = str(t["user_message_id"])
+                linked_msg_ids.add(uid)
+                turn_by_message[uid] = t_id_str
+            if t.get("assistant_message_id"):
+                aid = str(t["assistant_message_id"])
+                linked_msg_ids.add(aid)
+                turn_by_message[aid] = t_id_str
+
+        # Collect messages linked to these turns + /btw or unlinked messages inside the time window
+        msg_rows: list[Mapping[str, object]] = []
+        if turns:
+            oldest_ts = turns[0]["created_at"]
+            newest_ts = turns[-1]["created_at"]
+            msg_cond = conversation_messages.c.turn_id.in_(turn_ids)
+            if linked_msg_ids:
+                msg_cond = msg_cond | conversation_messages.c.message_id.in_(sorted(linked_msg_ids))
+            if before_turn_id is None:
+                btw_cond = conversation_messages.c.turn_id.is_(None) & (
+                    conversation_messages.c.created_at >= oldest_ts
+                )
+            else:
+                btw_cond = (
+                    conversation_messages.c.turn_id.is_(None)
+                    & (conversation_messages.c.created_at >= oldest_ts)
+                    & (conversation_messages.c.created_at <= newest_ts)
+                )
+            msg_rows = (
+                c.execute(
+                    select(conversation_messages)
+                    .where(
+                        conversation_messages.c.conversation_id == conversation_id,
+                        msg_cond | btw_cond,
+                    )
+                    .order_by(conversation_messages.c.sequence)
+                )
+                .mappings()
+                .all()
+            )
+        elif before_turn_id is None:
+            msg_rows = (
+                c.execute(
+                    select(conversation_messages)
+                    .where(conversation_messages.c.conversation_id == conversation_id)
+                    .order_by(conversation_messages.c.sequence)
+                )
+                .mappings()
+                .all()
+            )
+
+        msg_ids = [str(m["message_id"]) for m in msg_rows]
+        if msg_ids:
+            attachment_rows = (
+                c.execute(
+                    select(conversation_message_attachments)
+                    .where(
+                        conversation_message_attachments.c.conversation_id == conversation_id,
+                        conversation_message_attachments.c.message_id.in_(msg_ids),
+                    )
+                    .order_by(conversation_message_attachments.c.id)
+                )
+                .mappings()
+                .all()
+            )
+            command_rows = (
+                c.execute(
+                    select(conversation_message_commands).where(
+                        conversation_message_commands.c.conversation_id == conversation_id,
+                        conversation_message_commands.c.message_id.in_(msg_ids),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        else:
+            attachment_rows = []
+            command_rows = []
+
+        encode_fn = (
+            (lambda pos: activity_store._encode_cursor(user_id, conversation_id, int(pos)))
+            if activity_store is not None and hasattr(activity_store, "_encode_cursor")
+            else None
+        )
+        activities: list[dict[str, object]] = []
+        if turn_id_set:
+            activities, _has_older_act, _oldest_act = query_activity_window(
+                c,
+                user_id=user_id,
+                conversation_id=conversation_id,
+                turns=turns,
+                limit=600,
+                before_id=None,
+                encode_cursor=encode_fn,
+                allowed_turn_ids=turn_id_set,
+            )
+
+        # Compute unclaimedEvents on the newest page: events of active/unsettled turns
+        # or events whose turn_id does not yet have a finalized assistant message.
+        unclaimed_events: list[dict[str, object]] = []
+        if before_turn_id is None:
+            finalized_turn_ids = {
+                str(m["turn_id"] or turn_by_message.get(str(m["message_id"]), ""))
+                for m in msg_rows
+                if str(m.get("role") or "") == "assistant"
+                and str(m.get("status") or "") in {"completed", "failed", "cancelled"}
+            }
+            finalized_turn_ids.discard("")
+            active_turn_ids = {
+                str(t["turn_id"])
+                for t in turns
+                if str(t.get("state") or "") not in _SETTLED_TURN_STATES
+            }
+            seen_unclaimed_ids: set[str] = set()
+            for ev in activities:
+                ev_turn = str(ev.get("turn_id") or "")
+                if not ev_turn or ev_turn in active_turn_ids or ev_turn not in finalized_turn_ids:
+                    ev_id = str(ev.get("event_id") or "")
+                    if ev_id not in seen_unclaimed_ids:
+                        seen_unclaimed_ids.add(ev_id)
+                        unclaimed_events.append(ev)
+            # Also include any brand-new activity events for an active turn not yet in `turns`
+            extra_rows = (
+                c.execute(
+                    select(conversation_activity_events)
+                    .where(
+                        conversation_activity_events.c.user_id == user_id,
+                        conversation_activity_events.c.conversation_id == conversation_id,
+                    )
+                    .order_by(conversation_activity_events.c.id.desc())
+                    .limit(100)
+                )
+                .mappings()
+                .all()
+            )
+            for row in reversed(extra_rows):
+                ev_turn = str(row.get("turn_id") or "")
+                ev_id = str(row.get("event_id") or "")
+                if ev_turn in turn_id_set or ev_id in seen_unclaimed_ids:
+                    continue
+                if ev_turn and ev_turn in finalized_turn_ids:
+                    continue
+                payload = plain_payload(row.get("payload"))
+                seen_unclaimed_ids.add(ev_id)
+                created_val = row.get("created_at")
+                unclaimed_events.append(
+                    {
+                        "event_id": ev_id,
+                        "event_type": str(row.get("event_type") or ""),
+                        "sequence": int(row["sequence"]) if row.get("sequence") is not None else int(row["id"]),
+                        "cursor": encode_fn(int(row["id"])) if encode_fn else str(row["id"]),
+                        "occurred_at": created_val.isoformat() if hasattr(created_val, "isoformat") else str(created_val or ""),
+                        "turn_id": ev_turn,
+                        "execution_id": str(row.get("execution_id") or ""),
+                        "agent_id": str(row.get("agent_id") or ""),
+                        "parent_agent_id": row.get("parent_agent_id"),
+                        "summary": str(row.get("summary") or ""),
+                        "payload": payload if isinstance(payload, dict) else {},
+                    }
+                )
+
+    attachments_by_message = _serialize_attachments(attachment_rows)
+    command_by_message = _serialize_commands(command_rows)
+
+    serialized_turns = [
+        {
+            "id": int(t["id"]),
+            "turn_id": t["turn_id"],
+            "state": t["state"],
+            "created_at": t["created_at"].isoformat() if hasattr(t["created_at"], "isoformat") else str(t["created_at"]),
+            "started_at": t["started_at"].isoformat() if t.get("started_at") and hasattr(t["started_at"], "isoformat") else None,
+            "finished_at": t["finished_at"].isoformat() if t.get("finished_at") and hasattr(t["finished_at"], "isoformat") else None,
+            "scheduled_by_schedule_id": t.get("scheduled_by_schedule_id"),
+            "code_mode": t.get("code_mode"),
+            "user_message_id": t.get("user_message_id"),
+            "assistant_message_id": t.get("assistant_message_id"),
+        }
+        for t in turns
+    ]
+    serialized_messages = [
+        {
+            "message_id": m["message_id"],
+            "sequence": int(m["sequence"]),
+            "role": m["role"],
+            "content": m["content"],
+            "status": m["status"],
+            "retryable": bool(m["retryable"]),
+            "attachments": attachments_by_message.get(str(m["message_id"]), []),
+            "command": command_by_message.get(str(m["message_id"])),
+            "turn_id": str(m["turn_id"]) if m.get("turn_id") else turn_by_message.get(str(m["message_id"])),
+        }
+        for m in msg_rows
+    ]
+
+    return {
+        "turns": serialized_turns,
+        "messages": serialized_messages,
+        "activities": activities,
+        "unclaimedEvents": unclaimed_events,
+        "has_more": has_more,
+        "oldest_turn_cursor": oldest_turn_cursor,
+    }

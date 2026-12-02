@@ -15,6 +15,8 @@ export type ActivityStoreState = {
   status: TurnLifecycleStatus
   /** 0.13 WS-C11: one model per pipeline run, folded from the `pipeline.*` events of the conversation. */
   pipelines: PipelineProjection
+  /** R-44: live events of an active turn not yet claimed by a finalized message row. */
+  unclaimedEvents?: ConversationActivityEvent[]
 }
 
 export type TurnActivityState = ActivityStoreState
@@ -28,6 +30,7 @@ export type ActivityAction =
       conversationState?: string
     }
   | { type: 'prepend_older'; events: ConversationActivityEvent[] }
+  | { type: 'set_unclaimed_events'; events: ConversationActivityEvent[] }
   | { type: 'event'; event: ConversationActivityEvent }
   | { type: 'cursor'; cursor: string }
   | { type: 'connection'; connection: ActivityConnectionState }
@@ -444,6 +447,15 @@ function reduceActivity(state: ActivityStoreState, action: ActivityAction): Acti
         ...state,
         events: settled,
         todos,
+      }
+    }
+    case 'set_unclaimed_events': {
+      const nextUnclaimed = dedupe(action.events)
+      const combined = nextUnclaimed.length > 0 ? dedupe([...state.events, ...nextUnclaimed]) : state.events
+      return {
+        ...state,
+        events: trimActivityEvents(combined, EVENT_LIMIT),
+        unclaimedEvents: nextUnclaimed,
       }
     }
     case 'event':

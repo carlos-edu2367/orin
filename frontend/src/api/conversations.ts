@@ -217,6 +217,64 @@ export type OlderActivitiesPage = {
   oldest_activity_id: number | null
 }
 
+export type ConversationTurnsPage = {
+  turns: Array<ConversationTurn & { id?: number; user_message_id?: string | null; assistant_message_id?: string | null }>
+  messages: ConversationMessage[]
+  activities: ConversationActivityEvent[]
+  unclaimedEvents: ConversationActivityEvent[]
+  has_more: boolean
+  oldest_turn_cursor: string | null
+}
+
+export function getConversationTurnsPage(
+  client: ApiClient,
+  conversationId: string,
+  options?: {
+    limit?: number
+    beforeTurnId?: string | number | null
+    signal?: AbortSignal
+  },
+): Promise<ConversationTurnsPage> {
+  const query: Record<string, string | number | undefined> = {
+    limit: options?.limit ?? 15,
+  }
+  if (options?.beforeTurnId !== undefined && options.beforeTurnId !== null && String(options.beforeTurnId).trim() !== '') {
+    query.before_turn_id = String(options.beforeTurnId).trim()
+  }
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/turns`,
+    query,
+    signal: options?.signal,
+    parse: (value) => {
+      const data = record(value)
+      const rawTurns = Array.isArray(data.turns) ? data.turns : []
+      const rawMessages = Array.isArray(data.messages) ? data.messages : []
+      const parsedTurns = parseConversationTurnsList(rawTurns).map((turn, idx) => {
+        const rawRec = rawTurns[idx] && typeof rawTurns[idx] === 'object' ? (rawTurns[idx] as Record<string, unknown>) : {}
+        return {
+          ...turn,
+          id: typeof rawRec.id === 'number' && Number.isFinite(rawRec.id) ? rawRec.id : undefined,
+          user_message_id: typeof rawRec.user_message_id === 'string' ? rawRec.user_message_id : null,
+          assistant_message_id: typeof rawRec.assistant_message_id === 'string' ? rawRec.assistant_message_id : null,
+        }
+      })
+      return {
+        turns: parsedTurns,
+        messages: parseConversationMessagesList(rawMessages),
+        activities: parseSnapshotActivities(data.activities),
+        unclaimedEvents: parseSnapshotActivities(data.unclaimedEvents ?? data.unclaimed_events),
+        has_more: data.has_more === true,
+        oldest_turn_cursor:
+          typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim().length > 0
+            ? data.oldest_turn_cursor.trim()
+            : typeof data.oldest_turn_cursor === 'number' && Number.isFinite(data.oldest_turn_cursor)
+              ? String(data.oldest_turn_cursor)
+              : null,
+      }
+    },
+  })
+}
+
 export function listOlderConversationActivities(
   client: ApiClient,
   conversationId: string,

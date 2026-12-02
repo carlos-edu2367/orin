@@ -1415,14 +1415,14 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_messages"):
-                return OrinORJSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None})
+                return OrinORJSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None}, headers={"Deprecation": "true"})
             result = app_port.list_older_messages(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_sequence=before_sequence,
                 limit=min(max(limit, 1), 200),
             )
-            return OrinORJSONResponse(_jsonable(result))
+            return OrinORJSONResponse(_jsonable(result), headers={"Deprecation": "true"})
 
         return await run_in_threadpool(_sync)
 
@@ -1438,12 +1438,43 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_activities"):
-                return OrinORJSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None})
+                return OrinORJSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None}, headers={"Deprecation": "true"})
             result = app_port.list_older_activities(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_id=before_id,
                 limit=min(max(limit, 1), 300),
+            )
+            return OrinORJSONResponse(_jsonable(result), headers={"Deprecation": "true"})
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/turns")
+    async def get_conversation_turns_page(
+        conversation_id: str,
+        request: Request,
+        limit: int = 15,
+        before_turn_id: str | None = None,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
+            parsed_cursor: int | None = None
+            if before_turn_id is not None and str(before_turn_id).strip() != "":
+                try:
+                    parsed_cursor = int(str(before_turn_id).strip())
+                except ValueError:
+                    return _error(400, "VALIDATION", "invalid_cursor", retryable=False)
+                if parsed_cursor <= 0:
+                    return _error(400, "VALIDATION", "invalid_cursor", retryable=False)
+            app_port = require_port(services.conversation_application)
+            if not hasattr(app_port, "list_turns_page"):
+                return OrinORJSONResponse({"turns": [], "messages": [], "activities": [], "unclaimedEvents": [], "has_more": False, "oldest_turn_cursor": None})
+            result = app_port.list_turns_page(  # type: ignore[union-attr]
+                conversation_id,
+                principal.user_id,
+                before_turn_id=parsed_cursor,
+                limit=min(max(limit, 1), 100),
             )
             return OrinORJSONResponse(_jsonable(result))
 

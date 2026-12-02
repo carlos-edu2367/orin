@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, createConversation, getConversation, listConversationPermissionGrants, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, revokeConversationPermissionGrant, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
+  cancelConversation, createConversation, getConversation, getConversationTurnsPage, listConversationPermissionGrants, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, revokeConversationPermissionGrant, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
   type Conversation, type ConversationMessage, type ConversationMode, type ConversationPermissionGrant, type ConversationTurn,
   getFriendPersona, updateFriendPersona, syncFriendSoul, listFriendMemories, deleteFriendMemory,
   type FriendPersonaState, type FriendMemoryEntry,
@@ -299,6 +299,9 @@ export function ChatPage() {
   const [hasOlderMessages, setHasOlderMessages] = useState(false)
   const [oldestMessageSequence, setOldestMessageSequence] = useState<number | null>(null)
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
+  const [hasMoreTurns, setHasMoreTurns] = useState(false)
+  const [oldestTurnCursor, setOldestTurnCursor] = useState<string | null>(null)
+  const [loadingOlderTurns, setLoadingOlderTurns] = useState(false)
   const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_MESSAGE_WINDOW)
   const [historicalMessageIds, setHistoricalMessageIds] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -522,6 +525,43 @@ export function ChatPage() {
       setLoadingOlderMessages(false)
     }
   }, [client, conversationId, hasOlderMessages, oldestMessageSequence])
+
+  const loadOlderTurns = useCallback(async () => {
+    if (!conversationId || loadingOlderTurns || !oldestTurnCursor) return
+    setLoadingOlderTurns(true)
+    try {
+      const page = await getConversationTurnsPage(client, conversationId, {
+        limit: 15,
+        beforeTurnId: oldestTurnCursor,
+      })
+      if (page.messages.length > 0 || page.turns.length > 0) {
+        setConversation((prev) => {
+          if (!prev) return prev
+          const existingMsgIds = new Set(prev.messages.map((m) => m.message_id))
+          const freshMsgs = page.messages.filter((m) => !existingMsgIds.has(m.message_id))
+          const existingTurnIds = new Set((prev.turns ?? []).map((t) => t.turn_id))
+          const freshTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
+          return {
+            ...prev,
+            messages: [...freshMsgs, ...prev.messages],
+            turns: [...freshTurns, ...(prev.turns ?? [])],
+          }
+        })
+      }
+      if (page.activities.length > 0) {
+        dispatch({ type: 'prepend_older', events: page.activities })
+      }
+      if (page.unclaimedEvents.length > 0) {
+        dispatch({ type: 'set_unclaimed_events', events: page.unclaimedEvents })
+      }
+      setHasMoreTurns(page.has_more)
+      setOldestTurnCursor(page.oldest_turn_cursor)
+    } catch {
+      // Preserve current turns if pagination fails transiently.
+    } finally {
+      setLoadingOlderTurns(false)
+    }
+  }, [client, conversationId, loadingOlderTurns, oldestTurnCursor])
 
   const loadOlderActivities = useCallback(async () => {
     if (!hasOlderActivities || oldestActivityId === null || loadingOlderRef.current) return
@@ -3253,6 +3293,20 @@ export function ChatPage() {
             )}
             {loading && <p className="chat__placeholder" role="status">Carregando conversa…</p>}
             {!loading && messages.length === 0 && <p className="chat__placeholder">Esta conversa ainda não tem mensagens.</p>}
+
+            {!loading && !loadFailure && hasMoreTurns && oldestTurnCursor && (
+              <div className="flex justify-center py-2">
+                <button
+                  type="button"
+                  data-testid="load-older-turns"
+                  disabled={loadingOlderTurns}
+                  onClick={() => { void loadOlderTurns() }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                >
+                  {loadingOlderTurns ? 'Carregando turnos anteriores…' : 'Carregar turnos anteriores'}
+                </button>
+              </div>
+            )}
 
             {!loading && !loadFailure && (hiddenMessageCount > 0 || hasOlderMessages) && (
               <div className="flex justify-center py-2">

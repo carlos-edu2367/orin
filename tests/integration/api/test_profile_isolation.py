@@ -46,6 +46,7 @@ OWNED = {
     ("GET", "/v1/conversations/{conversation_id}"), ("DELETE", "/v1/conversations/{conversation_id}"),
     ("GET", "/v1/conversations/{conversation_id}/messages"),
     ("GET", "/v1/conversations/{conversation_id}/activities"),
+    ("GET", "/v1/conversations/{conversation_id}/turns"),
     ("PATCH", "/v1/conversations/{conversation_id}/permission-mode"),
     ("PATCH", "/v1/conversations/{conversation_id}/project"),
     ("POST", "/v1/conversations/{conversation_id}/workspace/inspect"),

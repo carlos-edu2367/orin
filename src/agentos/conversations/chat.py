@@ -44,6 +44,7 @@ from agentos.conversations.snapshot_queries import (
     query_activity_window as _query_activity_window_impl,
     query_conversation_header as _query_conversation_header_impl,
     query_conversation_snapshot as _query_conversation_snapshot_impl,
+    query_conversation_turns_page as _query_conversation_turns_page_impl,
     query_older_activities as _query_older_activities_impl,
     query_older_messages as _query_older_messages_impl,
 )
@@ -2183,6 +2184,23 @@ class PostgresChatStore:
             conversation_id,
             user_id,
             before_id=before_id,
+            limit=limit,
+        )
+
+    def list_turns_page(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        before_turn_id: int | None = None,
+        limit: int = 15,
+    ) -> dict[str, object]:
+        return _query_conversation_turns_page_impl(
+            self._engine,
+            self.activity_store,
+            conversation_id,
+            user_id,
+            before_turn_id=before_turn_id,
             limit=limit,
         )
 
@@ -4541,6 +4559,8 @@ class ChatApplication:
         return self.store.list_older_messages(conversation_id, user_id, before_sequence=before_sequence, limit=limit)
     def list_older_activities(self, conversation_id: str, user_id: str, *, before_id: int, limit: int = 100):
         return self.store.list_older_activities(conversation_id, user_id, before_id=before_id, limit=limit)
+    def list_turns_page(self, conversation_id: str, user_id: str, *, before_turn_id: int | None = None, limit: int = 15):
+        return self.store.list_turns_page(conversation_id, user_id, before_turn_id=before_turn_id, limit=limit)
     def events(self, conversation_id: str, user_id: str, after: int): return self.store.events(conversation_id, user_id, after)
     def cancel(self, conversation_id: str, user_id: str, *, keep_subagents: bool = False):
         """Request cancellation from the canonical Executions before the chat projection.
