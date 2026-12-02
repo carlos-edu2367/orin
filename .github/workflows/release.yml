@@ -122,8 +122,23 @@ jobs:
             desktop/package-lock.json
       - name: Create isolated Python runtime
         run: uv sync --frozen --all-groups
+      - name: Prepare optional Windows Authenticode certificate
+        shell: pwsh
+        env:
+          ORIN_CODESIGN_PFX_BASE64: ${{ secrets.ORIN_CODESIGN_PFX_BASE64 }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:ORIN_CODESIGN_PFX_BASE64)) {
+            $certPath = Join-Path $env:RUNNER_TEMP 'orin-codesign.pfx'
+            [System.IO.File]::WriteAllBytes($certPath, [System.Convert]::FromBase64String($env:ORIN_CODESIGN_PFX_BASE64))
+            Add-Content -Path $env:GITHUB_ENV -Value "ORIN_CODESIGN_PFX=$certPath"
+            Write-Host "Prepared temporary Authenticode certificate at $certPath"
+          } else {
+            Write-Warning 'ORIN_CODESIGN_PFX_BASE64 is not configured; Windows binaries will remain unsigned (D-01).'
+          }
       - name: Build packaged Windows release
         shell: pwsh
+        env:
+          ORIN_CODESIGN_PASSWORD: ${{ secrets.ORIN_CODESIGN_PASSWORD }}
         run: .\scripts\build-windows.ps1
       - name: Smoke-test frozen Windows bundle
         shell: pwsh
@@ -139,9 +154,15 @@ jobs:
       - name: Build the graphical installer
         shell: pwsh
         env:
-          ORIN_CODESIGN_PFX: ${{ secrets.ORIN_CODESIGN_PFX_PATH }}
           ORIN_CODESIGN_PASSWORD: ${{ secrets.ORIN_CODESIGN_PASSWORD }}
         run: .\scripts\build-setup.ps1
+      - name: Clean up temporary Authenticode certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:ORIN_CODESIGN_PFX -and (Test-Path -LiteralPath $env:ORIN_CODESIGN_PFX)) {
+            Remove-Item -LiteralPath $env:ORIN_CODESIGN_PFX -Force
+          }
       - name: Upload Windows artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

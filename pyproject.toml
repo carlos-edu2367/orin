@@ -52,7 +52,14 @@ dev = [
     "claude-agent-sdk==0.2.159",
     "pyinstaller>=6.11,<7",
     "pytest>=8.3,<9",
+    "ruff>=0.8,<1",
 ]
+
+[tool.ruff]
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["F", "E9", "B"]
 
 [tool.uv]
 no-binary-package = ["claude-agent-sdk"]

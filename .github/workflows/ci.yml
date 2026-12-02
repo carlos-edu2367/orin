@@ -26,15 +26,9 @@ jobs:
           python-version: '3.13'
       - name: Install Python test runner
         run: uv sync --frozen --all-groups
+      - name: Ruff baseline lint check
+        run: uv run python scripts/check_ruff_baseline.py
       - name: Install Chromium for Python browser tests
-        # --with-deps also installs the OS shared libraries Chromium links
-        # against (libnss3, libasound2, ...) via apt on Linux; Playwright
-        # ignores the flag on Windows, where it isn't needed. Without it,
-        # `playwright install chromium` alone downloads only the browser
-        # binary and the isolated-browser tests fail on a bare Ubuntu
-        # runner with "error while loading shared libraries" -- confirmed
-        # by running this suite against a bare Ubuntu 24.04 (no libnss3/
-        # libasound2 preinstalled) locally before this workflow existed.
         run: uv run playwright install --with-deps chromium
       - name: Verify version alignment across manifests
         shell: bash
@@ -50,9 +44,35 @@ jobs:
           print("Versions aligned:", v_desktop)
           '
       - name: Run Python suite
-        run: uv run pytest -q --tb=short
+        run: uv run pytest -q --tb=short --junitxml=pytest-report.xml
+      - name: Verify executed test floor
+        run: uv run python scripts/check_test_floor.py --junit-xml pytest-report.xml
 
   frontend:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Typecheck
+        run: npm --prefix frontend run typecheck
+      - name: Lint
+        run: npm --prefix frontend run lint
+      - name: Run component tests
+        run: npm --prefix frontend test
+      - name: Build frontend
+        run: npm --prefix frontend run build
+
+  frontend-e2e:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,15 +82,25 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
-        run: npm.cmd --prefix frontend ci
-      - name: Lint
-        run: npm.cmd --prefix frontend run lint
-      - name: Run component tests
-        run: npm.cmd --prefix frontend test
-      - name: Build frontend
-        run: npm.cmd --prefix frontend run build
+        run: npm --prefix frontend ci
       - name: Install Chromium for browser tests
         working-directory: frontend
         run: npx playwright install chromium
       - name: Run browser tests
-        run: npm.cmd --prefix frontend run test:e2e
+        run: npm --prefix frontend run test:e2e
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check Electron main process
+        run: node --check desktop/electron/main.cjs
+      - name: Run Electron unit tests
+        run: npm --prefix desktop test

@@ -10,6 +10,12 @@ const {
   isValidNotificationTag,
   sanitizeDeepLinkTarget,
 } = require('./recovery.cjs')
+const {
+  isNewerVersion,
+  repositoryReleaseUrl,
+  safeCodeModeNotification,
+  updateRelease,
+} = require('./update_helpers.cjs')
 
 const statusFile = argumentValue('--status-file')
 const devtools = process.argv.includes('--devtools')
@@ -245,22 +251,6 @@ function registerIpc() {
   })
 }
 
-function safeCodeModeNotification(value) {
-  if (!value || typeof value !== 'object') return false
-  if (typeof value.title !== 'string' || typeof value.body !== 'string') return false
-  if (value.silent !== undefined && typeof value.silent !== 'boolean') return false
-  if (value.tag !== undefined && !isValidNotificationTag(value.tag)) return false
-  if (value.conversationId !== undefined) {
-    if (!sanitizeDeepLinkTarget({ conversationId: value.conversationId, projectId: value.projectId })) {
-      return false
-    }
-  } else if (value.projectId !== undefined && value.projectId !== null) {
-    return false
-  }
-  // Notification text must remain a short status, never a path, log, token or diff.
-  return value.title.length > 0 && value.title.length <= 80 && value.body.length > 0 && value.body.length <= 180
-}
-
 async function openLogsDirectory() {
   const status = await readStatus()
   if (!status || typeof status.logs_dir !== 'string') return ''
@@ -472,11 +462,6 @@ async function checkForUpdate() {
   }
 }
 
-function updateRelease(value) {
-  if (!value || typeof value.version !== 'string') return null
-  return { version: value.version, releaseUrl: repositoryReleaseUrl(value.release_url) }
-}
-
 function showUpdateFlag(release) {
   if (!mainWindow || mainWindow.isDestroyed()) return
   const currentVersion = app.getVersion()
@@ -529,18 +514,6 @@ async function updateCommand() {
 function updateOverlayIcon() {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15" fill="#a855f7"/><path d="M16 7v12m0 0-5-5m5 5 5-5M9 24h14" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`)
-}
-
-function repositoryReleaseUrl(value) {
-  const fallback = 'https://github.com/carlos-edu2367/orin/releases/latest'
-  return typeof value === 'string' && value.startsWith('https://github.com/carlos-edu2367/orin/releases/') ? value : fallback
-}
-
-function isNewerVersion(candidate, current) {
-  const parse = (value) => value.replace(/^v/, '').split('.').map((part) => Number.parseInt(part, 10) || 0)
-  const [a, b, c] = parse(candidate)
-  const [x, y, z] = parse(current)
-  return a > x || (a === x && (b > y || (b === y && c > z)))
 }
 
 async function readStatus() {

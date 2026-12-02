@@ -39,6 +39,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Python unit tests failed.' }
     }
 
+    # Sign dist\runtime\orin.exe BEFORE electron-builder copies extraResources into win-unpacked (R-75).
+    & (Join-Path $PSScriptRoot 'sign-windows-binary.ps1') -TargetPath (Join-Path $frozenRuntime 'orin.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing of orin.exe failed.' }
+
     Push-Location desktop
     try {
         & npm.cmd ci
@@ -47,6 +51,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Electron package build failed.' }
     }
     finally { Pop-Location }
+
+    # Sign Orin Desktop.exe AFTER build:dir and BEFORE package-release.ps1 computes SHA-256 + Ed25519 (R-75).
+    & (Join-Path $PSScriptRoot 'sign-windows-binary.ps1') -TargetPath (Join-Path $root 'desktop\dist\win-unpacked\Orin Desktop.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing of Orin Desktop.exe failed.' }
 
     & (Join-Path $PSScriptRoot 'package-release.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Release archive assembly failed.' }
