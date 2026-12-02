@@ -68,7 +68,9 @@ import { TasksPanel } from './TasksPanel'
 import { SceneView, type SceneAgentControlResult } from './scene/SceneView'
 import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
+import { createPortal } from 'react-dom'
 import { useTheme } from '../../app/ThemeContext'
+import { useWorkspaceShellContext, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
 import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
 import { TurnTimeline } from './TurnTimeline'
@@ -233,6 +235,7 @@ export function ChatPage() {
     initialMessageId?: string | null; unbackable?: string[]; unbackableFor?: string | null
   } | null>(null)
   const theme = useTheme()
+  const { insideShell: inWorkspaceShell, portalHosts } = useWorkspaceShellContext()
   // W7 Batch D2: the background tasks panel and the detailed transcript (ctrl+o).
   const [tasksOpen, setTasksOpen] = useState(false)
   const [transcriptOpen, setTranscriptOpen] = useState(false)
@@ -1868,40 +1871,8 @@ export function ChatPage() {
     style: chatPaneStyle,
   } = useChatPaneWidth({ enabled: isCodeSplit, containerRef: chatMainRef })
 
-  return (
-    <PipelineProjectionContext.Provider value={activity.pipelines}>
-    <main
-      ref={chatMainRef}
-      className={
-        isCodeSplit
-          ? chatPaneResizing
-            ? 'chat chat--code-split chat--resizing'
-            : 'chat chat--code-split'
-          : 'chat'
-      }
-      style={chatPaneStyle}
-    >
-      <PushNotificationToast notice={pushNotice} onDismiss={dismissPushNotice} />
-      {infoPanel && <CommandInfoDialog panel={infoPanel} commands={chatCommands.offered} onClose={() => setInfoPanel(null)} />}
-      {tasksOpen && <TasksPanel client={client} conversationId={conversationId} agentMessages={agentMessages} agentProgress={agentProgress} onAgentMessageSent={handleAgentMessageSent} onClose={() => setTasksOpen(false)} />}
-      {transcriptOpen && <TranscriptView messages={messages} events={activity.events} onClose={() => setTranscriptOpen(false)} />}
-      {rewindState && (
-        <RewindPicker
-          messages={messages.filter((item) => item.role === 'user' && !item.message_id.startsWith('pending-') && !isQueuedAnswerMessage(item)).map((item) => ({ messageId: item.message_id, content: item.content }))}
-          history={rewindState.history}
-          busy={rewindState.busy}
-          error={rewindState.error}
-          initialMessageId={rewindState.initialMessageId ?? null}
-          unbackable={rewindState.unbackable ?? []}
-          unbackableFor={rewindState.unbackableFor ?? null}
-          projectName={activeConvProjectName}
-          filePatches={latestFilePatchesByPath}
-          onRewind={(messageId, mode, force) => { void rewindTo(messageId, mode, force) }}
-          onClose={() => setRewindState(null)}
-        />
-      )}
-      <header className="chat__bar canvas-header" data-testid="canvas-header">
-        <div className="chat__bar-left canvas-header__left">
+  const chatHeaderLeft = (
+    <>
           {effectiveChatProvider && (
             <ModelPicker
               variant="unified"
@@ -1941,9 +1912,10 @@ export function ChatPage() {
               {activeConvProjectName}
             </Link>
           ) : null}
-        </div>
-
-        <div className="chat__title canvas-header__center">
+    </>
+  )
+  const chatHeaderCenter = (
+    <>
           <PinnedSessionTabs
             client={client}
             current={conversation && conversationId ? {
@@ -1952,9 +1924,10 @@ export function ChatPage() {
             fallback={<h1 title={headerTitle}>{headerTitle}</h1>}
           />
           {conversation && <span className="chat__model visually-hidden">{conversation.provider} · {conversation.model_id}</span>}
-        </div>
-
-        <div className="chat__bar-actions canvas-header__right">
+    </>
+  )
+  const chatHeaderRight = (
+    <>
           {conversationMode === 'code' && (
             <>
               <button
@@ -2176,23 +2149,84 @@ export function ChatPage() {
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
             <span className="chat__action-label">Voz</span>
           </button>
-          <CommandPalette conversations={chats} />
-          <button
-            type="button"
-            className="canvas-header__voice-btn"
-            data-testid="chat-voice-button"
-            onClick={() => setLiveVoiceOpen((prev) => !prev)}
-          >
-            <svg className="canvas-header__voice-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-            </svg>
-            <span>Conversar por voz</span>
-          </button>
-          <OrinActivityCenter client={client} activeConversationId={conversationId} />
-        </div>
-      </header>
+    </>
+  )
+  const toggleLiveVoiceFromShell = useCallback(() => {
+    setLiveVoiceOpen((prev) => !prev)
+  }, [setLiveVoiceOpen])
+  const chatShellSlots = useMemo(
+    () =>
+      inWorkspaceShell
+        ? {
+            hasPortalHeaderCenter: true,
+            onStartVoice: toggleLiveVoiceFromShell,
+            voiceButtonTestId: 'chat-voice-button',
+            activeConversationId: conversationId,
+          }
+        : null,
+    [conversationId, inWorkspaceShell, toggleLiveVoiceFromShell],
+  )
+  useWorkspaceShellSlots(chatShellSlots)
 
-      {preferencesOpen && (
+  return (
+    <PipelineProjectionContext.Provider value={activity.pipelines}>
+    <main
+      ref={chatMainRef}
+      className={
+        isCodeSplit
+          ? chatPaneResizing
+            ? 'chat chat--code-split chat--resizing'
+            : 'chat chat--code-split'
+          : 'chat'
+      }
+      style={chatPaneStyle}
+    >
+      <PushNotificationToast notice={pushNotice} onDismiss={dismissPushNotice} />
+      {infoPanel && <CommandInfoDialog panel={infoPanel} commands={chatCommands.offered} onClose={() => setInfoPanel(null)} />}
+      {tasksOpen && <TasksPanel client={client} conversationId={conversationId} agentMessages={agentMessages} agentProgress={agentProgress} onAgentMessageSent={handleAgentMessageSent} onClose={() => setTasksOpen(false)} />}
+      {transcriptOpen && <TranscriptView messages={messages} events={activity.events} onClose={() => setTranscriptOpen(false)} />}
+      {rewindState && (
+        <RewindPicker
+          messages={messages.filter((item) => item.role === 'user' && !item.message_id.startsWith('pending-') && !isQueuedAnswerMessage(item)).map((item) => ({ messageId: item.message_id, content: item.content }))}
+          history={rewindState.history}
+          busy={rewindState.busy}
+          error={rewindState.error}
+          initialMessageId={rewindState.initialMessageId ?? null}
+          unbackable={rewindState.unbackable ?? []}
+          unbackableFor={rewindState.unbackableFor ?? null}
+          projectName={activeConvProjectName}
+          filePatches={latestFilePatchesByPath}
+          onRewind={(messageId, mode, force) => { void rewindTo(messageId, mode, force) }}
+          onClose={() => setRewindState(null)}
+        />
+      )}
+      {inWorkspaceShell && portalHosts.headerLeftEl && createPortal(chatHeaderLeft, portalHosts.headerLeftEl)}
+      {inWorkspaceShell && portalHosts.headerCenterEl && createPortal(chatHeaderCenter, portalHosts.headerCenterEl)}
+      {inWorkspaceShell && portalHosts.headerRightEl && createPortal(chatHeaderRight, portalHosts.headerRightEl)}
+      {!inWorkspaceShell && (
+        <header className="chat__bar canvas-header" data-testid="canvas-header">
+          <div className="chat__bar-left canvas-header__left">{chatHeaderLeft}</div>
+          <div className="chat__title canvas-header__center">{chatHeaderCenter}</div>
+          <div className="chat__bar-actions canvas-header__right">
+            {chatHeaderRight}
+            <CommandPalette conversations={chats} />
+            <button
+              type="button"
+              className="canvas-header__voice-btn"
+              data-testid="chat-voice-button"
+              onClick={toggleLiveVoiceFromShell}
+            >
+              <svg className="canvas-header__voice-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+              </svg>
+              <span>Conversar por voz</span>
+            </button>
+            <OrinActivityCenter client={client} activeConversationId={conversationId} />
+          </div>
+        </header>
+      )}
+
+      {!inWorkspaceShell && preferencesOpen && (
         <PreferencesModal
           open={preferencesOpen}
           onClose={() => setPreferencesOpen(false)}
@@ -2200,14 +2234,16 @@ export function ChatPage() {
         />
       )}
 
-      <aside className="workspace-navigation">
-        <WorkspaceNavigation
-          client={client}
-          onChatsChange={setChats}
-          onOpenPreferences={() => setPreferencesOpen(true)}
-          initialView={projectId ? 'projects' : undefined}
-        />
-      </aside>
+      {!inWorkspaceShell && (
+        <aside className="workspace-navigation">
+          <WorkspaceNavigation
+            client={client}
+            onChatsChange={setChats}
+            onOpenPreferences={() => setPreferencesOpen(true)}
+            initialView={projectId ? 'projects' : undefined}
+          />
+        </aside>
+      )}
 
       <div className="chat__body" style={conversationMode === 'code' && workspaceDrawerOpen ? { position: 'relative' } : undefined}>
         <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {

@@ -12,6 +12,7 @@ import {
 } from '../../api/projects'
 import { inspectNewWorkspaceFolder } from '../../api/workspace'
 import { OrinActivityCenter } from '../../components/OrinActivityCenter'
+import { useInsideWorkspaceShell, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
 import { WorkspaceNavigation } from './WorkspaceNavigation'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
 
@@ -213,7 +214,41 @@ export function ProjectPage({ client }: ProjectPageProps) {
     return project.chats.filter((chat) => chat.title.toLowerCase().includes(q))
   }, [chatSearchQuery, project])
 
+  const inWorkspaceShell = useInsideWorkspaceShell()
+  const projectBreadcrumb = useMemo(
+    () =>
+      project ? (
+        <nav className="project-dashboard__breadcrumb" aria-label="Breadcrumb" data-testid="project-breadcrumb">
+          <Link to="/projects" className="project-dashboard__breadcrumb-link">
+            Projetos
+          </Link>
+          <span className="project-dashboard__breadcrumb-sep" aria-hidden="true">/</span>
+          <strong className="project-dashboard__breadcrumb-current">{project.name}</strong>
+        </nav>
+      ) : null,
+    [project],
+  )
+  const startVoiceFromProject = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
+    void ensureFriendConversation(apiClient)
+      .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
+      .catch(() => navigate('/?mode=friend'))
+  }, [apiClient, navigate])
+  const projectShellSlots = useMemo(
+    () => (inWorkspaceShell ? { headerLeft: projectBreadcrumb, onStartVoice: startVoiceFromProject } : null),
+    [inWorkspaceShell, projectBreadcrumb, startVoiceFromProject],
+  )
+  useWorkspaceShellSlots(projectShellSlots)
+
   if (error || !project) {
+    if (inWorkspaceShell) {
+      return (
+        <main className="project-page project-page--missing">
+          <Link className="project-page__back" to="/">← Orin</Link>
+          <p>Projeto não encontrado.</p>
+        </main>
+      )
+    }
     return (
       <div className="project-dashboard-layout workspace-shell">
         <aside className="workspace-navigation">
@@ -235,52 +270,36 @@ export function ProjectPage({ client }: ProjectPageProps) {
     ? 'Pasta local vinculada'
     : 'Sem pasta vinculada'
 
-  return (
-    <div className="project-dashboard-layout workspace-shell">
-      <aside className="workspace-navigation">
-        <WorkspaceNavigation client={apiClient} initialView="projects" hideProjectChatSublist={true} />
-      </aside>
-
+  const mainDashboard = (
       <main className="project-page project-dashboard">
-        <header className="project-page__bar canvas-header" data-testid="canvas-header">
-          <div className="canvas-header__left">
-            <nav className="project-dashboard__breadcrumb" aria-label="Breadcrumb" data-testid="project-breadcrumb">
-              <Link to="/projects" className="project-dashboard__breadcrumb-link">
-                Projetos
-              </Link>
-              <span className="project-dashboard__breadcrumb-sep" aria-hidden="true">/</span>
-              <strong className="project-dashboard__breadcrumb-current">{project.name}</strong>
-            </nav>
-          </div>
-          <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
-          <div className="canvas-header__right">
-            <button
-              type="button"
-              className="canvas-header__voice-btn"
-              data-testid="topbar-voice-button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
-                void ensureFriendConversation(apiClient)
-                  .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
-                  .catch(() => navigate('/?mode=friend'))
-              }}
-            >
-              <svg
-                className="canvas-header__voice-icon"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                aria-hidden="true"
+        {!inWorkspaceShell && (
+          <header className="project-page__bar canvas-header" data-testid="canvas-header">
+            <div className="canvas-header__left">{projectBreadcrumb}</div>
+            <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
+            <div className="canvas-header__right">
+              <button
+                type="button"
+                className="canvas-header__voice-btn"
+                data-testid="topbar-voice-button"
+                onClick={startVoiceFromProject}
               >
-                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-              </svg>
-              <span>Conversar por voz</span>
-            </button>
-            <OrinActivityCenter client={apiClient} />
-          </div>
-        </header>
+                <svg
+                  className="canvas-header__voice-icon"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+                </svg>
+                <span>Conversar por voz</span>
+              </button>
+              <OrinActivityCenter client={apiClient} />
+            </div>
+          </header>
+        )}
 
         <div className="project-dashboard__container">
           <section className="project-page__hero project-dashboard__hero">
@@ -774,6 +793,17 @@ export function ProjectPage({ client }: ProjectPageProps) {
           </div>
         </div>
       </main>
+  )
+
+  if (inWorkspaceShell) {
+    return mainDashboard
+  }
+  return (
+    <div className="project-dashboard-layout workspace-shell">
+      <aside className="workspace-navigation">
+        <WorkspaceNavigation client={apiClient} initialView="projects" hideProjectChatSublist={true} />
+      </aside>
+      {mainDashboard}
     </div>
   )
 }

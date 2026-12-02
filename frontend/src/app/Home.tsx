@@ -19,6 +19,7 @@ import { CommandPalette } from '../components/CommandPalette'
 import { ModelPicker } from '../components/ModelPicker'
 import { OrinMascot } from '../components/OrinMascot'
 import { OrinActivityCenter } from '../components/OrinActivityCenter'
+import { useInsideWorkspaceShell, useWorkspaceShellSlots } from './WorkspaceShellContext'
 import { Composer } from '../features/conversations/Composer'
 import { useComposerAttachments } from '../features/conversations/useComposerAttachments'
 import { newSessionDraftKey, useComposerDraft } from '../features/conversations/useComposerDraft'
@@ -249,14 +250,14 @@ export function Home({ client, bootstrap }: HomeProps) {
     }).catch(() => undefined)
   }, [apiClient, codeMonitoringEnabled, codeNotificationSound, codeNotifyCompletion, codeNotifyPermissions, codeSystemNotifications])
 
-  function changeProvider(next: ProviderName) {
+  const changeProvider = useCallback((next: ProviderName) => {
     if (next === provider) return
     setProvider(next)
     setModels([])
     setModelId('')
     setLoadingModels(true)
     setCatalogFailed(false)
-  }
+  }, [provider])
 
   const sessionReady = session.status !== 'missing_csrf'
   const selectedModel = useMemo(() => models.find((item) => item.model_id === modelId) ?? null, [models, modelId])
@@ -349,8 +350,16 @@ export function Home({ client, bootstrap }: HomeProps) {
     setFocusSignal((value) => value + 1)
   }
 
-  return (
-    <main className="home">
+  const inWorkspaceShell = useInsideWorkspaceShell()
+  const startVoiceFromHome = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
+    void ensureFriendConversation(apiClient)
+      .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
+      .catch(() => navigate('/?mode=friend'))
+  }, [apiClient, navigate])
+
+  const homeBackdrop = useMemo(
+    () => (
       <div className="home__backdrop" aria-hidden="true">
         {ambient === 'on' && (
           <>
@@ -359,57 +368,86 @@ export function Home({ client, bootstrap }: HomeProps) {
           </>
         )}
       </div>
+    ),
+    [ambient, submitting],
+  )
 
-      <header className="home__bar canvas-header" data-testid="canvas-header">
-        <div className="canvas-header__left">
-          <span className="home__topbar-title" data-testid="home-topbar-title">
-            Início
-          </span>
-          <ModelPicker
-            variant="unified"
-            providers={[...PROVIDER_NAMES]}
-            provider={provider}
-            onProviderChange={changeProvider}
-            models={models}
-            modelId={modelId}
-            onModelChange={setModelId}
-            loading={loadingModels}
-            failed={catalogFailed}
-            disabled={submitting}
-          />
-        </div>
-        <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
-        <div className="canvas-header__right">
-          <button
-            type="button"
-            className="canvas-header__voice-btn"
-            data-testid="home-voice-cta"
-            onClick={() => {
-              window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
-              void ensureFriendConversation(apiClient)
-                .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
-                .catch(() => navigate('/?mode=friend'))
-            }}
-          >
-            <svg
-              className="canvas-header__voice-icon"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              aria-hidden="true"
+  const homeHeaderLeft = useMemo(
+    () => (
+      <>
+        <span className="home__topbar-title" data-testid="home-topbar-title">
+          Início
+        </span>
+        <ModelPicker
+          variant="unified"
+          providers={[...PROVIDER_NAMES]}
+          provider={provider}
+          onProviderChange={changeProvider}
+          models={models}
+          modelId={modelId}
+          onModelChange={setModelId}
+          loading={loadingModels}
+          failed={catalogFailed}
+          disabled={submitting}
+        />
+      </>
+    ),
+    [catalogFailed, changeProvider, loadingModels, modelId, models, provider, submitting],
+  )
+
+  const homeShellSlots = useMemo(
+    () =>
+      inWorkspaceShell
+        ? {
+            headerLeft: homeHeaderLeft,
+            backdrop: homeBackdrop,
+            onNewConversation: () => resetDraftForMode('chat'),
+            onNewCodeConversation: () => resetDraftForMode('code'),
+            onStartVoice: startVoiceFromHome,
+            voiceButtonTestId: 'home-voice-cta',
+            celebrating,
+          }
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [celebrating, homeBackdrop, homeHeaderLeft, inWorkspaceShell, startVoiceFromHome],
+  )
+  useWorkspaceShellSlots(homeShellSlots)
+
+  return (
+    <main className="home">
+      {!inWorkspaceShell && homeBackdrop}
+
+      {!inWorkspaceShell && (
+        <header className="home__bar canvas-header" data-testid="canvas-header">
+          <div className="canvas-header__left">{homeHeaderLeft}</div>
+          <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
+          <div className="canvas-header__right">
+            <button
+              type="button"
+              className="canvas-header__voice-btn"
+              data-testid="home-voice-cta"
+              onClick={startVoiceFromHome}
             >
-              <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-            </svg>
-            <span>Conversar por voz</span>
-          </button>
-          <CommandPalette conversations={chats} />
-          <OrinActivityCenter client={apiClient} celebrating={celebrating} />
-        </div>
-      </header>
+              <svg
+                className="canvas-header__voice-icon"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+              </svg>
+              <span>Conversar por voz</span>
+            </button>
+            <CommandPalette conversations={chats} />
+            <OrinActivityCenter client={apiClient} celebrating={celebrating} />
+          </div>
+        </header>
+      )}
 
-      {preferencesOpen && (
+      {!inWorkspaceShell && preferencesOpen && (
         <PreferencesModal
           open={preferencesOpen}
           onClose={() => setPreferencesOpen(false)}
@@ -417,15 +455,17 @@ export function Home({ client, bootstrap }: HomeProps) {
         />
       )}
 
-      <aside className="workspace-navigation">
-        <WorkspaceNavigation
-          client={apiClient}
-          onChatsChange={setChats}
-          onNewConversation={() => resetDraftForMode('chat')}
-          onNewCodeConversation={() => resetDraftForMode('code')}
-          onOpenPreferences={() => setPreferencesOpen(true)}
-        />
-      </aside>
+      {!inWorkspaceShell && (
+        <aside className="workspace-navigation">
+          <WorkspaceNavigation
+            client={apiClient}
+            onChatsChange={setChats}
+            onNewConversation={() => resetDraftForMode('chat')}
+            onNewCodeConversation={() => resetDraftForMode('code')}
+            onOpenPreferences={() => setPreferencesOpen(true)}
+          />
+        </aside>
+      )}
 
       <section className="home__stage" data-testid="home-submit-state" data-submitting={submitting}>
         <div className="home__hero">

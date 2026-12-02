@@ -48,35 +48,54 @@ import { TrustedFoldersSection } from '../features/codeSettings/TrustedFoldersSe
 import { OnboardingWizard } from '../features/onboarding/OnboardingWizard'
 import { useSession } from './useSession'
 
-export type RouteDefinition = {
-  path: string
-  element: ReactNode
-  errorElement?: ReactNode
-}
+export type RouteDefinition =
+  | {
+      index: true
+      path?: undefined
+      element: ReactNode
+      errorElement?: ReactNode
+      children?: undefined
+    }
+  | {
+      index?: false
+      path?: string
+      element: ReactNode
+      errorElement?: ReactNode
+      children?: RouteDefinition[]
+    }
 
 export const routes: RouteDefinition[] = [
-  { path: '/', element: <Home /> },
+  // Persistent WorkspaceShell parent layout (Etapa 3.18 / R-45): navigating between
+  // work pages never remounts WorkspaceShell or duplicates OrinActivityCenter.
+  {
+    element: <WorkspaceShell />,
+    children: [
+      { path: '/', element: <Home /> },
+      { path: '/projects', element: <ProjectsGalleryPage /> },
+      { path: '/projects/:projectId/new', element: <Home /> },
+      { path: '/chats/:conversationId', element: <ConversationRoute /> },
+      { path: '/chats/:conversationId/overview', element: <ConversationRoute /> },
+      { path: '/projects/:projectId/chats/:conversationId', element: <ConversationRoute /> },
+      { path: '/projects/:projectId/chats/:conversationId/overview', element: <ConversationRoute /> },
+      { path: '/projects/:projectId', element: <ProjectPage /> },
+      { path: '/projects/:projectId/memory', element: <ProjectMemoryRoute /> },
+      { path: '/pipelines', element: <PipelinesPage /> },
+      { path: '/pipelines/runs/:runId', element: <PipelineRunPage /> },
+      { path: '/projects/:projectId/pipelines', element: <PipelinesPage /> },
+      { path: '/projects/:projectId/pipelines/runs/:runId', element: <PipelineRunPage /> },
+      { path: '/library', element: <LibraryHubPage /> },
+      { path: '/library/:tab', element: <LibraryHubPage /> },
+      { path: '/library/:tab/:itemId', element: <LibraryHubPage /> },
+      { path: '/memory', element: <LibraryHubPage activeTab="memory" /> },
+      { path: '/integrations', element: <IntegrationsHubPage /> },
+      { path: '/integrations/:tab', element: <IntegrationsHubPage /> },
+      { path: '/integrations/providers/:provider', element: <IntegrationsHubPage /> },
+      { path: '/connections', element: <IntegrationsHubPage initialTab="mcp" /> },
+      { path: '/schedules', element: <SchedulesPage embedded /> },
+    ],
+  },
+  // Standalone routes outside WorkspaceShell (onboarding, settings shell, legacy redirects, execution fixtures)
   { path: '/onboarding', element: <OnboardingWizard /> },
-  { path: '/projects', element: <ProjectsGalleryPage /> },
-  { path: '/projects/:projectId/new', element: <Home /> },
-  { path: '/chats/:conversationId', element: <ConversationRoute /> },
-  { path: '/chats/:conversationId/overview', element: <ConversationRoute /> },
-  { path: '/projects/:projectId/chats/:conversationId', element: <ConversationRoute /> },
-  { path: '/projects/:projectId/chats/:conversationId/overview', element: <ConversationRoute /> },
-  { path: '/projects/:projectId', element: <ProjectPage /> },
-  { path: '/projects/:projectId/memory', element: <ProjectMemoryRoute /> },
-  { path: '/pipelines', element: <WorkspaceShell><PipelinesPage /></WorkspaceShell> },
-  { path: '/pipelines/runs/:runId', element: <WorkspaceShell><PipelineRunPage /></WorkspaceShell> },
-  { path: '/projects/:projectId/pipelines', element: <WorkspaceShell><PipelinesPage /></WorkspaceShell> },
-  { path: '/projects/:projectId/pipelines/runs/:runId', element: <WorkspaceShell><PipelineRunPage /></WorkspaceShell> },
-  { path: '/library', element: <WorkspaceShell><LibraryHubPage /></WorkspaceShell> },
-  { path: '/library/:tab', element: <WorkspaceShell><LibraryHubPage /></WorkspaceShell> },
-  { path: '/library/:tab/:itemId', element: <WorkspaceShell><LibraryHubPage /></WorkspaceShell> },
-  { path: '/memory', element: <WorkspaceShell><LibraryHubPage activeTab="memory" /></WorkspaceShell> },
-  { path: '/integrations', element: <WorkspaceShell><IntegrationsHubPage /></WorkspaceShell> },
-  { path: '/integrations/:tab', element: <WorkspaceShell><IntegrationsHubPage /></WorkspaceShell> },
-  { path: '/integrations/providers/:provider', element: <WorkspaceShell><IntegrationsHubPage /></WorkspaceShell> },
-  { path: '/connections', element: <WorkspaceShell><IntegrationsHubPage initialTab="mcp" /></WorkspaceShell> },
   { path: '/settings', element: <Navigate to="/settings/general" replace /> },
   { path: '/settings/general', element: <SettingsRoute><RuntimeSettingsPage embedded /></SettingsRoute> },
   { path: '/settings/characters', element: <SettingsRoute><CharactersSection /></SettingsRoute> },
@@ -111,7 +130,6 @@ export const routes: RouteDefinition[] = [
   { path: '/providers', element: <Navigate to="/integrations/providers" replace /> },
   { path: '/skills', element: <Navigate to="/library/skills" replace /> },
   { path: '/skills/:skillId', element: <Navigate to="/library/skills" replace /> },
-  { path: '/schedules', element: <WorkspaceShell><SchedulesPage embedded /></WorkspaceShell> },
   // Deterministic execution fixtures. They render the legacy execution surface
   // without a backend and exist for visual/a11y regression runs only.
   { path: '/execution/fixture-running', element: <ExecutionPage execution={fixtureExecutions.running} /> },
