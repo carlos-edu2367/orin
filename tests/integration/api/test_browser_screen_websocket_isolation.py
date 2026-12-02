@@ -269,3 +269,138 @@ def test_ws_server_mode_accepts_public_origin_blocks_input_without_takeover_and_
             assert bridges[0].stopped_count >= 1
     finally:
         engine.dispose()
+
+
+def test_r2_b04_ws_rejects_missing_or_blank_origin_with_cookie_and_server_without_public_origin(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """R2-B04:
+    - Cookie auth with missing, empty or whitespace-only Origin MUST be rejected (4403) in LOCAL and SERVER.
+    - Real ApiServices with InstanceCapabilities.for_mode(RuntimeMode.SERVER) and public_origin=None
+      MUST fail closed (4403) without reading ORIN_MODE env.
+    - Malformed Origin with path and untrusted app:// host MUST be rejected (4403).
+    - Desktop/PAT bearer auth without Origin still works in LOCAL mode.
+    """
+    from agentos.api.gateway import ApiServices
+    from agentos.api.security import AuthenticatedPrincipal, InMemorySecurityService
+    from agentos.configuration.capabilities import InstanceCapabilities
+    from agentos.configuration.mode import RuntimeMode
+
+    monkeypatch.delenv("ORIN_MODE", raising=False)
+    monkeypatch.delenv("ORIN_PUBLIC_URL", raising=False)
+
+    def _make_real_app(sub: Path, *, mode: RuntimeMode, public_origin: str | None = None):
+        sub.mkdir(parents=True, exist_ok=True)
+        eng = create_engine(f"sqlite+pysqlite:///{sub / 'ws_r2.db'}", future=True)
+        metadata.create_all(eng)
+        cipher = ProviderSecretCipher(key="test-key-ws-r2-b04")
+        store = PostgresBrowserHandoffStore(eng, cipher=cipher)
+        now = datetime.now(UTC)
+        with eng.begin() as conn:
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id="conv-a",
+                    user_id="user-a",
+                    title="Conv A",
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        sec = InMemorySecurityService()
+        pa = AuthenticatedPrincipal("user-a", "cred-a", frozenset({"api"}), "pat")
+        sec.add_pat("tok-a", pa)
+        sec.add_session("sess-a", pa, csrf_token="csrf-a")
+        svc = ApiServices(
+            security=sec,
+            capabilities=InstanceCapabilities.for_mode(mode),
+            public_origin=public_origin,
+        )
+        svc.engine = eng  # type: ignore[attr-defined]
+        svc.browser_handoff_store = store  # type: ignore[attr-defined]
+        svc.provider_cipher = cipher  # type: ignore[attr-defined]
+        svc.cdp_screencast_factory = lambda **_kw: _FakeScreencastBridge()  # type: ignore[attr-defined]
+        return create_app(svc), eng
+
+    # 1. LOCAL mode: cookie without Origin, empty Origin, whitespace Origin, path-in-Origin, untrusted app:// -> 4403
+    app_local, eng_local = _make_real_app(tmp_path / "local", mode=RuntimeMode.LOCAL, public_origin=None)
+    try:
+        client_local = TestClient(app_local)
+        client_local.cookies.set("agentos_session", "sess-a")
+        for bad_headers in (
+            {},
+            {"Origin": ""},
+            {"Origin": "   "},
+            {"Origin": "http://testserver/evil/path"},
+        ):
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client_local.websocket_connect("/v1/conversations/conv-a/browser/screen", headers=bad_headers):
+                    pass
+            assert exc.value.code == 4403, f"LOCAL cookie must reject {bad_headers}"
+
+        # Packaged Electron: app://evil.attacker rejected, app://orin accepted
+        monkeypatch.setenv("ORIN_ELECTRON_PACKAGED", "1")
+        with pytest.raises(WebSocketDisconnect) as exc_app_evil:
+            with client_local.websocket_connect(
+                "/v1/conversations/conv-a/browser/screen",
+                headers={"Origin": "app://evil.attacker", "Authorization": "Bearer tok-a"},
+            ):
+                pass
+        assert exc_app_evil.value.code == 4403
+
+        # Desktop/PAT Bearer token without Origin is still accepted in LOCAL mode
+        client_local.cookies.clear()
+        with client_local.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Authorization": "Bearer tok-a"},
+        ) as ws:
+            assert ws.receive_json()["type"] == "control_state"
+    finally:
+        eng_local.dispose()
+
+    # 2. SERVER mode WITH public_origin: cookie with missing/blank Origin MUST be rejected (4403)
+    app_srv, eng_srv = _make_real_app(
+        tmp_path / "srv",
+        mode=RuntimeMode.SERVER,
+        public_origin="https://orin.example.com",
+    )
+    try:
+        client_srv = TestClient(app_srv)
+        client_srv.cookies.set("agentos_session", "sess-a")
+        for bad_headers in ({}, {"Origin": ""}, {"Origin": "   "}, {"Origin": "https://orin.example.com/evil"}):
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client_srv.websocket_connect("/v1/conversations/conv-a/browser/screen", headers=bad_headers):
+                    pass
+            assert exc.value.code == 4403, f"SERVER cookie must reject {bad_headers}"
+
+        # Valid exact public_origin with cookie works
+        with client_srv.websocket_connect(
+            "/v1/conversations/conv-a/browser/screen",
+            headers={"Origin": "https://orin.example.com"},
+        ) as ws:
+            assert ws.receive_json()["type"] == "control_state"
+    finally:
+        eng_srv.dispose()
+
+    # 3. Real ApiServices(capabilities=for_mode(SERVER)) WITHOUT public_origin and WITHOUT ORIN_MODE env -> fail closed (4403)
+    app_srv_nopub, eng_srv_nopub = _make_real_app(
+        tmp_path / "srv_nopub",
+        mode=RuntimeMode.SERVER,
+        public_origin=None,
+    )
+    try:
+        client_nopub = TestClient(app_srv_nopub)
+        for headers in (
+            {"Origin": "http://testserver", "Authorization": "Bearer tok-a"},
+            {"Authorization": "Bearer tok-a"},
+        ):
+            with pytest.raises(WebSocketDisconnect) as exc:
+                with client_nopub.websocket_connect("/v1/conversations/conv-a/browser/screen", headers=headers):
+                    pass
+            assert exc.value.code == 4403, f"SERVER without public_origin must fail closed for {headers}"
+    finally:
+        eng_srv_nopub.dispose()
+

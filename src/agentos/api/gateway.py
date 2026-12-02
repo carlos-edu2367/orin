@@ -722,25 +722,42 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.validate_csrf(principal, request.headers.get("x-csrf-token"), request.headers.get("origin"))
         return principal
 
-    def _is_allowed_ws_origin(origin: str, websocket: WebSocket) -> bool:
-        from urllib.parse import urlsplit
-        clean = str(origin or "").strip().rstrip("/")
-        if not clean:
+    def _is_ws_server_mode() -> bool:
+        # R2-B04: derive runtime mode from services.capabilities (single source of truth
+        # shared with the rest of the API), never falling back to LOCAL via env absence.
+        caps = getattr(services, "capabilities", None)
+        if caps is not None and (
+            bool(getattr(caps, "user_admin", False))
+            or bool(getattr(caps, "profile_files", False))
+        ):
             return True
         mode_raw = getattr(services, "mode", None)
-        mode_val = str(getattr(mode_raw, "value", mode_raw) or os.getenv("ORIN_MODE") or "").strip().lower()
-        public_origin = str(
-            getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL") or ""
-        ).strip().rstrip("/")
-        is_server_mode = mode_val == "server"
+        if mode_raw is not None:
+            return str(getattr(mode_raw, "value", mode_raw)).strip().lower() == "server"
+        return False
+
+    def _ws_public_origin() -> str:
+        return str(getattr(services, "public_origin", None) or "").strip().rstrip("/")
+
+    def _is_allowed_ws_origin(origin: str, websocket: WebSocket) -> bool:
+        from urllib.parse import urlsplit
+        clean = str(origin or "").strip()
+        if not clean:
+            return False
+        is_server_mode = _is_ws_server_mode()
+        public_origin = _ws_public_origin()
 
         try:
             got = urlsplit(clean)
         except Exception:
             return False
 
-        # B-09: In RuntimeMode.SERVER or whenever public_origin is configured,
-        # ONLY the exact configured public_origin is allowed (never localhost/app://).
+        # An HTTP Origin header never carries a path, query, fragment or userinfo.
+        if got.path or got.query or got.fragment or got.username is not None or got.password is not None:
+            return False
+
+        # B-09 / R2-B04: In RuntimeMode.SERVER or whenever public_origin is configured,
+        # ONLY the exact configured public_origin is allowed; SERVER without public_origin fails closed.
         if is_server_mode or public_origin:
             if not public_origin:
                 return False
@@ -748,19 +765,21 @@ def create_app(services: ApiServices) -> FastAPI:
                 pub = urlsplit(public_origin)
             except Exception:
                 return False
+            if pub.path or pub.query or pub.fragment or pub.username is not None or pub.password is not None:
+                return False
             return (
                 pub.scheme.lower() == got.scheme.lower()
                 and pub.netloc.lower() == got.netloc.lower()
             )
 
-        # Local mode: app:// is ONLY allowed inside packaged Electron.
+        # Local mode: app:// is ONLY allowed inside packaged Electron with an explicit Orin host.
         if got.scheme.lower() == "app":
             packaged = str(
                 os.getenv("ORIN_ELECTRON_PACKAGED")
                 or os.getenv("ORIN_DESKTOP_PACKAGED")
                 or ""
             ).strip().lower()
-            return packaged in {"1", "true", "yes"}
+            return packaged in {"1", "true", "yes"} and got.netloc.lower() in {"orin", "-"}
 
         if got.scheme.lower() not in {"http", "https"}:
             return False
@@ -793,9 +812,7 @@ def create_app(services: ApiServices) -> FastAPI:
             client_host = websocket.client.host if websocket.client is not None else None
             if not _is_loopback_client(client_host):
                 raise WebSocketAuthError(4403, "loopback access is required")
-        origin = websocket.headers.get("origin", "")
-        if origin and not _is_allowed_ws_origin(origin, websocket):
-            raise WebSocketAuthError(4403, "origin not allowed")
+
         authorization = websocket.headers.get("authorization", "")
         bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None
         chosen_subprotocol: str | None = None
@@ -810,10 +827,28 @@ def create_app(services: ApiServices) -> FastAPI:
                     bearer = item[len("bearer."):]
                     chosen_subprotocol = item
                     break
+
+        session_cookie = websocket.cookies.get("agentos_session")
+        raw_origin = websocket.headers.get("origin")
+        is_server_mode = _is_ws_server_mode()
+        public_origin = _ws_public_origin()
+
+        # R2-B04: SERVER mode without public_origin fails closed regardless of Origin or auth method.
+        if is_server_mode and not public_origin:
+            raise WebSocketAuthError(4403, "origin not allowed")
+
+        if raw_origin is not None:
+            # Any supplied Origin header (including empty or whitespace-only) must match strictly.
+            if not _is_allowed_ws_origin(raw_origin, websocket):
+                raise WebSocketAuthError(4403, "origin not allowed")
+        elif session_cookie and not bearer:
+            # Cookie-authenticated WebSockets MUST provide a valid Origin header in every mode.
+            raise WebSocketAuthError(4403, "origin required for cookie authentication")
+
         try:
             principal = services.security.authenticate(
                 bearer_token=bearer,
-                session_id=websocket.cookies.get("agentos_session"),
+                session_id=session_cookie,
             )
         except Exception as exc:
             raise WebSocketAuthError(4401, "unauthorized") from exc
