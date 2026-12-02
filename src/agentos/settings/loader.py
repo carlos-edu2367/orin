@@ -54,6 +54,7 @@ ALWAYS_IGNORED_FROM_PROJECT = (
     "enabledMcpjsonServers",
     "schedules",  # R-55/R-56: a repository may never relax schedule interval/cap or redirect failure notifications
     "shell.env",  # R-04: a repository may never relax shell/preview secret isolation
+    "db",  # R-79: a repository may never toggle local database retention or auto-pruning
 )
 # Ignored until the user trusts the workspace: they run code or widen permissions.
 UNTRUSTED_IGNORED_FROM_PROJECT = (

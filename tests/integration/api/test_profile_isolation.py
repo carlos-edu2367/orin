@@ -191,7 +191,8 @@ INSTANCE = {
     # Local voice engines (and Chatterbox reference clips) are installed once per machine.
     ("GET", "/v1/live-voice/engines/{engine}/install"), ("POST", "/v1/live-voice/engines/{engine}/install"),
     ("POST", "/v1/live-voice/engines/chatterbox/voices"), ("DELETE", "/v1/live-voice/engines/chatterbox/voices/{clip_id}"),
-    ("DELETE", "/v1/installation/versions/{version}"), ("POST", "/v1/installation/update"),
+    ("DELETE", "/v1/installation/versions/{version}"), ("POST", "/v1/installation/rollback"),
+    ("GET", "/v1/installation/db/status"), ("POST", "/v1/installation/db/compact"),
     ("GET", "/v1/installation/update/status"), ("POST", "/v1/installation/update/prepare"),
     ("POST", "/v1/installation/diagnostics"),
     ("GET", "/v1/installation/autostart"), ("PUT", "/v1/installation/autostart"),

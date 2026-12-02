@@ -83,4 +83,54 @@ describe('AboutSection', () => {
     expect(await screen.findByText(/Sem conexão com o servidor de releases/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeInTheDocument()
   })
+
+  it('requires explicit data-loss confirmation when restoring DB during rollback and passes refresh=true on manual check', async () => {
+    const rollbackPayloads: unknown[] = []
+    const requestedUrls: string[] = []
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url.endsWith('/v1/installation/update/status')) return Promise.resolve(json({ state: 'idle', current_version: '0.2.5' }))
+      if (url.endsWith('/v1/installation/db/status')) {
+        return Promise.resolve(json({
+          path: 'C:/data/orin.db', exists: true, db_bytes: 550 * 1024 * 1024, wal_bytes: 0, shm_bytes: 0,
+          total_bytes: 550 * 1024 * 1024, free_bytes: 5 * 1024 * 1024 * 1024, alert_threshold_bytes: 500 * 1024 * 1024, alert: true,
+        }))
+      }
+      if (init?.method === 'POST' && url.endsWith('/v1/installation/rollback')) {
+        rollbackPayloads.push(JSON.parse(String(init.body)))
+        return Promise.resolve(json({ status: 'scheduled', target_version: '0.2.4', restore_db: true, restart_required: true }, 202))
+      }
+      if (init?.method === 'POST' && url.endsWith('/v1/installation/db/compact')) {
+        return Promise.resolve(json({ error: { code: 'database_busy', category: 'CONFLICT', message_key: 'database_busy', hint: 'Execute orin db compact' } }, 409))
+      }
+      return Promise.resolve(json(status({ current_version: '0.2.5', previous_version: '0.2.4', update_available: false })))
+    })
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1, createIdempotencyKey: () => 'intent-rb' })
+    const user = userEvent.setup()
+
+    render(<MemoryRouter><AboutSection client={client} /></MemoryRouter>)
+
+    // Manual release refresh uses ?refresh=true
+    await user.click(await screen.findByRole('button', { name: 'Verificar release' }))
+    expect(requestedUrls.some((u) => u.includes('/v1/installation/status?refresh=true'))).toBe(true)
+
+    // Rollback with DB restore blocks until explicit confirmation checkbox is checked
+    await user.click(await screen.findByRole('button', { name: 'Reverter para v0.2.4' }))
+    const restoreCheckbox = screen.getByRole('checkbox', { name: /Restaurar também o snapshot do banco/ })
+    await user.click(restoreCheckbox)
+    const confirmBtn = screen.getByRole('button', { name: 'Confirmar reversão para v0.2.4' })
+    expect(confirmBtn).toBeDisabled()
+
+    await user.click(screen.getByRole('checkbox', { name: /Confirmo que aceito a perda de dados/ }))
+    expect(confirmBtn).toBeEnabled()
+    await user.click(confirmBtn)
+    expect(await screen.findByText(/Reversão para v0\.2\.4 agendada/)).toBeInTheDocument()
+    expect(rollbackPayloads).toEqual([{ restore_db: true, confirm_data_loss: true }])
+
+    // DB size alert >= 500 MB + HTTP 409 busy instructs `orin db compact`
+    expect(screen.getByText(/O banco ultrapassou 500 MB/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Compactar banco' }))
+    expect(await screen.findByText(/orin db compact/)).toBeInTheDocument()
+  })
 })

@@ -59,7 +59,7 @@ from .security import (
 from agentos.agentic.file_preview import media_type_for, open_in_default_application
 from agentos.installation.autostart import autostart_for
 from agentos.installation.update_job import update_job
-from agentos.installation import orin_paths, read_installation_status, remove_installed_version, runtime_profile, start_update
+from agentos.installation import orin_paths, read_installation_status, remove_installed_version, runtime_profile
 from agentos.agentic.workspace import ConversationWorkspace, WorkspaceError, resolve_workspace
 from agentos.local_workspace import FolderRejected, choose_folder, inspect_folder
 from agentos.uploads.media import MAX_FILES_PER_MESSAGE, MAX_MEDIA_UPLOAD_BYTES, MAX_UPLOAD_BYTES, UploadRejected
@@ -3338,11 +3338,13 @@ def create_app(services: ApiServices) -> FastAPI:
         })
 
     @app.get("/v1/installation/status")
-    async def get_installation_status(request: Request) -> JSONResponse:
+    async def get_installation_status(request: Request, refresh: bool = False) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request)
             services.security.authorize(principal, action="installation.inspect", resource_id=None, purpose="installation.inspect")
-            return JSONResponse(read_installation_status(runtime_profile()))
+            profile = runtime_profile()
+            data = read_installation_status(profile, refresh=True) if refresh else read_installation_status(profile)
+            return JSONResponse(data)
 
         return await run_in_threadpool(_sync)
 
@@ -3356,16 +3358,127 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
-    @app.post("/v1/installation/update", dependencies=[capability("ui_updater")])
-    async def install_latest_release(request: Request) -> JSONResponse:
+    @app.post("/v1/installation/rollback", dependencies=[capability("ui_updater")])
+    async def trigger_installation_rollback(request: Request) -> JSONResponse:
+        """Schedule an out-of-process rollback via `orin update --rollback [--restore-db --yes] --restart --detach`."""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        payload = body if isinstance(body, Mapping) else {}
+        restore_db = bool(payload.get("restore_db", False))
+        confirm_data_loss = bool(payload.get("confirm_data_loss", False))
+
         def _sync() -> JSONResponse:
+            from agentos.installation import orin_paths
+            from agentos.installation.updater import Updater
+            from agentos.installation.versions import installation_root
+            from agentos.launcher.cli import _spawn_detached_apply
+            from agentos.persistence.db_maintenance import get_db_size_status
+
             principal = principal_for(request, mutable=True)
-            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.update")
+            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.rollback")
             _idempotency(request)
-            # The download + SHA-256 verify + extract this runs (agentos.installation.start_update)
-            # is real, network-bound I/O; off the event loop for the same reason the
-            # Ollama connection test above is.
-            return JSONResponse(start_update(runtime_profile()))
+            profile = runtime_profile()
+            root = installation_root(profile)
+            if getattr(profile, "is_development", False) or root is None:
+                return _error(409, "CONFLICT", "rollback_unavailable_in_dev", retryable=False)
+
+            updater = Updater(versions_root=root, current_version=profile.version)
+            prev_version = updater.previous_version()
+            if not prev_version:
+                return _error(409, "CONFLICT", "no_previous_version", retryable=False)
+
+            if restore_db and not confirm_data_loss:
+                return _error(400, "VALIDATION", "confirm_data_loss_required", retryable=False)
+
+            paths = orin_paths()
+            if restore_db:
+                db_status = get_db_size_status(paths.data / "orin.db")
+                if db_status["total_bytes"] > 0 and not db_status["has_enough_space"]:
+                    return _error(409, "CONFLICT", "insufficient_disk_space", retryable=False)
+
+            argv = [*profile.launcher_command(), "update", "--rollback"]
+            if restore_db:
+                argv.extend(["--restore-db", "--yes"])
+            argv.extend(["--restart", "--detach"])
+
+            _spawn_detached_apply(argv, lock_path=paths.run / "update-apply.lock")
+            return JSONResponse(
+                {
+                    "scheduled": True,
+                    "target_version": prev_version,
+                    "restore_db": restore_db,
+                    "command": argv,
+                },
+                status_code=202,
+            )
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/installation/db/status", dependencies=[capability("ui_updater")])
+    async def get_installation_db_status(request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            from agentos.installation import orin_paths
+            from agentos.persistence.db_maintenance import get_db_size_status
+
+            principal = principal_for(request)
+            services.security.authorize(principal, action="installation.inspect", resource_id=None, purpose="installation.db.inspect")
+            return JSONResponse(get_db_size_status(orin_paths().data / "orin.db"))
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/installation/db/compact", dependencies=[capability("ui_updater")])
+    async def compact_installation_db(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        payload = body if isinstance(body, Mapping) else {}
+        prune_days_raw = payload.get("prune_days")
+
+        def _sync() -> JSONResponse:
+            from datetime import timedelta
+            from agentos.installation import orin_paths
+            from agentos.persistence.db_maintenance import (
+                DatabaseBusyError,
+                DatabaseMaintenanceError,
+                InsufficientDiskSpaceError,
+                compact_database,
+            )
+
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.db.compact")
+            _idempotency(request)
+            prune_before = None
+            if isinstance(prune_days_raw, int) and not isinstance(prune_days_raw, bool) and prune_days_raw > 0:
+                prune_before = datetime.now(UTC) - timedelta(days=prune_days_raw)
+            try:
+                result = compact_database(orin_paths().data / "orin.db", prune_activity_before=prune_before)
+            except FileNotFoundError:
+                return _error(404, "NOT_FOUND", "database_not_found", retryable=False)
+            except DatabaseBusyError as exc:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "database_busy",
+                            "message": str(exc),
+                            "hint": "Feche o Orin e execute `orin db compact` no terminal.",
+                        }
+                    },
+                    status_code=409,
+                )
+            except InsufficientDiskSpaceError as exc:
+                return JSONResponse(
+                    {"error": {"code": "insufficient_disk_space", "message": str(exc)}},
+                    status_code=409,
+                )
+            except DatabaseMaintenanceError as exc:
+                return JSONResponse(
+                    {"error": {"code": "database_compact_failed", "message": str(exc)}},
+                    status_code=500,
+                )
+            return JSONResponse(result)
 
         return await run_in_threadpool(_sync)
 

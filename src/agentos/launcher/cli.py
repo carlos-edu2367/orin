@@ -8,6 +8,7 @@ want, and none of them are required to use Orin.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -121,6 +122,17 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--output", dest="output", metavar="PATH", default=None, help="write diagnostics .zip to PATH")
     doctor.add_argument("--json", action="store_true", help="print summary JSON to stdout")
     doctor.add_argument("--timeout", type=float, default=20.0, help="collection deadline in seconds (default 20)")
+
+    db_parser = commands.add_parser("db", help="local SQLite database maintenance")
+    db_sub = db_parser.add_subparsers(dest="db_command")
+    db_compact = db_sub.add_parser("compact", help="checkpoint WAL, VACUUM, and verify SQLite integrity")
+    db_compact.add_argument(
+        "--prune-days",
+        type=int,
+        default=None,
+        help="optionally prune conversation_activity_events older than N days before VACUUM",
+    )
+    db_compact.add_argument("--json", action="store_true", help="print compact result as JSON")
 
     # No `help=`: that is what keeps this verb out of the public command list.
     # It is a contract between the launcher and the children it spawns.
@@ -335,21 +347,22 @@ def command_update(
     root = installation_root(profile)
     if root is None:
         return refuse("Este Orin não foi instalado pelo instalador oficial, então não sei atualizá-lo daqui. Reinstale pelo instalador.")
-    log_handler = configure_update_logging(paths) if apply else None
+    is_mutating = apply or rollback
+    log_handler = configure_update_logging(paths) if is_mutating else None
     lock_path = paths.run / UPDATE_APPLY_LOCK
     lock_acquired = False
     try:
-        if apply and _apply_lock_held_by_live_pid(lock_path):
-            logging.getLogger("orin.update").info("update apply: skipped because lock %s is held by a live pid", lock_path)
+        if is_mutating and _apply_lock_held_by_live_pid(lock_path):
+            logging.getLogger("orin.update").info("update apply/rollback: skipped because lock %s is held by a live pid", lock_path)
             return 0
-        if apply:
+        if is_mutating:
             if not _acquire_apply_lock(lock_path):
-                logging.getLogger("orin.update").info("update apply: skipped because lock %s is held by a live pid", lock_path)
+                logging.getLogger("orin.update").info("update apply/rollback: skipped because lock %s is held by a live pid", lock_path)
                 return 0
             lock_acquired = True
-        if detach and apply and os.name == "nt":
+        if detach and is_mutating and os.name == "nt":
             _spawn_detached_apply(
-                _detached_apply_argv(profile, options),
+                _detached_update_argv(profile, options),
                 lock_path=lock_path,
                 **({"popen": popen} if popen is not None else {}),
             )
@@ -576,8 +589,13 @@ def _release_apply_lock(lock_path: Path) -> None:
         pass
 
 
-def _detached_apply_argv(profile: RuntimeProfile, options: argparse.Namespace) -> list[str]:
-    command = [*profile.launcher_command(), "update", "--apply"]
+def _detached_update_argv(profile: RuntimeProfile, options: argparse.Namespace) -> list[str]:
+    is_rollback = bool(getattr(options, "rollback", False))
+    command = [*profile.launcher_command(), "update", "--rollback" if is_rollback else "--apply"]
+    if is_rollback and getattr(options, "restore_db", False):
+        command.append("--restore-db")
+    if getattr(options, "yes", False):
+        command.append("--yes")
     if getattr(options, "restart", False):
         command.append("--restart")
     if getattr(options, "json", False):
@@ -585,6 +603,9 @@ def _detached_apply_argv(profile: RuntimeProfile, options: argparse.Namespace) -
     if getattr(options, "detach", False):
         command.append("--detach")
     return command
+
+
+_detached_apply_argv = _detached_update_argv
 
 
 def _spawn_detached_apply(argv: list[str], *, popen=subprocess.Popen, lock_path: Path | None = None) -> bool:
@@ -738,14 +759,57 @@ def command_doctor(
         console.line(f"Orin doctor — versão {profile.version} ({profile.kind})")
         db_stats = summary.get("sections", {}).get("database_stats", {})
         if isinstance(db_stats, dict) and db_stats.get("exists"):
-            mb = (db_stats.get("total_bytes") or 0) / (1024 * 1024)
+            total_bytes = int(db_stats.get("total_bytes") or 0)
+            mb = total_bytes / (1024 * 1024)
             console.line(f"Banco SQLite: {mb:.1f} MB (revisão {db_stats.get('alembic_revision')})")
+            from agentos.persistence.db_maintenance import DB_SIZE_ALERT_BYTES
+
+            if total_bytes >= DB_SIZE_ALERT_BYTES:
+                console.line("Aviso: banco SQLite >= 500 MB. Feche o Orin e execute `orin db compact`.")
         for warn in summary.get("warnings") or []:
             console.line(f"Aviso: {warn}")
         if summary.get("not_collected"):
             console.line(f"Não coletados ({len(summary['not_collected'])}):")
             for item in summary["not_collected"]:
                 console.line(f"  - {item['name']}: {item['reason']}")
+    return 0
+
+
+def command_db(paths: OrinPaths, console: Console, options: argparse.Namespace) -> int:
+    from datetime import UTC, datetime, timedelta
+    from agentos.persistence.db_maintenance import (
+        DatabaseBusyError,
+        DatabaseMaintenanceError,
+        InsufficientDiskSpaceError,
+        compact_database,
+    )
+
+    sub = getattr(options, "db_command", None)
+    if sub != "compact":
+        console.error("Uso: orin db compact [--prune-days N] [--json]")
+        return 2
+    db_path = paths.data / "orin.db"
+    prune_days = getattr(options, "prune_days", None)
+    prune_before = (
+        datetime.now(UTC) - timedelta(days=max(1, int(prune_days)))
+        if prune_days is not None
+        else None
+    )
+    as_json = bool(getattr(options, "json", False))
+    try:
+        result = compact_database(db_path, prune_activity_before=prune_before)
+    except (FileNotFoundError, DatabaseBusyError, InsufficientDiskSpaceError, DatabaseMaintenanceError) as exc:
+        if as_json:
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False) + "\n")
+        else:
+            console.error(str(exc))
+        return 1
+    if as_json:
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    else:
+        before_mb = result["before_bytes"] / (1024 * 1024)
+        after_mb = result["after_bytes"] / (1024 * 1024)
+        console.line(f"Banco compactado: {before_mb:.1f} MB -> {after_mb:.1f} MB (integridade OK)")
     return 0
 
 
@@ -815,6 +879,8 @@ def main(argv: list[str] | None = None) -> int:
             return command_status(paths, profile, console)
         if command == "doctor":
             return command_doctor(paths, profile, console, arguments)
+        if command == "db":
+            return command_db(paths, console, arguments)
         if command == "logs":
             return command_logs(arguments, paths, console)
     except KeyboardInterrupt:

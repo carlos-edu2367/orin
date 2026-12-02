@@ -32,14 +32,18 @@ function runMainScenario(fn) {
   const openPathCalls = []
   const openExternalCalls = []
   let fetchCalls = 0
+  const fetchUrls = []
+  let trayMenuTemplate = null
+  const powerMonitorEmitter = new EventEmitter()
   let createdWindow = null
   let appQuitCount = 0
   let loadURLHook = async () => {}
   let showMessageBoxHook = async () => ({ response: 0, checkboxChecked: false })
   let startHiddenArg = false
 
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (url) => {
     fetchCalls += 1
+    fetchUrls.push(String(url))
     return { ok: false, json: async () => ({}) }
   }
 
@@ -158,13 +162,14 @@ function runMainScenario(fn) {
     },
     Menu: {
       setApplicationMenu() {},
-      buildFromTemplate: (t) => t,
+      buildFromTemplate: (t) => { trayMenuTemplate = t; return t },
     },
     nativeImage: {
       createFromPath: () => ({ resize: () => ({}) }),
       createFromDataURL: () => ({}),
     },
     Notification: FakeNotification,
+    powerMonitor: powerMonitorEmitter,
     session: {
       defaultSession: {
         setPermissionCheckHandler() {},
@@ -189,6 +194,9 @@ function runMainScenario(fn) {
     getWindow: () => createdWindow,
     getQuitCount: () => appQuitCount,
     getFetchCalls: () => fetchCalls,
+    getFetchUrls: () => [...fetchUrls],
+    getTrayMenuTemplate: () => trayMenuTemplate,
+    powerMonitor: powerMonitorEmitter,
     setLoadURLHook: (h) => { loadURLHook = h },
     setShowMessageBoxHook: (h) => { showMessageBoxHook = h },
     setStartHidden: (v) => { startHiddenArg = v },
@@ -337,4 +345,32 @@ test('B-07: erro assincrono em showMessageBox e capturado com log sem vazar unha
     errorLogs.some((line) => line.includes('recovery dialog failed')),
     'erro deve ser registrado via console.error',
   )
+})
+
+test('R-77: checkForUpdate usa /v1/installation/status, bandeja oferece Verificar atualizacoes (?refresh=true) e IPC apply-rollback existe', async () => {
+  await runMainScenario(async (ctx) => {
+    ctx.setStartHidden(true)
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    assert.equal(await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/'), true)
+    await new Promise((r) => setTimeout(r, 40))
+
+    const urls = ctx.getFetchUrls()
+    assert.ok(urls.some((u) => u === 'http://127.0.0.1:49200/v1/installation/status'), `expected local backend status URL, got ${JSON.stringify(urls)}`)
+    assert.ok(!urls.some((u) => u.includes('github.com')), 'must never hit hardcoded github.com directly')
+
+    const template = ctx.getTrayMenuTemplate()
+    const checkItem = Array.isArray(template) && template.find((item) => item && item.label === 'Verificar atualizações')
+    assert.ok(checkItem, 'tray menu must include Verificar atualizações')
+    checkItem.click()
+    await new Promise((r) => setTimeout(r, 40))
+    assert.ok(
+      ctx.getFetchUrls().some((u) => u === 'http://127.0.0.1:49200/v1/installation/status?refresh=true'),
+      'manual tray check must pass ?refresh=true',
+    )
+
+    const rollbackHandler = ctx.ipcHandlers.get('desktop:apply-rollback')
+    assert.equal(typeof rollbackHandler, 'function', 'desktop:apply-rollback IPC must be registered')
+    assert.equal(await rollbackHandler({ senderFrame: { url: 'https://evil.example/' } }, { restoreDb: true }), false)
+  })
 })

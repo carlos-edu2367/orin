@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, session, shell, Tray } = require('electron')
+const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell, Tray } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const fs = require('node:fs/promises')
 const os = require('node:os')
@@ -11,10 +11,15 @@ const {
   sanitizeDeepLinkTarget,
 } = require('./recovery.cjs')
 const {
+  UPDATE_CHECK_INTERVAL_MS,
+  UPDATE_TICK_INTERVAL_MS,
   isNewerVersion,
   repositoryReleaseUrl,
+  rollbackCommandArgs,
   safeCodeModeNotification,
+  shouldCheckForUpdate,
   updateRelease,
+  updateReleaseFromStatus,
 } = require('./update_helpers.cjs')
 
 const statusFile = argumentValue('--status-file')
@@ -28,6 +33,9 @@ let closing = false
 let retrying = false
 let updating = false
 let lifecycleTimer = null
+let updateScheduleTimer = null
+let lastUpdateCheckAt = null
+let powerResumeHandler = null
 let postLoadStarted = false
 let tray = null
 let asking = false
@@ -183,6 +191,7 @@ function registerIpc() {
   })
   ipcMain.handle('desktop:retry', (event) => fromSplash(event) ? retryStartup() : false)
   ipcMain.handle('desktop:apply-update', (event) => fromApp(event) ? applyUpdate() : false)
+  ipcMain.handle('desktop:apply-rollback', (event, options) => fromApp(event) ? applyRollback(options) : false)
   ipcMain.handle('desktop:close', (event) => {
     if (!fromSplash(event)) return false
     closeWindow()
@@ -261,9 +270,47 @@ function startPostLoadServicesOnce() {
   if (postLoadStarted || closing) return
   postLoadStarted = true
   watchLauncherLifecycle()
+  startUpdateScheduler()
   void checkForUpdate().catch((err) => {
     console.error('[orin-desktop] checkForUpdate failed:', err)
   })
+}
+
+function startUpdateScheduler() {
+  if (updateScheduleTimer) return
+  updateScheduleTimer = setInterval(() => {
+    if (closing || !appUrl) return
+    if (shouldCheckForUpdate(lastUpdateCheckAt, Date.now(), UPDATE_CHECK_INTERVAL_MS)) {
+      void checkForUpdate().catch((err) => {
+        console.error('[orin-desktop] scheduled checkForUpdate failed:', err)
+      })
+    }
+  }, UPDATE_TICK_INTERVAL_MS)
+  if (typeof updateScheduleTimer.unref === 'function') {
+    updateScheduleTimer.unref()
+  }
+  if (powerMonitor && typeof powerMonitor.on === 'function' && !powerResumeHandler) {
+    powerResumeHandler = () => {
+      if (closing || !appUrl) return
+      if (shouldCheckForUpdate(lastUpdateCheckAt, Date.now(), UPDATE_CHECK_INTERVAL_MS)) {
+        void checkForUpdate().catch((err) => {
+          console.error('[orin-desktop] resume checkForUpdate failed:', err)
+        })
+      }
+    }
+    powerMonitor.on('resume', powerResumeHandler)
+  }
+}
+
+function stopUpdateScheduler() {
+  if (updateScheduleTimer) {
+    clearInterval(updateScheduleTimer)
+    updateScheduleTimer = null
+  }
+  if (powerMonitor && powerResumeHandler && typeof powerMonitor.removeListener === 'function') {
+    powerMonitor.removeListener('resume', powerResumeHandler)
+    powerResumeHandler = null
+  }
 }
 
 function clearReloadTimer() {
@@ -436,25 +483,35 @@ function attachRecoveryHandlers(window) {
     clearUnresponsiveTimer()
     clearReloadTimer()
     stopLauncherLifecycle()
+    stopUpdateScheduler()
   })
 }
 
-async function checkForUpdate() {
+async function checkForUpdate(options = {}) {
+  if (!appUrl) return
+  const refresh = Boolean(options && options.refresh)
   const cache = path.join(app.getPath('userData'), 'orin-update.json')
   let prior = null
+  if (!refresh) {
+    try {
+      prior = JSON.parse(await fs.readFile(cache, 'utf8'))
+      if (prior && prior.checkedAt && !shouldCheckForUpdate(prior.checkedAt, Date.now(), UPDATE_CHECK_INTERVAL_MS)) {
+        lastUpdateCheckAt = Date.parse(prior.checkedAt)
+        const cachedRelease = updateRelease(prior.release)
+        if (cachedRelease && isNewerVersion(cachedRelease.version, app.getVersion())) showUpdateFlag(cachedRelease)
+        return
+      }
+    } catch {}
+  }
   try {
-    prior = JSON.parse(await fs.readFile(cache, 'utf8'))
-    if (prior.checkedAt && Date.now() - Date.parse(prior.checkedAt) < 24 * 60 * 60 * 1000) {
-      const cachedRelease = updateRelease(prior.release)
-      if (cachedRelease && isNewerVersion(cachedRelease.version, app.getVersion())) showUpdateFlag(cachedRelease)
-      return
-    }
-  } catch {}
-  try {
-    const response = await fetch('https://github.com/carlos-edu2367/orin/releases/latest/download/release.json', { signal: AbortSignal.timeout(3500) })
+    const endpoint = `${new URL(appUrl).origin}/v1/installation/status${refresh ? '?refresh=true' : ''}`
+    const response = await fetch(endpoint, { signal: AbortSignal.timeout(8000) })
     if (!response.ok) return
-    const release = updateRelease(await response.json())
-    await fs.writeFile(cache, JSON.stringify({ checkedAt: new Date().toISOString(), release }), 'utf8')
+    const payload = await response.json()
+    const release = updateReleaseFromStatus(payload)
+    const now = Date.now()
+    lastUpdateCheckAt = now
+    await fs.writeFile(cache, JSON.stringify({ checkedAt: new Date(now).toISOString(), release }), 'utf8')
     if (!release || !isNewerVersion(release.version, app.getVersion())) return
     showUpdateFlag(release)
   } catch {
@@ -509,6 +566,38 @@ async function updateCommand() {
     return null
   }
   return [executable, ...arguments, 'update', '--apply', '--restart', '--detach']
+}
+
+async function applyRollback(options = {}) {
+  if (updating) return false
+  const command = await rollbackCommand(options)
+  if (!command) return false
+  try {
+    const child = spawn(command[0], command.slice(1), {
+      cwd: path.dirname(command[0]),
+      detached: process.platform !== 'win32',
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    child.unref()
+    updating = true
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function rollbackCommand(options = {}) {
+  const status = await readStatus()
+  if (!status || !Array.isArray(status.restart_command) || status.restart_command.length === 0) return null
+  if (!status.restart_command.every((part) => typeof part === 'string' && part.length > 0)) return null
+  const [executable, ...arguments] = status.restart_command
+  try {
+    await fs.access(executable)
+  } catch {
+    return null
+  }
+  return [executable, ...rollbackCommandArgs(arguments, options)]
 }
 
 function updateOverlayIcon() {
@@ -580,6 +669,7 @@ async function closeWindow() {
   clearUnresponsiveTimer()
   clearReloadTimer()
   stopLauncherLifecycle()
+  stopUpdateScheduler()
   destroyTray()
   await requestShutdown()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
@@ -671,6 +761,14 @@ function createTray() {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('desktop:toggle-live-voice')
           }
+        },
+      },
+      {
+        label: 'Verificar atualizações',
+        click: () => {
+          void checkForUpdate({ refresh: true }).catch((err) => {
+            console.error('[orin-desktop] manual checkForUpdate failed:', err)
+          })
         },
       },
       { type: 'separator' },
@@ -778,6 +876,7 @@ function watchLauncherLifecycle() {
       }
       closing = true
       stopLauncherLifecycle()
+      stopUpdateScheduler()
       clearUnresponsiveTimer()
       clearReloadTimer()
       destroyTray()

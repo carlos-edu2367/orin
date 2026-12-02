@@ -19,6 +19,7 @@ const details = document.querySelector('#details')
 const toggle = document.querySelector('#toggle-details')
 const exportBtn = document.querySelector('#export-diagnostics')
 const exportStatus = document.querySelector('#export-status')
+const dbWarning = document.querySelector('#db-warning')
 let loaded = false
 
 document.querySelector('#retry').addEventListener('click', async () => {
@@ -74,6 +75,14 @@ async function refresh() {
 }
 
 function render(status) {
+  if (dbWarning) {
+    if (typeof status.db_warning === 'string' && status.db_warning.trim().length > 0) {
+      dbWarning.textContent = status.db_warning.trim()
+      dbWarning.hidden = false
+    } else {
+      dbWarning.hidden = true
+    }
+  }
   const entries = Object.entries(status.services)
   const failed = entries.some(([, s]) => s && s.state === 'error')
   const phase = status.mode === 'error' || failed ? 'error' : status.mode === 'stopped' ? 'stopped' : status.mode === 'ready' ? 'ready' : 'starting'

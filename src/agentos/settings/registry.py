@@ -478,6 +478,7 @@ def resolve(settings: EffectiveSettings, path: str) -> ResolvedSetting:
 
 # Register built-in Package E, Messages, Package D memory, Package A verifier, and Package B worktree keys on import.
 from . import keys_effort_quota as _keys_effort_quota  # noqa: E402, F401
+from . import keys_maintenance as _keys_maintenance  # noqa: E402, F401
 from . import keys_memory as _keys_memory  # noqa: E402, F401
 from . import keys_messages as _keys_messages  # noqa: E402, F401
 from . import keys_permissions as _keys_permissions  # noqa: E402, F401

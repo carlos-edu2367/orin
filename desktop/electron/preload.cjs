@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   getPreferences: () => ipcRenderer.invoke('desktop:get-preferences'),
   setPreferences: (preferences) => ipcRenderer.invoke('desktop:set-preferences', preferences),
   applyUpdate: () => ipcRenderer.invoke('desktop:apply-update'),
+  applyRollback: (options) => ipcRenderer.invoke('desktop:apply-rollback', options || {}),
   notifyCodeMode: (notification) => ipcRenderer.invoke('desktop:notify-code-mode', notification),
   onOpenConversation: (callback) => {
     const listener = (_event, target) => callback(target)

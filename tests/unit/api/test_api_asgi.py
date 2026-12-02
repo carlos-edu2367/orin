@@ -302,22 +302,26 @@ def test_installation_status_and_version_removal_use_the_local_release_boundary(
     assert removed.status_code == 200 and removed.json() == {"removed_version": "0.1.11"}
 
 
-def test_installation_update_starts_the_verified_installer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_installation_legacy_update_removed_and_rollback_refused_in_dev(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
     from agentos.api import gateway as gateway_module
 
     security = InMemorySecurityService()
     security.add_pat("pat-test", AuthenticatedPrincipal("user-1", "credential-1", frozenset({"api"})))
-    profile = object()
-    received_profiles: list[object] = []
-    monkeypatch.setattr(gateway_module, "runtime_profile", lambda: profile)
-    monkeypatch.setattr(gateway_module, "start_update", lambda received: received_profiles.append(received) or {"started": True})
+    dev_profile = SimpleNamespace(is_development=True, kind="development", version="0.13.8")
+    monkeypatch.setattr(gateway_module, "runtime_profile", lambda: dev_profile)
     client = TestClient(create_app(ApiServices(security=security)))
 
-    response = client.post("/v1/installation/update", headers={"Authorization": "Bearer pat-test", "Idempotency-Key": "update-1"})
+    legacy = client.post("/v1/installation/update", headers={"Authorization": "Bearer pat-test", "Idempotency-Key": "update-1"})
+    assert legacy.status_code == 404
 
-    assert response.status_code == 200
-    assert response.json() == {"started": True}
-    assert received_profiles == [profile]
+    rb = client.post(
+        "/v1/installation/rollback",
+        headers={"Authorization": "Bearer pat-test", "Idempotency-Key": "rollback-1"},
+        json={"restore_db": False},
+    )
+    assert rb.status_code == 409
+    assert rb.json()["error"]["code"] == "rollback_unavailable_in_dev"
 
 
 def test_omniroute_setup_accepts_a_public_base_url_without_returning_its_key() -> None:

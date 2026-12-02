@@ -18,7 +18,9 @@ def api(tmp_path):
 
 @pytest.mark.parametrize(("method", "path"), [
     ("post", "/v1/conversations/chat_1/files/notes.md/open"),
-    ("post", "/v1/installation/update"),
+    ("post", "/v1/installation/rollback"),
+    ("get", "/v1/installation/db/status"),
+    ("post", "/v1/installation/db/compact"),
     ("delete", "/v1/installation/versions/0.3.0"),
     ("post", "/v1/providers/omniroute/install"),
     ("get", "/v1/providers/omniroute/install"),
