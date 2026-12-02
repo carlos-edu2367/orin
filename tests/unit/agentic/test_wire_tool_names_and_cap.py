@@ -149,9 +149,6 @@ def test_provider_tool_cap_resolution_and_pruning(tmp_path) -> None:
 
 def test_split_sse_wire_tool_name_reassembled_before_reverse_lookup() -> None:
     """NB-01: OpenAI-compatible SSE streams splitting wire_tool_name across chunks must still reverse-map."""
-    import json
-    from agentos.agentic.provider_stream import StreamKind
-
     long_name = "mcp__super_long_enterprise_server_name_with_lots_of_chars__action_alpha"
     w_full = wire_tool_name(long_name)
     assert w_full != long_name

@@ -238,8 +238,6 @@ def test_turns_endpoint_validates_cursor_and_legacy_routes_emit_deprecation_head
 
 def test_b11_btw_between_pages_and_pre_turn_messages_never_lost(tmp_path: Path) -> None:
     """B-11: /btw message between pages and pre-turn welcome message MUST appear across turn pagination."""
-    from agentos.conversations.snapshot_queries import query_conversation_snapshot
-
     engine = _seed_conversation_with_turns(tmp_path)
     base = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
     try:

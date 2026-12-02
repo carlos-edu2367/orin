@@ -384,8 +384,6 @@ def test_b04_goal_ownership_claimed_race_update_goal_run_id_and_concurrent_max_a
     from sqlalchemy import insert
     from agentos.persistence.postgres.schema import (
         metadata,
-        provider_configurations,
-        provider_model_catalog,
         schedule_occurrences,
     )
     from agentos.persistence.sqlite import create_local_engine

@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -27,7 +26,6 @@ from agentos.mcp.models import (
     McpAuthKind,
     McpServerConfig,
     McpServerState,
-    McpToolDescriptor,
     McpTransport,
 )
 from agentos.mcp.toolset import McpToolProvider
