@@ -262,9 +262,12 @@ export function useConversationStream({
           const existingTurnIds = new Set(current.turns.map((t) => t.turn_id))
           const prependedTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
           setVisibleMessageCount((prev) => prev + prepended.length)
+          const mergedMessages = [...prepended, ...current.messages].sort(
+            (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
+          )
           return {
             ...current,
-            messages: [...prepended, ...current.messages],
+            messages: mergedMessages,
             turns: [...prependedTurns, ...current.turns],
           }
         })
@@ -277,9 +280,17 @@ export function useConversationStream({
       ) {
         setHasOlderMessages(false)
         setOldestMessageSequence(null)
+        if (page.has_more_turns === false || !page.has_older_messages) {
+          setHasMoreTurns(false)
+          setOldestTurnCursor(null)
+        }
       } else {
         setHasOlderMessages(true)
         setOldestMessageSequence(page.oldest_message_sequence)
+        if (typeof page.has_more_turns === 'boolean') {
+          setHasMoreTurns(page.has_more_turns)
+          setOldestTurnCursor(page.has_more_turns ? (page.oldest_turn_cursor ?? null) : null)
+        }
       }
     } catch {
       // Ignore transient pagination errors so the user can retry by scrolling/clicking
@@ -297,6 +308,7 @@ export function useConversationStream({
         limit: 15,
         beforeTurnId: oldestTurnCursor,
       })
+      let minLoadedSeq: number | null = null
       if (page.messages.length > 0 || page.turns.length > 0) {
         setConversation((prev) => {
           if (!prev) return prev
@@ -304,9 +316,18 @@ export function useConversationStream({
           const freshMsgs = page.messages.filter((m) => !existingMsgIds.has(m.message_id))
           const existingTurnIds = new Set((prev.turns ?? []).map((t) => t.turn_id))
           const freshTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
+          const mergedMessages = [...freshMsgs, ...prev.messages].sort(
+            (a, b) => (a.sequence ?? 0) - (b.sequence ?? 0),
+          )
+          if (mergedMessages.length > 0) {
+            minLoadedSeq = mergedMessages[0].sequence ?? null
+          }
+          if (freshMsgs.length > 0) {
+            setVisibleMessageCount((v) => v + freshMsgs.length)
+          }
           return {
             ...prev,
-            messages: [...freshMsgs, ...prev.messages],
+            messages: mergedMessages,
             turns: [...freshTurns, ...(prev.turns ?? [])],
           }
         })
@@ -319,6 +340,12 @@ export function useConversationStream({
       }
       setHasMoreTurns(page.has_more)
       setOldestTurnCursor(page.oldest_turn_cursor)
+      if (!page.has_more) {
+        setHasOlderMessages(false)
+        setOldestMessageSequence(null)
+      } else if (minLoadedSeq !== null) {
+        setOldestMessageSequence(minLoadedSeq)
+      }
     } catch {
       // Preserve current turns if pagination fails transiently.
     } finally {

@@ -687,3 +687,159 @@ def test_r3_b05_dense_tail_turn_exceeding_message_limit_recovers_all_44_messages
         engine.dispose()
 
 
+def test_r4_b05_giant_tail_turn_paginated_by_message_without_cap_loss_or_reordering(tmp_path: Path) -> None:
+    """R4-B05:
+    1) [T1(2), T2(2), T3(520)] with message_limit=30:
+       - Initial snapshot does NOT expand tail turn past cap; keeps 30 msgs (seq 495..524),
+         has_older_messages=True (oldest_message_sequence=495), has_more_turns=False, oldest_turn_cursor=None.
+       - Paging by /messages within T3 keeps has_more_turns=False until seq 5 (start of T3) is reached;
+         once seq 5 is reached, has_more_turns becomes True pointing at pk(T3).
+       - Both continuing via /messages AND switching to /turns at that point recover all 524/524
+         messages in strictly ascending sequence order [1..524] with zero duplicates.
+    2) [T1(600)] with message_limit=30:
+       - Initial snapshot keeps 30 msgs (seq 571..600), has_older_messages=True, has_more_turns=False.
+       - Paging to completion recovers all 600/600 messages in strictly ascending order [1..600]
+         with zero duplicates and has_more_turns always False.
+    """
+    db_file = tmp_path / "r4_b05_giant.db"
+    engine = create_engine(f"sqlite+pysqlite:///{db_file}", future=True)
+    metadata.create_all(engine)
+    base = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+
+    def _seed(conv_id: str, spec: tuple[tuple[int, int], ...]) -> list[str]:
+        all_ids: list[str] = []
+        with engine.begin() as conn:
+            conn.execute(
+                insert(conversations).values(
+                    conversation_id=conv_id,
+                    user_id="user-a",
+                    title=conv_id,
+                    provider="openai",
+                    model_id="gpt-5",
+                    state="active",
+                    created_at=base,
+                    updated_at=base,
+                )
+            )
+            seq = 0
+            for ti, count in spec:
+                tid = f"{conv_id}-t{ti}"
+                t_ts = base + timedelta(minutes=ti * 10)
+                conn.execute(
+                    insert(conversation_turns).values(
+                        turn_id=tid,
+                        conversation_id=conv_id,
+                        user_id="user-a",
+                        execution_id=f"ex-{tid}",
+                        user_message_id=f"{conv_id}-m{ti}-0",
+                        assistant_message_id=f"{conv_id}-m{ti}-{count - 1}",
+                        provider="openai",
+                        model_id="gpt-5",
+                        state="completed",
+                        idempotency_key=f"ik-{tid}",
+                        created_at=t_ts,
+                        updated_at=t_ts,
+                    )
+                )
+                for mi in range(count):
+                    seq += 1
+                    mid = f"{conv_id}-m{ti}-{mi}"
+                    all_ids.append(mid)
+                    conn.execute(
+                        insert(conversation_messages).values(
+                            message_id=mid,
+                            conversation_id=conv_id,
+                            user_id="user-a",
+                            sequence=seq,
+                            role="user" if mi % 2 == 0 else "assistant",
+                            content=f"msg {ti}.{mi}",
+                            status="completed",
+                            retryable=False,
+                            turn_id=tid,
+                            created_at=t_ts + timedelta(milliseconds=mi * 100),
+                            updated_at=t_ts + timedelta(milliseconds=mi * 100),
+                        )
+                    )
+        return all_ids
+
+    try:
+        ids_524 = _seed("conv-520-multi", ((1, 2), (2, 2), (3, 520)))
+        ids_600 = _seed("conv-600-single", ((1, 600),))
+        store = PostgresChatStore(engine)
+
+        # --- Scenario 1: [T1(2), T2(2), T3(520)] ---
+        snap = store.get("conv-520-multi", "user-a", message_limit=30)
+        assert snap is not None
+        assert len(snap["messages"]) == 30
+        assert snap["messages"][0]["sequence"] == 495
+        assert snap["messages"][-1]["sequence"] == 524
+        assert snap["has_older_messages"] is True
+        assert snap["oldest_message_sequence"] == 495
+        # Giant tail turn holds back turn pagination until start of T3 (seq 5) is reached
+        assert snap["has_more_turns"] is False
+        assert snap["oldest_turn_cursor"] is None
+
+        # Path A: Paginate by /messages until has_more_turns unlocks at seq 5, then switch to /turns
+        loaded_a = list(snap["messages"])
+        cursor_seq = snap["oldest_message_sequence"]
+        unlocked_turn_cursor: str | None = None
+        for page_size in (100, 100, 100, 100, 90):  # 495 -> 395 -> 295 -> 195 -> 95 -> 5
+            pg = store.list_older_messages("conv-520-multi", "user-a", before_sequence=int(cursor_seq), limit=page_size)
+            loaded_a = list(pg["messages"]) + loaded_a
+            cursor_seq = pg["oldest_message_sequence"]
+            if cursor_seq is not None and int(cursor_seq) > 5:
+                assert pg["has_more_turns"] is False
+                assert pg["oldest_turn_cursor"] is None
+            else:
+                assert int(cursor_seq) == 5
+                assert pg["has_more_turns"] is True
+                assert pg["oldest_turn_cursor"] is not None
+                unlocked_turn_cursor = str(pg["oldest_turn_cursor"])
+        assert unlocked_turn_cursor is not None
+        pg_turns = store.list_turns_page("conv-520-multi", "user-a", limit=20, before_turn_id=int(unlocked_turn_cursor))
+        assert pg_turns["has_more"] is False
+        loaded_a = list(pg_turns["messages"]) + loaded_a
+        assert [m["message_id"] for m in loaded_a] == ids_524
+        assert [int(m["sequence"]) for m in loaded_a] == list(range(1, 525))
+        assert len({m["message_id"] for m in loaded_a}) == 524
+
+        # Path B: Pure /messages pagination to completion
+        loaded_b = list(snap["messages"])
+        has_old = bool(snap["has_older_messages"])
+        old_seq = snap["oldest_message_sequence"]
+        while has_old and old_seq is not None:
+            pg = store.list_older_messages("conv-520-multi", "user-a", before_sequence=int(old_seq), limit=100)
+            loaded_b = list(pg["messages"]) + loaded_b
+            has_old = bool(pg["has_older_messages"])
+            old_seq = pg["oldest_message_sequence"]
+        assert [m["message_id"] for m in loaded_b] == ids_524
+        assert [int(m["sequence"]) for m in loaded_b] == list(range(1, 525))
+
+        # --- Scenario 2: [T1(600)] ---
+        snap600 = store.get("conv-600-single", "user-a", message_limit=30)
+        assert snap600 is not None
+        assert len(snap600["messages"]) == 30
+        assert snap600["messages"][0]["sequence"] == 571
+        assert snap600["has_older_messages"] is True
+        assert snap600["oldest_message_sequence"] == 571
+        assert snap600["has_more_turns"] is False
+        assert snap600["oldest_turn_cursor"] is None
+
+        loaded_600 = list(snap600["messages"])
+        has_old6 = bool(snap600["has_older_messages"])
+        old_seq6 = snap600["oldest_message_sequence"]
+        while has_old6 and old_seq6 is not None:
+            pg = store.list_older_messages("conv-600-single", "user-a", before_sequence=int(old_seq6), limit=120)
+            assert pg["has_more_turns"] is False
+            assert pg["oldest_turn_cursor"] is None
+            loaded_600 = list(pg["messages"]) + loaded_600
+            has_old6 = bool(pg["has_older_messages"])
+            old_seq6 = pg["oldest_message_sequence"]
+        assert [m["message_id"] for m in loaded_600] == ids_600
+        assert [int(m["sequence"]) for m in loaded_600] == list(range(1, 601))
+        assert len({m["message_id"] for m in loaded_600}) == 600
+    finally:
+        engine.dispose()
+
+
+

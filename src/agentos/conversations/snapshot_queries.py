@@ -1133,9 +1133,12 @@ def query_conversation_snapshot(
             if t.get("assistant_message_id"):
                 turn_by_message[str(t["assistant_message_id"])] = t_id_str
 
-        # R3-B05: if the newest (tail) turn itself exceeds message_limit, expand the initial window
-        # to bring the entire tail turn (up to MAX_TAIL_TURN_EXPANDED_MESSAGES) so turn pagination
-        # via before_turn_id=<pk(last_turn)> never skips the clipped prefix of that turn.
+        # R3-B05 / R4-B05: if the newest (tail) turn exceeds message_limit, bring the entire tail
+        # turn when it fits within MAX_TAIL_TURN_EXPANDED_MESSAGES. If the tail turn ALONE exceeds
+        # MAX_TAIL_TURN_EXPANDED_MESSAGES, DO NOT expand to an arbitrary cap — keep it paginated
+        # by message (oldest_message_sequence) and hold back has_more_turns/oldest_turn_cursor
+        # until message pagination reaches the start of this turn.
+        tail_turn_paginated_by_message = False
         if bounded_msg_limit is not None and has_older_messages and turns and prev_excluded_msg is not None:
             _excluded_tid = (
                 str(prev_excluded_msg["turn_id"])
@@ -1186,30 +1189,29 @@ def query_conversation_snapshot(
                             prev_excluded_msg = None
                         has_older_messages = prev_excluded_msg is not None
                         oldest_message_sequence = int(messages[0]["sequence"]) if (has_older_messages and messages) else None
+                        _expanded_msg_ids = [str(m["message_id"]) for m in messages]
+                        if _expanded_msg_ids:
+                            attachment_rows = c.execute(
+                                select(conversation_message_attachments)
+                                .where(
+                                    conversation_message_attachments.c.conversation_id == conversation_id,
+                                    conversation_message_attachments.c.message_id.in_(_expanded_msg_ids),
+                                )
+                                .order_by(conversation_message_attachments.c.id)
+                            ).mappings().all()
+                            command_rows = c.execute(
+                                select(conversation_message_commands).where(
+                                    conversation_message_commands.c.conversation_id == conversation_id,
+                                    conversation_message_commands.c.message_id.in_(_expanded_msg_ids),
+                                )
+                            ).mappings().all()
+                        else:
+                            attachment_rows = []
+                            command_rows = []
                     else:
-                        messages = list(reversed(_tail_desc[:_expansion_cap]))
-                        prev_excluded_msg = _tail_desc[_expansion_cap]
-                        has_older_messages = True
-                        oldest_message_sequence = int(messages[0]["sequence"]) if messages else None
-                    _expanded_msg_ids = [str(m["message_id"]) for m in messages]
-                    if _expanded_msg_ids:
-                        attachment_rows = c.execute(
-                            select(conversation_message_attachments)
-                            .where(
-                                conversation_message_attachments.c.conversation_id == conversation_id,
-                                conversation_message_attachments.c.message_id.in_(_expanded_msg_ids),
-                            )
-                            .order_by(conversation_message_attachments.c.id)
-                        ).mappings().all()
-                        command_rows = c.execute(
-                            select(conversation_message_commands).where(
-                                conversation_message_commands.c.conversation_id == conversation_id,
-                                conversation_message_commands.c.message_id.in_(_expanded_msg_ids),
-                            )
-                        ).mappings().all()
-                    else:
-                        attachment_rows = []
-                        command_rows = []
+                        # Giant tail turn (> MAX_TAIL_TURN_EXPANDED_MESSAGES): keep the initial
+                        # bounded_msg_limit message page intact and paginate intra-turn by message.
+                        tail_turn_paginated_by_message = True
 
         allowed_activity_turns: set[str] | None = None
         if bounded_msg_limit is not None and has_older_messages:
@@ -1386,7 +1388,7 @@ def query_conversation_snapshot(
         elif len(turns) > 80:
             turns_for_payload = turns[-60:]
 
-    if turns_for_payload:
+    if turns_for_payload and not tail_turn_paginated_by_message:
         payload_pks = [int(t["id"]) for t in turns_for_payload if t.get("id") is not None]
         if payload_pks:
             first_pk_int = min(payload_pks)
@@ -1448,10 +1450,16 @@ def query_older_messages(
             .limit(bounded_limit + 1)
         ).mappings().all()
         has_older = len(desc_messages) > bounded_limit
+        prev_excluded_msg = desc_messages[bounded_limit] if has_older else None
         messages = list(reversed(desc_messages[:bounded_limit]))
         oldest_seq: int | None = int(messages[0]["sequence"]) if (has_older and messages) else None
         msg_ids = [str(m["message_id"]) for m in messages]
         direct_turn_ids = [str(m["turn_id"]) for m in messages if m.get("turn_id")]
+        all_conv_turns = c.execute(
+            select(conversation_turns)
+            .where(conversation_turns.c.conversation_id == conversation_id)
+            .order_by(conversation_turns.c.id)
+        ).mappings().all()
         if msg_ids:
             attachment_rows = c.execute(
                 select(conversation_message_attachments)
@@ -1489,12 +1497,45 @@ def query_older_messages(
     attachments_by_message = _serialize_attachments(attachment_rows)
     command_by_message = _serialize_commands(command_rows)
     turn_by_message: dict[str, str] = {}
-    for t in matching_turns:
+    turn_pk_by_id: dict[str, int] = {}
+    for t in all_conv_turns:
         t_id_str = str(t["turn_id"])
+        if t.get("id") is not None:
+            turn_pk_by_id[t_id_str] = int(t["id"])
         if t.get("user_message_id"):
             turn_by_message[str(t["user_message_id"])] = t_id_str
         if t.get("assistant_message_id"):
             turn_by_message[str(t["assistant_message_id"])] = t_id_str
+
+    # R4-B05: expose has_more_turns / oldest_turn_cursor from /messages pagination ONLY once
+    # message pagination has reached the start of the boundary turn (never while older messages
+    # of that same turn still remain before oldest_seq).
+    has_more_turns = False
+    oldest_turn_cursor: str | None = None
+    if has_older and messages and all_conv_turns:
+        oldest_msg = messages[0]
+        oldest_loaded_tid = (
+            str(oldest_msg["turn_id"])
+            if oldest_msg.get("turn_id")
+            else turn_by_message.get(str(oldest_msg["message_id"]))
+        )
+        excluded_tid = (
+            str(prev_excluded_msg["turn_id"])
+            if prev_excluded_msg is not None and prev_excluded_msg.get("turn_id")
+            else (
+                turn_by_message.get(str(prev_excluded_msg["message_id"]))
+                if prev_excluded_msg is not None
+                else None
+            )
+        )
+        if oldest_loaded_tid and oldest_loaded_tid != excluded_tid:
+            boundary_pk = turn_pk_by_id.get(oldest_loaded_tid)
+            if boundary_pk is not None and any(
+                t.get("id") is not None and int(t["id"]) < boundary_pk
+                for t in all_conv_turns
+            ):
+                has_more_turns = True
+                oldest_turn_cursor = str(boundary_pk)
 
     return {
         "messages": [
@@ -1514,6 +1555,8 @@ def query_older_messages(
         "turns": _serialize_turns(matching_turns),
         "has_older_messages": has_older,
         "oldest_message_sequence": oldest_seq,
+        "has_more_turns": has_more_turns,
+        "oldest_turn_cursor": oldest_turn_cursor,
     }
 
 

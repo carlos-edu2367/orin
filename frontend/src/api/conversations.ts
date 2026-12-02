@@ -183,6 +183,8 @@ export type OlderMessagesPage = {
   turns: ConversationTurn[]
   has_older_messages: boolean
   oldest_message_sequence: number | null
+  has_more_turns?: boolean
+  oldest_turn_cursor?: string | null
 }
 
 export function listOlderConversationMessages(
@@ -208,6 +210,13 @@ export function listOlderConversationMessages(
           typeof data.oldest_message_sequence === 'number' && Number.isFinite(data.oldest_message_sequence)
             ? data.oldest_message_sequence
             : null,
+        has_more_turns: typeof data.has_more_turns === 'boolean' ? data.has_more_turns : undefined,
+        oldest_turn_cursor:
+          typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim()
+            ? data.oldest_turn_cursor.trim()
+            : data.oldest_turn_cursor === null
+              ? null
+              : undefined,
       }
     },
   })
