@@ -258,3 +258,122 @@ async def test_slash_commands_dispatch_channel_allowlist_and_idempotent_ready_re
             await bridge.stop()
     finally:
         engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_b15_empty_allowed_channels_fails_closed_for_guild_interactions_and_model_persists(
+    tmp_path: Path,
+) -> None:
+    """B-15: empty allowed_channel_ids refuses guild slash commands (fail-closed) and /model persists in DB."""
+    from sqlalchemy import select
+    from agentos.persistence.postgres.schema import conversations
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'b15.db'}")
+    metadata.create_all(engine)
+    try:
+        activity = PostgresAgenticActivityStore(engine, "b15-secret")
+        chat_store = PostgresChatStore(engine, activity)
+        chat_app = ChatApplication(chat_store, ExecutionApplicationAdapter(engine))
+        discord_store = PostgresDiscordStore(engine, ProviderSecretCipher("b15-master-key-322"))
+        uploads = UploadStaging(tmp_path / "uploads")
+        ws_root = tmp_path / "workspaces"
+        ws_root.mkdir(parents=True, exist_ok=True)
+
+        user_id = "user-b15"
+        allowed_uid = "111111111111111111"
+        app_id = "444444444444444444"
+
+        # DM-only bot: allowed_channel_ids=[]
+        discord_store.save_config(
+            user_id,
+            enabled=True,
+            bot_token="discord-test-token",
+            allowed_discord_user_ids=[allowed_uid],
+            allowed_channel_ids=[],
+        )
+
+        rest_holder: dict[str, _SlashFakeRest] = {}
+
+        def _rest_factory(token: str) -> _SlashFakeRest:
+            r = _SlashFakeRest(token)
+            rest_holder["active"] = r
+            return r
+
+        bridge = DiscordBridgeService(
+            discord_store=discord_store,
+            chat_application=chat_app,
+            uploads=uploads,
+            workspace_root=ws_root,
+            rest_client_factory=_rest_factory,  # type: ignore[arg-type]
+            gateway_client_factory=_FakeGateway,  # type: ignore[arg-type]
+        )
+        await bridge.reload_user(user_id)
+        try:
+            rest = rest_holder["active"]
+
+            # 1. Guild slash command with empty allowed_channel_ids MUST be refused (fail-closed)
+            res_guild = await bridge.handle_interaction_create(
+                user_id,
+                {
+                    "id": "int-guild-failclosed",
+                    "token": "tok-fc",
+                    "type": 2,
+                    "application_id": app_id,
+                    "channel_id": "999999999999999999",
+                    "guild_id": "888888888888888888",
+                    "member": {"user": {"id": allowed_uid}},
+                    "data": {"name": "code", "options": [{"name": "prompt", "value": "run tests"}]},
+                },
+            )
+            assert res_guild == {"status": "unauthorized_channel"}
+
+            # 2. DM /model actually persists (provider, model_id) on the conversation row in DB
+            res_dm_model = await bridge.handle_interaction_create(
+                user_id,
+                {
+                    "id": "int-dm-model",
+                    "token": "tok-dm",
+                    "type": 2,
+                    "application_id": app_id,
+                    "channel_id": "777777777777777777",
+                    "user": {"id": allowed_uid},
+                    "data": {
+                        "name": "model",
+                        "options": [{"name": "modelo", "value": "anthropic/claude-opus-4-6"}],
+                    },
+                },
+            )
+            assert res_dm_model is not None
+            assert res_dm_model["status"] == "ok"
+            with engine.connect() as conn:
+                rows = conn.execute(select(conversations.c.provider, conversations.c.model_id)).all()
+            assert any(r.provider == "anthropic" and r.model_id == "claude-opus-4-6" for r in rows)
+
+            # 3. If chat_store cannot set_model, /model reports explicitly unavailable (never silent no-op)
+            orig_store = bridge.chat_store
+            bridge.chat_store = object()  # type: ignore[assignment]
+            try:
+                res_unavail = await bridge.handle_interaction_create(
+                    user_id,
+                    {
+                        "id": "int-dm-model-unavail",
+                        "token": "tok-dm2",
+                        "type": 2,
+                        "application_id": app_id,
+                        "channel_id": "777777777777777777",
+                        "user": {"id": allowed_uid},
+                        "data": {
+                            "name": "model",
+                            "options": [{"name": "modelo", "value": "openai/gpt-5"}],
+                        },
+                    },
+                )
+            finally:
+                bridge.chat_store = orig_store
+            assert res_unavail is not None
+            assert res_unavail["status"] == "unavailable"
+            assert "não disponível" in (rest.edits[-1]["content"] or "").lower()
+        finally:
+            await bridge.stop()
+    finally:
+        engine.dispose()

@@ -60,6 +60,24 @@ def get_db_size_status(db_path: Path) -> dict[str, Any]:
     }
 
 
+def _parse_sqlite_utc(raw: Any) -> datetime | None:
+    """Parse SQLite timestamp text (SQLAlchemy space-separated or ISO-8601) into UTC datetime."""
+    if isinstance(raw, datetime):
+        return raw.astimezone(UTC) if raw.tzinfo is not None else raw.replace(tzinfo=UTC)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def compact_database(
     db_path: Path,
     *,
@@ -85,13 +103,27 @@ def compact_database(
 
     pruned_rows = 0
     conn: sqlite3.Connection | None = None
+    in_tx = False
     try:
         conn = sqlite3.connect(str(target), timeout=2.0, isolation_level=None)
         conn.execute("PRAGMA busy_timeout = 2000")
 
+        # B-16: Verify exclusive access BEFORE any DELETE.
+        # 1) Check WAL checkpoint first (detects active WAL readers & honors busy!=0 checks).
+        pre_checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if pre_checkpoint is not None and int(pre_checkpoint[0] or 0) != 0:
+            raise DatabaseBusyError(
+                "O banco SQLite está em uso por outro processo. Feche o Orin e execute `orin db compact`."
+            )
+        # 2) Acquire SQLite EXCLUSIVE locking_mode + EXCLUSIVE transaction so even an open
+        #    read transaction on an empty WAL fails closed with DatabaseBusyError BEFORE DELETE.
+        conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
+        in_tx = True
+
         if prune_activity_before is not None:
-            cutoff = (
-                prune_activity_before
+            cutoff_utc = (
+                prune_activity_before.astimezone(UTC)
                 if prune_activity_before.tzinfo is not None
                 else prune_activity_before.replace(tzinfo=UTC)
             )
@@ -99,17 +131,31 @@ def compact_database(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_activity_events'"
             ).fetchone()
             if has_table is not None:
-                cur = conn.execute(
-                    "DELETE FROM conversation_activity_events WHERE created_at < ?",
-                    (cutoff.isoformat(),),
-                )
-                pruned_rows = max(0, int(cur.rowcount or 0))
+                rows_to_delete: list[int] = []
+                for row_id, raw_created_at in conn.execute(
+                    "SELECT id, created_at FROM conversation_activity_events"
+                ).fetchall():
+                    parsed_dt = _parse_sqlite_utc(raw_created_at)
+                    if parsed_dt is not None and parsed_dt < cutoff_utc:
+                        rows_to_delete.append(int(row_id))
+                chunk_size = 500
+                for start in range(0, len(rows_to_delete), chunk_size):
+                    chunk = rows_to_delete[start : start + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    cur = conn.execute(
+                        f"DELETE FROM conversation_activity_events WHERE id IN ({placeholders})",
+                        chunk,
+                    )
+                    pruned_rows += max(0, int(cur.rowcount or 0))
+        conn.execute("COMMIT")
+        in_tx = False
 
-        checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        if checkpoint is not None and int(checkpoint[0] or 0) != 0:
-            raise DatabaseBusyError(
-                "O banco SQLite está em uso por outro processo. Feche o Orin e execute `orin db compact`."
-            )
+        if prune_activity_before is not None:
+            post_checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if post_checkpoint is not None and int(post_checkpoint[0] or 0) != 0:
+                raise DatabaseBusyError(
+                    "O banco SQLite está em uso por outro processo. Feche o Orin e execute `orin db compact`."
+                )
 
         conn.execute("VACUUM")
         integrity_row = conn.execute("PRAGMA integrity_check").fetchone()
@@ -117,14 +163,31 @@ def compact_database(
         if integrity_result != "ok":
             raise DatabaseMaintenanceError(f"PRAGMA integrity_check falhou: {integrity_result!r}")
     except DatabaseMaintenanceError:
+        if in_tx and conn is not None:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
         raise
     except sqlite3.OperationalError as exc:
+        if in_tx and conn is not None:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
         msg = str(exc).lower()
         if "locked" in msg or "busy" in msg:
             raise DatabaseBusyError(
                 "O banco SQLite está bloqueado no momento. Feche o Orin e execute `orin db compact`."
             ) from exc
         raise DatabaseMaintenanceError(f"Falha ao compactar o banco SQLite: {exc}") from exc
+    except Exception:
+        if in_tx and conn is not None:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+        raise
     finally:
         if conn is not None:
             try:

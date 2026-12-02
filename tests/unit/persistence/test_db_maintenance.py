@@ -100,6 +100,109 @@ def test_project_settings_cannot_enable_db_auto_prune(tmp_path: Path, monkeypatc
     assert keep_days.value == 90
 
 
+def test_b16_compact_database_preserves_same_day_newer_rows_and_does_not_delete_when_busy(
+    tmp_path: Path,
+) -> None:
+    """B-16: datetime comparison (not ' ' vs 'T' string) and lock check BEFORE any DELETE."""
+    from sqlalchemy import insert
+    from agentos.persistence.postgres.migrate import upgrade
+    from agentos.persistence.postgres.schema import conversation_activity_events
+    from agentos.persistence.sqlite import create_local_engine
+
+    # 1. SQLAlchemy writes space-separated timestamps; newer same-day row MUST NOT be deleted
+    db_path = tmp_path / "same_day.db"
+    engine = create_local_engine(f"sqlite:///{db_path.as_posix()}")
+    try:
+        upgrade(engine)
+        cutoff = datetime(2026, 12, 2, 1, 0, 0, tzinfo=UTC)
+        old_ts = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+        newer_same_day_ts = datetime(2026, 12, 2, 22, 30, 0, tzinfo=UTC)
+        with engine.begin() as conn:
+            conn.execute(
+                insert(conversation_activity_events).values(
+                    [
+                        {
+                            "event_id": "evt_old",
+                            "conversation_id": "c1",
+                            "user_id": "u1",
+                            "turn_id": "t1",
+                            "execution_id": "e1",
+                            "agent_id": "main",
+                            "event_type": "turn.completed",
+                            "sequence": 1,
+                            "summary": "old",
+                            "payload": "{}",
+                            "visibility": "public",
+                            "created_at": old_ts,
+                        },
+                        {
+                            "event_id": "evt_newer_same_day",
+                            "conversation_id": "c1",
+                            "user_id": "u1",
+                            "turn_id": "t2",
+                            "execution_id": "e2",
+                            "agent_id": "main",
+                            "event_type": "turn.completed",
+                            "sequence": 2,
+                            "summary": "newer same day!",
+                            "payload": "{}",
+                            "visibility": "public",
+                            "created_at": newer_same_day_ts,
+                        },
+                    ]
+                )
+            )
+    finally:
+        engine.dispose()
+
+    res = dm.compact_database(db_path, prune_activity_before=cutoff)
+    assert res["pruned_rows"] == 1
+    raw_conn = sqlite3.connect(str(db_path))
+    remaining = [r[0] for r in raw_conn.execute("SELECT event_id FROM conversation_activity_events").fetchall()]
+    raw_conn.close()
+    assert remaining == ["evt_newer_same_day"]
+
+    # 2. Active WAL reader lock -> DatabaseBusyError raised BEFORE any DELETE (0 rows lost!)
+    db_busy = tmp_path / "busy.db"
+    eng2 = create_local_engine(f"sqlite:///{db_busy.as_posix()}")
+    try:
+        upgrade(eng2)
+        with eng2.begin() as conn:
+            conn.execute(
+                insert(conversation_activity_events).values(
+                    {
+                        "event_id": "evt_keep_on_busy",
+                        "conversation_id": "c1",
+                        "user_id": "u1",
+                        "turn_id": "t1",
+                        "execution_id": "e1",
+                        "agent_id": "main",
+                        "event_type": "turn.completed",
+                        "sequence": 1,
+                        "summary": "must survive busy error",
+                        "payload": "{}",
+                        "visibility": "public",
+                        "created_at": datetime(2025, 1, 1, tzinfo=UTC),
+                    }
+                )
+            )
+    finally:
+        eng2.dispose()
+
+    reader = sqlite3.connect(str(db_busy))
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM conversation_activity_events").fetchone()
+    try:
+        with pytest.raises(dm.DatabaseBusyError):
+            dm.compact_database(db_busy, prune_activity_before=datetime(2026, 1, 1, tzinfo=UTC))
+        checker = sqlite3.connect(str(db_busy))
+        cnt = checker.execute("SELECT count(*) FROM conversation_activity_events").fetchone()[0]
+        checker.close()
+        assert cnt == 1
+    finally:
+        reader.close()
+
+
 def test_desktop_status_writer_publishes_db_warning_over_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from agentos.installation.paths import OrinPaths
     from agentos.launcher.desktop_status import DesktopStatusWriter

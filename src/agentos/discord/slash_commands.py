@@ -186,11 +186,32 @@ async def handle_slash_command(
                 is_dm=is_dm,
             )
             cid = str(conv.get("conversation_id") or "").strip()
-            if cid and hasattr(bridge.chat_store, "set_model"):
-                try:
-                    await asyncio.to_thread(bridge.chat_store.set_model, cid, user_id, new_provider, new_model)
-                except Exception:
-                    _LOGGER.debug("chat_store.set_model unavailable for %s", cid, exc_info=True)
+            set_model_fn = getattr(bridge.chat_store, "set_model", None)
+            if not cid or not callable(set_model_fn):
+                content = "Troca de modelo não disponível para esta conversa no momento."
+                await _reply_deferred(
+                    rest_client=rest_client,
+                    application_id=app_id,
+                    interaction_id=interaction_id,
+                    interaction_token=interaction_token,
+                    content=content,
+                    ephemeral=True,
+                )
+                return {"status": "unavailable", "command": "model", "requested": f"{new_provider}/{new_model}"}
+            try:
+                await asyncio.to_thread(set_model_fn, cid, user_id, new_provider, new_model)
+            except Exception:
+                _LOGGER.debug("chat_store.set_model failed for %s", cid, exc_info=True)
+                content = f"Não foi possível alterar o modelo para `{new_provider}/{new_model}` (troca não disponível)."
+                await _reply_deferred(
+                    rest_client=rest_client,
+                    application_id=app_id,
+                    interaction_id=interaction_id,
+                    interaction_token=interaction_token,
+                    content=content,
+                    ephemeral=True,
+                )
+                return {"status": "unavailable", "command": "model", "requested": f"{new_provider}/{new_model}"}
             content = f"Modelo selecionado para esta conversa: `{new_provider}/{new_model}`."
         await _reply_deferred(
             rest_client=rest_client,

@@ -1603,6 +1603,35 @@ class PostgresChatStore:
             "permission_mode": normalized,
         }
 
+    def set_model(
+        self,
+        conversation_id: str,
+        user_id: str,
+        provider: str,
+        model_id: str,
+    ) -> dict[str, object]:
+        clean_provider = str(provider or "").strip()
+        clean_model = str(model_id or "").strip()
+        if not clean_provider or not clean_model or len(clean_provider) > 64 or len(clean_model) > 512:
+            raise ValueError("provider and model_id are required")
+        now = datetime.now(UTC)
+        with self._engine.begin() as c:
+            result = c.execute(
+                update(conversations)
+                .where(
+                    conversations.c.conversation_id == conversation_id,
+                    conversations.c.user_id == user_id,
+                )
+                .values(provider=clean_provider, model_id=clean_model, updated_at=now)
+            )
+            if result.rowcount != 1:
+                raise ApplicationNotFoundError(conversation_id)
+        return {
+            "conversation_id": conversation_id,
+            "provider": clean_provider,
+            "model_id": clean_model,
+        }
+
     def set_project(
         self,
         conversation_id: str,
@@ -4473,6 +4502,8 @@ class ChatApplication:
         return self.store.context_usage(conversation_id, user_id)
     def set_permission_mode(self, conversation_id: str, user_id: str, permission_mode: str):
         return self.store.set_permission_mode(conversation_id, user_id, permission_mode)
+    def set_model(self, conversation_id: str, user_id: str, provider: str, model_id: str):
+        return self.store.set_model(conversation_id, user_id, provider, model_id)
     def fork(self, conversation_id: str, user_id: str, *, before_message_id: str | None = None, title: str | None = None):
         return self.store.fork(conversation_id, user_id, before_message_id=before_message_id, title=title)
     def rename(self, conversation_id: str, user_id: str, title: str):

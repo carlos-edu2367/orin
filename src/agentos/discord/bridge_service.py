@@ -2539,13 +2539,18 @@ class DiscordBridgeService:
 
         guild_id = data.get("guild_id")
         is_dm_interaction = guild_id is None or str(guild_id).strip() == ""
-        if not is_dm_interaction and config.allowed_channel_ids:
+        # B-15: fail-closed on guild channels when allowed_channel_ids is empty (DM-only bot),
+        # matching handle_message_create exactly.
+        if not is_dm_interaction:
             inter_channel_id = str(data.get("channel_id") or "").strip()
             inter_channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
             inter_parent_id = str(inter_channel_obj.get("parent_id") or "").strip()
             if (
-                inter_channel_id not in config.allowed_channel_ids
-                and (not inter_parent_id or inter_parent_id not in config.allowed_channel_ids)
+                not config.allowed_channel_ids
+                or (
+                    inter_channel_id not in config.allowed_channel_ids
+                    and (not inter_parent_id or inter_parent_id not in config.allowed_channel_ids)
+                )
             ):
                 try:
                     await rest_client.ack_interaction(
