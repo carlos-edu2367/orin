@@ -610,6 +610,9 @@ class AgenticTurnRuntime:
         self._consecutive_tool_failures: dict[str, int] = {}
         self._succeeded_reads: dict[str, tuple[str, int]] = {}
         self._writes = 0
+        self._verified_at_change_events = 0
+        self._verify_repair_rounds = 0
+        self._pending_verification: Mapping[str, object] | None = None
         self._pinned_index: object = _PIN_UNSET
         self._toolset_state_lock = threading.RLock()
 
@@ -2107,6 +2110,9 @@ class AgenticTurnRuntime:
                     allowed = set(CODE_MODE_CORE_TOOLS)
                 if getattr(self.toolset, "_open_verification_findings", None):
                     allowed.add("resolve_findings")
+                if not self._browser_handoff_active():
+                    allowed.discard("browser_request_help")
+                    allowed.discard("browser_request_secret")
                 if self.offered_tools is not None:
                     allowed &= self.offered_tools
                 allowed -= self.withheld_tools
@@ -2138,6 +2144,11 @@ class AgenticTurnRuntime:
             )
         ):
             allowed = allowed | frozenset({"recall_earlier_results"})
+        if (
+            self.phases.current in (phases.Phase.ORIENT, phases.Phase.EXECUTE)
+            and self._browser_handoff_active()
+        ):
+            allowed = allowed | frozenset({"browser_request_help", "browser_request_secret"})
         if not allowed:
             return []
         try:
@@ -2147,6 +2158,22 @@ class AgenticTurnRuntime:
             # simply publishes everything, as it did before.
             schemas = self.toolset.schemas()
         return self._apply_provider_tool_cap(turn, schemas)
+
+    def _browser_handoff_active(self) -> bool:
+        """True only when both browser_handoff_store and an active browser MCP server exist (R4-B01)."""
+        toolset = self.toolset
+        if toolset is None or getattr(toolset, "_browser_handoff_store", None) is None:
+            return False
+        mcp_provider = getattr(toolset, "_mcp_provider", None)
+        if mcp_provider is None:
+            return False
+        checker = getattr(mcp_provider, "has_active_browser_server", None)
+        if callable(checker):
+            try:
+                return bool(checker())
+            except Exception:
+                return False
+        return False
 
     def _apply_provider_tool_cap(
         self,

@@ -25,6 +25,7 @@ from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivit
 from agentos.persistence.postgres.migrate import upgrade
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
+    mcp_servers,
     provider_configurations,
     provider_model_catalog,
 )
@@ -32,7 +33,7 @@ from agentos.persistence.sqlite import create_local_engine
 from agentos.workers.chat import ChatWorker
 
 
-def _seed_provider(engine: Any, *, user_id: str = "u1") -> None:
+def _seed_provider(engine: Any, *, user_id: str = "u1", include_browser_server: bool = True) -> None:
     now = datetime.now(UTC)
     with engine.begin() as conn:
         conn.execute(
@@ -59,6 +60,23 @@ def _seed_provider(engine: Any, *, user_id: str = "u1") -> None:
                 updated_at=now,
             )
         )
+        if include_browser_server:
+            conn.execute(
+                insert(mcp_servers).values(
+                    server_id=f"srv_pw_{user_id}",
+                    user_id=user_id,
+                    slug="playwright",
+                    display_name="Playwright",
+                    transport="stdio",
+                    command="npx",
+                    args=["-y", "@playwright/mcp@0.0.28"],
+                    secret_names=[],
+                    auth_kind="none",
+                    state="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
 
 
 def test_real_chat_worker_browser_handoff_help_and_secret_e2e(tmp_path: Path, monkeypatch) -> None:
@@ -837,6 +855,87 @@ def test_r3_b04_backend_handoff_payload_sanitization_and_r20_redaction(tmp_path:
             assert forbidden not in raw_acts
     finally:
         engine.dispose()
+
+
+def test_r4_b01_browser_handoff_tools_require_active_browser_server_and_respect_phases(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R4-B01 & NB-02: browser_request_* are NOT in static PHASE_TOOLS; published dynamically
+    only in ORIENT/EXECUTE when both browser_handoff_store and an active browser MCP server exist.
+    """
+    from agentos.agentic.native_turn import RuntimeToolExecutor
+    from agentos.agentic.phases import PHASE_TOOLS, Phase
+    from agentos.agentic.tools.mcp.admin import check_phase_tool_allowed
+
+    # 1. Static PHASE_TOOLS stays clean (no browser* in ORIENT/EXECUTE)
+    assert "browser_request_help" not in PHASE_TOOLS[Phase.ORIENT]
+    assert "browser_request_secret" not in PHASE_TOOLS[Phase.ORIENT]
+    assert "browser_request_help" not in PHASE_TOOLS[Phase.EXECUTE]
+    assert "browser_request_secret" not in PHASE_TOOLS[Phase.EXECUTE]
+
+    monkeypatch.setenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+
+    # 2. Without active browser MCP server -> NOT published even with browser_handoff_store
+    db_no_pw = tmp_path / "r4_b01_no_pw.db"
+    eng_no_pw = create_local_engine(f"sqlite+pysqlite:///{db_no_pw.as_posix()}")
+    try:
+        upgrade(eng_no_pw)
+        _seed_provider(eng_no_pw, user_id="u1", include_browser_server=False)
+        cs = PostgresChatStore(eng_no_pw)
+        w = ChatWorker(cs, workspace_root=str(tmp_path / "ws_no_pw"))
+        rec = cs.create(user_id="u1", message="Oi", provider="openai", model_id="gpt-5", idempotency_key="r4-b01-no-pw")
+        turn = cs.claim(rec.turn_id)
+        assert turn is not None
+        sess = w._build_session_for(turn)
+        rt = sess.build_runtime()
+        assert rt.phases is not None
+        assert rt._pending_verification is None  # NB-02 initialized in __init__
+        assert rt._verify_repair_rounds == 0
+        for ph in (Phase.ORIENT, Phase.EXECUTE):
+            rt.phases.current = ph
+            names = {(s.get("function") or s).get("name") for s in rt._tool_schemas(turn) if isinstance(s, dict)}
+            assert "browser_request_help" not in names
+            assert "browser_request_secret" not in names
+            assert check_phase_tool_allowed(rt, turn, "browser_request_help", "browser_request_help") is not None
+            assert check_phase_tool_allowed(rt, turn, "browser_request_secret", "browser_request_secret") is not None
+        ex_no_pw = RuntimeToolExecutor(runtime=rt, turn=turn, tool_schemas=rt._tool_schemas(turn))
+        ex_no_pw_names = {sp.name for sp in ex_no_pw.list_tools()}
+        assert "BrowserRequestHelp" not in ex_no_pw_names and "browser_request_help" not in ex_no_pw_names
+        assert "BrowserRequestSecret" not in ex_no_pw_names and "browser_request_secret" not in ex_no_pw_names
+    finally:
+        eng_no_pw.dispose()
+
+    # 3. With active browser MCP server + browser_handoff_store -> published ONLY in ORIENT/EXECUTE
+    db_pw = tmp_path / "r4_b01_pw.db"
+    eng_pw = create_local_engine(f"sqlite+pysqlite:///{db_pw.as_posix()}")
+    try:
+        upgrade(eng_pw)
+        _seed_provider(eng_pw, user_id="u1", include_browser_server=True)
+        cs2 = PostgresChatStore(eng_pw)
+        w2 = ChatWorker(cs2, workspace_root=str(tmp_path / "ws_pw"))
+        rec2 = cs2.create(user_id="u1", message="Abra o portal", provider="openai", model_id="gpt-5", idempotency_key="r4-b01-pw")
+        turn2 = cs2.claim(rec2.turn_id)
+        assert turn2 is not None
+        sess2 = w2._build_session_for(turn2)
+        rt2 = sess2.build_runtime()
+        assert rt2.phases is not None
+        for ph in (Phase.ORIENT, Phase.EXECUTE):
+            rt2.phases.current = ph
+            names = {(s.get("function") or s).get("name") for s in rt2._tool_schemas(turn2) if isinstance(s, dict)}
+            assert "browser_request_help" in names
+            assert "browser_request_secret" in names
+            assert check_phase_tool_allowed(rt2, turn2, "browser_request_help", "browser_request_help") is None
+            assert check_phase_tool_allowed(rt2, turn2, "browser_request_secret", "browser_request_secret") is None
+        for ph in (Phase.PLAN, Phase.VERIFY, Phase.RESPOND):
+            rt2.phases.current = ph
+            names = {(s.get("function") or s).get("name") for s in rt2._tool_schemas(turn2) if isinstance(s, dict)}
+            assert "browser_request_help" not in names
+            assert "browser_request_secret" not in names
+            assert check_phase_tool_allowed(rt2, turn2, "browser_request_help", "browser_request_help") is not None
+            assert check_phase_tool_allowed(rt2, turn2, "browser_request_secret", "browser_request_secret") is not None
+    finally:
+        eng_pw.dispose()
+
 
 
 

@@ -524,6 +524,10 @@ class McpToolProvider:
     def server_slugs(self) -> frozenset[str]:
         return frozenset(config.slug for config, _, _ in self._bundles)
 
+    def has_active_browser_server(self) -> bool:
+        """Return True when at least one active bundle is a browser MCP server (e.g. @playwright/mcp)."""
+        return any(_is_browser_server(config) for config, _, _ in self._bundles)
+
     # -- resources and tool refresh (W5) ------------------------------------
 
     def find_server(self, server: str) -> ServerBundle | None:
