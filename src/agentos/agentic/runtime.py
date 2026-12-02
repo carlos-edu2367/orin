@@ -610,7 +610,7 @@ class AgenticTurnRuntime:
         self._consecutive_tool_failures: dict[str, int] = {}
         self._succeeded_reads: dict[str, tuple[str, int]] = {}
         self._writes = 0
-        self._pinned_index: int | None = None
+        self._pinned_index: object = _PIN_UNSET
         self._toolset_state_lock = threading.RLock()
 
     def close(self) -> None:

@@ -91,7 +91,9 @@ def test_secret_field_by_ref_canonical_string_and_tool_registration(tmp_path: Pa
     assert PUBLIC_NAMES["browser_request_secret"] == "BrowserRequestSecret"
 
     ws = ConversationWorkspace(tmp_path)
-    toolset = AgentToolset(ws)
+    toolset_without_store = AgentToolset(ws)
+    assert "browser_request_help" not in {d.name for d in toolset_without_store.definitions()}
+    toolset = AgentToolset(ws, browser_handoff_store=object())
     defs = {d.name: d for d in toolset.definitions()}
     assert "browser_request_help" in defs
     assert "browser_request_secret" in defs

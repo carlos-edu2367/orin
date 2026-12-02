@@ -287,6 +287,7 @@ class AgentToolset(
         initiator_kind: str = "person",
         on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
         conversation_grant_store: Any | None = None,
+        browser_handoff_store: Any | None = None,
         initial_turn_tainted: bool = False,
         taint_policy: str = "audit",
     ) -> None:
@@ -314,6 +315,7 @@ class AgentToolset(
         # Orin's scheduler and who/what a job made here runs as (W4: CronCreate, ScheduleWakeup, Monitor).
         # Bound by the trusted turn, never by a tool argument; None publishes none of those tools.
         self._scheduler = scheduler
+        self._browser_handoff_store = browser_handoff_store
         # PushNotification's transport (W4): records a notification.pushed activity event. None hides the tool.
         self._on_notification = on_notification
         # One budget per turn, shared by every toolset the turn builds (W4-R14).

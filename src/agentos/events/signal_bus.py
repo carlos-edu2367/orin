@@ -1,7 +1,7 @@
-"""Thread-safe signal bus bridging synchronous DB writers and async SSE loops (Etapa 3.20 / R-72).
+"""Thread-safe signal bus bridging synchronous persistence writers and async stream loops (Etapa 3.20 / R-72).
 
-SQLAlchemy writes in Orin often execute inside FastAPI's synchronous threadpool or
-background worker threads, whereas SSE generators run on asyncio event loops.
+Synchronous storage writes in Orin often execute inside threadpools or
+background worker threads, whereas stream subscribers run on asyncio event loops.
 Never call ``asyncio.Event.set()`` directly across threads; ``ActivitySignalBus``
 records ``(loop, event)`` pairs under a ``threading.Lock`` and wakes each loop
 via ``loop.call_soon_threadsafe(event.set)``.
