@@ -186,6 +186,15 @@ def _maybe_run_instruction_lint(
                 project_id=project_id,
                 dry_run=False,
             )
+            from agentos.api.memory_lint_routes import persist_instruction_lint_report
+
+            persist_instruction_lint_report(
+                engine,
+                user_id,
+                Path(workspace_root).as_posix(),
+                report,
+                now=current,
+            )
             reports.append(report)
             if report.contradictions:
                 logger.info(

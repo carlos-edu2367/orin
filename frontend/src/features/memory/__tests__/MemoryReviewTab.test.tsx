@@ -240,4 +240,79 @@ describe('MemoryReviewTab', () => {
 
     expect(container.textContent).not.toMatch(/\p{Extended_Pictographic}/u)
   })
+
+  it('pauses an active memory and resumes a paused memory from the Pausadas tab', async () => {
+    const user = userEvent.setup()
+    const activeMem = baseItem({
+      memory_id: 'mem_act_1',
+      fact: 'Usar Vitest no frontend.',
+      status: 'active',
+    })
+    const pausedMem = baseItem({
+      memory_id: 'mem_pau_1',
+      fact: 'Preferencia pausada temporariamente.',
+      status: 'paused',
+    })
+
+    const request = vi.fn(
+      async (opts: {
+        path: string
+        method?: string
+        query?: Record<string, unknown>
+        parse: (v: unknown) => unknown
+      }) => {
+        if (opts.path === '/v1/memory/review') {
+          const status = opts.query?.status
+          return opts.parse({
+            items: status === 'paused' ? [pausedMem] : [activeMem],
+            counts: {
+              active: 1,
+              paused: 1,
+              pending: 0,
+              proposed: 0,
+              quarantined: 0,
+              conflicts: 0,
+              history: 0,
+            },
+            agent_keys: [],
+          })
+        }
+        if (opts.path === '/v1/memory/mem_act_1/pause' && opts.method === 'POST') {
+          return opts.parse({ memory: { ...activeMem, status: 'paused' }, status: 'paused' })
+        }
+        if (opts.path === '/v1/memory/mem_pau_1/resume' && opts.method === 'POST') {
+          return opts.parse({ memory: { ...pausedMem, status: 'active' }, status: 'active' })
+        }
+        throw new Error(`Unexpected request: ${opts.method ?? 'GET'} ${opts.path}`)
+      },
+    )
+
+    const client = {
+      request,
+      createMutationIntent: () => ({ idempotencyKey: 'idem-pause-1' }),
+    } as unknown as ApiClient
+
+    render(<MemoryReviewTab client={client} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-pause-mem_act_1')).toBeInTheDocument()
+    })
+    await user.click(screen.getByTestId('memory-pause-mem_act_1'))
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '/v1/memory/mem_act_1/pause', method: 'POST' }),
+      )
+    })
+
+    await user.click(screen.getByTestId('memory-lifecycle-tab-paused'))
+    await waitFor(() => {
+      expect(screen.getByTestId('memory-resume-mem_pau_1')).toBeInTheDocument()
+    })
+    await user.click(screen.getByTestId('memory-resume-mem_pau_1'))
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '/v1/memory/mem_pau_1/resume', method: 'POST' }),
+      )
+    })
+  })
 })

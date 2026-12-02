@@ -214,6 +214,7 @@ class ToolAuditMixin:
                 turn_tainted=self._turn_tainted,
                 taint_policy=self._taint_policy,
                 policy_tags=definition.policy_tags,
+                requires_human=bool(getattr(definition, "requires_human", False)),
                 **common,
             )
         except TypeError:

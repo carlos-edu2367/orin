@@ -340,6 +340,68 @@ class MemoryTools:
             "payload": {"count": len(matches), "label": clean_query[:80]},
         }
 
+    def forget_memory(
+        self,
+        memory_id: str,
+        action: str = "forget",
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Forget (tombstone) or pause a stored memory after explicit human approval (R-52)."""
+        if self.memory is None:
+            raise AgentToolError("Memory is not available.")
+        clean_id = str(memory_id or "").strip()
+        if not clean_id:
+            raise AgentToolError("memory_id must be a non-blank string")
+        clean_action = str(action or "forget").strip().lower()
+        if clean_action not in {"forget", "pause"}:
+            raise AgentToolError("action must be 'forget' or 'pause'")
+
+        getter = getattr(self.memory, "get_memory", None)
+        item = getter(clean_id) if callable(getter) else None
+        if not item:
+            return {
+                "summary": f"Memória {clean_id[:24]} não encontrada",
+                "content": f"No stored memory matched memory_id '{clean_id}'.",
+                "payload": {"memory_id": clean_id, "action": clean_action, "changed": False},
+            }
+
+        source_kind = str(item.get("source_kind") or "agent")
+        if clean_action == "pause":
+            pauser = getattr(self.memory, "pause_memory", None)
+            changed = bool(pauser(clean_id, actor="agent")) if callable(pauser) else False
+            return {
+                "summary": f"Memória {clean_id[:24]} pausada" if changed else f"Não foi possível pausar {clean_id[:24]}",
+                "content": (
+                    f"Paused memory '{clean_id}' (source_kind={source_kind}). It will not enter recall until resumed."
+                    if changed
+                    else f"Memory '{clean_id}' could not be paused (it may not be active)."
+                ),
+                "payload": {
+                    "memory_id": clean_id,
+                    "action": "pause",
+                    "changed": changed,
+                    "source_kind": source_kind,
+                    "reason": str(reason or "").strip() or None,
+                },
+            }
+
+        changed = bool(self.memory.forget(clean_id, actor="agent"))
+        return {
+            "summary": f"Memória {clean_id[:24]} esquecida" if changed else f"Não foi possível esquecer {clean_id[:24]}",
+            "content": (
+                f"Forgot memory '{clean_id}' (source_kind={source_kind})."
+                if changed
+                else f"Memory '{clean_id}' could not be forgotten."
+            ),
+            "payload": {
+                "memory_id": clean_id,
+                "action": "forget",
+                "changed": changed,
+                "source_kind": source_kind,
+                "reason": str(reason or "").strip() or None,
+            },
+        }
+
 
 # Tool specs, moved from AgentToolset._build_definitions (W4).
 SPECS: tuple[ToolSpec, ...] = (
@@ -402,5 +464,36 @@ SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         available=lambda self: (self.memory is not None),
         order=340,
+    ),
+    ToolSpec(
+        key="forget_memory",
+        description=(
+            "Forget (delete) or pause a previously stored memory by memory_id. "
+            "Always requires explicit human confirmation showing which memory will be removed or paused."
+        ),
+        legacy_schema=_schema(
+            {
+                "memory_id": {
+                    "type": "string",
+                    "description": "Exact memory_id of the memory to forget or pause.",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["forget", "pause"],
+                    "description": "Use 'forget' to permanently erase or 'pause' to suspend from recall without deleting.",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Short explanation shown to the person in the confirmation prompt.",
+                },
+            },
+            ("memory_id",),
+        ),
+        handler="forget_memory",
+        kind="memory",
+        policy_tags=("mutates", "destructive"),
+        requires_human=True,
+        available=lambda self: (self.memory is not None),
+        order=345,
     ),
 )

@@ -49,6 +49,7 @@ class ToolSpec:
     public_description: str = ""
     output_model: type[BaseModel] | None = None
     concurrency_safe: bool | None = None
+    requires_human: bool = False
 
     @property
     def name(self) -> str:
@@ -83,6 +84,7 @@ class ToolSpec:
             concurrency_safe=self.read_only if self.concurrency_safe is None else self.concurrency_safe,
             input_model=self.input_model,
             output_model=self.output_model,
+            requires_human=self.requires_human,
         )
 
 

@@ -1623,6 +1623,22 @@ web_search_settings = Table(
 )
 
 
+instruction_lint_reports = Table(
+    "instruction_lint_reports", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", String(255), nullable=False),
+    Column("workspace_key", String(255), nullable=False),
+    Column("contradiction_count", Integer, nullable=False, server_default="0"),
+    Column("report_json", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_instruction_lint_reports_user_created",
+    instruction_lint_reports.c.user_id,
+    instruction_lint_reports.c.created_at,
+)
+
+
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
 
@@ -1689,5 +1705,6 @@ __all__ = [
     "pipeline_runs",
     "pipeline_step_runs",
     "web_search_settings",
+    "instruction_lint_reports",
     "create_engine_for_tests",
 ]

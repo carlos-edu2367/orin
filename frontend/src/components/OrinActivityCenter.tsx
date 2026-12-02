@@ -18,6 +18,10 @@ import {
   type GlobalActivityItem,
   type PermissionExplanation,
 } from '../api/activity'
+import {
+  getLatestInstructionLint,
+  type LatestInstructionLintReport,
+} from '../api/memory'
 import { approveMcpServer } from '../api/mcp'
 import { approvePlugin } from '../api/plugins'
 import { listProjectSidebar, type ProjectSidebarItem } from '../api/projects'
@@ -545,6 +549,8 @@ export function OrinActivityCenter({
   const [selectedExplanation, setSelectedExplanation] = useState<PermissionExplanation | null>(null)
   const [explanationLoading, setExplanationLoading] = useState(false)
   const [explanationError, setExplanationError] = useState<string | null>(null)
+  const [latestLintReport, setLatestLintReport] = useState<LatestInstructionLintReport | null>(null)
+  const seenLintReportIdRef = useRef<number | null>(null)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef<boolean>(true)
@@ -1086,6 +1092,33 @@ export function OrinActivityCenter({
     })
   }
 
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    void getLatestInstructionLint(apiClient)
+      .then((report) => {
+        if (!active) return
+        if (report && report.contradiction_count > 0) {
+          setLatestLintReport(report)
+          if (seenLintReportIdRef.current !== report.id) {
+            seenLintReportIdRef.current = report.id
+            void notifySystem({
+              title: 'Orin · Contradições de memória detectadas',
+              body: `${report.contradiction_count} contradição(ões) encontrada(s) nas instruções do workspace.`,
+            })
+          }
+        } else {
+          setLatestLintReport(null)
+        }
+      })
+      .catch(() => {
+        // Optional endpoint in isolated unit tests
+      })
+    return () => {
+      active = false
+    }
+  }, [apiClient, open])
+
   const loadGlobalActivity = useCallback(async () => {
     setGlobalLoading(true)
     try {
@@ -1203,6 +1236,32 @@ export function OrinActivityCenter({
             <p className="orin-activity-center__error" role="alert">
               {actionError}
             </p>
+          )}
+
+          {latestLintReport && latestLintReport.contradiction_count > 0 && (
+            <div
+              className="orin-activity-center__card"
+              data-testid="orin-activity-center-lint-alert"
+              role="status"
+            >
+              <div className="orin-activity-center__card-head">
+                <strong>Contradições detectadas ({latestLintReport.contradiction_count})</strong>
+                <button
+                  type="button"
+                  className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                  onClick={() => {
+                    setOpen(false)
+                    navigate('/memory')
+                  }}
+                >
+                  Revisar memórias
+                </button>
+              </div>
+              <p className="orin-activity-center__summary">
+                O linter periódico encontrou {latestLintReport.contradiction_count} contradição(ões)
+                entre memórias e instruções do workspace.
+              </p>
+            </div>
           )}
 
           {totalCount === 0 && auditRows.length === 0 && scheduleAlerts.length === 0 ? (

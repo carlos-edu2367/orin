@@ -81,6 +81,7 @@ from agentos.plugins.fetcher import PluginFetcher
 from agentos.plugins.service import PluginService
 from agentos.profile_files.binding import relative_display
 from agentos.memory.friend_persona import FriendPersonaStore
+from agentos.memory.conflict_adjudicator import ConflictAdjudicator
 from agentos.persistence.postgres.agent_memory import PostgresAgentMemoryStore
 from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
 from agentos.persistence.postgres.conversation_agents import ConversationAgentStore
@@ -2099,6 +2100,11 @@ class ChatWorker:
                 project_id=str(turn["project_id"]) if turn.get("project_id") else None,
                 execution_id=str(turn["execution_id"]),
                 embedder=memory_embedder,
+                conflict_adjudicator=ConflictAdjudicator(
+                    provider_factory=lambda: self._provider_transport(turn),
+                    provider_name=str(turn.get("provider") or ""),
+                    model_id=str(turn.get("model_id") or ""),
+                ),
             ),
             friend_persona_store=FriendPersonaStore(engine),
             conversation_mode=str(turn.get("conversation_mode") or "chat"),

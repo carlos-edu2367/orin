@@ -9,7 +9,7 @@ out-of-range index safely degrades to ``conflict`` (``status="proposed"``).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import json
 import re
 from typing import Any
@@ -110,14 +110,26 @@ class ConflictAdjudicator:
         self,
         provider: Any | None = None,
         *,
+        provider_factory: Callable[[], Any] | None = None,
         provider_name: str = "",
         model_id: str = "",
         max_output_tokens: int = 128,
     ) -> None:
         self.provider = provider
+        self._provider_factory = provider_factory
         self.provider_name = provider_name
         self.model_id = model_id
         self.max_output_tokens = max(32, int(max_output_tokens))
+
+    def _resolve_provider(self) -> Any | None:
+        if self.provider is not None:
+            return self.provider
+        if callable(self._provider_factory):
+            try:
+                self.provider = self._provider_factory()
+            except Exception:  # noqa: BLE001
+                return None
+        return self.provider
 
     def adjudicate(
         self,
@@ -143,7 +155,8 @@ class ConflictAdjudicator:
                 reason="llm_adjudication_disabled",
             )
 
-        if self.provider is None or not existing_candidates:
+        active_provider = self._resolve_provider()
+        if active_provider is None or not existing_candidates:
             return WriteDecision(
                 action="conflict",
                 target_id=fallback_target,
@@ -162,7 +175,7 @@ class ConflictAdjudicator:
             lines.append(f"[{idx}] ({src}): {fact}")
 
         try:
-            events = self.provider.stream(
+            events = active_provider.stream(
                 {
                     "turn_id": "memory-conflict-adjudication",
                     "provider": self.provider_name,

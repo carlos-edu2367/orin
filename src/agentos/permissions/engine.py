@@ -459,6 +459,7 @@ class PermissionEngine:
         turn_tainted: bool = False,
         taint_policy: str = "audit",
         policy_tags: tuple[str, ...] = (),
+        requires_human: bool = False,
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
@@ -473,6 +474,7 @@ class PermissionEngine:
             initiator_kind=initiator_kind,
             conversation_grants=conversation_grants,
             conversation_id=conversation_id,
+            requires_human=requires_human,
         )
         return self._apply_taint_policy(
             decision,
@@ -495,6 +497,7 @@ class PermissionEngine:
         initiator_kind: InitiatorKind | str = "person",
         conversation_grants: Sequence[Any] = (),
         conversation_id: str | None = None,
+        requires_human: bool = False,
     ) -> PermissionDecision:
         args = dict(arguments or {})
         clean_initiator = str(initiator_kind or "person").strip().lower()
@@ -538,6 +541,22 @@ class PermissionEngine:
                 source="destructive_hint",
                 requires_human=True,
                 layer="destructive_hint",
+            )
+
+        if requires_human:
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    f"Tool '{internal}' requires human approval and dontAsk denies prompts",
+                    source="requires_human",
+                    layer="requires_human",
+                )
+            return PermissionDecision(
+                "ask",
+                f"Tool '{internal}' always requires explicit human confirmation",
+                source="requires_human",
+                requires_human=True,
+                layer="requires_human",
             )
 
         asked = self._first(self._ask, internal, args, analysis, any_meaning=True, ctx=eff_ctx)

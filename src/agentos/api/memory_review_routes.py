@@ -21,7 +21,7 @@ from agentos.persistence.postgres.schema import agent_memories, memory_events
 from .contracts import ApplicationNotFoundError, ApplicationValidationError
 from .security import AuthenticatedPrincipal
 
-VALID_STATUSES = frozenset({"active", "proposed", "quarantined", "superseded", "invalid", "deleted"})
+VALID_STATUSES = frozenset({"active", "paused", "proposed", "quarantined", "superseded", "invalid", "deleted"})
 PENDING_STATUSES = frozenset({"proposed", "quarantined"})
 HISTORY_STATUSES = frozenset({"superseded", "invalid", "deleted"})
 VALID_SCOPE_TYPES = frozenset({"user", "project", "agent", "friend"})
@@ -54,6 +54,9 @@ def _resolve_engine(services: Any) -> Engine:
     engine = getattr(qstore, "_engine", None)
     if engine is not None:
         return engine
+    direct = getattr(services, "engine", None)
+    if direct is not None:
+        return direct
     raise RuntimeError("memory store engine is unavailable")
 
 
@@ -250,6 +253,7 @@ def _list_review_payload(
         ).mappings().all()
         counts = {
             "active": 0,
+            "paused": 0,
             "pending": 0,
             "proposed": 0,
             "quarantined": 0,
@@ -261,6 +265,8 @@ def _list_review_payload(
             st = str(srow.get("status") or "active")
             if st == "active":
                 counts["active"] += 1
+            elif st == "paused":
+                counts["paused"] += 1
             elif st == "proposed":
                 counts["proposed"] += 1
                 counts["pending"] += 1
@@ -747,6 +753,70 @@ def _restore_memory(engine: Engine, *, user_id: str, memory_id: str) -> JSONResp
     return JSONResponse({"memory": _serialize_memory(restored), "status": "active"})
 
 
+def _set_memory_paused(
+    engine: Engine,
+    *,
+    user_id: str,
+    memory_id: str,
+    paused: bool,
+) -> JSONResponse:
+    clean_id = str(memory_id or "").strip()
+    if not clean_id:
+        raise ApplicationNotFoundError(memory_id)
+
+    expected_status = "active" if paused else "paused"
+    target_status = "paused" if paused else "active"
+    event_name = "paused" if paused else "resumed"
+    lifecycle = MemoryLifecycle(engine)
+    now = datetime.now(UTC)
+
+    with engine.begin() as conn:
+        row = conn.execute(
+            select(agent_memories).where(
+                agent_memories.c.memory_id == clean_id,
+                agent_memories.c.user_id == user_id,
+            )
+        ).mappings().first()
+        if row is None:
+            raise ApplicationNotFoundError(clean_id)
+
+        current_status = str(row.get("status") or "active")
+        if current_status != expected_status:
+            code = "memory_not_active" if paused else "memory_not_paused"
+            msg = (
+                "Apenas memórias ativas podem ser pausadas."
+                if paused
+                else "Apenas memórias pausadas podem ser retomadas."
+            )
+            return _conflict_response(code, msg, details={"memory_id": clean_id, "status": current_status})
+
+        conn.execute(
+            update(agent_memories)
+            .where(
+                agent_memories.c.memory_id == clean_id,
+                agent_memories.c.user_id == user_id,
+            )
+            .values(status=target_status, updated_at=now)
+        )
+        lifecycle.record_event(
+            conn,
+            user_id=user_id,
+            memory_id=clean_id,
+            event=event_name,
+            old_text=str(row.get("fact") or ""),
+            new_text=str(row.get("fact") or ""),
+            actor=f"user:{user_id}",
+        )
+        updated = conn.execute(
+            select(agent_memories).where(
+                agent_memories.c.memory_id == clean_id,
+                agent_memories.c.user_id == user_id,
+            )
+        ).mappings().one()
+
+    return JSONResponse({"memory": _serialize_memory(updated), "status": target_status})
+
+
 def _memory_history_payload(engine: Engine, *, user_id: str, memory_id: str) -> dict[str, Any]:
     clean_id = str(memory_id or "").strip()
     if not clean_id:
@@ -939,6 +1009,46 @@ def register_memory_review_routes(
             )
             engine = _resolve_engine(services)
             return _restore_memory(engine, user_id=principal.user_id, memory_id=memory_id)
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/memory/{memory_id}/pause")
+    async def pause_memory_route(memory_id: str, request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(
+                principal,
+                action="memory.write",
+                origin=request.headers.get("origin"),
+            )
+            services.security.authorize(
+                principal,
+                action="memory.write",
+                resource_id=memory_id,
+                purpose="memory.pause",
+            )
+            engine = _resolve_engine(services)
+            return _set_memory_paused(engine, user_id=principal.user_id, memory_id=memory_id, paused=True)
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/memory/{memory_id}/resume")
+    async def resume_memory_route(memory_id: str, request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(
+                principal,
+                action="memory.write",
+                origin=request.headers.get("origin"),
+            )
+            services.security.authorize(
+                principal,
+                action="memory.write",
+                resource_id=memory_id,
+                purpose="memory.resume",
+            )
+            engine = _resolve_engine(services)
+            return _set_memory_paused(engine, user_id=principal.user_id, memory_id=memory_id, paused=False)
 
         return await run_in_threadpool(_sync)
 

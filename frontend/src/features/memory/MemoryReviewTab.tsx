@@ -4,9 +4,11 @@ import { ApiError } from '../../api/errors'
 import {
   approveMemory,
   listMemoryReview,
+  pauseMemory,
   rejectMemory,
   resolveMemoryConflict,
   restoreMemory,
+  resumeMemory,
   type ConflictResolution,
   type MemoryReviewCounts,
   type MemoryReviewItem,
@@ -15,10 +17,11 @@ import { MemoryConflictCard } from './MemoryConflictCard'
 import { MemoryHistoryDrawer } from './MemoryHistoryDrawer'
 import './memoryReview.css'
 
-export type MemoryLifecycleTab = 'active' | 'pending' | 'history'
+export type MemoryLifecycleTab = 'active' | 'paused' | 'pending' | 'history'
 
 const STATUS_LABELS: Record<string, string> = {
   active: 'Ativa',
+  paused: 'Pausada',
   proposed: 'Proposta',
   quarantined: 'Quarentena',
   superseded: 'Superada',
@@ -36,6 +39,7 @@ const SOURCE_LABELS: Record<string, string> = {
 
 const EMPTY_COUNTS: MemoryReviewCounts = {
   active: 0,
+  paused: 0,
   pending: 0,
   proposed: 0,
   quarantined: 0,
@@ -218,6 +222,46 @@ export function MemoryReviewTab({
     }
   }
 
+  const handlePause = async (memoryId: string) => {
+    setBusyId(memoryId)
+    setError(null)
+    setStatusMessage(null)
+    try {
+      await pauseMemory(client, memoryId)
+      setStatusMessage('Memória pausada (fora do recall até ser retomada).')
+      await load()
+      onMutated?.()
+    } catch (caught: unknown) {
+      setError(
+        caught instanceof ApiError && caught.message
+          ? caught.message
+          : 'Não foi possível pausar a memória.',
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleResume = async (memoryId: string) => {
+    setBusyId(memoryId)
+    setError(null)
+    setStatusMessage(null)
+    try {
+      await resumeMemory(client, memoryId)
+      setStatusMessage('Memória retomada para o estado ativo.')
+      await load()
+      onMutated?.()
+    } catch (caught: unknown) {
+      setError(
+        caught instanceof ApiError && caught.message
+          ? caught.message
+          : 'Não foi possível retomar a memória.',
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const useCustomActiveSlot = tab === 'active' && Boolean(activeContent) && !agentKey
 
   return (
@@ -239,6 +283,22 @@ export function MemoryReviewTab({
             <span>Ativas</span>
             {counts.active > 0 && (
               <span className="memory-review__badge">{counts.active}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'paused'}
+            className={`memory-review__tab${tab === 'paused' ? ' is-active' : ''}`}
+            data-testid="memory-lifecycle-tab-paused"
+            onClick={() => setTab('paused')}
+          >
+            <span>Pausadas</span>
+            {(counts.paused ?? 0) > 0 && (
+              <span className="memory-review__badge" data-testid="memory-paused-count">
+                {counts.paused}
+              </span>
             )}
           </button>
 
@@ -370,6 +430,30 @@ export function MemoryReviewTab({
                 </p>
 
                 <div className="memory-review__actions">
+                  {tab === 'active' && item.status === 'active' && (
+                    <button
+                      type="button"
+                      className="memory-review__btn"
+                      data-testid={`memory-pause-${item.memory_id}`}
+                      disabled={isBusy}
+                      onClick={() => void handlePause(item.memory_id)}
+                    >
+                      Pausar
+                    </button>
+                  )}
+
+                  {tab === 'paused' && item.status === 'paused' && (
+                    <button
+                      type="button"
+                      className="memory-review__btn memory-review__btn--primary"
+                      data-testid={`memory-resume-${item.memory_id}`}
+                      disabled={isBusy}
+                      onClick={() => void handleResume(item.memory_id)}
+                    >
+                      Retomar
+                    </button>
+                  )}
+
                   {tab === 'pending' && (
                     <>
                       <button

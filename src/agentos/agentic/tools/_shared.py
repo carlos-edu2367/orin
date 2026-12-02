@@ -473,6 +473,7 @@ class ToolDefinition:
     output_model: Any = None
     destructive: bool = False
     policy_hints: ToolPolicyHints | None = None
+    requires_human: bool = False
 
     def schema(self) -> dict[str, Any]:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": dict(self.parameters)}}

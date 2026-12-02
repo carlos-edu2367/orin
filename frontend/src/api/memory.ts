@@ -208,6 +208,7 @@ export function updateManagedMemory(
 
 export type MemoryLifecycleStatus =
   | 'active'
+  | 'paused'
   | 'proposed'
   | 'quarantined'
   | 'superseded'
@@ -248,6 +249,7 @@ export type MemoryReviewItem = {
 
 export type MemoryReviewCounts = {
   active: number
+  paused?: number
   pending: number
   proposed: number
   quarantined: number
@@ -290,6 +292,7 @@ export type MemoryMutationResponse = {
 
 const VALID_REVIEW_STATUSES: readonly MemoryLifecycleStatus[] = [
   'active',
+  'paused',
   'proposed',
   'quarantined',
   'superseded',
@@ -429,6 +432,7 @@ export function listMemoryReview(
         items: Array.isArray(data.items) ? data.items.map(parseReviewItem) : [],
         counts: {
           active: typeof rawCounts.active === 'number' ? rawCounts.active : 0,
+          paused: typeof rawCounts.paused === 'number' ? rawCounts.paused : 0,
           pending: typeof rawCounts.pending === 'number' ? rawCounts.pending : 0,
           proposed: typeof rawCounts.proposed === 'number' ? rawCounts.proposed : 0,
           quarantined: typeof rawCounts.quarantined === 'number' ? rawCounts.quarantined : 0,
@@ -506,6 +510,69 @@ export function restoreMemory(
     method: 'POST',
     intent,
     parse: parseMutationResponse,
+  })
+}
+
+export function pauseMemory(
+  client: ApiClient,
+  memoryId: string,
+  intent: MutationIntent = client.createMutationIntent(),
+): Promise<MemoryMutationResponse> {
+  return client.request({
+    path: `/v1/memory/${encodeURIComponent(memoryId)}/pause`,
+    method: 'POST',
+    intent,
+    parse: parseMutationResponse,
+  })
+}
+
+export function resumeMemory(
+  client: ApiClient,
+  memoryId: string,
+  intent: MutationIntent = client.createMutationIntent(),
+): Promise<MemoryMutationResponse> {
+  return client.request({
+    path: `/v1/memory/${encodeURIComponent(memoryId)}/resume`,
+    method: 'POST',
+    intent,
+    parse: parseMutationResponse,
+  })
+}
+
+export type LatestInstructionLintReport = {
+  id: number
+  workspace_key: string
+  contradiction_count: number
+  files_checked: string[]
+  memories_checked: number
+  created_at: string | null
+}
+
+export function getLatestInstructionLint(
+  client: ApiClient,
+  signal?: AbortSignal,
+): Promise<LatestInstructionLintReport | null> {
+  return client.request({
+    path: '/v1/memory/lint/latest',
+    method: 'GET',
+    signal,
+    parse: (value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+      const report = (value as Record<string, unknown>).report
+      if (!report || typeof report !== 'object' || Array.isArray(report)) return null
+      const rec = report as Record<string, unknown>
+      if (typeof rec.id !== 'number') return null
+      return {
+        id: rec.id,
+        workspace_key: typeof rec.workspace_key === 'string' ? rec.workspace_key : '',
+        contradiction_count: typeof rec.contradiction_count === 'number' ? rec.contradiction_count : 0,
+        files_checked: Array.isArray(rec.files_checked)
+          ? rec.files_checked.filter((f): f is string => typeof f === 'string')
+          : [],
+        memories_checked: typeof rec.memories_checked === 'number' ? rec.memories_checked : 0,
+        created_at: typeof rec.created_at === 'string' ? rec.created_at : null,
+      }
+    },
   })
 }
 
