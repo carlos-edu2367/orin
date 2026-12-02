@@ -13,7 +13,7 @@ from sqlalchemy import insert
 from agentos.conversations.chat import PostgresChatStore
 from agentos.installation import reset_cached_paths
 from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
-from agentos.persistence.postgres.schema import agent_memories, provider_configurations, provider_model_catalog
+from agentos.persistence.postgres.schema import agent_memories, provider_configurations, provider_model_catalog, tool_activity_events
 from agentos.projects.store import PostgresProjectStore
 from agentos.scheduler.scheduled_chats import ScheduledChatInput, ScheduledChatService
 
@@ -26,6 +26,7 @@ SECRET = "SEGREDO-A"
 # data must be intact afterwards. LISTING routes must not mention A's data.
 # The other classes hold no other profile's data by construction.
 OWNED = {
+    ("GET", "/v1/settings/permissions/explanations/{event_id}"),
     ("DELETE", "/v1/uploads/{upload_id}"),
     ("GET", "/v1/projects/{project_id}"), ("PATCH", "/v1/projects/{project_id}"),
     ("PUT", "/v1/projects/{project_id}/workspace"), ("DELETE", "/v1/projects/{project_id}/workspace"),
@@ -126,6 +127,7 @@ LISTING = {
     ("GET", "/v1/runtime/quality"), ("GET", "/v1/files"), ("GET", "/v1/custom-agents"),
     ("GET", "/v1/scene/characters"),
     ("GET", "/v1/pipelines"), ("GET", "/v1/pipeline-runs"),
+    ("GET", "/v1/activity"), ("GET", "/v1/activity/export.csv"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -189,6 +191,7 @@ INSTANCE = {
     ("GET", "/v1/mcp/oauth/callback"),
     # W7: host settings files (local profile only; a shared server answers 404 to every one of them).
     ("GET", "/v1/settings/effective"), ("PUT", "/v1/settings/permissions"),
+    ("POST", "/v1/settings/permissions/what-if"), ("POST", "/v1/settings/permissions/backtest"),
     ("GET", "/v1/settings/orchestration"), ("PUT", "/v1/settings/orchestration"),
     ("GET", "/v1/settings/hooks"), ("PUT", "/v1/settings/hooks"),
     ("GET", "/v1/settings/agents"), ("PUT", "/v1/settings/agents/{name}"), ("DELETE", "/v1/settings/agents/{name}"),
@@ -233,6 +236,33 @@ def _seed(world, a):
     conversation = chat.create(user_id=a.user_id, message=f"{SECRET} conversa", provider="openrouter", model_id="model-1", idempotency_key="seed-a")
     with engine.begin() as connection:
         connection.execute(insert(agent_memories).values(memory_id="mem_a", user_id=a.user_id, fact=f"{SECRET} memória", tags=[], created_at=now, updated_at=now))
+        connection.execute(insert(tool_activity_events).values(
+            event_id="tae_seed_a",
+            event_type="tool.attempt_decided",
+            user_id=a.user_id,
+            workspace_id=None,
+            agent_id="main",
+            execution_id="exec_seed_a",
+            correlation_id="corr_seed_a",
+            invocation_id="inv_seed_a",
+            conversation_id=conversation.conversation_id,
+            turn_id="turn_seed_a",
+            attempt_id="att_seed_a",
+            initiator_kind="person",
+            event={
+                "event_type": "tool.attempt_decided",
+                "occurred_at": now.isoformat(),
+                "payload": {
+                    "tool_name": "run_command",
+                    "decision": "deny",
+                    "layer": "deny",
+                    "rule": "Bash(rm *)",
+                    "reason": f"{SECRET} regra",
+                    "initiator_kind": "person",
+                },
+            },
+            created_at=now,
+        ))
         connection.execute(insert(provider_model_catalog).values(
             user_id=a.user_id, provider="openrouter", model_id="model-1", display_name="Model",
             capabilities=[], input_modalities=[], output_modalities=[], refreshed_at=now, created_at=now, updated_at=now,
@@ -293,10 +323,11 @@ def _seed(world, a):
         "name": "agente-a",
         "character_id": character.json()["character"]["id"],
         "pose": "idle",
+        "event_id": "tae_seed_a",
     }
 
 
-SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose"}
+SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id"}
 
 
 def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:

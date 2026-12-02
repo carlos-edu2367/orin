@@ -419,6 +419,7 @@ tool_activity_events = Table(
 )
 Index("ix_tool_activity_events_scope", tool_activity_events.c.user_id, tool_activity_events.c.execution_id)
 Index("ix_tool_activity_attempt", tool_activity_events.c.conversation_id, tool_activity_events.c.attempt_id)
+Index("ix_tool_activity_events_user_created", tool_activity_events.c.user_id, tool_activity_events.c.created_at)
 
 tool_invocations = Table(
     "tool_invocations", metadata,

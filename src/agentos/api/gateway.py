@@ -565,6 +565,11 @@ def deliver_to_waiting_question(
     return {**live, "queued": True, "queue_id": queued.get("queue_id")}
 
 
+class StartMcpOAuthRequest(BaseModel):
+    client_id: str | None = Field(default=None, max_length=512)
+    client_secret: str | None = Field(default=None, max_length=2048)
+
+
 def create_app(services: ApiServices) -> FastAPI:
     app = FastAPI(title="AgentOS API", version="1.0", default_response_class=OrinORJSONResponse)
 
@@ -2730,10 +2735,6 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
-    class StartMcpOAuthRequest(BaseModel):
-        client_id: str | None = Field(default=None, max_length=512)
-        client_secret: str | None = Field(default=None, max_length=2048)
-
     @app.post("/v1/mcp/servers/{server_id}/oauth/start")
     async def start_mcp_oauth(
         server_id: str,
@@ -3533,6 +3534,8 @@ def create_app(services: ApiServices) -> FastAPI:
         return str(shown) if isinstance(shown, str) and shown.strip() else None
 
     register_settings_routes(app, services, principal_for, conversation_root)
+    from .activity_routes import register_activity_routes
+    register_activity_routes(app, services, principal_for)
     from .orchestration_settings_routes import register_orchestration_settings_routes
     register_orchestration_settings_routes(app, services, principal_for, conversation_root)
     from .verifier_metrics_routes import register_verifier_metrics_routes

@@ -11,6 +11,13 @@ import {
   updateConversationPermissionMode,
   type Conversation,
 } from '../api/conversations'
+import {
+  buildActivityExportCsvUrl,
+  explainActivityEvent,
+  listGlobalActivity,
+  type GlobalActivityItem,
+  type PermissionExplanation,
+} from '../api/activity'
 import { approveMcpServer } from '../api/mcp'
 import { approvePlugin } from '../api/plugins'
 import { listProjectSidebar, type ProjectSidebarItem } from '../api/projects'
@@ -530,6 +537,14 @@ export function OrinActivityCenter({
   const seenScheduleAlertIdsRef = useRef<Set<string>>(new Set())
   const [inFlightKeys, setInFlightKeys] = useState<Record<string, boolean>>({})
   const [actionError, setActionError] = useState<string | null>(null)
+  const [globalActivity, setGlobalActivity] = useState<GlobalActivityItem[]>([])
+  const [globalFilterTool, setGlobalFilterTool] = useState('')
+  const [globalFilterDecision, setGlobalFilterDecision] = useState('')
+  const [globalFilterInitiator, setGlobalFilterInitiator] = useState('')
+  const [globalLoading, setGlobalLoading] = useState(false)
+  const [selectedExplanation, setSelectedExplanation] = useState<PermissionExplanation | null>(null)
+  const [explanationLoading, setExplanationLoading] = useState(false)
+  const [explanationError, setExplanationError] = useState<string | null>(null)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef<boolean>(true)
@@ -1071,6 +1086,62 @@ export function OrinActivityCenter({
     })
   }
 
+  const loadGlobalActivity = useCallback(async () => {
+    setGlobalLoading(true)
+    try {
+      const page = await listGlobalActivity(apiClient, {
+        tool_name: globalFilterTool.trim() || undefined,
+        decision: globalFilterDecision || undefined,
+        initiator_kind: globalFilterInitiator || undefined,
+        limit: 50,
+      })
+      if (mountedRef.current) {
+        setGlobalActivity(page.items)
+      }
+    } catch {
+      // Optional global endpoint may not be mocked in isolated unit tests
+    } finally {
+      if (mountedRef.current) {
+        setGlobalLoading(false)
+      }
+    }
+  }, [apiClient, globalFilterDecision, globalFilterInitiator, globalFilterTool])
+
+  const handleExplainEvent = useCallback(
+    async (eventId: string) => {
+      setExplanationError(null)
+      setExplanationLoading(true)
+      try {
+        const exp = await explainActivityEvent(apiClient, eventId)
+        if (mountedRef.current) {
+          setSelectedExplanation(exp)
+        }
+      } catch (caught) {
+        if (mountedRef.current) {
+          setExplanationError(
+            caught instanceof Error ? caught.message : 'Não foi possível explicar esta decisão.',
+          )
+        }
+      } finally {
+        if (mountedRef.current) {
+          setExplanationLoading(false)
+        }
+      }
+    },
+    [apiClient],
+  )
+
+  const handleExportCsv = useCallback(() => {
+    const url = buildActivityExportCsvUrl({
+      tool_name: globalFilterTool.trim() || undefined,
+      decision: globalFilterDecision || undefined,
+      initiator_kind: globalFilterInitiator || undefined,
+    })
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }, [globalFilterDecision, globalFilterInitiator, globalFilterTool])
+
   const classes = ['orin-activity-center', className].filter(Boolean).join(' ')
 
   return (
@@ -1476,11 +1547,73 @@ export function OrinActivityCenter({
                   className="orin-activity-center__section"
                   data-testid="orin-activity-center-audit"
                 >
-                  <h3 className="orin-activity-center__section-title">
-                    Decisões recentes ({auditRows.length})
-                  </h3>
+                  <div className="orin-activity-center__card-head">
+                    <h3 className="orin-activity-center__section-title">
+                      Decisões recentes ({auditRows.length})
+                    </h3>
+                    <button
+                      type="button"
+                      className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                      data-testid="activity-export-csv-btn"
+                      onClick={handleExportCsv}
+                    >
+                      Exportar CSV
+                    </button>
+                  </div>
+                  <div className="orin-activity-center__actions" data-testid="activity-global-filters">
+                    <input
+                      type="text"
+                      placeholder="Filtrar ferramenta"
+                      value={globalFilterTool}
+                      onChange={(e) => setGlobalFilterTool(e.target.value)}
+                      data-testid="activity-filter-tool"
+                    />
+                    <select
+                      aria-label="Filtrar decisão"
+                      value={globalFilterDecision}
+                      onChange={(e) => setGlobalFilterDecision(e.target.value)}
+                      data-testid="activity-filter-decision"
+                    >
+                      <option value="">Todas decisões</option>
+                      <option value="allow">Permitidas</option>
+                      <option value="ask">Perguntadas</option>
+                      <option value="deny">Negadas</option>
+                    </select>
+                    <select
+                      aria-label="Filtrar origem"
+                      value={globalFilterInitiator}
+                      onChange={(e) => setGlobalFilterInitiator(e.target.value)}
+                      data-testid="activity-filter-initiator"
+                    >
+                      <option value="">Todas origens</option>
+                      <option value="person">Pessoa</option>
+                      <option value="schedule">Agenda</option>
+                      <option value="subagent">Subagente</option>
+                      <option value="channel">Canal</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                      data-testid="activity-filter-apply"
+                      disabled={globalLoading}
+                      onClick={() => void loadGlobalActivity()}
+                    >
+                      {globalLoading ? 'Buscando...' : 'Filtrar'}
+                    </button>
+                  </div>
                   <ul className="orin-activity-center__list">
-                    {auditRows.map((row) => (
+                    {(globalActivity.length > 0
+                      ? globalActivity.map((item) => ({
+                          id: item.event_id,
+                          toolName: item.tool_name,
+                          initiatorKind: item.initiator_kind,
+                          channel: item.channel,
+                          decision: item.decision,
+                          status: item.outcome,
+                          summary: item.summary,
+                        }))
+                      : auditRows
+                    ).map((row) => (
                       <li key={row.id} className="orin-activity-center__card">
                         <div className="orin-activity-center__card-head">
                           <span className="orin-activity-center__kind-pill">
@@ -1491,6 +1624,14 @@ export function OrinActivityCenter({
                               .filter(Boolean)
                               .join(' · ')}
                           </span>
+                          <button
+                            type="button"
+                            className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                            data-testid={`activity-why-${row.id}`}
+                            onClick={() => void handleExplainEvent(row.id)}
+                          >
+                            Por quê?
+                          </button>
                         </div>
                         {row.summary && (
                           <p className="orin-activity-center__summary">{row.summary}</p>
@@ -1498,6 +1639,46 @@ export function OrinActivityCenter({
                       </li>
                     ))}
                   </ul>
+                  {explanationLoading && (
+                    <p className="orin-activity-center__summary">Carregando explicação...</p>
+                  )}
+                  {explanationError && (
+                    <p className="orin-activity-center__error" role="alert">
+                      {explanationError}
+                    </p>
+                  )}
+                  {selectedExplanation && (
+                    <aside
+                      className="orin-activity-center__card"
+                      data-testid="activity-explanation-drawer"
+                      aria-label="Explicação da decisão"
+                    >
+                      <div className="orin-activity-center__card-head">
+                        <strong>{selectedExplanation.person_label}</strong>
+                        <button
+                          type="button"
+                          className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                          onClick={() => setSelectedExplanation(null)}
+                        >
+                          Fechar
+                        </button>
+                      </div>
+                      <p className="orin-activity-center__summary">
+                        Camada: {selectedExplanation.layer || '—'}
+                        {selectedExplanation.matched_rule
+                          ? ` · Regra: ${selectedExplanation.matched_rule}`
+                          : ''}
+                        {selectedExplanation.initiator_kind
+                          ? ` · Origem: ${selectedExplanation.initiator_kind}`
+                          : ''}
+                      </p>
+                      {selectedExplanation.reason && (
+                        <p className="orin-activity-center__summary">
+                          {selectedExplanation.reason}
+                        </p>
+                      )}
+                    </aside>
+                  )}
                 </div>
               )}
             </div>
