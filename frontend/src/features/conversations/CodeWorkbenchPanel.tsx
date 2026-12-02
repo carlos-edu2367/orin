@@ -36,6 +36,8 @@ export type CodeWorkbenchPanelProps = {
   terminalEntries?: readonly CodeWorkbenchTerminalEntry[]
   activeTab?: CodeWorkbenchTab
   onTabChange?: (tab: CodeWorkbenchTab) => void
+  /** Optional allowlist of visible tabs (e.g. ['browser'] in Chat mode during a browser handoff). */
+  allowedTabs?: readonly CodeWorkbenchTab[]
   initialPreviewUrl?: string | null
   /** Preview server reported by the agent (PreviewStart / PreviewOpen); wins over initialPreviewUrl. */
   preview?: CodeWorkbenchPreviewState | null
@@ -282,6 +284,7 @@ export function CodeWorkbenchPanel({
   terminalEntries = [],
   activeTab,
   onTabChange,
+  allowedTabs,
   initialPreviewUrl,
   preview: previewProp = null,
   fileChangeToken = null,
@@ -451,7 +454,14 @@ export function CodeWorkbenchPanel({
   const autoReload = autoReloadOverride ?? !hmrDetected
   const showFrame = Boolean(frameUrl) && !previewStarting && !previewFailed
 
-  const currentTab: CodeWorkbenchTab = activeTab ?? internalTab
+  const visibleTabs = useMemo<readonly CodeWorkbenchTab[]>(
+    () => (allowedTabs && allowedTabs.length > 0 ? allowedTabs : ['preview', 'files', 'terminal', 'browser']),
+    [allowedTabs],
+  )
+  const requestedTab: CodeWorkbenchTab = activeTab ?? internalTab
+  const currentTab: CodeWorkbenchTab = visibleTabs.includes(requestedTab)
+    ? requestedTab
+    : (visibleTabs[0] ?? 'browser')
 
   const updateUserUrl = (patch: Partial<Omit<UserUrlState, 'token'>>) => {
     setUserUrl((current) => {
@@ -593,6 +603,7 @@ export function CodeWorkbenchPanel({
         data-testid="code-workbench-tabs"
         className="code-workbench__tabs"
       >
+        {visibleTabs.includes('preview') && (
         <button
           type="button"
           role="tab"
@@ -606,6 +617,8 @@ export function CodeWorkbenchPanel({
             <span className={previewStarting ? 'code-workbench__tab-dot is-starting' : 'code-workbench__tab-dot is-live'} aria-hidden="true" />
           )}
         </button>
+        )}
+        {visibleTabs.includes('files') && (
         <button
           type="button"
           role="tab"
@@ -617,6 +630,8 @@ export function CodeWorkbenchPanel({
           <span>Arquivos</span>
           {changedCount > 0 && <span className="code-workbench__tab-count">{changedCount}</span>}
         </button>
+        )}
+        {visibleTabs.includes('terminal') && (
         <button
           type="button"
           role="tab"
@@ -628,6 +643,8 @@ export function CodeWorkbenchPanel({
           <span>Terminal</span>
           {terminalRunning && <span className="code-workbench__tab-dot is-starting" aria-hidden="true" />}
         </button>
+        )}
+        {visibleTabs.includes('browser') && (
         <button
           type="button"
           role="tab"
@@ -638,6 +655,7 @@ export function CodeWorkbenchPanel({
         >
           <span>Navegador</span>
         </button>
+        )}
         {onClose && (
           <button
             type="button"

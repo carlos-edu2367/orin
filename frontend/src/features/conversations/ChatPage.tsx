@@ -61,6 +61,7 @@ import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LiveVoiceStage } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
 import { ContextIndicator } from './ContextIndicator'
+import { getPendingBrowserHandoffKey } from './BrowserHandoffCard'
 import { ChatMessageRow } from './ChatMessageRow'
 import { PushNotificationToast, type PushNotice } from './PushNotificationToast'
 import { StatusLineBar } from './StatusLineBar'
@@ -577,10 +578,22 @@ export function ChatPage() {
   const [teamPaused, setTeamPaused] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [workbenchTab, setWorkbenchTab] = useState<CodeWorkbenchTab>('preview')
+  const [browserHandoffOpenedForKey, setBrowserHandoffOpenedForKey] = useState<string | null>(null)
+  const pendingBrowserHandoffKey = useMemo(
+    () => getPendingBrowserHandoffKey(activity.events),
+    [activity.events],
+  )
   const handleOpenBrowserTab = useCallback(() => {
-    setWorkbenchOpen(true)
-    setWorkbenchTab('browser')
-  }, [])
+    if (conversationMode === 'code') {
+      setWorkbenchOpen(true)
+      setWorkbenchTab('browser')
+      return
+    }
+    if (pendingBrowserHandoffKey !== null) {
+      setBrowserHandoffOpenedForKey(pendingBrowserHandoffKey)
+      setWorkbenchTab('browser')
+    }
+  }, [conversationMode, pendingBrowserHandoffKey])
   const [selectedWorkbenchFile, setSelectedWorkbenchFile] = useState<string | null>(null)
   const [changedFilesExpanded, setChangedFilesExpanded] = useState(false)
   const [selectionFor, setSelectionFor] = useState('')
@@ -601,6 +614,7 @@ export function ChatPage() {
     setTeamPaused(false)
     setWorkbenchOpen(false)
     setWorkbenchTab('preview')
+    setBrowserHandoffOpenedForKey(null)
     setSelectedWorkbenchFile(null)
     setChangedFilesExpanded(false)
     setHasOlderActivities(false)
@@ -1861,7 +1875,12 @@ export function ChatPage() {
     setWorkbenchTab('preview')
   }, [conversationMode, running, workbenchPreview?.token])
 
-  const isCodeSplit = conversationMode === 'code' && workbenchOpen
+  const showBrowserOnlyWorkbench =
+    conversationMode !== 'code' &&
+    pendingBrowserHandoffKey !== null &&
+    browserHandoffOpenedForKey === pendingBrowserHandoffKey
+  const showWorkbench = (conversationMode === 'code' && workbenchOpen) || showBrowserOnlyWorkbench
+  const isCodeSplit = showWorkbench
   const chatMainRef = useRef<HTMLElement | null>(null)
   const {
     width: chatPaneWidth,
@@ -2582,6 +2601,7 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onOpenBrowserTab={handleOpenBrowserTab}
                   />
                 )
             })()}
@@ -2957,7 +2977,7 @@ export function ChatPage() {
         />
         <StatusLineBar client={client} conversationId={conversationId} refreshKey={`${running ? 'running' : 'idle'}:${conversation?.turns.length ?? 0}`} />
       </footer>}
-      {!loadFailure && conversationMode === 'code' && workbenchOpen && (
+      {!loadFailure && showWorkbench && (
         <>
           <PaneSplitter
             value={chatPaneWidth}
@@ -2971,8 +2991,9 @@ export function ChatPage() {
           <CodeWorkbenchPanel
             files={codeWorkbenchFiles}
             terminalEntries={codeWorkbenchTerminalEntries}
-            activeTab={workbenchTab}
+            activeTab={showBrowserOnlyWorkbench ? 'browser' : workbenchTab}
             onTabChange={setWorkbenchTab}
+            allowedTabs={showBrowserOnlyWorkbench ? ['browser'] : undefined}
             initialPreviewUrl={detectedPreviewUrl}
             preview={workbenchPreview ?? null}
             conversationId={conversationId}
@@ -2982,7 +3003,13 @@ export function ChatPage() {
             running={running}
             selectedFilePath={selectedWorkbenchFile}
             onSelectFile={setSelectedWorkbenchFile}
-            onClose={() => setWorkbenchOpen(false)}
+            onClose={() => {
+              if (showBrowserOnlyWorkbench) {
+                setBrowserHandoffOpenedForKey(null)
+              } else {
+                setWorkbenchOpen(false)
+              }
+            }}
           />
         </>
       )}

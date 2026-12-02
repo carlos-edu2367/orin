@@ -1290,7 +1290,7 @@ export const TurnTimeline = memo(function TurnTimeline({
       return <SkillProposalCard info={skillProposalInfo} client={client} />
     }
 
-    const browserHandoffEvent = group.events.find((ev) => extractBrowserHandoffInfo(ev) !== null)
+    const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
     const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
     if (browserHandoffEvent && browserHandoffInfo) {
       return (

@@ -1371,6 +1371,35 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
       if (v !== undefined && !(k in extraPayload)) extraPayload[k] = v
     }
   }
+  if (
+    type === 'browser.handoff.requested' ||
+    payload.waiting_human_handoff !== undefined ||
+    payload.handoff_request_id !== undefined ||
+    payload.browser_handoff !== undefined ||
+    (payload.tool_payload && typeof payload.tool_payload === 'object' && !Array.isArray(payload.tool_payload))
+  ) {
+    if (typeof payload.waiting_human_handoff === 'boolean') extraPayload.waiting_human_handoff = payload.waiting_human_handoff
+    const handoffRequestId = optionalText(payload.handoff_request_id, 128)
+    if (handoffRequestId) extraPayload.handoff_request_id = handoffRequestId
+    const handoffKind = optionalText(payload.handoff_kind, 32)
+    if (handoffKind) extraPayload.handoff_kind = handoffKind
+    const handoffStatus = optionalText(payload.handoff_status, 32)
+    if (handoffStatus) extraPayload.handoff_status = handoffStatus
+    const handoffReason = optionalText(payload.reason, 1000)
+    if (handoffReason) extraPayload.reason = handoffReason
+    const fieldLabel = optionalText(payload.field_label, 255)
+    if (fieldLabel) extraPayload.field_label = fieldLabel
+    const fieldRef = optionalText(payload.field_ref, 128)
+    if (fieldRef) extraPayload.field_ref = fieldRef
+    const snapshotId = optionalText(payload.snapshot_id, 64)
+    if (snapshotId) extraPayload.snapshot_id = snapshotId
+    if (payload.browser_handoff && typeof payload.browser_handoff === 'object' && !Array.isArray(payload.browser_handoff)) {
+      extraPayload.browser_handoff = payload.browser_handoff
+    }
+    if (payload.tool_payload && typeof payload.tool_payload === 'object' && !Array.isArray(payload.tool_payload)) {
+      extraPayload.tool_payload = payload.tool_payload
+    }
+  }
   if (Object.keys(extraPayload).length > 0) {
     event.payload = {
       ...(event.payload ?? {}),

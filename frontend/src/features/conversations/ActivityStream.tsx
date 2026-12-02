@@ -18,6 +18,7 @@ import {
   type FriendDeliveryItem,
 } from './FriendDeliveryCard'
 import { McpApprovalCard } from './McpApprovalCard'
+import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MemoryLearnedCard } from './MemoryLearnedCard'
 import { PluginApprovalCard } from './PluginApprovalCard'
 import { ToolPermissionCard } from './ToolPermissionCard'
@@ -39,6 +40,7 @@ export type CodeSessionProposalContext = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onOpenBrowserTab?: () => void
 }
 
 type ActivityStreamProps = {
@@ -67,6 +69,7 @@ type ActivityStreamProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onOpenBrowserTab?: () => void
 }
 
 const DEFAULT_LIMIT = 120
@@ -103,6 +106,7 @@ export function ActivityStream({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  onOpenBrowserTab,
 }: ActivityStreamProps) {
   const groups = useMemo(() => {
     const summarized = summarizeActivities(events)
@@ -141,6 +145,7 @@ export function ActivityStream({
                 onAskAgentToResolveMerge,
                 friendDeliveries,
                 onOpenTargetConversation,
+                onOpenBrowserTab,
               },
             )}
           </li>
@@ -166,6 +171,18 @@ export function renderActivityGroup(
   codeSessionContext?: CodeSessionProposalContext,
 ) {
   const first = group.events[0]
+  const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
+  const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
+  if (browserHandoffEvent && browserHandoffInfo) {
+    return (
+      <BrowserHandoffCard
+        info={browserHandoffInfo}
+        conversationId={conversationId ?? ''}
+        client={codeSessionContext?.client}
+        onOpenBrowserTab={codeSessionContext?.onOpenBrowserTab}
+      />
+    )
+  }
   if (first.toolPermission) {
     const latest = group.events[group.events.length - 1] ?? first
     const isResolved =

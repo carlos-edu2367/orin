@@ -130,6 +130,7 @@ export type AgentActivityEventType =
   | 'assistant.segments_finalized'
   | 'turn.cancelled'
   | 'turn.waiting_user'
+  | 'browser.handoff.requested'
   | 'assistant.delta'
   | 'assistant.completed'
   | 'agent.thought_delta'
@@ -515,7 +516,7 @@ export function stateFor(type: string, status?: string, errorCode?: string | nul
   if (type === 'turn.failed' || type === 'TURN_FAILED' || type === 'delegation.failed') {
     return errorCode === 'TURN_CANCELLED' || status === 'cancelled' ? 'cancelled' : 'failed'
   }
-  if (type === 'turn.waiting_user' || type === 'tool.permission_required') return 'waiting_user'
+  if (type === 'turn.waiting_user' || type === 'tool.permission_required' || type === 'browser.handoff.requested') return 'waiting_user'
   if (type === 'tool.requested' || type === 'tool.started' || type === 'tool.progressed') return 'waiting_tool'
   if (type === 'tool.finished') {
     if (status === 'cancelled') return 'cancelled'

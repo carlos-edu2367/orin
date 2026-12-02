@@ -75,6 +75,57 @@ export function extractBrowserHandoffInfo(
   }
 }
 
+const TERMINAL_HANDOFF_STATUSES = new Set(['released', 'secret_submitted', 'cancelled', 'expired'])
+
+export function getPendingBrowserHandoffKey(
+  events: readonly ConversationActivityEvent[],
+): string | null {
+  const pending = new Set<string>()
+  let latestPendingKey: string | null = null
+
+  for (const event of events) {
+    const info = extractBrowserHandoffInfo(event)
+    if (!info) continue
+    const key = info.requestId || event.invocationId || event.eventId
+    const eventPayload =
+      event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
+        ? (event.payload as Record<string, unknown>)
+        : null
+    const toolPayload =
+      eventPayload?.tool_payload &&
+      typeof eventPayload.tool_payload === 'object' &&
+      !Array.isArray(eventPayload.tool_payload)
+        ? (eventPayload.tool_payload as Record<string, unknown>)
+        : null
+    const waitingFlag =
+      toolPayload && 'waiting_human_handoff' in toolPayload
+        ? toolPayload.waiting_human_handoff
+        : eventPayload && 'waiting_human_handoff' in eventPayload
+          ? eventPayload.waiting_human_handoff
+          : undefined
+    const isResolved =
+      (info.status !== undefined && TERMINAL_HANDOFF_STATUSES.has(info.status)) ||
+      waitingFlag === false ||
+      (event.type === 'tool.finished' && waitingFlag !== true)
+    if (isResolved) {
+      pending.delete(key)
+      if (latestPendingKey === key) {
+        latestPendingKey = pending.size > 0 ? Array.from(pending).pop() ?? null : null
+      }
+    } else {
+      pending.add(key)
+      latestPendingKey = key
+    }
+  }
+  return latestPendingKey
+}
+
+export function hasPendingBrowserHandoff(
+  events: readonly ConversationActivityEvent[],
+): boolean {
+  return getPendingBrowserHandoffKey(events) !== null
+}
+
 export type BrowserHandoffCardProps = {
   info: BrowserHandoffCardInfo
   conversationId: string
