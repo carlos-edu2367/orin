@@ -75,7 +75,7 @@ import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
 import { useTheme } from '../../app/ThemeContext'
 import { noticeForEvent, resolvePermissionRequestId } from '../notifications/agentNotices'
-import { hasPendingAttentionInUi } from '../notifications/pendingAttention'
+import { hasPendingAttentionInUi, setActiveScreenPendingAttention } from '../notifications/pendingAttention'
 import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
 import { TurnTimeline } from './TurnTimeline'
@@ -617,7 +617,8 @@ export function ChatPage() {
               && !shownNoticesRef.current.has(event.eventId)) {
               shownNoticesRef.current.add(event.eventId)
               const body = event.notificationMessage
-              if (!(codeSystemNotifications && windowIsAway() && notifySystem({
+              const hasPendingApproval = pendingAttentionStateRef.current.pending
+              if (!(!hasPendingApproval && codeSystemNotifications && windowIsAway() && notifySystem({
                 title: 'Orin',
                 body,
                 conversationId,
@@ -1400,6 +1401,10 @@ export function ChatPage() {
     pendingAttentionStateRef.current = {
       conversationId,
       pending: hasPendingAttention,
+    }
+    setActiveScreenPendingAttention(conversationId, hasPendingAttention)
+    return () => {
+      setActiveScreenPendingAttention(conversationId, false)
     }
   }, [conversationId, hasPendingAttention])
 

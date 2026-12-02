@@ -446,6 +446,41 @@ class GoalController:
         fresh = self._runs.get_run(run.run_id)
         return self._status(self._view(fresh or run))
 
+    def auto_resume_waiting_user(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        turn_id: str | None = None,
+    ) -> GoalStatus | None:
+        """Auto-resume a parked goal (state='interrupted', stop_reason='waiting_user') when the human replies (R-57)."""
+        if self._active(conversation_id, user_id) is not None:
+            return None
+        runs = self._goal_runs(conversation_id, user_id)
+        run = runs[0] if runs else None
+        if run is None or run.state != "interrupted" or run.stop_reason != "waiting_user":
+            return None
+        view = self._view(run)
+        self._runs.set_run_state(run.run_id, "running")
+        opened = len(view.resumes) + 1
+        self._write_step(
+            run.run_id,
+            STEP_RESUME,
+            f"{run.run_id}:auto-resume:{opened}",
+            state="succeeded",
+            output={
+                "max_tokens": view.cap,
+                "spent_before": view.run.used_tokens,
+                "turns_base": len(view.turns),
+                "evals_base": len(view.evals),
+                "auto_resumed": True,
+            },
+        )
+        if turn_id:
+            self._runs.bind_turn(run.run_id, turn_id)
+        fresh = self._runs.get_run(run.run_id)
+        return self._status(self._view(fresh or run))
+
     # ------------------------------------------------------------------------------------------ the hook
     def after_turn(self, turn: Mapping[str, Any], result_state: str) -> str:
         """Called once per ended turn by the worker; returns a short label of what it did (for logs and tests)."""
@@ -574,6 +609,15 @@ class GoalController:
 
     def _stop(self, view: _View, turn: Mapping[str, Any], state: str, reason: str) -> str:
         self._runs.set_run_state(view.run.run_id, state, stop_reason=reason)
+        if state == "succeeded":
+            engine = getattr(self._runs, "engine", None) or getattr(self._runs, "_engine", None)
+            if engine is not None:
+                try:
+                    from agentos.scheduler.scheduled_chats import ScheduledChatService
+
+                    ScheduledChatService(engine).pause_for_completed_goal(view.run.run_id)
+                except Exception:  # noqa: BLE001 - pausing linked schedules must never fail goal completion
+                    logger.warning("could not pause schedules linked to goal %s", view.run.run_id, exc_info=True)
         self._emit(turn, self._finished_event(self._view(view.run)))
         return reason
 

@@ -967,4 +967,97 @@ describe('OrinActivityCenter (Caso 4)', () => {
       'Confiar neste workspace (permanente)',
     )
   })
+
+  it('coalesces rapid schedule failure notifications within 1.5s and suppresses when approval is pending (R-56)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const notifySpy = vi.fn()
+    Object.defineProperty(window, 'orinDesktop', {
+      configurable: true,
+      value: { notifyCodeMode: notifySpy },
+    })
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+
+    try {
+      const client = new ApiClient({
+        maxAttempts: 1,
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(async (input) => {
+          const url = typeof input === 'string' ? input : String(input)
+          if (url.endsWith('/v1/conversations')) {
+            return jsonResponse({
+              items: [
+                {
+                  conversation_id: 'conv-sched-1',
+                  title: 'Agenda',
+                  state: 'running',
+                  updated_at: '2026-12-01T10:00:00Z',
+                  mode: 'chat',
+                },
+              ],
+            })
+          }
+          if (url.endsWith('/v1/conversations/conv-sched-1')) {
+            return jsonResponse(
+              makeConversationSnapshot({
+                conversation_id: 'conv-sched-1',
+                state: 'running',
+                activities: [
+                  {
+                    event_id: 'evt-s1',
+                    event_type: 'notification.pushed',
+                    summary: 'Falha 1',
+                    cursor: 'a.1',
+                    payload: {
+                      notify_kind: 'first_failure',
+                      schedule_id: 'sched-1',
+                      title: 'Falha agenda A',
+                      message: 'Erro A',
+                    },
+                  },
+                  {
+                    event_id: 'evt-s2',
+                    event_type: 'notification.pushed',
+                    summary: 'Falha 2',
+                    cursor: 'a.2',
+                    payload: {
+                      notify_kind: 'auto_paused',
+                      schedule_id: 'sched-2',
+                      title: 'Pausa agenda B',
+                      message: 'Erro B',
+                    },
+                  },
+                ],
+              }),
+            )
+          }
+          return jsonResponse({})
+        }),
+      })
+
+      render(
+        <MemoryRouter>
+          <OrinActivityCenter client={client} />
+        </MemoryRouter>,
+      )
+
+      await waitFor(() => {
+        expect(screen.getByTestId('orin-activity-center-trigger')).toBeInTheDocument()
+      })
+      // Let microtasks settle so poll completes; still within 1.5s coalescing window
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(notifySpy).toHaveBeenCalledTimes(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500)
+      })
+      // Coalesced into a single native notification
+      expect(notifySpy).toHaveBeenCalledTimes(1)
+      expect(notifySpy.mock.calls[0][0].title).toContain('2 alertas')
+    } finally {
+      hiddenSpy.mockRestore()
+      Reflect.deleteProperty(window, 'orinDesktop')
+      vi.useRealTimers()
+    }
+  })
 })

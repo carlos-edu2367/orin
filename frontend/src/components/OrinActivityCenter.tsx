@@ -30,7 +30,8 @@ import {
   type LaunchSpecPreview,
 } from '../features/conversations/activityTypes'
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
-import { notifySystem } from '../features/notifications/systemNotify'
+import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
+import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -551,6 +552,34 @@ export function OrinActivityCenter({
   const [explanationError, setExplanationError] = useState<string | null>(null)
   const [latestLintReport, setLatestLintReport] = useState<LatestInstructionLintReport | null>(null)
   const seenLintReportIdRef = useRef<number | null>(null)
+  const coalescedNoticesRef = useRef<SystemNotice[]>([])
+  const coalesceTimerRef = useRef<number | null>(null)
+  const approvalsCountRef = useRef<number>(0)
+
+  const enqueueCoalescedSystemNotice = useCallback((notice: SystemNotice) => {
+    if (approvalsCountRef.current > 0 || hasPendingApprovalOnActiveScreen()) {
+      return
+    }
+    coalescedNoticesRef.current.push(notice)
+    if (coalesceTimerRef.current !== null) return
+    coalesceTimerRef.current = window.setTimeout(() => {
+      coalesceTimerRef.current = null
+      const batch = coalescedNoticesRef.current.splice(0, coalescedNoticesRef.current.length)
+      if (batch.length === 0) return
+      if (approvalsCountRef.current > 0 || hasPendingApprovalOnActiveScreen()) return
+      if (batch.length === 1) {
+        notifySystem(batch[0])
+        return
+      }
+      const first = batch[0]
+      notifySystem({
+        ...first,
+        title: `Orin · ${batch.length} alertas`,
+        body: batch.map((n) => n.title).slice(0, 3).join(' • '),
+        tag: 'orin:activity:coalesced',
+      })
+    }, 1500)
+  }, [])
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef<boolean>(true)
@@ -887,17 +916,19 @@ export function OrinActivityCenter({
 
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
     setApprovals(nextApprovals)
+    approvalsCountRef.current = nextApprovals.length
     setUnreadUpdates(nextUnread)
     setAuditRows(oneRowPerAttempt(nextAuditRows).slice(-20))
     setScheduleAlerts(nextScheduleAlerts.slice(-10))
     const windowUnfocused =
       typeof document !== 'undefined' &&
       (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()))
+    const hasPendingApproval = nextApprovals.length > 0 || hasPendingApprovalOnActiveScreen()
     for (const alert of nextScheduleAlerts) {
       if (seenScheduleAlertIdsRef.current.has(alert.id)) continue
       seenScheduleAlertIdsRef.current.add(alert.id)
-      if (windowUnfocused) {
-        notifySystem({
+      if (windowUnfocused && !hasPendingApproval) {
+        enqueueCoalescedSystemNotice({
           title: alert.title,
           body: alert.message,
           conversationId: alert.conversationId,
@@ -907,7 +938,7 @@ export function OrinActivityCenter({
         })
       }
     }
-  }, [apiClient, activeConversationId])
+  }, [apiClient, activeConversationId, enqueueCoalescedSystemNotice])
 
   useEffect(() => {
     mountedRef.current = true
@@ -927,6 +958,11 @@ export function OrinActivityCenter({
 
     return () => {
       mountedRef.current = false
+      if (coalesceTimerRef.current !== null) {
+        window.clearTimeout(coalesceTimerRef.current)
+        coalesceTimerRef.current = null
+      }
+      coalescedNoticesRef.current = []
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
       window.clearInterval(intervalId)
@@ -1102,7 +1138,7 @@ export function OrinActivityCenter({
           setLatestLintReport(report)
           if (seenLintReportIdRef.current !== report.id) {
             seenLintReportIdRef.current = report.id
-            void notifySystem({
+            enqueueCoalescedSystemNotice({
               title: 'Orin · Contradições de memória detectadas',
               body: `${report.contradiction_count} contradição(ões) encontrada(s) nas instruções do workspace.`,
             })
@@ -1117,7 +1153,7 @@ export function OrinActivityCenter({
     return () => {
       active = false
     }
-  }, [apiClient, open])
+  }, [apiClient, open, enqueueCoalescedSystemNotice])
 
   const loadGlobalActivity = useCallback(async () => {
     setGlobalLoading(true)

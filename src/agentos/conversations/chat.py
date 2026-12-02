@@ -4432,6 +4432,17 @@ class ChatApplication:
                     "requested_at": datetime.now(UTC),
                     "input_ref": f"conversation-turn:{receipt.turn_id}:input",
                 })
+        if turn_kind not in {"compact", "shell", "pipeline"} and not str(idempotency_key or "").startswith("goal:"):
+            try:
+                from agentos.pipelines.goal import GoalController
+
+                GoalController.from_store(self.store, user_id=user_id).auto_resume_waiting_user(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    turn_id=receipt.turn_id,
+                )
+            except Exception:
+                pass
         return receipt
     def request_compaction(self, user_id: str, conversation_id: str, instructions: str, idempotency_key: str):
         """/compact [instructions]: a turn that only summarizes the conversation so far."""
@@ -5213,6 +5224,17 @@ def _app_send_with_optional_live_mode(
                 "requested_at": datetime.now(UTC),
                 "input_ref": f"conversation-turn:{receipt.turn_id}:input",
             })
+    if turn_kind not in {"compact", "shell", "pipeline"} and not str(idempotency_key or "").startswith("goal:"):
+        try:
+            from agentos.pipelines.goal import GoalController
+
+            GoalController.from_store(self.store, user_id=user_id).auto_resume_waiting_user(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                turn_id=receipt.turn_id,
+            )
+        except Exception:
+            pass
     return receipt
 
 

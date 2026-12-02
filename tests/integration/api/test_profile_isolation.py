@@ -162,6 +162,7 @@ SCOPED = {
     ("POST", "/v1/memory/consolidate"),
     ("GET", "/v1/memory/consolidate/status"),
     ("GET", "/v1/onboarding/status"),
+    ("GET", "/v1/schedules/health"),
     ("GET", "/v1/settings/web-search"),
     ("PUT", "/v1/settings/web-search"),
     ("DELETE", "/v1/settings/web-search/key"),

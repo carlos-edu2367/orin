@@ -17,12 +17,14 @@ import {
   formatModelDisplayName,
   formatProviderShort,
   formatTimezoneShort,
+  getSchedulesHealth,
   listScheduledChats,
   listScheduleRuns,
   runScheduleNow,
   summarizeScheduleMessage,
   updateScheduledChat,
   type ScheduledChat,
+  type ScheduleHealthResponse,
   type ScheduleRecurrence,
   type ScheduleRun,
 } from '../../api/schedules'
@@ -186,6 +188,10 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
   const [timezone, setTimezone] = useState(DEFAULT_TIMEZONE)
   const [misfireGraceSeconds, setMisfireGraceSeconds] = useState('')
   const [misfireGraceTouched, setMisfireGraceTouched] = useState(false)
+  const [goalRunId, setGoalRunId] = useState('')
+  const [goalLinkConsent, setGoalLinkConsent] = useState(false)
+  const [autoPauseOnGoalComplete, setAutoPauseOnGoalComplete] = useState(true)
+  const [scheduleHealth, setScheduleHealth] = useState<ScheduleHealthResponse | null>(null)
 
   // Interaction feedback states
   const [saving, setSaving] = useState(false)
@@ -233,10 +239,17 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
       .finally(() => {
         if (active) setLoading(false)
       })
+    void getSchedulesHealth(client)
+      .then((health) => {
+        if (active) setScheduleHealth(health)
+      })
+      .catch(() => {
+        // Optional endpoint in legacy mocks
+      })
     return () => {
       active = false
     }
-  }, [reload])
+  }, [client, reload])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -466,6 +479,12 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
         resetToCreateMode()
         showNotice('Agendamento atualizado.')
       } else {
+        const trimmedGoalId = goalRunId.trim()
+        if (trimmedGoalId && !goalLinkConsent) {
+          setError('Confirme o consentimento explícito para vincular esta agenda a um /goal.')
+          setSaving(false)
+          return
+        }
         await createScheduledChat(client, {
           message: trimmed,
           provider: provider as ProviderName,
@@ -474,11 +493,21 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           recurrence,
           project_id: projectId || null,
           ...(parsedGrace !== undefined ? { misfire_grace_seconds: parsedGrace } : {}),
+          ...(trimmedGoalId
+            ? {
+                goal_run_id: trimmedGoalId,
+                auto_pause_on_goal_complete: autoPauseOnGoalComplete,
+                goal_link_consent: goalLinkConsent,
+              }
+            : {}),
         })
         setMessage('')
         setFireAt('')
         setMisfireGraceSeconds('')
         setMisfireGraceTouched(false)
+        setGoalRunId('')
+        setGoalLinkConsent(false)
+        setAutoPauseOnGoalComplete(true)
         await reload()
         showNotice('Nova ação agendada.')
       }
@@ -625,6 +654,17 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           + Nova ação
         </button>
       </header>
+
+      {scheduleHealth && !scheduleHealth.healthy && (
+        <div
+          role="status"
+          data-testid="schedules-health-warning"
+          className="mb-3 rounded-lg border border-[var(--status-warning)] bg-[var(--surface-raised)] px-3 py-2 text-xs text-[var(--text-primary)]"
+        >
+          <strong>Worker de agendas indisponível:</strong>{' '}
+          {scheduleHealth.detail || 'O processo responsável por disparar ações agendadas não respondeu recentemente.'}
+        </div>
+      )}
 
       <div className="schedules-ref09__toolbar">
         <div className="schedules-ref09__tabs" role="tablist" aria-label="Filtro de ações agendadas">
@@ -1010,6 +1050,49 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
                   }}
                 />
               </label>
+            )}
+
+            {!editingId && (
+              <div className="schedules-drawer__field" data-testid="schedule-goal-link-section">
+                <label className="schedules-drawer__field" htmlFor="schedule-goal-run-id">
+                  <span>Vincular a um /goal (opcional)</span>
+                  <input
+                    id="schedule-goal-run-id"
+                    type="text"
+                    maxLength={64}
+                    placeholder="ID do goal (ex.: goal-abc123)"
+                    aria-label="Vincular a um goal"
+                    data-testid="schedule-goal-run-id-input"
+                    value={goalRunId}
+                    onChange={(event) => {
+                      setGoalRunId(event.target.value)
+                      if (!event.target.value.trim()) setGoalLinkConsent(false)
+                    }}
+                  />
+                </label>
+                {goalRunId.trim() !== '' && (
+                  <div className="flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={goalLinkConsent}
+                        onChange={(event) => setGoalLinkConsent(event.target.checked)}
+                        data-testid="schedule-goal-consent-checkbox"
+                      />
+                      <span>Autorizo vincular esta agenda ao /goal informado.</span>
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={autoPauseOnGoalComplete}
+                        onChange={(event) => setAutoPauseOnGoalComplete(event.target.checked)}
+                        data-testid="schedule-goal-autopause-checkbox"
+                      />
+                      <span>Pausar agenda automaticamente quando o /goal for concluído.</span>
+                    </label>
+                  </div>
+                )}
+              </div>
             )}
 
             <div className="schedules-drawer__actions">

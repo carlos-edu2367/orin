@@ -94,10 +94,10 @@ def test_a_recurring_run_waits_while_its_conversation_is_busy() -> None:
     conversation_id, _ = _conversation_with_turn_in_state(engine, "running")
     service = ScheduledChatService(engine, clock=lambda: now)
     receipt = service.create("user-1", ScheduledChatInput(
-        "check the deploy", "openrouter", "model-1", "UTC", "cron", cron="*/5 * * * *",
+        "check the deploy", "openrouter", "model-1", "UTC", "cron", cron="*/15 * * * *",
         conversation_id=conversation_id, source="cron",
     ), idempotency_key="cron-busy")
-    due_at = now + timedelta(minutes=6)
+    due_at = now + timedelta(minutes=16)
     before = _schedule_row(engine, receipt["schedule_id"])
 
     assert service.run_due(worker_id="w", due_before=due_at) == ()
@@ -150,7 +150,7 @@ def test_a_three_hour_gap_fires_a_cron_schedule_once() -> None:
     clock = {"now": now}
     service = ScheduledChatService(engine, clock=lambda: clock["now"])
     receipt = service.create("user-1", ScheduledChatInput(
-        "check the deploy", "openrouter", "model-1", "UTC", "cron", cron="*/5 * * * *",
+        "check the deploy", "openrouter", "model-1", "UTC", "cron", cron="*/15 * * * *",
         conversation_id=conversation_id, ends_at=now + timedelta(days=7), source="cron",
     ), idempotency_key="cron-gap")
 

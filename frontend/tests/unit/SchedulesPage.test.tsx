@@ -591,4 +591,83 @@ describe('SchedulesPage', () => {
     expect(runsList).toHaveTextContent('SUCCEEDED')
     expect(runsList).toHaveTextContent('Manual')
   })
+
+  it('shows worker health warning banner when /v1/schedules/health is unhealthy and requires explicit consent to link a /goal (R-55, R-57)', async () => {
+    const createdBodies: Array<Record<string, unknown>> = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : String(input), 'http://test.local')
+      const method = String(init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/v1/schedules/health' && method === 'GET') {
+        return json({ healthy: false, detail: 'scheduler-worker heartbeat stale', components: ['scheduler-worker'], maximum_age_seconds: 30 })
+      }
+      if (url.pathname === '/v1/providers/openrouter/models') {
+        return json({
+          items: [
+            {
+              provider: 'openrouter',
+              model_id: 'model-1',
+              display_name: 'Model 1',
+              context_window: 128000,
+              capabilities: ['tools'],
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+              pricing: null,
+              is_favorite: true,
+              refreshed_at: null,
+              route_kind: 'model',
+            },
+          ],
+        })
+      }
+      if (url.pathname === '/v1/projects') return json({ items: [] })
+      if (url.pathname === '/v1/schedules' && method === 'GET') return json({ items: [] })
+      if (url.pathname === '/v1/schedules' && method === 'POST') {
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+        createdBodies.push(body)
+        return json({
+          schedule_id: 'sched-goal-1',
+          state: 'ACTIVE',
+          next_fire_at: '2026-08-20T09:00:00Z',
+          recurrence: 'cron',
+          project_id: null,
+          message: body.message ?? '',
+          provider: 'openrouter',
+          model_id: 'model-1',
+          conversation_id: null,
+          timezone: 'America/Sao_Paulo',
+          cron: '0 9 * * 1-5',
+          source: 'user',
+          goal_run_id: body.goal_run_id ?? null,
+          auto_pause_on_goal_complete: true,
+        }, 201)
+      }
+      return json({ items: [] })
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/schedules']}>
+        <SchedulesPage />
+      </MemoryRouter>,
+    )
+
+    // Worker health banner is displayed
+    const warning = await screen.findByTestId('schedules-health-warning')
+    expect(warning).toHaveTextContent(/Worker de agendas indisponível/i)
+    expect(warning).toHaveTextContent(/scheduler-worker heartbeat stale/i)
+
+    // Fill message + goal_run_id without consent -> rejected client-side
+    const user = userEvent.setup()
+    await user.type(screen.getByPlaceholderText(/revise as tarefas abertas/i), 'Verificar progresso do goal')
+    await user.type(screen.getByTestId('schedule-goal-run-id-input'), 'goal-xyz-1')
+    await user.click(screen.getByTestId('schedules-submit-button'))
+    expect(createdBodies).toHaveLength(0)
+
+    // Check explicit consent -> POST includes goal_run_id + goal_link_consent: true
+    await user.click(screen.getByTestId('schedule-goal-consent-checkbox'))
+    await user.click(screen.getByTestId('schedules-submit-button'))
+    await waitFor(() => expect(createdBodies).toHaveLength(1))
+    expect(createdBodies[0].goal_run_id).toBe('goal-xyz-1')
+    expect(createdBodies[0].goal_link_consent).toBe(true)
+    expect(createdBodies[0].auto_pause_on_goal_complete).toBe(true)
+  })
 })

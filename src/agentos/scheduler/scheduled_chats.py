@@ -41,6 +41,10 @@ FINAL_SCHEDULE_STATES = ("EXPIRED", "CANCELLED")
 TOOL_SCHEDULE_RETENTION = timedelta(days=7)
 TOOL_SCHEDULE_PRUNE_EVERY = timedelta(hours=1)
 MAX_DISPATCH_ATTEMPTS = 5
+MODEL_MIN_RECURRING_INTERVAL_SECONDS = 15 * 60
+DEFAULT_UI_MIN_INTERVAL_MINUTES = 15
+DEFAULT_MAX_ACTIVE_SCHEDULES = 20
+AUTO_PAUSE_REASON_GOAL_COMPLETED = "goal_completed"
 DISPATCH_BACKOFF_SECONDS: tuple[int, ...] = (60, 300, 900, 1800, 3600)
 CLAIM_LEASE_SECONDS = 300
 MISFIRE_GRACE_FRACTION = 0.25
@@ -88,6 +92,9 @@ class ScheduledChatInput:
     source: str = "user"
     wake_on_pid: int | None = None
     misfire_grace_seconds: int | None = None
+    goal_run_id: str | None = None
+    auto_pause_on_goal_complete: bool = True
+    goal_link_consent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +113,10 @@ class ScheduledChatUpdate:
     state: str | None = None
     misfire_grace_seconds: int | None = None
     misfire_grace_seconds_set: bool = False
+    goal_run_id: str | None = None
+    goal_run_id_set: bool = False
+    auto_pause_on_goal_complete: bool | None = None
+    goal_link_consent: bool = False
 
 
 def _utc(value: datetime) -> datetime:
@@ -281,15 +292,21 @@ class ScheduledChatService:
         if not request.provider.strip() or not request.model_id.strip():
             raise ValueError("provider and model_id are required")
         self._validate_misfire_grace_seconds(request.misfire_grace_seconds)
+        clean_goal_run_id = str(request.goal_run_id or "").strip() or None
+        if clean_goal_run_id is not None:
+            if request.source != "user" or not request.goal_link_consent:
+                raise ValueError("linking a schedule to a /goal requires explicit user consent from the UI")
         next_fire = self.next_fire(request)
         now = self._clock()
         schedule_id, task_id = f"schedule_{uuid4().hex}", f"scheduled_chat_{uuid4().hex}"
         rule = self._rule(request, next_fire)
+        self._enforce_min_interval(rule, request.timezone, next_fire, source=request.source)
         misfire_policy = self._build_misfire_policy(rule, request.timezone, next_fire, request.misfire_grace_seconds)
         with self._engine.begin() as connection:
             existing = connection.execute(select(schedules).where(schedules.c.user_id == user_id, schedules.c.idempotency_key == idempotency_key)).mappings().first()
             if existing is not None:
                 return self._public(existing)
+            self._enforce_max_active(connection, user_id, source=request.source)
             if request.project_id:
                 project = connection.execute(select(projects.c.workspace_id).where(
                     projects.c.project_id == request.project_id,
@@ -324,7 +341,10 @@ class ScheduledChatService:
             connection.execute(insert(scheduled_chat_tasks).values(
                 task_id=task_id, schedule_id=schedule_id, user_id=user_id, message=message,
                 provider=request.provider, model_id=request.model_id, project_id=request.project_id,
-                conversation_id=request.conversation_id, created_at=now, updated_at=now,
+                conversation_id=request.conversation_id,
+                goal_run_id=clean_goal_run_id,
+                auto_pause_on_goal_complete=bool(request.auto_pause_on_goal_complete),
+                created_at=now, updated_at=now,
             ))
         return {
             "schedule_id": schedule_id,
@@ -332,9 +352,120 @@ class ScheduledChatService:
             "next_fire_at": _iso_utc(next_fire),
             "recurrence": request.recurrence,
             "misfire_grace_seconds": misfire_policy.get("grace_seconds"),
+            "goal_run_id": clean_goal_run_id,
+            "auto_pause_on_goal_complete": bool(request.auto_pause_on_goal_complete),
             "last_occurrence_state": None,
             "last_reason_code": None,
         }
+
+    @staticmethod
+    def _schedule_settings() -> tuple[int, int]:
+        """Return (min_interval_minutes, max_active) from user-only settings."""
+        try:
+            from agentos.settings.loader import load_effective_settings
+
+            effective = load_effective_settings(None)
+            data = getattr(effective, "data", effective)
+            raw = data.get("schedules") if isinstance(data, Mapping) else None
+            cfg = raw if isinstance(raw, Mapping) else {}
+        except Exception:
+            cfg = {}
+        raw_min = cfg.get("minIntervalMinutes", DEFAULT_UI_MIN_INTERVAL_MINUTES)
+        raw_max = cfg.get("maxActive", DEFAULT_MAX_ACTIVE_SCHEDULES)
+        min_minutes = (
+            int(raw_min)
+            if isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min >= 1
+            else DEFAULT_UI_MIN_INTERVAL_MINUTES
+        )
+        max_active = (
+            int(raw_max)
+            if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1
+            else DEFAULT_MAX_ACTIVE_SCHEDULES
+        )
+        return min_minutes, max_active
+
+    def _enforce_min_interval(
+        self,
+        rule: dict[str, object],
+        timezone: str,
+        logical_at: datetime,
+        *,
+        source: str,
+    ) -> None:
+        if source in EPHEMERAL_SCHEDULE_SOURCES:
+            return
+        interval = self._interval_seconds_for_rule(rule, timezone, logical_at)
+        if interval is None:
+            return
+        if source == "cron":
+            if interval < MODEL_MIN_RECURRING_INTERVAL_SECONDS:
+                raise ValueError(
+                    "recurring schedules created by the model must have an interval of at least 15 minutes"
+                )
+            return
+        min_minutes, _ = self._schedule_settings()
+        min_seconds = max(60, min_minutes * 60)
+        if interval < min_seconds:
+            raise ValueError(
+                f"recurring schedules must have an interval of at least {min_minutes} minutes"
+            )
+
+    def _enforce_max_active(
+        self,
+        connection,
+        user_id: str,
+        *,
+        source: str,
+        excluding_schedule_id: str | None = None,
+    ) -> None:
+        if source in EPHEMERAL_SCHEDULE_SOURCES:
+            return
+        _, max_active = self._schedule_settings()
+        query = select(schedules.c.schedule_id, schedules.c.rule).where(
+            schedules.c.user_id == user_id,
+            schedules.c.state == "ACTIVE",
+        )
+        if excluding_schedule_id:
+            query = query.where(schedules.c.schedule_id != excluding_schedule_id)
+        rows = connection.execute(query).all()
+        active_count = sum(
+            1
+            for row in rows
+            if str((dict(row.rule or {})).get("source") or "user") not in EPHEMERAL_SCHEDULE_SOURCES
+        )
+        if active_count >= max_active:
+            raise ValueError(f"maximum of {max_active} active schedules reached for this user")
+
+    def pause_for_completed_goal(self, goal_run_id: str) -> int:
+        """Pause every ACTIVE schedule linked to ``goal_run_id`` with ``auto_pause_on_goal_complete=True``."""
+        clean_id = str(goal_run_id or "").strip()
+        if not clean_id:
+            return 0
+        now = _utc(self._clock())
+        with self._engine.begin() as connection:
+            schedule_ids = connection.execute(
+                select(schedules.c.schedule_id)
+                .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
+                .where(
+                    scheduled_chat_tasks.c.goal_run_id == clean_id,
+                    scheduled_chat_tasks.c.auto_pause_on_goal_complete.is_(True),
+                    schedules.c.state == "ACTIVE",
+                )
+            ).scalars().all()
+            if not schedule_ids:
+                return 0
+            connection.execute(
+                update(schedules)
+                .where(schedules.c.schedule_id.in_(list(schedule_ids)))
+                .values(
+                    state="PAUSED",
+                    next_fire_at=None,
+                    auto_paused_reason=AUTO_PAUSE_REASON_GOAL_COMPLETED,
+                    version=schedules.c.version + 1,
+                    updated_at=now,
+                )
+            )
+            return len(schedule_ids)
 
     @staticmethod
     def _validate_misfire_grace_seconds(value: int | None) -> None:
@@ -546,6 +677,10 @@ class ScheduledChatService:
                 "auto_paused_reason": str(row["auto_paused_reason"]) if row.get("auto_paused_reason") else None,
                 "enabled_at": _iso_utc(row.get("enabled_at")),
                 "is_running": sid in running_schedule_ids,
+                "goal_run_id": str(row["goal_run_id"]) if row.get("goal_run_id") else None,
+                "auto_pause_on_goal_complete": bool(
+                    row["auto_pause_on_goal_complete"] if row.get("auto_pause_on_goal_complete") is not None else True
+                ),
                 "created_at": _iso_utc(row["created_at"]),
                 "updated_at": _iso_utc(row["updated_at"]),
             })
@@ -553,9 +688,20 @@ class ScheduledChatService:
 
     def list(self, user_id: str) -> dict[str, object]:
         with self._engine.connect() as connection:
-            rows = connection.execute(select(schedules, scheduled_chat_tasks.c.project_id, scheduled_chat_tasks.c.message, scheduled_chat_tasks.c.provider, scheduled_chat_tasks.c.model_id, scheduled_chat_tasks.c.conversation_id)
+            rows = connection.execute(
+                select(
+                    schedules,
+                    scheduled_chat_tasks.c.project_id,
+                    scheduled_chat_tasks.c.message,
+                    scheduled_chat_tasks.c.provider,
+                    scheduled_chat_tasks.c.model_id,
+                    scheduled_chat_tasks.c.conversation_id,
+                    scheduled_chat_tasks.c.goal_run_id,
+                    scheduled_chat_tasks.c.auto_pause_on_goal_complete,
+                )
                 .join(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
-                .where(schedules.c.user_id == user_id).order_by(schedules.c.created_at.desc())).mappings().all()
+                .where(schedules.c.user_id == user_id).order_by(schedules.c.created_at.desc())
+            ).mappings().all()
             items = self._enrich_rows(connection, user_id, rows)
         return {"items": items}
 
@@ -712,6 +858,11 @@ class ScheduledChatService:
                 new_policies = current_policies
 
             becoming_active = new_state == "ACTIVE" and str(row["state"]) != "ACTIVE"
+            if recurrence_changed or timezone_changed:
+                anchor_for_interval = next_fire or now
+                self._enforce_min_interval(new_rule, new_timezone, anchor_for_interval, source=source)
+            if becoming_active:
+                self._enforce_max_active(connection, user_id, source=source, excluding_schedule_id=schedule_id)
             schedule_values: dict[str, object] = {
                 "workspace_id": new_workspace_id,
                 "rule": new_rule,

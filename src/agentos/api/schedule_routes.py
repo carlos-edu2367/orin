@@ -1,7 +1,7 @@
 """Scheduled chat HTTP routes: create, list, update (edit / pause / resume), cancel and permanent delete."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
 
 from fastapi import FastAPI, Request
@@ -37,6 +37,9 @@ class CreateScheduledChatRequest(_RequestModel):
     recurrence: ScheduleRecurrenceRequest
     project_id: str | None = Field(default=None, min_length=1, max_length=255)
     misfire_grace_seconds: int | None = Field(default=None, ge=0, le=86400)
+    goal_run_id: str | None = Field(default=None, min_length=1, max_length=64)
+    auto_pause_on_goal_complete: bool = True
+    goal_link_consent: bool = False
 
 
 class UpdateScheduledChatRequest(_RequestModel):
@@ -82,6 +85,9 @@ def register_schedule_routes(
                     cron=payload.recurrence.expression or payload.recurrence.cron,
                     project_id=payload.project_id,
                     misfire_grace_seconds=payload.misfire_grace_seconds,
+                    goal_run_id=payload.goal_run_id,
+                    auto_pause_on_goal_complete=payload.auto_pause_on_goal_complete,
+                    goal_link_consent=payload.goal_link_consent,
                 ),
                 idempotency_key=idempotency(request),
             )
@@ -90,6 +96,36 @@ def register_schedule_routes(
         except ValueError as error:
             raise ApplicationValidationError(str(error)) from error
         return JSONResponse(jsonable(result), status_code=201)
+
+    @app.get("/v1/schedules/health")
+    def schedule_health(request: Request) -> JSONResponse:
+        from agentos.launcher.probes import heartbeat_probe
+
+        principal = principal_for(request)
+        services.security.authorize(
+            principal,
+            action="schedule.list",
+            resource_id=None,
+            purpose="schedule.health",
+        )
+        port = getattr(services, "scheduled_chats", None)
+        engine = getattr(port, "_engine", None) or getattr(services, "engine", None)
+        dsn = str(engine.url) if engine is not None else ""
+        probe = heartbeat_probe(
+            dsn,
+            ("scheduled-chat-worker", "chat-worker"),
+            maximum_age=timedelta(seconds=30),
+            engine=engine,
+        )
+        return JSONResponse(
+            {
+                "healthy": bool(probe.ready),
+                "detail": str(probe.detail),
+                "components": ["scheduled-chat-worker", "chat-worker"],
+                "maximum_age_seconds": 30,
+            },
+            status_code=200,
+        )
 
     @app.get("/v1/schedules")
     def list_scheduled_chats(request: Request) -> JSONResponse:

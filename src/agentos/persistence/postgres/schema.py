@@ -713,6 +713,8 @@ scheduled_chat_tasks = Table(
     Column("user_id", String(255), nullable=False), Column("message", String(16000), nullable=False),
     Column("provider", String(32), nullable=False), Column("model_id", String(512), nullable=False),
     Column("project_id", String(255), nullable=True), Column("conversation_id", String(255), nullable=True),
+    Column("goal_run_id", String(64), nullable=True),
+    Column("auto_pause_on_goal_complete", Boolean(), nullable=False, server_default="1"),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["schedule_id"], ["schedules.schedule_id"], name="fk_scheduled_chat_schedule"),
 )

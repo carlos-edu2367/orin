@@ -41,10 +41,19 @@ export type ScheduledChat = {
   auto_paused_reason?: string | null
   enabled_at?: string | null
   is_running?: boolean
+  goal_run_id?: string | null
+  auto_pause_on_goal_complete?: boolean
   created_at?: string | null
   updated_at?: string | null
   paused?: boolean
   projectLabel?: string
+}
+
+export type ScheduleHealthResponse = {
+  healthy: boolean
+  detail: string
+  components: string[]
+  maximum_age_seconds: number
 }
 
 export type ScheduleRun = {
@@ -214,9 +223,12 @@ export function createScheduledChat(
     recurrence: ScheduleRecurrence
     project_id: string | null
     misfire_grace_seconds?: number | null
+    goal_run_id?: string | null
+    auto_pause_on_goal_complete?: boolean
+    goal_link_consent?: boolean
   },
   intent = client.createMutationIntent(),
-): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence' | 'misfire_grace_seconds'>> {
+): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence' | 'misfire_grace_seconds' | 'goal_run_id' | 'auto_pause_on_goal_complete'>> {
   const body: Record<string, unknown> = {
     message: input.message,
     selection: { provider: input.provider, model_id: input.model_id },
@@ -226,6 +238,11 @@ export function createScheduledChat(
   }
   if (input.misfire_grace_seconds !== undefined) {
     body.misfire_grace_seconds = input.misfire_grace_seconds
+  }
+  if (input.goal_run_id) {
+    body.goal_run_id = input.goal_run_id
+    body.auto_pause_on_goal_complete = input.auto_pause_on_goal_complete ?? true
+    body.goal_link_consent = Boolean(input.goal_link_consent)
   }
   return client.request({
     path: '/v1/schedules',
@@ -244,6 +261,24 @@ export function listScheduledChats(client: ApiClient): Promise<{ items: Schedule
       const data = record(value)
       if (!Array.isArray(data.items)) throw invalidResponseError()
       return { items: data.items.map(schedule) }
+    },
+  })
+}
+
+export function getSchedulesHealth(client: ApiClient): Promise<ScheduleHealthResponse> {
+  return client.request({
+    path: '/v1/schedules/health',
+    parse: (value) => {
+      const data = record(value)
+      if (typeof data.healthy !== 'boolean') throw invalidResponseError()
+      return {
+        healthy: data.healthy,
+        detail: typeof data.detail === 'string' ? data.detail : '',
+        components: Array.isArray(data.components)
+          ? data.components.filter((c): c is string => typeof c === 'string')
+          : [],
+        maximum_age_seconds: typeof data.maximum_age_seconds === 'number' ? data.maximum_age_seconds : 30,
+      }
     },
   })
 }
@@ -397,6 +432,9 @@ function schedule(value: unknown): ScheduledChat {
     auto_paused_reason: nullable(data.auto_paused_reason),
     enabled_at: nullable(data.enabled_at),
     is_running: Boolean(data.is_running),
+    goal_run_id: nullable(data.goal_run_id),
+    auto_pause_on_goal_complete:
+      typeof data.auto_pause_on_goal_complete === 'boolean' ? data.auto_pause_on_goal_complete : true,
     created_at: nullable(data.created_at),
     updated_at: nullable(data.updated_at),
   }
