@@ -2736,7 +2736,7 @@ async def agentos_agent(ctx: dict, turn_id: str) -> None:
     await asyncio.to_thread(ctx["chat_worker"].run, turn_id)
 
 
-def create_chat_worker() -> ChatWorker:
+def create_chat_worker(*, engine: Engine | None = None) -> ChatWorker:
     """Build the synchronous worker used by the local durable poller."""
     # ``run`` is synchronous throughout: it streams from the provider over a
     # blocking HTTP client and talks to PostgreSQL between chunks. arq drives
@@ -2746,7 +2746,8 @@ def create_chat_worker() -> ChatWorker:
     # ``worker_unavailable`` after 30s. A slow route (OmniRoute's free providers
     # routinely stream keepalives for tens of seconds) makes that the norm.
     settings = ProductionSettings()
-    engine = create_local_engine(settings.DATABASE_URL)
+    if engine is None:
+        engine = create_local_engine(settings.DATABASE_URL)
     secret = settings.AGENTOS_ACTIVITY_CURSOR_SECRET.get_secret_value() if settings.AGENTOS_ACTIVITY_CURSOR_SECRET else None
     # The worker and the API must sign activity cursors identically, otherwise a
     # cursor issued by one is rejected by the other and every stream resyncs.

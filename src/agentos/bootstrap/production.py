@@ -91,9 +91,15 @@ from agentos.persistence.sqlite import create_local_engine
 class DependencyProbe:
     postgres: Callable[[], bool]
     redis: Callable[[], bool] | None = None
+    extra_checks: tuple[Callable[[], bool], ...] = ()
 
     @classmethod
-    def from_engine(cls, engine: Engine) -> "DependencyProbe":
+    def from_engine(
+        cls,
+        engine: Engine,
+        *,
+        extra_checks: tuple[Callable[[], bool], ...] = (),
+    ) -> "DependencyProbe":
         def database_ready() -> bool:
             try:
                 from sqlalchemy import text
@@ -104,10 +110,15 @@ class DependencyProbe:
             except Exception:
                 return False
 
-        return cls(database_ready)
+        return cls(database_ready, extra_checks=tuple(extra_checks))
 
     @classmethod
-    def from_settings(cls, settings: ProductionSettings) -> "DependencyProbe":
+    def from_settings(
+        cls,
+        settings: ProductionSettings,
+        *,
+        extra_checks: tuple[Callable[[], bool], ...] = (),
+    ) -> "DependencyProbe":
         shared_engine: Engine | None = None
         lock = threading.Lock()
 
@@ -135,11 +146,16 @@ class DependencyProbe:
                         pass
                 return False
 
-        return cls(database_ready)
+        return cls(database_ready, extra_checks=tuple(extra_checks))
 
     def ready(self) -> bool:
         try:
-            return bool(self.postgres())
+            if not bool(self.postgres()):
+                return False
+            for check in self.extra_checks:
+                if not bool(check()):
+                    return False
+            return True
         except Exception:
             return False
 

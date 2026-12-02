@@ -121,6 +121,16 @@ class Supervisor:
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
+    def _single_process_enabled(self) -> bool:
+        raw = ""
+        if self.environment is not None:
+            raw = str(self.environment.values.get("ORIN_SINGLE_PROCESS", "") or "").strip()
+        if not raw:
+            import os
+
+            raw = os.getenv("ORIN_SINGLE_PROCESS", "").strip()
+        return raw.lower() in {"1", "true", "yes", "on"}
+
     # -- startup --------------------------------------------------------
 
     def start(self, lock: InstanceLock) -> int:
@@ -245,7 +255,8 @@ class Supervisor:
     def _step_backend(self) -> None:
         self._desktop_current_service = "backend"
         self._desktop_service("backend", "starting", "Iniciando API local")
-        process = self._spawn("backend")
+        service_name = "combined" if self._single_process_enabled() else "backend"
+        process = self._spawn(service_name)
         self._desktop_current_service = "health"
         self._desktop_service("health", "starting", "Aguardando /healthz")
         ready = wait_until(
@@ -274,6 +285,27 @@ class Supervisor:
 
     def _step_workers(self) -> None:
         assert self.environment is not None
+        if self._single_process_enabled():
+            combined = next((child for child in self.children if child.name == "combined"), None)
+            self._desktop_current_service = "worker"
+            self._desktop_service("worker", "starting", "Aguardando worker embutido")
+            self._desktop_current_service = "scheduler"
+            self._desktop_service("scheduler", "starting", "Aguardando tarefas agendadas")
+            ready = wait_until(
+                lambda: heartbeat_probe(self.environment.database_url, ("chat-worker", "scheduled-chat-worker")),  # type: ignore[union-attr]
+                timeout=WORKERS_READY_TIMEOUT,
+                interval=0.5,
+                abort=lambda: self._startup_abort(combined),
+            )
+            if not ready:
+                self.console.failed("Workers")
+                self._raise_if_startup_cancelled(ready)
+                assert combined is not None
+                raise StartupFailed(self._child_failure("Workers", combined, ready))
+            self._desktop_service("worker", "ready", "Worker conectado")
+            self._desktop_service("scheduler", "ready", "Tarefas agendadas conectadas")
+            self.console.step("Workers")
+            return
         self._desktop_current_service = "worker"
         self._desktop_service("worker", "starting", "Iniciando worker")
         worker = self._spawn("worker")
@@ -456,7 +488,7 @@ class Supervisor:
         restart_started_at = datetime.now(UTC)
         new_child = self._spawn(service, replace_at=idx)
 
-        if service == "backend":
+        if service in {"backend", "combined"}:
             ready = wait_until(
                 lambda: http_probe(f"{self.base_url}/healthz", timeout=2.0),
                 timeout=BACKEND_READY_TIMEOUT,
@@ -466,6 +498,17 @@ class Supervisor:
                 ready = wait_until(
                     lambda: http_probe(f"{self.base_url}/readyz", timeout=3.0),
                     timeout=BACKEND_READY_TIMEOUT,
+                    abort=lambda: self._startup_abort(new_child),
+                )
+            if ready and service == "combined" and self.environment is not None:
+                ready = wait_until(
+                    lambda: heartbeat_probe(
+                        self.environment.database_url,  # type: ignore[union-attr]
+                        ("chat-worker", "scheduled-chat-worker"),
+                        minimum_updated_at=restart_started_at,
+                    ),
+                    timeout=WORKERS_READY_TIMEOUT,
+                    interval=0.5,
                     abort=lambda: self._startup_abort(new_child),
                 )
             if ready:
@@ -657,8 +700,9 @@ class Supervisor:
                             failed_probe.detail,
                         )
                         if self._backend_health_failures >= BACKEND_WATCHDOG_FAILURE_THRESHOLD:
+                            target_backend = "combined" if self._single_process_enabled() else "backend"
                             if self._restart_child(
-                                "backend",
+                                target_backend,
                                 f"{which} failed {self._backend_health_failures} consecutive times ({failed_probe.detail})",
                             ):
                                 self._backend_health_failures = 0
@@ -666,7 +710,7 @@ class Supervisor:
                             if self._stop.is_set() or stop_requested(self.paths):
                                 break
                             backend_child = next(
-                                (c for c in self.children if c.name == "backend"),
+                                (c for c in self.children if c.name == target_backend),
                                 self.children[0] if self.children else None,
                             )
                             self._desktop_current_service = "backend"
@@ -690,7 +734,8 @@ class Supervisor:
                         ("worker", "chat-worker"),
                         ("scheduler", "scheduled-chat-worker"),
                     ):
-                        if not any(child.name == service_name for child in self.children):
+                        restart_target = "combined" if self._single_process_enabled() else service_name
+                        if not any(child.name == restart_target for child in self.children):
                             continue
                         hb = heartbeat_probe(
                             self.environment.database_url,
@@ -712,7 +757,7 @@ class Supervisor:
                         )
                         if failures >= WORKER_WATCHDOG_FAILURE_THRESHOLD:
                             if self._restart_child(
-                                service_name,
+                                restart_target,
                                 f"{component_name} heartbeat stale {failures} consecutive times ({hb.detail})",
                             ):
                                 self._worker_heartbeat_failures[service_name] = 0
@@ -773,7 +818,13 @@ class Supervisor:
 
 
 def _label(name: str) -> str:
-    return {"backend": "Backend", "worker": "Workers", "scheduler": "Workers", "frontend": "Frontend"}.get(name, name.title())
+    return {
+        "backend": "Backend",
+        "combined": "Orin",
+        "worker": "Workers",
+        "scheduler": "Workers",
+        "frontend": "Frontend",
+    }.get(name, name.title())
 
 
 def attach_to_running(console: Console, state: InstanceState, *, open_browser: bool = True) -> int:
