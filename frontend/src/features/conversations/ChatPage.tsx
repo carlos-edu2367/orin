@@ -21,6 +21,7 @@ import {
   getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree,
   type CodePermissionMode,
 } from '../../api/codeMode'
+import { getEffectiveSettings, readBrowserHumanHandoffEnabled } from '../../api/settings'
 import { attachWorkspaceFolder, detachWorkspaceFolder, inspectWorkspaceFolder, type WorkspaceState } from '../../api/workspace'
 import { CommandPalette } from '../../components/CommandPalette'
 import { ModelPicker } from '../../components/ModelPicker'
@@ -387,12 +388,16 @@ export function ChatPage() {
     void getCodeModeSettings(client, controller.signal).then((settings) => {
       if (!controller.signal.aborted) {
         setCodeSystemNotifications(settings.system_notifications)
-        setBrowserHumanHandoffEnabled(settings.browser_human_handoff_enabled === true)
         codeNoticePrefsRef.current = {
           notify_permissions: settings.notify_permissions !== false,
           notify_completion: settings.notify_completion !== false,
           notification_sound: settings.notification_sound !== false,
         }
+      }
+    }).catch(() => undefined)
+    void getEffectiveSettings(client, null, controller.signal).then((effective) => {
+      if (!controller.signal.aborted) {
+        setBrowserHumanHandoffEnabled(readBrowserHumanHandoffEnabled(effective))
       }
     }).catch(() => undefined)
     return () => controller.abort()

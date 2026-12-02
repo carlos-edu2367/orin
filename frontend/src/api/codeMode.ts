@@ -20,7 +20,6 @@ export type CodeModeSettings = {
   notify_permissions?: boolean
   notify_completion?: boolean
   notification_sound?: boolean
-  browser_human_handoff_enabled?: boolean
 }
 
 export const CODE_PERMISSION_MODES: ReadonlyArray<{
@@ -118,7 +117,6 @@ function parse(value: unknown): CodeModeSettings {
     notify_permissions: data.notify_permissions !== false,
     notify_completion: data.notify_completion !== false,
     notification_sound: data.notification_sound !== false,
-    browser_human_handoff_enabled: data.browser_human_handoff_enabled === true,
   }
 }
 

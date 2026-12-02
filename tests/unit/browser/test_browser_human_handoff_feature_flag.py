@@ -234,3 +234,43 @@ def test_default_disabled_hides_tools_in_runtime_and_executor_and_returns_404_on
         assert ws_exc.value.code == 4404
     finally:
         engine.dispose()
+
+
+def test_flag_is_exposed_via_effective_user_settings_and_not_in_code_mode_settings(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """browser.humanHandoff.enabled is a USER_ONLY registry setting exposed via /v1/settings/effective,
+    never injected into /v1/code-mode/settings."""
+    from agentos.api import ApiServices, AuthenticatedPrincipal, InMemorySecurityService, create_app
+    from agentos.code_mode.models import CodeModeSettings
+
+    cfg_dir = tmp_path / "user-cfg"
+    cfg_dir.mkdir()
+    monkeypatch.setenv("ORIN_USER_DIR", str(cfg_dir))
+
+    security = InMemorySecurityService()
+    security.add_pat("pat-flag", AuthenticatedPrincipal("u1", "cred-1", frozenset({"api"})))
+
+    class _RuntimeStub:
+        def get_code_mode(self, _user_id: str) -> CodeModeSettings:
+            return CodeModeSettings()
+
+    client = TestClient(create_app(ApiServices(security=security, agentic_runtime=_RuntimeStub())))
+    headers = {"Authorization": "Bearer pat-flag"}
+
+    cm_res = client.get("/v1/code-mode/settings", headers=headers)
+    assert cm_res.status_code == 200
+    assert "browser_human_handoff_enabled" not in cm_res.json()
+
+    eff_off = client.get("/v1/settings/effective", headers=headers)
+    assert eff_off.status_code == 200
+    assert (((eff_off.json().get("values") or {}).get("browser") or {}).get("humanHandoff") or {}).get("enabled") is not True
+
+    (cfg_dir / "settings.json").write_text(
+        json.dumps({"browser": {"humanHandoff": {"enabled": True}}}),
+        encoding="utf-8",
+    )
+    eff_on = client.get("/v1/settings/effective", headers=headers)
+    assert eff_on.status_code == 200
+    assert eff_on.json()["values"]["browser"]["humanHandoff"]["enabled"] is True
+    assert "browser_human_handoff_enabled" not in client.get("/v1/code-mode/settings", headers=headers).json()

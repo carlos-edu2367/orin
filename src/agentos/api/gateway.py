@@ -3353,17 +3353,10 @@ def create_app(services: ApiServices) -> FastAPI:
 
     @app.get("/v1/code-mode/settings")
     def get_code_mode_settings(request: Request) -> JSONResponse:
-        from agentos.settings.keys_web_browser import is_browser_human_handoff_enabled
-
         principal = principal_for(request)
         services.security.authorize(principal, action="runtime.inspect", resource_id="code-mode", purpose="code_mode.inspect")
         settings = _require_port(services.agentic_runtime).get_code_mode(principal.user_id)
-        payload_out = dict(settings.as_dict())
-        override = getattr(services, "browser_human_handoff_enabled", None)
-        payload_out["browser_human_handoff_enabled"] = (
-            override if isinstance(override, bool) else is_browser_human_handoff_enabled(None)
-        )
-        return JSONResponse(payload_out)
+        return JSONResponse(settings.as_dict())
 
     @app.put("/v1/code-mode/settings")
     def update_code_mode_settings(payload: CodeModeSettingsRequest, request: Request) -> JSONResponse:

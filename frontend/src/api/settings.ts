@@ -75,8 +75,22 @@ function query(conversationId?: string | null) {
   return conversationId ? { conversation_id: conversationId } : undefined
 }
 
-export function getEffectiveSettings(client: ApiClient, conversationId?: string | null): Promise<EffectiveSettings> {
-  return client.request({ path: '/v1/settings/effective', query: query(conversationId), parse: parseEffectiveSettings })
+export function getEffectiveSettings(
+  client: ApiClient,
+  conversationId?: string | null,
+  signal?: AbortSignal,
+): Promise<EffectiveSettings> {
+  return client.request({ path: '/v1/settings/effective', query: query(conversationId), signal, parse: parseEffectiveSettings })
+}
+
+export function readBrowserHumanHandoffEnabled(
+  settings: Pick<EffectiveSettings, 'values'> | null | undefined,
+): boolean {
+  const browser = settings?.values?.browser
+  if (!browser || typeof browser !== 'object' || Array.isArray(browser)) return false
+  const handoff = (browser as Record<string, unknown>).humanHandoff
+  if (!handoff || typeof handoff !== 'object' || Array.isArray(handoff)) return false
+  return (handoff as Record<string, unknown>).enabled === true
 }
 
 export type RuleChange = { layer: WritableLayer; kind: RuleKind; rule: string; op: 'add' | 'remove'; conversationId?: string | null }

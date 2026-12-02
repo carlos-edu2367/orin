@@ -63,7 +63,23 @@ describe('ChatPage — R2-B03 BrowserHandoffCard "Abrir navegador na Bancada" in
             autonomy: 'approval_required',
             system_notifications: false,
             monitoring_enabled: false,
-            browser_human_handoff_enabled: handoffEnabled,
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.includes('/v1/settings/effective')) {
+        return new Response(
+          JSON.stringify({
+            project_root: null,
+            trusted: false,
+            values: handoffEnabled ? { browser: { humanHandoff: { enabled: true } } } : {},
+            provenance: {},
+            layers: [],
+            files: {},
+            writable: { user: null, project: null, local: null },
+            permissions: { allow: [], ask: [], deny: [], additionalDirectories: [] },
+            errors: [],
+            untrusted_ignored: [],
           }),
           { headers: { 'Content-Type': 'application/json' } },
         )
