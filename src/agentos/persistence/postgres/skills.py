@@ -242,6 +242,53 @@ class PostgresSkillLibraryService:
             connection.execute(delete(skill_versions).where(skill_versions.c.id == target["id"]))
         return self.get({"user_id": user_id, "skill_id": skill_id})
 
+    def delete_custom_skill(self, user_id: str, skill_id: str) -> None:
+        """Delete all custom versions of a user-owned skill; refuse built-ins, plugins or disk skills (R-53)."""
+        from agentos.skills.service import SkillMutationRejected
+
+        clean_id = str(skill_id or "").strip()
+        if not clean_id:
+            raise SkillNotFound("skill was not found")
+
+        with self.engine.begin() as connection:
+            rows = connection.execute(
+                select(skills.c.id, skills.c.scope, skills.c.source)
+                .where(
+                    (skills.c.skill_id == clean_id)
+                    & ((skills.c.user_id == user_id) | (skills.c.user_id.is_(None)))
+                )
+            ).mappings().all()
+
+            user_custom = [
+                row for row in rows
+                if str(row["scope"]) == SkillScope.USER.value and str(row["source"]) == SkillSource.CUSTOM.value
+            ]
+            if not user_custom:
+                if rows:
+                    raise SkillMutationRejected(
+                        f"Skill '{clean_id}' não pode ser removida porque é built-in, plugin ou instalada em disco."
+                    )
+                # Also check builtins in memory
+                if any(item.id == clean_id for item in self._builtins):
+                    raise SkillMutationRejected(
+                        f"Skill '{clean_id}' é built-in e não pode ser removida."
+                    )
+                raise SkillNotFound(f"skill '{clean_id}' was not found for user")
+
+            record_ids = [int(row["id"]) for row in user_custom]
+            version_ids = connection.execute(
+                select(skill_versions.c.id).where(skill_versions.c.skill_record_id.in_(record_ids))
+            ).scalars().all()
+            if version_ids:
+                connection.execute(
+                    delete(agent_skills).where(
+                        (agent_skills.c.user_id == user_id)
+                        & (agent_skills.c.skill_version_id.in_(version_ids))
+                    )
+                )
+                connection.execute(delete(skill_versions).where(skill_versions.c.id.in_(version_ids)))
+            connection.execute(delete(skills).where(skills.c.id.in_(record_ids)))
+
     @staticmethod
     def _custom_skill(command: Mapping[str, object], *, skill_id: str) -> Skill:
         dependencies = command.get("dependencies") or {}

@@ -1,6 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { humanizeToolName } from '../../lib/toolHumanizer'
 import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
+import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
@@ -1235,6 +1236,12 @@ export const TurnTimeline = memo(function TurnTimeline({
           onRetryMcpTool={onRetryMcpTool}
         />
       )
+    }
+
+    const skillProposalEvent = group.events.find((ev) => extractSkillProposalInfo(ev) !== null)
+    const skillProposalInfo = skillProposalEvent ? extractSkillProposalInfo(skillProposalEvent) : null
+    if (skillProposalEvent && skillProposalInfo) {
+      return <SkillProposalCard info={skillProposalInfo} client={client} />
     }
 
     const friendDelivery = extractFriendDeliveryFromEvent(first)

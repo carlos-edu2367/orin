@@ -81,6 +81,7 @@ PUBLIC_NAMES: dict[str, str] = {
     "read_skill_resource": "ReadSkillResource",
     "create_skill": "CreateSkill",
     "edit_skill": "EditSkill",
+    "propose_skill": "ProposeSkill",
     "list_mcp_catalog": "ListMcpCatalog",
     "list_mcp_servers": "ListMcpServers",
     "configure_mcp": "ConfigureMcp",

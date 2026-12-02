@@ -19,7 +19,7 @@ class SkillParseError(ValueError):
     pass
 
 
-_ALLOWED = frozenset({"id", "name", "description", "version", "tags", "capabilities", "when_to_use", "when_not_to_use", "dependencies", "requires_tools", "author"})
+_ALLOWED = frozenset({"id", "name", "description", "description_pt", "aliases", "version", "tags", "capabilities", "when_to_use", "when_not_to_use", "dependencies", "requires_tools", "author"})
 
 
 _DEFAULT_REQUIRED: frozenset[str] = frozenset({"name", "description", "version"})
@@ -108,6 +108,8 @@ def parse_skill_markdown(
         name=_scalar(values["name"], "name"),
         version=_scalar(values["version"], "version"),
         description=_scalar(values["description"], "description"),
+        description_pt=None if values.get("description_pt") is None else _scalar(values["description_pt"], "description_pt"),
+        aliases=_list(values.get("aliases", ()), "aliases"),
         instructions=body.strip() if include_instructions else None,
         tags=_list(values.get("tags", ()), "tags"),
         capabilities=_list(values.get("capabilities", ()), "capabilities"),
@@ -178,7 +180,7 @@ def _parse_frontmatter(header: str) -> dict[str, Any]:
             if raw:
                 values[key] = _value(raw, number)
             else:
-                values[key] = [] if key in {"tags", "capabilities", "when_to_use", "when_not_to_use", "requires_tools"} else {}
+                values[key] = [] if key in {"tags", "aliases", "capabilities", "when_to_use", "when_not_to_use", "requires_tools"} else {}
                 active_list = values[key] if isinstance(values[key], list) else None
                 active_mapping = key if isinstance(values[key], dict) else None
             continue

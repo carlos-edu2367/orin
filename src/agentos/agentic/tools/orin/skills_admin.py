@@ -298,6 +298,77 @@ class SkillTools:
         self._refresh_skill_registry()
         return self._published_skill(result, action="updated")
 
+    def propose_skill(
+        self,
+        operation: str = "create",
+        name: str | None = None,
+        description: str | None = None,
+        instructions: str | None = None,
+        when_to_use: list[str] | None = None,
+        when_not_to_use: list[str] | None = None,
+        requires_tools: list[str] | None = None,
+        tags: list[str] | None = None,
+        target_skill_id: str | None = None,
+        evidence: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Propose creating, updating or removing a custom Skill (always requires human approval, R-53)."""
+        if self._skill_library is None or not self._skill_user_id:
+            raise AgentToolError("Skill library is not available for proposals.")
+        from agentos.skills.proposals import SkillProposalStore
+
+        values: dict[str, Any] = {
+            "operation": operation,
+            "target_skill_id": target_skill_id,
+            "name": name,
+            "description": description,
+            "instructions": instructions,
+            "when_to_use": when_to_use,
+            "when_not_to_use": when_not_to_use,
+            "requires_tools": requires_tools,
+            "tags": tags,
+            "evidence": evidence,
+        }
+        try:
+            proposal = SkillProposalStore().propose(
+                self._skill_user_id,
+                values,
+                conversation_id=getattr(self, "conversation_id", None),
+                skill_library=self._skill_library,
+                available_tools=self._available_tool_names(),
+                require_evidence=True,
+            )
+        except Exception as error:
+            raise AgentToolError(str(error)) from error
+
+        op_label = {
+            "create": "criar",
+            "update": "atualizar",
+            "remove": "remover",
+        }.get(str(proposal.get("operation") or "create"), "alterar")
+        summary = f"Propôs {op_label} skill {proposal.get('name') or proposal.get('target_skill_id') or ''}".strip()
+        card_payload = {
+            "proposal_id": proposal["proposal_id"],
+            "operation": proposal.get("operation", "create"),
+            "action": proposal.get("action", "create"),
+            "target_skill_id": proposal.get("target_skill_id"),
+            "name": proposal.get("name"),
+            "description": proposal.get("description"),
+            "evidence": list(proposal.get("evidence") or ()),
+            "status": proposal.get("status", "pending"),
+        }
+        return {
+            "summary": summary,
+            "content": (
+                f"Skill proposal '{proposal['proposal_id']}' created with status='pending'. "
+                "Nothing has been applied yet; wait for the person to approve or dismiss it."
+            ),
+            "payload": {
+                "tool_kind": "skill",
+                "skill_action": "proposed",
+                "skill_proposal": card_payload,
+            },
+        }
+
 
 class SkillInput(ToolInput):
     skill: str = Field(description="Skill name.")
@@ -383,5 +454,34 @@ SPECS: tuple[ToolSpec, ...] = (
         policy_tags=("mutates",),
         available=lambda self: (self._skill_library is not None and self._skill_user_id),
         order=450,
+    ),
+    ToolSpec(
+        key="propose_skill",
+        description=(
+            "Propose creating, updating or removing a user custom Skill with citable evidence. "
+            "Never applies changes directly: always creates a pending proposal requiring explicit human approval."
+        ),
+        legacy_schema=_schema(
+            {
+                "operation": {
+                    "type": "string",
+                    "enum": ["create", "update", "remove"],
+                    "description": "Operation to propose: create, update, or remove a custom skill.",
+                },
+                "target_skill_id": {**_TEXT, "description": "Required for update and remove operations."},
+                "evidence": {
+                    "type": "array",
+                    "items": _TEXT,
+                    "description": "Citable evidence from this conversation justifying the skill change.",
+                },
+                **_SKILL_FIELDS,
+            },
+            ("operation", "evidence"),
+        ),
+        handler="propose_skill",
+        kind="skill",
+        policy_tags=("mutates",),
+        available=lambda self: (self._skill_library is not None and self._skill_user_id),
+        order=455,
     ),
 )

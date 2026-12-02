@@ -14,7 +14,7 @@ CODE_MODE_CORE_TOOLS: frozenset[str] = frozenset({
     "todo_write", "task_create", "task_update", "task_get", "task_list", "task_claim",
     "ask_user", "run_subagent", "check_subagent", "fetch_url", "web_search",
     "remember", "recall", "forget_memory", "recall_earlier_results",
-    "search_skills", "list_skills", "read_skill_resource", "use_skill", "create_skill", "edit_skill",
+    "search_skills", "list_skills", "read_skill_resource", "use_skill", "create_skill", "edit_skill", "propose_skill",
     "list_mcp_catalog", "list_mcp_servers", "configure_mcp", "test_mcp_server",
     "search_mcp_tools", "inspect_mcp_server", "call_mcp_tool",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",
