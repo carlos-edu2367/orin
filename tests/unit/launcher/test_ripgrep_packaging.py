@@ -179,7 +179,9 @@ def test_ripgrep_scripts_workflow_and_metadata_pin_version_and_sha256() -> None:
     ps1 = (ROOT / "scripts" / "fetch-ripgrep.ps1").read_text(encoding="utf-8")
     assert f"$RIPGREP_VERSION = '{RIPGREP_VERSION}'" in ps1
     assert WINDOWS_SHA256 in ps1
-    assert "Get-FileHash" in ps1
+    assert "System.Security.Cryptography.SHA256" in ps1
+    assert "ComputeHash" in ps1
+    assert "Get-FileHash" not in ps1
     assert "SHA256" in ps1
     assert "--version" in ps1
 
@@ -666,5 +668,55 @@ def test_fetch_ripgrep_ps1_atomic_replacement_on_existing_destination(tmp_path: 
             finally:
                 if rg_path.exists():
                     os.chmod(rg_path, 0o666)
+    finally:
+        srv.close()
+
+
+def test_fetch_ripgrep_ps1_verifies_sha256_without_utility_module_and_fails_closed(tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows-only fetch-ripgrep.ps1 SHA-256 test")
+    shells = _available_powershell_shells()
+    if not shells:
+        pytest.skip("PowerShell not available on PATH")
+
+    canonical = f"ripgrep-{RIPGREP_VERSION}-x86_64-pc-windows-msvc/rg.exe"
+    rg_bin = _build_fake_windows_rg_exe(tmp_path / "build_ok", f"ripgrep {RIPGREP_VERSION} (fake-dotnet-sha)")
+    zip_ok = _build_zip([(canonical, rg_bin, None)])
+    sha_ok = _sha256(zip_ok)
+
+    empty_modules = tmp_path / "empty-psmodules"
+    empty_modules.mkdir()
+    isolated_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    isolated_env["PSModulePath"] = str(empty_modules)
+
+    srv = _LocalArchiveServer({"/ok.zip": zip_ok})
+    try:
+        shell = shells[0]
+        # 1. Succeeds with isolated PSModulePath (no Microsoft.PowerShell.Utility dependency)
+        repo_ok = tmp_path / "repo_ok"
+        script_ok = _prepare_ps1_copy(repo_ok, f"{srv.base_url}/ok.zip", sha=sha_ok)
+        res_ok = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_ok)],
+            env=isolated_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_ok.returncode == 0, f"{shell} failed with isolated PSModulePath: {res_ok.stdout}\n{res_ok.stderr}"
+        assert (repo_ok / "packaging" / "vendor" / "ripgrep" / "rg.exe").read_bytes() == rg_bin
+
+        # 2. Fails closed on SHA-256 mismatch and writes nothing
+        repo_bad = tmp_path / "repo_bad"
+        script_bad = _prepare_ps1_copy(repo_bad, f"{srv.base_url}/ok.zip", sha="0" * 64)
+        res_bad = subprocess.run(
+            [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_bad)],
+            env=isolated_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert res_bad.returncode != 0
+        assert "SHA-256 mismatch" in (res_bad.stdout + res_bad.stderr)
+        assert not (repo_bad / "packaging" / "vendor" / "ripgrep" / "rg.exe").exists()
     finally:
         srv.close()

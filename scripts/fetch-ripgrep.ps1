@@ -17,6 +17,24 @@ $vendorDir = Join-Path $root 'packaging\vendor\ripgrep'
 $targetBinary = Join-Path $vendorDir 'rg.exe'
 $versionFile = Join-Path $vendorDir '.version'
 
+function Get-FileSha256Hex {
+    param([Parameter(Mandatory)][string]$Path)
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try {
+            $hashBytes = $sha256.ComputeHash($stream)
+        }
+        finally {
+            $stream.Dispose()
+        }
+        return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha256.Dispose()
+    }
+}
+
 function Test-IsRegularNonSymlinkFile {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -89,7 +107,7 @@ if (-not $Force -and (Test-IsRegularNonSymlinkFile -Path $targetBinary) -and (Te
         $currentStamp = (Get-Content -LiteralPath $versionFile -Raw).Trim()
         $parts = $currentStamp -split '\s+'
         if ($parts.Length -eq 3 -and $parts[0] -eq $RIPGREP_VERSION -and $parts[1] -eq $RIPGREP_SHA256 -and $parts[2] -match '^[0-9a-f]{64}$') {
-            $actualBinHash = (Get-FileHash -LiteralPath $targetBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+            $actualBinHash = Get-FileSha256Hex -Path $targetBinary
             if ($actualBinHash -eq $parts[2]) {
                 $cachedVer = Get-RipgrepVersionLine -BinaryPath $targetBinary
                 if ($null -ne $cachedVer) {
@@ -121,7 +139,7 @@ try {
     Write-Host "Downloading ripgrep $RIPGREP_VERSION from $RIPGREP_URL"
     Invoke-WebRequest -Uri $RIPGREP_URL -OutFile $archivePath -UseBasicParsing
 
-    $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actualHash = Get-FileSha256Hex -Path $archivePath
     if ($actualHash -ne $RIPGREP_SHA256) {
         throw "SHA-256 mismatch for $RIPGREP_ARCHIVE. Expected $RIPGREP_SHA256, got $actualHash."
     }
@@ -181,7 +199,7 @@ try {
         throw "Extracted rg.exe failed self-check (expected --version starting with 'ripgrep $RIPGREP_VERSION')."
     }
 
-    $binaryHash = (Get-FileHash -LiteralPath $extractedBinary -Algorithm SHA256).Hash.ToLowerInvariant()
+    $binaryHash = Get-FileSha256Hex -Path $extractedBinary
     $newStamp = "$RIPGREP_VERSION $RIPGREP_SHA256 $binaryHash"
 
     New-Item -ItemType Directory -Force -Path $vendorDir | Out-Null
