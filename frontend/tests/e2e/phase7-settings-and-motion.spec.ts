@@ -127,10 +127,10 @@ test.describe('Phase 7 — Settings (ref-14, ref-15, Voice) & Interactive Motion
     await heroMascot.click()
     await expect(heroMascot).toHaveAttribute('data-celebrating', 'true')
 
-    // Verify Electron desktop window-controls right clearance
+    // Verify Electron desktop window-controls right clearance on the unified WorkspaceShell header (Etapa 3.18)
     const desktopRightPad = await page.evaluate(() => {
       document.documentElement.setAttribute('data-desktop', 'true')
-      const bar = document.querySelector('.home__bar')
+      const bar = document.querySelector('[data-testid="canvas-header"]') ?? document.querySelector('.home__bar')
       const pad = bar ? Number.parseFloat(window.getComputedStyle(bar).paddingRight) : 0
       document.documentElement.setAttribute('data-desktop', 'false')
       return pad
