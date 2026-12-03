@@ -12,10 +12,18 @@ export type SystemNotice = {
   kind?: NotifySoundKind
   sound?: boolean
   silent?: boolean
+  conversationId?: string
+  projectId?: string | null
+  tag?: string
+  onClick?: () => void
 }
 
 const TITLE_MAX = 80
 const BODY_MAX = 180
+
+export function conversationNoticeTag(conversationId: string): string {
+  return `orin:conv:${conversationId}`
+}
 
 function clip(value: string, max: number): string {
   const clean = value.replace(/\s+/g, ' ').trim()
@@ -42,8 +50,30 @@ export function notifySystem(notice: SystemNotice): boolean {
           ? false
           : undefined
 
+  const conversationId =
+    typeof notice.conversationId === 'string' && notice.conversationId.trim()
+      ? notice.conversationId.trim()
+      : undefined
+  const projectId =
+    typeof notice.projectId === 'string' && notice.projectId.trim()
+      ? notice.projectId.trim()
+      : undefined
+  const rawTag =
+    typeof notice.tag === 'string' && notice.tag.trim()
+      ? notice.tag.trim()
+      : undefined
+  const explicitTag = rawTag ?? (conversationId ? conversationNoticeTag(conversationId) : undefined)
+  const browserTag = explicitTag ?? 'orin'
+
   if (window.orinDesktop?.notifyCodeMode) {
-    const payload = explicitSilent !== undefined ? { title, body, silent: explicitSilent } : { title, body }
+    const payload = {
+      title,
+      body,
+      ...(explicitSilent !== undefined ? { silent: explicitSilent } : {}),
+      ...(explicitTag ? { tag: explicitTag } : {}),
+      ...(conversationId ? { conversationId } : {}),
+      ...(projectId ? { projectId } : {}),
+    }
     void window.orinDesktop.notifyCodeMode(payload)
     if (shouldPlayOrinSound) {
       playNotifySound(notice.kind ?? 'attention', true)
@@ -55,10 +85,14 @@ export function notifySystem(notice: SystemNotice): boolean {
   try {
     const notification = new Api(title, {
       body,
-      tag: 'orin',
+      tag: browserTag,
       ...(explicitSilent !== undefined ? { silent: explicitSilent } : {}),
     })
-    notification.onclick = () => { window.focus(); notification.close() }
+    notification.onclick = () => {
+      window.focus()
+      notice.onClick?.()
+      notification.close()
+    }
     if (shouldPlayOrinSound) {
       playNotifySound(notice.kind ?? 'attention', true)
     }

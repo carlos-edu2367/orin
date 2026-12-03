@@ -23,6 +23,8 @@ VALID_MEMORY_EVENTS = frozenset({
     "conflict",
     "forgotten",
     "restored",
+    "paused",
+    "resumed",
     "expired",
 })
 

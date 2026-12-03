@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useRef, type RefObject } from 'react'
 
 export type SceneHandle = {
   /** Advance the simulation and draw one frame. */
@@ -14,6 +14,8 @@ export type SceneFactory = (canvas: HTMLCanvasElement) => SceneHandle | null
 type Options = {
   /** Skip the render loop entirely, e.g. for prefers-reduced-motion. */
   enabled?: boolean
+  /** Pause the rAF loop without disposing the WebGL renderer/scene. */
+  paused?: boolean
   /** Upper bound on devicePixelRatio; 2 is plenty for decorative fields. */
   maxPixelRatio?: number
 }
@@ -22,15 +24,23 @@ type Options = {
  * Own the whole lifetime of a canvas-backed scene: creation, resize, the
  * requestAnimationFrame loop, and disposal.
  *
- * The loop is suspended whenever the document is hidden or the canvas leaves the
- * viewport, so a decorative background never spends GPU while nobody can see it —
- * the single most common way a "subtle" WebGL layer ends up pinning a fan.
+ * The loop is suspended whenever the document is hidden, the window loses focus,
+ * `paused` is true, or the canvas leaves the viewport — without disposing GPU
+ * resources so the last rendered frame stays intact on screen.
  */
 export function useCanvasScene(
   canvasRef: RefObject<HTMLCanvasElement | null>,
   factory: SceneFactory,
-  { enabled = true, maxPixelRatio = 2 }: Options = {},
+  { enabled = true, paused = false, maxPixelRatio = 2 }: Options = {},
 ): void {
+  const pausedRef = useRef(paused)
+  const syncRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    pausedRef.current = paused
+    syncRef.current?.()
+  }, [paused])
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || !enabled) return
@@ -47,6 +57,7 @@ export function useCanvasScene(
     let frameId = 0
     let running = false
     let visible = document.visibilityState !== 'hidden'
+    let focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true
     let intersecting = true
     let last = performance.now()
     let elapsed = 0
@@ -80,12 +91,23 @@ export function useCanvasScene(
     }
 
     const sync = () => {
-      if (visible && intersecting) start()
+      if (visible && focused && intersecting && !pausedRef.current) start()
       else stop()
     }
+    syncRef.current = sync
 
     const onVisibility = () => {
       visible = document.visibilityState !== 'hidden'
+      sync()
+    }
+
+    const onBlur = () => {
+      focused = false
+      sync()
+    }
+
+    const onFocus = () => {
+      focused = true
       sync()
     }
 
@@ -101,13 +123,18 @@ export function useCanvasScene(
     resizeObserver?.observe(canvas.parentElement ?? canvas)
 
     document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
     window.addEventListener('resize', applySize)
     applySize()
     sync()
 
     return () => {
+      syncRef.current = null
       stop()
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
       window.removeEventListener('resize', applySize)
       observer?.disconnect()
       resizeObserver?.disconnect()

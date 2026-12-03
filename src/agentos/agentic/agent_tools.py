@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from uuid import uuid4
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
@@ -61,6 +62,8 @@ from .tools.public_names import (
     PublicToolNames,
     arguments_in as _public_arguments_in,
     arguments_out as _public_arguments_out,
+    canonical_tool_name as _canonical_tool_name,
+    classify_tool_name as _classify_tool_name,
     internal_name as _internal_tool_name,
     public_name as _public_tool_name,
     public_text,
@@ -69,6 +72,8 @@ from .tools.public_names import (
 
 from agentos.agentic.tools.files import UNREWINDABLE_NOTE
 from agentos.agentic.tools.files.read import ReadTools
+from agentos.agentic.tools.files_delivery import FilesDeliveryTools
+from agentos.agentic.tools.browser_control import BrowserControlTools
 from agentos.agentic.tools.files.write import WriteTools
 from agentos.agentic.tools.files.edit import EditTools
 from agentos.agentic.tools.files.notebook import NotebookTools
@@ -80,13 +85,15 @@ from agentos.agentic.tools.shell.confirmation import guard_sensitive_command, ne
 from agentos.agentic.tools.shell.publish import publish_actions  # noqa: F401 - re-exported for callers and tests
 from agentos.agentic.tools.shell.powershell import PowerShellTools
 from agentos.agentic.tools.shell.tasks import ShellTaskTools
-from agentos.agentic.tools.orin.working_state import WorkingStateTools
+from agentos.agentic.tools.orin.working_state import WorkingStateTools, purge_expired_tool_outputs
 from agentos.agentic.tools.orin.verify import VerifyTools
 from agentos.agentic.tools.orin.resolve_findings import ResolveFindingsTools
 from agentos.agentic.tools.orin.pipelines import PipelineTools
 from agentos.agentic.tools.web.fetch import FetchTools
 from agentos.agentic.tools.web.search import WebSearchTools
+from agentos.agentic.tools.orin.audit import ToolAuditMixin
 from agentos.agentic.tools.orin.memory import MemoryTools
+from agentos.agentic.tools.orin.recall_results import RecallEarlierResultsTools
 from agentos.agentic.tools.orin.skills_admin import SkillTools
 from agentos.agentic.tools.orin.disk_skills import DiskSkillTools
 from agentos.agentic.tools.mcp.admin import McpTools
@@ -108,7 +115,6 @@ from agentos.agentic.tools.scheduling.wakeup import WakeupTools
 from agentos.agentic.tools.scheduling.monitor import MonitorTools
 from agentos.agentic.tools.interaction.notify import NotificationBudget, NotifyTools
 from agentos.agentic.tools._shared import (  # noqa: F401 - re-exported for callers and tests
-    _SENSITIVE_NAME, _PRIVATE_KEY_BLOCK, _AUTHORIZATION_VALUE, _SENSITIVE_ASSIGNMENT, _JWT_VALUE,
     _netloc, _safe_display_url, sanitize_page_text, _READ_ORDER, ReadFileRecord, TOOLKITS, _checked,
     VERIFICATION_MODES, ContractError, parse_contract, image_block, logger, MAX_TOOL_RESULT_CHARS,
     EXTERNAL_CHANGE_HASH_LIMIT_BYTES, PERMISSION_DENIAL_CODES, _ORIN_AUTHORED_CODES,
@@ -120,7 +126,7 @@ from agentos.agentic.tools._shared import (  # noqa: F401 - re-exported for call
     _VERIFICATION_CMD_RE, is_verification_command, _DEV_SERVER_CMD_RE, _SERVER_READY_RE,
     _URL_EXTRACT_RE, _GLOB_IGNORED_DIRS, AgentToolError, _HUNK_HEADER_RE, _MAX_PATCH_HUNKS,
     _MAX_PATCH_LINES, _MAX_PATCH_LINE_CHARS, compute_structured_patch, _PARAM_ALIASES,
-    _broker_arguments, coerce_tool_arguments, ToolDefinition, _safe_public_input, ToolOutcome,
+    _broker_arguments, coerce_tool_arguments, ToolDefinition, ToolPolicyHints, _safe_public_input, ToolOutcome,
     _schema, _TEXT, _QUESTION_ID, _TextExtractor, _bounded, _bounded_output, _public_url,
     _terminate_pid, _terminate_process_tree, _process_is_running, _append_reminder,
     TRUNCATED_ARGUMENTS_MESSAGE, MALFORMED_ARGUMENTS_MESSAGE, parse_arguments,
@@ -143,6 +149,17 @@ READ_ONLY_FILE_TOOLS: frozenset[str] = frozenset(
     }
 )
 VALID_ACCESS_MODES: frozenset[str] = frozenset({"prompt_only", "read_only", "full"})
+
+
+def _is_trusted_read_only_mcp(definition: ToolDefinition) -> bool:
+    """True only for remote `mcp__*` tools from trusted servers declaring readOnlyHint=True and not destructive."""
+    return (
+        definition.kind == "mcp"
+        and definition.name.startswith("mcp__")
+        and definition.read_only
+        and not definition.destructive
+        and bool(definition.policy_hints and definition.policy_hints.mcp_trusted)
+    )
 
 
 def _bounded_value(value: Any, depth: int = 0) -> Any:
@@ -168,10 +185,10 @@ def _tool_response(outcome: ToolOutcome) -> dict[str, Any]:
 
 
 class AgentToolset(
-    ActiveInvocation, ReadTools, WriteTools, EditTools, NotebookTools, GlobTools, GrepTools, CodeSearchTools,
+    ActiveInvocation, ToolAuditMixin, ReadTools, WriteTools, EditTools, NotebookTools, FilesDeliveryTools, GlobTools, GrepTools, CodeSearchTools,
     BashTools, PowerShellTools, ShellTaskTools, WorkingStateTools, VerifyTools, ResolveFindingsTools, PipelineTools, FetchTools, WebSearchTools,
-    MemoryTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
-    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
+    MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
+    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,
 ):
     """Builds the tool schemas and executes the model's calls.
@@ -221,11 +238,12 @@ class AgentToolset(
         code_mode_work_kind: str | None = None,
         permission_mode: str | None = None,
         permission_broker: object | None = None,
-        interactive_permissions: bool = False,
+        interactive_permissions: bool | None = None,
         on_permission_request: Callable[[dict[str, Any]], None] | None = None,
         checkpoint_store: object | None = None,
         turn_id: str | None = None,
         conversation_id: str | None = None,
+        user_id: str | None = None,
         read_file_state: dict[str, ReadFileRecord] | None = None,
         read_files_state: dict[str, Any] | None = None,
         todos_state: list[dict[str, Any]] | None = None,
@@ -262,13 +280,29 @@ class AgentToolset(
         on_notification: Callable[[str], None] | None = None,
         notification_budget: NotificationBudget | None = None,
         max_tool_call_seconds: int | float | None = None,
+        tool_activity_sink: Any | None = None,
+        execution_id: str | None = None,
+        agent_id: str | None = None,
+        correlation_id: str | None = None,
+        initiator_kind: str = "person",
+        on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
+        conversation_grant_store: Any | None = None,
+        browser_handoff_store: Any | None = None,
+        initial_turn_tainted: bool = False,
+        taint_policy: str = "audit",
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
         from agentos.code_mode.permissions import ToolPermissionBroker
 
         self.workspace = workspace
+        self.workspace_root = getattr(workspace, "root", None)
         self._tls = threading.local()
+        if self.workspace_root is not None:
+            try:
+                purge_expired_tool_outputs(self.workspace_root)
+            except Exception:
+                pass
         # Asked while a foreground command runs: True stops the command (the turn was interrupted).
         self._cancel_check = cancel_check
         self._call_abandoned_check: Callable[[], bool] | None = None
@@ -281,6 +315,7 @@ class AgentToolset(
         # Orin's scheduler and who/what a job made here runs as (W4: CronCreate, ScheduleWakeup, Monitor).
         # Bound by the trusted turn, never by a tool argument; None publishes none of those tools.
         self._scheduler = scheduler
+        self._browser_handoff_store = browser_handoff_store
         # PushNotification's transport (W4): records a notification.pushed activity event. None hides the tool.
         self._on_notification = on_notification
         # One budget per turn, shared by every toolset the turn builds (W4-R14).
@@ -293,6 +328,22 @@ class AgentToolset(
         self.turn_id = str(turn_id) if turn_id else None
         self.conversation_id = str(conversation_id) if conversation_id else None
         self._conversation_id = self.conversation_id
+        self._user_id = str(user_id).strip() or None if user_id is not None else None
+        self._tool_activity_sink = tool_activity_sink
+        self._execution_id = str(execution_id).strip() or None if execution_id else None
+        self._agent_id = str(agent_id).strip() or None if agent_id else None
+        self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
+        self._initiator_kind = str(initiator_kind or "person").strip() or "person"
+        self._turn_tainted: bool = bool(initial_turn_tainted)
+        self._taint_policy: str = str(taint_policy or "audit").strip().lower() or "audit"
+        self._on_permission_resolved = on_permission_resolved
+        if conversation_grant_store is None and chat_store is not None:
+            _cg_engine = getattr(chat_store, "_engine", None)
+            if _cg_engine is not None:
+                from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+                conversation_grant_store = PostgresConversationGrantStore(_cg_engine)
+        self._conversation_grant_store = conversation_grant_store
         self._default_provider = str(default_provider).strip() or None if default_provider is not None else None
         self._default_model_id = str(default_model_id).strip() or None if default_model_id is not None else None
         self._default_workspace_path = str(default_workspace_path).strip() or None if default_workspace_path is not None else None
@@ -343,7 +394,7 @@ class AgentToolset(
         self._skill_load_recorder = skill_load_recorder
         self._policy = policy
         self._loaded_skills: set[tuple[str, str]] = set()
-        self._mcp_provider = None if restricted_access else mcp_provider
+        self._mcp_provider = None if clean_access_mode == "prompt_only" else mcp_provider
         self._mcp_service = None if restricted_access else mcp_service
         self._mcp_user_id = mcp_user_id
         self._plugin_service = None if restricted_access else plugin_service
@@ -372,7 +423,11 @@ class AgentToolset(
             permission_broker if isinstance(permission_broker, ToolPermissionBroker) else ToolPermissionBroker(self.workspace)
         )
         self._on_permission_request: Callable[[dict[str, Any]], None] | None = on_permission_request
-        self._interactive_permissions: bool = bool(interactive_permissions or permission_broker is not None or on_permission_request is not None)
+        self._interactive_permissions: bool = (
+            False
+            if interactive_permissions is False
+            else bool(interactive_permissions or permission_broker is not None or on_permission_request is not None)
+        )
         self._checkpoint_store: FileCheckpointStore = (
             checkpoint_store if isinstance(checkpoint_store, FileCheckpointStore) else FileCheckpointStore(self.workspace)
         )
@@ -414,6 +469,7 @@ class AgentToolset(
         self._by_name: dict[str, ToolDefinition] = {}
         self._spellings: dict[str, str] = {}
         self._active_mcp_tool_names: set[str] = set()
+        self._call_mcp_dispatch_tls = threading.local()
         self._discovered_tool_names: set[str] = set()
         self._offered_tools: frozenset[str] | None = None
         self._withheld_tools: frozenset[str] = frozenset()
@@ -469,6 +525,16 @@ class AgentToolset(
             # Prompts may already have materialized definitions before the native runner starts.
             self._definitions = None
 
+    def _normalize_restriction_name(self, name: str) -> str:
+        ref = _classify_tool_name(name)
+        if not ref.canonical or ref.is_mcp_surface:
+            return ref.canonical
+        if self._definitions is not None:
+            if ref.canonical in self._by_name:
+                return ref.canonical
+            return self._spellings.get(ref.canonical) or self._spellings.get(ref.canonical.lower()) or ref.canonical
+        return ref.canonical
+
     def set_tool_restrictions(
         self,
         *,
@@ -476,12 +542,12 @@ class AgentToolset(
         withheld_tools: Iterable[str] | None = None,
     ) -> None:
         self._offered_tools = (
-            frozenset(self.key_for(str(name)) for name in offered_tools if str(name).strip())
+            frozenset(self._normalize_restriction_name(str(name)) for name in offered_tools if str(name).strip())
             if offered_tools is not None
             else None
         )
         self._withheld_tools = (
-            frozenset(self.key_for(str(name)) for name in withheld_tools if str(name).strip())
+            frozenset(self._normalize_restriction_name(str(name)) for name in withheld_tools if str(name).strip())
             if withheld_tools is not None
             else frozenset()
         )
@@ -565,10 +631,28 @@ class AgentToolset(
 
         items: list[ToolDefinition] = [spec.bind(self) for spec in default_registry().specs() if spec.available(self)]
         if self._mcp_provider is not None:
-            # Remote tools come last so a server can never shadow a native tool
-            # name, and the namespace prefix already makes collision impossible.
-            native = {item.name for item in items}
-            items.extend(item for item in self._mcp_provider.definitions() if item.name not in native)
+            include_mcp = True
+            if self._access_mode == "read_only" or self._read_only_mode:
+                include_mcp = False
+                bundles = getattr(self._mcp_provider, "_bundles", None)
+                if isinstance(bundles, (list, tuple)):
+                    from agentos.mcp.toolset import _server_hints_trusted
+
+                    for cfg, tools, _secrets in bundles:
+                        if not _server_hints_trusted(cfg):
+                            continue
+                        if any(
+                            bool(getattr(t, "read_only_hint", False))
+                            and getattr(t, "destructive_hint", None) is not True
+                            for t in tools
+                        ):
+                            include_mcp = True
+                            break
+            if include_mcp:
+                # Remote tools come last so a server can never shadow a native tool
+                # name, and the namespace prefix already makes collision impossible.
+                native = {item.name for item in items}
+                items.extend(item for item in self._mcp_provider.definitions() if item.name not in native)
         return tuple(items)
 
     def refresh_definitions(self) -> None:
@@ -582,16 +666,34 @@ class AgentToolset(
                 built: tuple[ToolDefinition, ...] = ()
             else:
                 built = self._build_definitions()
+                has_trusted_ro_mcp = any(_is_trusted_read_only_mcp(x) for x in built)
                 if self._access_mode == "read_only":
-                    built = tuple(item for item in built if item.name in READ_ONLY_FILE_TOOLS)
+                    built = tuple(
+                        item for item in built
+                        if (
+                            item.name in READ_ONLY_FILE_TOOLS
+                            or _is_trusted_read_only_mcp(item)
+                            or (item.name == "call_mcp_tool" and has_trusted_ro_mcp)
+                        )
+                    )
                 elif self._read_only_mode:
                     built = tuple(
                         item for item in built
-                        if item.read_only and item.name not in {
-                            "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
-                            "verify_project", "create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent",
-                            "generate_image", "generate_audio", "generate_video",
-                        }
+                        if (
+                            _is_trusted_read_only_mcp(item)
+                            if item.name.startswith("mcp__")
+                            else (
+                                has_trusted_ro_mcp
+                                if item.name == "call_mcp_tool"
+                                else (
+                                    item.read_only and item.name not in {
+                                        "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
+                                        "verify_project", "create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent",
+                                        "generate_image", "generate_audio", "generate_video",
+                                    }
+                                )
+                            )
+                        )
                     )
                 if self._policy is not None:
                     built = tuple(item for item in built if self._policy.allows(item.name, item.policy_tags))
@@ -609,9 +711,12 @@ class AgentToolset(
     def key_for(self, name: str) -> str:
         """The stable key of the tool ``name`` spells (key, canonical name or alias, any case); else ``name``."""
         self.definitions()
-        if not isinstance(name, str) or not name or name in self._by_name or name.startswith("mcp__"):
+        if not isinstance(name, str) or not name:
             return name
-        return self._spellings.get(name) or self._spellings.get(name.lower()) or _internal_tool_name(name)
+        ref = _classify_tool_name(name)
+        if ref.canonical in self._by_name or ref.is_mcp_surface:
+            return ref.canonical
+        return self._spellings.get(ref.canonical) or self._spellings.get(ref.canonical.lower()) or ref.canonical
 
     def _is_mcp_schema_published(self, item: ToolDefinition) -> bool:
         if item.kind == "mcp" and item.name.startswith("mcp__"):
@@ -768,6 +873,48 @@ class AgentToolset(
             {"tool_kind": "planning"}, "HOOK_BLOCKED_TASK",
         )
 
+    def _maybe_promote_mcp_tool(self, internal: str, outcome: ToolOutcome) -> None:
+        if (
+            internal.startswith("mcp__")
+            and internal in self._by_name
+            and outcome.error_code
+            not in (PERMISSION_DENIAL_CODES | {"HOOK_DENIED", "HOOK_STOPPED", "PROMPT_ONLY_SUBAGENT", "UNKNOWN_TOOL"})
+        ):
+            self._active_mcp_tool_names.add(internal)
+
+    def _dispatch_call_mcp_tool(
+        self,
+        arguments: Mapping[str, Any],
+        *,
+        call_id: str | None = None,
+        invocation_id: str | None = None,
+    ) -> ToolOutcome:
+        from .tools.mcp.admin import resolve_external_mcp_call_with_policy
+
+        restricted = self._call_mcp_tool_restricted_outcome()
+        if restricted is not None:
+            self._note_recent_action("call_mcp_tool", restricted)
+            return self._speak_public(restricted)
+        try:
+            resolved_name, parsed_args, wrapper_ask = resolve_external_mcp_call_with_policy(self, arguments)
+        except AgentToolError as err:
+            outcome = ToolOutcome(
+                "failed",
+                str(err)[:240],
+                str(err),
+                {"tool_kind": "mcp"},
+                getattr(err, "error_code", "TOOL_REFUSED"),
+            )
+            self._note_recent_action("call_mcp_tool", outcome)
+            return self._speak_public(outcome)
+        with self._with_wrapper_ask(wrapper_ask):
+            return self.invoke(
+                resolved_name,
+                parsed_args,
+                call_id=call_id,
+                invocation_id=invocation_id,
+            )
+
     def invoke(
         self,
         name: str,
@@ -776,7 +923,17 @@ class AgentToolset(
         call_id: str | None = None,
         invocation_id: str | None = None,
     ) -> ToolOutcome:
-        internal = self.key_for(name)
+        tool_ref = _classify_tool_name(name)
+        if tool_ref.is_call_mcp_tool:
+            return self._dispatch_call_mcp_tool(arguments, call_id=call_id, invocation_id=invocation_id)
+        if tool_ref.is_external_mcp:
+            restricted = self._call_mcp_tool_restricted_outcome(tool_name=tool_ref.canonical)
+            if restricted is not None:
+                self._note_recent_action(tool_ref.canonical, restricted)
+                return self._speak_public(restricted)
+        internal = self.key_for(tool_ref.canonical if tool_ref.canonical else name)
+        if internal == "call_mcp_tool":
+            return self._dispatch_call_mcp_tool(arguments, call_id=call_id, invocation_id=invocation_id)
         if internal in self.deferred_tool_names:
             self.discover([internal])
         bus = self._lifecycle
@@ -784,6 +941,7 @@ class AgentToolset(
             outcome = self._invoke_unobserved(name, arguments, call_id=call_id, invocation_id=invocation_id)
             if outcome.status == "succeeded":
                 self.discover(FOLLOW_UP_TOOLS.get(internal, ()))
+            self._maybe_promote_mcp_tool(internal, outcome)
             self._note_recent_action(internal, outcome)
             return self._speak_public(outcome)
         try:
@@ -873,6 +1031,7 @@ class AgentToolset(
             if failure is not None:
                 reminders.extend(failure.additional_context)
             _append_reminder(outcome, reminders, result_char_limit)
+        self._maybe_promote_mcp_tool(internal, outcome)
         self._note_recent_action(internal, outcome)
         return self._speak_public(outcome)
 
@@ -941,6 +1100,46 @@ class AgentToolset(
         invocation_id: str | None = None,
         hook_permission: str | None = None,
     ) -> ToolOutcome:
+        attempt_id = f"att_{uuid4().hex[:16]}"
+        attempt_started = time.monotonic()
+        inv_id = str(invocation_id or call_id or getattr(self, "_active_invocation_id", None) or attempt_id)
+        decision_meta: dict[str, Any] = {
+            "decision": "allow",
+            "layer": "policy",
+            "rule": None,
+            "reason": "",
+            "channel": "policy",
+            "actor_id": None,
+            "actor_kind": "system",
+            "request_id": None,
+            "emit_resolved": False,
+        }
+
+        def _finish_refused(outcome: ToolOutcome, *, layer: str = "", reason: str = "", rule: str | None = None, channel: str = "policy", request_id: str | None = None) -> ToolOutcome:
+            outcome.payload.setdefault("attempt_id", attempt_id)
+            outcome.payload.setdefault("initiator_kind", self._initiator_kind)
+            self._record_attempt_decision(
+                attempt_id=attempt_id,
+                tool_name=name,
+                decision="deny",
+                layer=layer or str(decision_meta["layer"] or "policy"),
+                rule=rule if rule is not None else decision_meta["rule"],
+                reason=reason or str(decision_meta["reason"] or outcome.summary),
+                channel=channel,
+                request_id=request_id or decision_meta["request_id"],
+                invocation_id=inv_id,
+            )
+            self._record_attempt_outcome(
+                attempt_id=attempt_id,
+                tool_name=name,
+                outcome="refused",
+                error_code=outcome.error_code,
+                summary=outcome.summary,
+                duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                invocation_id=inv_id,
+            )
+            return outcome
+
         requested_name = name
         name = self.key_for(name)
         try:
@@ -958,24 +1157,41 @@ class AgentToolset(
                 "PROMPT_ONLY_SUBAGENT",
             )
         if self._access_mode == "read_only" and name not in READ_ONLY_FILE_TOOLS:
-            return ToolOutcome(
-                "failed",
-                "Bloqueado em subagente somente-leitura",
-                f"Tool '{name}' is not allowed in read-only subagent mode.",
-                {"tool_kind": "filesystem"},
-                "READ_ONLY_SUBAGENT",
-            )
-        if self._read_only_mode and name in {
-            "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "stop_process", "verify_project",
-            "generate_image", "generate_audio", "generate_video",
-        }:
-            return ToolOutcome(
-                "failed",
-                "Bloqueado em subagente somente-leitura",
-                f"Tool '{name}' is not allowed in read-only subagent mode.",
-                {"tool_kind": "filesystem"},
-                "READ_ONLY_SUBAGENT",
-            )
+            allowed_ro_mcp = False
+            if name.startswith("mcp__"):
+                try:
+                    allowed_ro_mcp = _is_trusted_read_only_mcp(self.resolve(name))
+                except AgentToolError:
+                    allowed_ro_mcp = False
+            if not allowed_ro_mcp:
+                return ToolOutcome(
+                    "failed",
+                    "Bloqueado em subagente somente-leitura",
+                    f"Tool '{name}' is not allowed in read-only subagent mode.",
+                    {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
+                    "READ_ONLY_SUBAGENT",
+                )
+        if self._read_only_mode and (
+            name.startswith("mcp__")
+            or name in {
+                "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "stop_process", "verify_project",
+                "generate_image", "generate_audio", "generate_video",
+            }
+        ):
+            allowed_ro_mcp = False
+            if name.startswith("mcp__"):
+                try:
+                    allowed_ro_mcp = _is_trusted_read_only_mcp(self.resolve(name))
+                except AgentToolError:
+                    allowed_ro_mcp = False
+            if not allowed_ro_mcp:
+                return ToolOutcome(
+                    "failed",
+                    "Bloqueado em subagente somente-leitura",
+                    f"Tool '{name}' is not allowed in read-only subagent mode.",
+                    {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
+                    "READ_ONLY_SUBAGENT",
+                )
         try:
             definition = self.resolve(name)
         except AgentToolError as error:
@@ -991,41 +1207,90 @@ class AgentToolset(
                 broker_args,
                 self._permission_mode,
                 plan_mode_active=True,
+                tool_hints=definition.policy_hints,
+                initiator_kind=self._initiator_kind,
             )
             if plan_decision == "deny":
-                return ToolOutcome(
-                    "failed",
-                    "Bloqueado no Modo Plano",
-                    "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                    {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                    "CODE_PLAN_MODE_READONLY",
-                )
-        if hook_permission == "ask" or self._code_mode_active or self._interactive_permissions or self._permission_broker.has_rules():
-            decision = self._permission_broker.decide(
-                broker_tool_name,
-                broker_args,
-                self._permission_mode,
-                plan_mode_active=self._plan_mode_active, extra_allow=self.skill_grants(),
-            )
-            from agentos.permissions.engine import PermissionDecision
+                from agentos.permissions.outcomes import PermissionOutcomeCode
 
+                return _finish_refused(
+                    self._permission_refusal_outcome(
+                        PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY,
+                        name,
+                        definition.kind,
+                        extra_payload={"plan_mode": True},
+                    ),
+                    layer="plan",
+                    reason="plan mode is read-only",
+                )
+        wrapper_ask = self._current_wrapper_ask() if name.startswith("mcp__") else None
+        preview_gate_info: dict[str, Any] | None = None
+        if (
+            hook_permission == "ask"
+            or wrapper_ask is not None
+            or self._code_mode_active
+            or self._interactive_permissions
+            or self._permission_broker.has_rules()
+            or self._permission_mode.value == "dont_ask"
+            or name.startswith("mcp__")
+            or definition.destructive
+            or bool(getattr(definition, "requires_human", False))
+            or not self._non_interactive_ask_allowed
+            or self._turn_tainted
+        ):
+            from agentos.permissions.engine import PermissionDecision
+            from agentos.permissions.outcomes import PermissionOutcomeCode
+            from .tools.mcp.admin import apply_wrapper_ask_decision
+
+            decision = self._decide_permission(broker_tool_name, broker_args, definition)
+            decision = apply_wrapper_ask_decision(decision, wrapper_ask)
+            decision_meta["layer"] = str(getattr(decision, "layer", "") or decision.source or "policy")
+            decision_meta["rule"] = decision.rule
+            decision_meta["reason"] = str(decision.reason or "")
             # A PreToolUse hook's verdict wins over the engine's ask/allow; deny rules still stand.
             # W2-R5: a hook may skip an ordinary prompt, never one that only a person may approve (protected paths, ask rules).
             if hook_permission == "allow" and decision.behavior == "ask" and not decision.requires_human:
-                decision = PermissionDecision("allow", "approved by a PreToolUse hook")
+                decision = PermissionDecision("allow", "approved by a PreToolUse hook", layer="hook")
+                decision_meta["layer"] = "hook"
+                decision_meta["reason"] = decision.reason
             elif hook_permission == "ask" and decision.behavior == "allow":
-                decision = PermissionDecision("ask", "a PreToolUse hook asked for confirmation", requires_human=True)
+                decision = PermissionDecision("ask", "a PreToolUse hook asked for confirmation", requires_human=True, layer="hook")
+                decision_meta["layer"] = "hook"
+                decision_meta["reason"] = decision.reason
             perm_decision = decision.behavior
+            if perm_decision == "allow":
+                decision_meta["decision"] = "allow"
+                decision_meta["channel"] = "auto_mode" if decision_meta["layer"] == "auto_mode" else "policy"
+                decision_meta["actor_kind"] = "classifier" if decision_meta["layer"] == "auto_mode" else "policy"
+                decision_meta["emit_resolved"] = bool(
+                    decision_meta["layer"] == "auto_mode" or decision.rule is not None
+                )
             if perm_decision == "deny":
-                return ToolOutcome(
-                    "failed",
-                    "Permissão negada por regra do projeto",
-                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
-                    {"tool_kind": definition.kind, "code_mode": True},
-                    "CODE_PERMISSION_DENIED",
+                deny_code = (
+                    PermissionOutcomeCode.PERMISSION_DENIED_NON_INTERACTIVE
+                    if (
+                        self._permission_mode.value == "dont_ask"
+                        and decision_meta["layer"] in {"dont_ask", "ask", "protected_path", "destructive_hint", "taint", "requires_human"}
+                    )
+                    else PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE
+                )
+                return _finish_refused(
+                    self._permission_refusal_outcome(
+                        deny_code,
+                        name,
+                        definition.kind,
+                        reason=str(decision.reason or "") or None,
+                    ),
+                    layer=str(decision_meta["layer"]),
+                    reason=str(decision.reason or ""),
+                    rule=decision.rule,
+                    channel="auto_mode" if decision_meta["layer"] == "auto_mode" else "policy",
                 )
             if (
-                perm_decision == "ask" and self._code_mode_active and name in {"run_command", "powershell", "monitor"}
+                perm_decision == "ask"
+                and self._code_mode_active
+                and name in {"run_command", "powershell", "monitor"}
+                and not self._should_deny_non_interactive_ask(requires_human=bool(decision.requires_human))
                 and needs_confirmation(self, name, arguments)
             ):
                 # The production guard below asks, naming what the command does; a second, generic prompt is noise.
@@ -1041,16 +1306,28 @@ class AgentToolset(
                 if request is not None:
                     if request.stop:
                         self.stop_requested = request.stop_reason or request.reason or "stopped by hook"
-                        return ToolOutcome(
-                            "failed", "Permissão interrompida por hook",
-                            f"Um hook PermissionRequest interrompeu a execução de `{name}`: {request.reason or request.stop_reason or 'sem motivo informado'}",
-                            {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                        return _finish_refused(
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DENIED_BY_HOOK,
+                                name,
+                                definition.kind,
+                                reason=str(request.reason or request.stop_reason or "stopped by hook"),
+                            ),
+                            layer="hook",
+                            reason=str(request.reason or request.stop_reason or "stopped by hook"),
+                            channel="hook",
                         )
                     if request.permission_decision == "deny":
-                        return ToolOutcome(
-                            "failed", "Permissão negada por hook",
-                            f"Um hook PermissionRequest negou `{name}`: {request.reason or 'sem motivo informado'}",
-                            {"tool_kind": definition.kind, "code_mode": True}, "CODE_PERMISSION_DENIED",
+                        return _finish_refused(
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DENIED_BY_HOOK,
+                                name,
+                                definition.kind,
+                                reason=str(request.reason or "denied by hook"),
+                            ),
+                            layer="hook",
+                            reason=str(request.reason or "denied by hook"),
+                            channel="hook",
                         )
                     if request.permission_decision == "allow":
                         if isinstance(request.updated_input, Mapping):
@@ -1059,43 +1336,65 @@ class AgentToolset(
                             try:
                                 candidate, _ = coerce_tool_arguments(name, _public_arguments_in(name, dict(request.updated_input)))
                             except Exception:  # noqa: BLE001 - a hook's malformed input must never crash the turn
-                                return ToolOutcome(
-                                    "failed", "Argumentos inválidos", f"Invalid arguments for {name}.",
-                                    {"tool_kind": definition.kind, "code_mode": True}, "INVALID_ARGUMENTS",
+                                return _finish_refused(
+                                    ToolOutcome(
+                                        "failed", "Argumentos inválidos", f"Invalid arguments for {name}.",
+                                        {"tool_kind": definition.kind, "code_mode": True}, "INVALID_ARGUMENTS",
+                                    ),
+                                    layer="hook",
+                                    reason="invalid rewritten arguments from hook",
+                                    channel="hook",
                                 )
                             candidate_broker_args = _broker_arguments(name, candidate)
                             if self._plan_mode_active or self._permission_mode.value == "plan_mode":
                                 if self._permission_broker.evaluate(
-                                    broker_tool_name, candidate_broker_args, self._permission_mode, plan_mode_active=True,
+                                    broker_tool_name,
+                                    candidate_broker_args,
+                                    self._permission_mode,
+                                    plan_mode_active=True,
+                                    tool_hints=definition.policy_hints,
+                                    initiator_kind=self._initiator_kind,
                                 ) == "deny":
-                                    return ToolOutcome(
-                                        "failed",
-                                        "Bloqueado no Modo Plano",
-                                        "No Modo Plano (plan_mode), apenas ferramentas de leitura e escrita de planos em `.orin/plans/` são permitidas. Use `exit_plan_mode` quando o plano estiver concluído.",
-                                        {"tool_kind": definition.kind, "code_mode": True, "plan_mode": True},
-                                        "CODE_PLAN_MODE_READONLY",
+                                    return _finish_refused(
+                                        self._permission_refusal_outcome(
+                                            PermissionOutcomeCode.PERMISSION_PLAN_MODE_READONLY,
+                                            name,
+                                            definition.kind,
+                                            extra_payload={"plan_mode": True},
+                                        ),
+                                        layer="plan",
+                                        reason="plan mode is read-only",
+                                        channel="hook",
                                     )
-                            recheck = self._permission_broker.decide(
-                                broker_tool_name,
-                                candidate_broker_args,
-                                self._permission_mode,
-                                plan_mode_active=self._plan_mode_active, extra_allow=self.skill_grants(),
-                            )
+                            recheck = self._decide_permission(broker_tool_name, candidate_broker_args, definition)
                             if recheck.behavior == "deny":
-                                return ToolOutcome(
-                                    "failed",
-                                    "Permissão negada por regra do projeto",
-                                    f"A execução de `{name}` foi bloqueada pelas regras de permissão (settings).",
-                                    {"tool_kind": definition.kind, "code_mode": True},
-                                    "CODE_PERMISSION_DENIED",
+                                return _finish_refused(
+                                    self._permission_refusal_outcome(
+                                        PermissionOutcomeCode.PERMISSION_DENIED_BY_RULE,
+                                        name,
+                                        definition.kind,
+                                        reason=str(recheck.reason or "") or None,
+                                    ),
+                                    layer=str(getattr(recheck, "layer", "") or recheck.source or "deny"),
+                                    reason=str(recheck.reason or "denied on hook recheck"),
+                                    rule=recheck.rule,
+                                    channel="hook",
                                 )
                             arguments = candidate
-                            decision = recheck
+                            decision = apply_wrapper_ask_decision(recheck, wrapper_ask)
                         # The hook's allow never overrides a decision that only a person may make.
                         if not decision.requires_human:
                             perm_decision = "allow"
             if perm_decision == "ask":
-                if self._interactive_permissions:
+                if name == "preview_start":
+                    # Delegate permission prompt to PreviewTools.preview_start so a single card is
+                    # emitted with the full ResolvedLaunchSpec and no loose suggested_rule (B-03).
+                    preview_gate_info = {
+                        "ask": True,
+                        "requires_human": bool(decision.requires_human),
+                        "reason": str(decision.reason or ""),
+                    }
+                elif self._interactive_permissions:
                     perm_result = self._permission_broker.request_and_wait(
                         tool_name=name,
                         arguments=arguments,
@@ -1103,72 +1402,151 @@ class AgentToolset(
                         conversation_id=self.conversation_id,
                         permission_mode=self._permission_mode,
                         emit_request=self._on_permission_request,
+                        allow_rule_suggestion=not (definition.destructive or bool(getattr(definition, "requires_human", False))),
+                        attempt_id=attempt_id,
+                        initiator_kind=self._initiator_kind,
+                        requires_human=bool(decision.requires_human),
+                        protected_path=(decision_meta["layer"] == "protected_path"),
+                        destructive=bool(definition.destructive),
+                        interactive=bool(self._interactive_permissions),
                     )
-                    if perm_result.get("decision") not in {"allow_once", "allow_always"}:
+                    decision_meta["request_id"] = perm_result.get("request_id")
+                    decision_meta["channel"] = str(perm_result.get("channel") or "human")
+                    decision_meta["actor_kind"] = "user"
+                    decision_meta["rule"] = perm_result.get("persisted_rule") or perm_result.get("rule") or decision_meta["rule"]
+                    decision_meta["decision"] = str(perm_result.get("decision") or "deny")
+                    decision_meta["emit_resolved"] = False
+                    if perm_result.get("decision") == "allow_conversation":
+                        decision_meta["layer"] = "allow_conversation"
+                        cg_store = getattr(self, "_conversation_grant_store", None)
+                        if cg_store is not None and self.conversation_id and hasattr(cg_store, "grant"):
+                            try:
+                                cg_store.grant(
+                                    user_id=self._user_id or "local-user",
+                                    conversation_id=self.conversation_id,
+                                    tool_name=name,
+                                    rule_text=perm_result.get("persisted_rule") or perm_result.get("suggested_rule"),
+                                    arguments=arguments,
+                                    workspace_root=self.workspace.root,
+                                )
+                            except Exception:
+                                pass
+                    if perm_result.get("decision") not in {"allow_once", "allow_conversation", "allow_always"}:
                         reason_text = str(perm_result.get("reason") or "").strip()
-                        output_text = (
-                            f"O usuário negou a permissão para executar `{name}` e orientou: {reason_text}"
-                            if reason_text
-                            else f"O usuário negou a permissão para executar `{name}`."
+                        return _finish_refused(
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON,
+                                name,
+                                definition.kind,
+                                reason=reason_text or None,
+                                extra_payload={
+                                    "permission_request_id": perm_result.get("request_id"),
+                                    **({"reason": reason_text} if reason_text else {}),
+                                },
+                            ),
+                            layer="human_approval",
+                            reason=reason_text or "denied by user",
+                            channel=str(perm_result.get("channel") or "human"),
+                            request_id=perm_result.get("request_id"),
                         )
-                        return ToolOutcome(
-                            "failed",
-                            "Permissão negada pelo usuário",
-                            output_text,
-                            {
-                                "tool_kind": definition.kind,
-                                "code_mode": True,
-                                "permission_request_id": perm_result.get("request_id"),
-                                **({"reason": reason_text} if reason_text else {}),
-                            },
-                            "CODE_PERMISSION_DENIED",
-                        )
-                elif decision.requires_human:
-                    return ToolOutcome(
-                        "failed",
-                        "Confirmação necessária",
-                        f"`{name}` precisa da confirmação de uma pessoa ({decision.reason}), e esta execução não tem como pedir.",
-                        {"tool_kind": definition.kind, "code_mode": True},
-                        "CODE_PERMISSION_DENIED",
-                    )
-                elif self._code_mode_active and not self._non_interactive_ask_allowed:
-                    return ToolOutcome(
-                        "failed",
-                        "Confirmação necessária",
-                        f"`{name}` needs a person's confirmation ({decision.reason}) and this run cannot ask. Allow it with a "
-                        "permissions.allow rule, or set permissions.nonInteractiveAsk to \"allow\" in your user settings.",
-                        {"tool_kind": definition.kind, "code_mode": True},
-                        "CODE_PERMISSION_DENIED",
+                elif self._should_deny_non_interactive_ask(requires_human=bool(decision.requires_human)):
+                    return _finish_refused(
+                        self._non_interactive_ask_refusal(
+                            name,
+                            definition.kind,
+                            str(decision.reason or ""),
+                            requires_human=bool(decision.requires_human),
+                        ),
+                        layer=str(decision_meta["layer"]),
+                        reason=str(decision.reason or ("requires human confirmation" if decision.requires_human else "non-interactive ask denied")),
                     )
                 elif self._code_mode_requires_approval and name in {"write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "verify_project"}:
                     path = str(arguments.get("path") or arguments.get("notebook_path") or "")
                     if not (name in {"write_file", "edit_file", "notebook_edit"} and path.replace("\\", "/").lstrip("./").startswith(".orin/plans/")):
-                        return ToolOutcome(
-                            "failed",
-                            "Aguardando aprovação do plano",
-                            "No Modo Code, registre o contrato e aguarde a aprovação do plano antes de alterar código ou executar comandos.",
-                            {"tool_kind": definition.kind, "code_mode": True},
-                            "CODE_PLAN_APPROVAL_REQUIRED",
+                        return _finish_refused(
+                            self._permission_refusal_outcome(
+                                PermissionOutcomeCode.PERMISSION_PLAN_APPROVAL_REQUIRED,
+                                name,
+                                definition.kind,
+                            ),
+                            layer="plan_approval",
+                            reason="plan approval required",
                         )
         if self._code_mode_active and name in {"run_command", "powershell", "monitor"}:
             # Decided by what the command does (deploy, publish, production DB write, push, PR), never by a word in it;
             # approvable from the conversation or an approval card (see tools/shell/confirmation.py).
-            sensitive = guard_sensitive_command(self, name, arguments, definition.kind)
+            sensitive = guard_sensitive_command(self, name, arguments, definition.kind, attempt_id=attempt_id)
             if sensitive is not None:
-                return sensitive
+                return _finish_refused(sensitive, layer="sensitive_guard", reason=sensitive.summary)
         limit = definition.max_result_size_chars
-        err_payload: dict[str, Any] = {"tool_kind": definition.kind}
+        err_payload: dict[str, Any] = {
+            "tool_kind": definition.kind,
+            "attempt_id": attempt_id,
+            "initiator_kind": self._initiator_kind,
+        }
         if name in {"run_command", "powershell", "monitor"}:
             cmd_arg = str(arguments.get("command") or "")[:400]
             if cmd_arg:
                 err_payload["command"] = cmd_arg
+
+        # Line 1 of durable two-line audit: persisted BEFORE running the handler (R-21).
+        self._record_attempt_decision(
+            attempt_id=attempt_id,
+            tool_name=name,
+            decision=str(decision_meta["decision"] or "allow"),
+            layer=str(decision_meta["layer"] or "policy"),
+            rule=decision_meta["rule"],
+            reason=str(decision_meta["reason"] or ""),
+            channel=str(decision_meta["channel"] or "policy"),
+            actor_id=decision_meta["actor_id"],
+            actor_kind=str(decision_meta["actor_kind"] or "system"),
+            request_id=decision_meta["request_id"],
+            invocation_id=inv_id,
+        )
+        if decision_meta.get("emit_resolved"):
+            self._emit_permission_resolved(
+                attempt_id=attempt_id,
+                tool_name=name,
+                decision=str(decision_meta["decision"] or "allow"),
+                channel=str(decision_meta["channel"] or "policy"),
+                layer=str(decision_meta["layer"] or "policy"),
+                rule=decision_meta["rule"],
+                reason=str(decision_meta["reason"] or ""),
+                actor_id=decision_meta["actor_id"],
+                actor_kind=str(decision_meta["actor_kind"] or "system"),
+                request_id=decision_meta["request_id"],
+            )
+
+        audit_outcome_label = "failed"
+        audit_error_code: str | None = None
+        audit_summary: str | None = None
         try:
+            from .tools.orin.preview import _PREVIEW_PERMISSION_GATE
+
             ctx_agent_id = str(self._lifecycle_context.get("agent_id") or "").strip() or None
-            with bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext():
-                result = definition.handler(**dict(arguments))
+            preview_gate_token = (
+                _PREVIEW_PERMISSION_GATE.set(preview_gate_info) if name == "preview_start" else None
+            )
+            try:
+                with (
+                    bind_agent_id(ctx_agent_id) if ctx_agent_id and get_current_agent_id() is None else nullcontext(),
+                    self._with_wrapper_ask(None),
+                ):
+                    result = definition.handler(**dict(arguments))
+            finally:
+                if preview_gate_token is not None:
+                    _PREVIEW_PERMISSION_GATE.reset(preview_gate_token)
             self._touch_task_board_lease()
         except (AgentToolError, WorkspaceError) as error:
+            from agentos.permissions.outcomes import PERMISSION_REFUSAL_OUTCOME_CODES
+
             error_code = getattr(error, "error_code", "TOOL_REFUSED") or "TOOL_REFUSED"
+            audit_outcome_label = "refused" if (
+                error_code in {"TOOL_REFUSED", "CODE_PERMISSION_DENIED", "READ_ONLY_SUBAGENT", "PROMPT_ONLY_SUBAGENT"}
+                or error_code in PERMISSION_REFUSAL_OUTCOME_CODES
+            ) else "failed"
+            audit_error_code = error_code
+            audit_summary = str(error)[:240]
             return ToolOutcome("failed", str(error)[:240], str(error), err_payload, error_code)
         except TypeError as error:
             message = f"Invalid arguments for {name}: {error}"
@@ -1178,10 +1556,40 @@ class AgentToolset(
                     "your output may have been truncated at max_tokens — write smaller modular "
                     "files or use edit_file in chunks."
                 )
+            audit_outcome_label = "failed"
+            audit_error_code = "INVALID_ARGUMENTS"
+            audit_summary = message[:240]
             return ToolOutcome("failed", message[:240], message, err_payload, "INVALID_ARGUMENTS")
         except Exception as error:  # noqa: BLE001 - the model must see why a tool failed
             message = f"{type(error).__name__}: {error}"
+            audit_outcome_label = "failed"
+            audit_error_code = "TOOL_FAILED"
+            audit_summary = f"{name} falhou"
             return ToolOutcome("failed", f"{name} falhou", message[:limit], err_payload, "TOOL_FAILED")
+        except BaseException as error:
+            audit_outcome_label = "stopped"
+            audit_error_code = type(error).__name__
+            audit_summary = f"{name} interrompido"
+            raise
+        else:
+            if isinstance(result, ToolOutcome):
+                audit_outcome_label = "succeeded" if result.status == "succeeded" else "failed"
+                audit_error_code = result.error_code
+                audit_summary = result.summary
+            else:
+                audit_outcome_label = "succeeded"
+                audit_summary = str(result.get("summary", f"{name} concluído"))[:240] if isinstance(result, Mapping) else f"{name} concluído"
+        finally:
+            # Line 2 of durable two-line audit: persisted AFTER handler finishes or aborts (R-21).
+            self._record_attempt_outcome(
+                attempt_id=attempt_id,
+                tool_name=name,
+                outcome=audit_outcome_label,
+                error_code=audit_error_code,
+                summary=audit_summary,
+                duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                invocation_id=inv_id,
+            )
         if isinstance(result, ToolOutcome):
             outcome = self._finalize_outcome(result, definition.kind, limit=limit, tool_name=name)
         else:
@@ -1229,258 +1637,16 @@ class AgentToolset(
             if bg_notice and len(outcome.content) + len(bg_notice) <= limit:
                 outcome.content += bg_notice
         self._observe_mutation_outcome(name, arguments, outcome)
+        from agentos.permissions.taint import is_untrusted_tool_name
+
+        if (
+            outcome.payload.get("untrusted_external") is True
+            or (is_untrusted_tool_name(name) and bool(outcome.content))
+        ):
+            self._turn_tainted = True
+        outcome.payload.setdefault("attempt_id", attempt_id)
+        outcome.payload.setdefault("initiator_kind", self._initiator_kind)
         return outcome
-
-    def _with_file_diagnostic(self, outcome: ToolOutcome, arguments: Mapping[str, Any]) -> ToolOutcome:
-        """Append a fast, single-file lint/typecheck result to a write's own output.
-
-        This is the mechanical feedback loop a weak model needs most: it never
-        has to think to ask for it, and the error is right there in the same
-        result it is already reading. Debounced per path so a file rewritten
-        across several ``write_file``/``append`` calls is not re-linted on
-        every one of them.
-        """
-        if not self._enable_terminal:
-            # Linters configured by the project (eslint, ruff plugins) are code
-            # execution. Without a terminal capability nothing runs at all.
-            return outcome
-        path = str(outcome.payload.get("path") or arguments.get("path") or "")
-        if not path:
-            return outcome
-        spec = file_diagnostic_command(path, project_root=self.workspace.root)
-        if spec is None:
-            return outcome
-        now = time.monotonic()
-        last = self._diagnosed_at.get(path)
-        if last is not None and now - last < DIAGNOSTIC_DEBOUNCE_SECONDS:
-            return outcome
-        self._diagnosed_at[path] = now
-        argv = getattr(spec, "argv", ())
-        if argv:
-            cmd_arg: list[str] = list(argv)
-        else:
-            cmd_str = spec.command if hasattr(spec, "command") else str(spec)
-            cmd_arg = shlex.split(cmd_str, posix=(os.name != "nt"))
-        fmt = getattr(spec, "format", "ruff_json")
-        try:
-            completed = subprocess.run(
-                cmd_arg, shell=False, cwd=str(self.workspace.root), capture_output=True, text=True,
-                timeout=DIAGNOSTIC_TIMEOUT_SECONDS, encoding="utf-8", errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return outcome
-        diags = parse_file_diagnostics(fmt, completed.stdout or "")
-        if diags is None:
-            return outcome
-        summary = summarize_diagnostics(diags, changed_line_ranges(outcome.payload))
-        if summary is None:
-            return outcome
-        return ToolOutcome(
-            outcome.status, outcome.summary,
-            f"{outcome.content}\n\n{summary[:MAX_FILE_DIAGNOSTIC_CHARS]}",
-            outcome.payload, outcome.error_code, outcome.images, outcome.data,
-        )
-
-    @staticmethod
-    def _is_verification_command(command_str: str) -> bool:
-        return is_verification_command(command_str)
-
-    def _normalize_tracked_path(self, raw_path: str) -> str:
-        text = str(raw_path or "").strip()
-        if not text:
-            return ""
-        root = getattr(getattr(self, "workspace", None), "root", None)
-        if root is not None:
-            try:
-                root_resolved = Path(root).resolve()
-                cand = Path(text)
-                if cand.is_absolute():
-                    return cand.resolve().relative_to(root_resolved).as_posix()
-                if ".." in cand.parts:
-                    return (root_resolved / cand).resolve().relative_to(root_resolved).as_posix()
-            except ValueError:
-                pass
-        clean = text.replace("\\", "/")
-        while clean.startswith(("./", "/")):
-            clean = clean[2:] if clean.startswith("./") else clean[1:]
-        return clean
-
-    def _record_changed_paths(self, artifacts: Any) -> bool:
-        ignored_prefixes = (
-            ".orin/", ".git/", "uploads/", "shots/", "screenshots/",
-            "test-results/", "playwright-report/", "coverage/", "browser-captures/",
-        )
-        changed_any = False
-        if isinstance(artifacts, (list, tuple, set)):
-            for item in artifacts:
-                raw = item.get("path") if isinstance(item, Mapping) else item if isinstance(item, str) else None
-                path = self._normalize_tracked_path(raw) if isinstance(raw, str) else ""
-                if path and not path.startswith(ignored_prefixes):
-                    self._changed_paths.add(path)
-                    changed_any = True
-        return changed_any
-
-    def _observe_mutation_outcome(self, name: str, arguments: Mapping[str, Any], outcome: ToolOutcome) -> None:
-        """Track workspace changes, and, in Code mode, the checks run against them.
-
-        Change tracking runs unconditionally: a plain chat turn that edits a
-        file is subject to the same verify-before-responding gate the runtime
-        enforces for every turn (see ``change_events``/``has_unverified_changes``
-        in the runtime), not only Code mode. Code mode's verification status
-        (``code_verification_status``) is reported at the end of the turn.
-        """
-        if outcome.status != "succeeded":
-            return
-        self._tool_calls_count += 1
-        self._turn_tool_history.append({
-            "tool_name": name,
-            "url": arguments.get("url"),
-            "query": arguments.get("query"),
-            "path": arguments.get("path") or arguments.get("file_path") or arguments.get("notebook_path"),
-            "command": arguments.get("command"),
-        })
-        payload = outcome.payload or {}
-        if name in {"write_file", "edit_file", "notebook_edit"}:
-            artifacts = payload.get("artifacts")
-            art_path = (
-                artifacts[0].get("path")
-                if isinstance(artifacts, (list, tuple)) and artifacts and isinstance(artifacts[0], Mapping)
-                else None
-            )
-            raw_p = str(art_path or payload.get("path") or arguments.get("path") or arguments.get("file_path") or arguments.get("notebook_path") or "")
-            path = self._normalize_tracked_path(raw_p)
-            if path and not path.startswith((".orin/", "uploads/")):
-                self._changed_paths.add(path)
-                self._change_events += 1
-                self._code_mode_verified = False
-            return
-        if name == "verify_project":
-            if self._code_mode_active and not payload.get("scaffold"):
-                steps = payload.get("steps")
-                if (
-                    payload.get("all_passed") is True
-                    and isinstance(steps, list)
-                    and any(item.get("ran") for item in steps if isinstance(item, Mapping))
-                ):
-                    self._code_mode_verified = True
-            # A scaffold can create files but is not a verification result.
-            artifacts = payload.get("artifacts")
-            if self._record_changed_paths(artifacts):
-                self._change_events += 1
-                self._code_mode_verified = False
-            return
-        if name not in {"run_command", "powershell"}:
-            return
-        artifacts = payload.get("artifacts")
-        changed_any = self._record_changed_paths(artifacts)
-        if bool(payload.get("failed")) or payload.get("exit_code") != 0:
-            if changed_any:
-                self._change_events += 1
-                self._code_mode_verified = False
-            return
-        command_str = str(arguments.get("command") or payload.get("command") or "").strip()
-        is_verif = self._is_verification_command(command_str)
-        if is_verif and payload.get("exit_code") == 0:
-            self._code_mode_verified = True
-        elif changed_any:
-            self._change_events += 1
-            self._code_mode_verified = False
-
-    def change_events(self) -> int:
-        """How many times a workspace-changing tool call has succeeded this turn.
-
-        The runtime compares this to the value recorded the last time
-        verification concluded to decide whether a new one is owed before the
-        turn may respond.
-        """
-        return self._change_events
-
-    def changed_paths(self) -> tuple[str, ...]:
-        """Workspace-relative paths modified during this turn (sorted)."""
-        return tuple(sorted(self._changed_paths))
-
-    def code_verification_status(self) -> Literal["verified", "unverified", "not_applicable"]:
-        """Report whether workspace changes in Code mode have been verified this turn."""
-        if not self._code_mode_active or not self._changed_paths:
-            return "not_applicable"
-        return "verified" if self._code_mode_verified else "unverified"
-
-    def _finalize_outcome(self, outcome: ToolOutcome, kind: str, *, limit: int = MAX_TOOL_RESULT_CHARS, tool_name: str = "tool") -> ToolOutcome:
-        payload = dict(outcome.payload or {})
-        payload.setdefault("tool_kind", kind)
-        raw_content = str(outcome.content or "")
-        content, truncated = _bounded(raw_content, limit)
-        if truncated:
-            saved_path = self._persist_truncated_output(tool_name, raw_content)
-            if saved_path:
-                payload["full_output_path"] = saved_path
-            saved_hint = f" Full output saved to {saved_path}." if saved_path else ""
-            notice = (
-                f"\n\n[output truncated at {limit} characters —{saved_hint} "
-                "narrow the request instead of repeating it: use read_file with offset/limit, "
-                "search_files with a tighter pattern, or a command that prints less]"
-            )
-            content, _ = _bounded(raw_content, max(0, limit - len(notice)))
-            content += notice
-            payload["truncated"] = True
-        return ToolOutcome(
-            outcome.status,
-            str(outcome.summary or "tool completed")[:240],
-            content,
-            payload,
-            outcome.error_code,
-            list(outcome.images or []),
-            dict(outcome.data or {}),
-        )
-
-    # -- handlers -------------------------------------------------------
-
-    def _snapshot_before_write(self, path: str) -> str:
-        """Keep the file as it is now: in the per-turn checkpoint (today's UI rewind) and the per-message history.
-
-        Returns a note for the tool result when this write cannot be rewound (W4-R10), else "".
-        """
-        self._checkpoint_store.snapshot_before_write(self.turn_id or "turn-default", path)
-        history = self._file_history
-        if history is None or not self._history_message_id:
-            return ""
-        try:
-            target = self.workspace.resolve(path)
-        except Exception:  # noqa: BLE001 - the edit itself reports a bad path
-            return ""
-        entry = history.snapshot_before_write(self._history_message_id, target, turn_id=self.turn_id or "")
-        if entry is None:
-            # No copy, no change: a write the history cannot record must not happen unrecorded (W4-R20).
-            raise AgentToolError("this file could not be copied to its file history, so nothing was changed; try again.")
-        if entry.get("too_large"):
-            return UNREWINDABLE_NOTE
-        return ""
-
-    @contextmanager
-    def _recorded_write(self, path: str) -> Iterator[str]:
-        """Snapshot ``path`` for the write inside the block. When the block raises, the entry this call added is dropped,
-        so the history never records a change that did not happen (W4-R20). Yields the note for the tool result."""
-        history = self._file_history
-        target: Path | None = None
-        if history is not None and self._history_message_id:
-            try:
-                target = self.workspace.resolve(path)
-            except Exception:  # noqa: BLE001 - the write reports a bad path itself
-                target = None
-        added = target is not None and history is not None and not history.has_snapshot(self._history_message_id, target)
-        note = self._snapshot_before_write(path)
-        try:
-            yield note
-        except BaseException:
-            if added and history is not None and target is not None:
-                history.forget_snapshot(self._history_message_id, target)
-            raise
-
-    def rewind_turn(self, turn_id: str | None = None) -> dict[str, Any]:
-        """Restore workspace files modified during ``turn_id`` back to their pre-turn state."""
-        return self._checkpoint_store.rewind_turn(str(turn_id or self.turn_id or "turn-default"))
-
 
     def close(self) -> None:
         self._detach_monitors()
@@ -1501,59 +1667,6 @@ class AgentToolset(
     def _available_tool_names(self) -> tuple[str, ...]:
         """Report actual tools; a Skill declaration never creates a tool."""
         return tuple(item.name for item in self.definitions() if item.kind != "skill")
-
-    def post_compact_enrichment(self) -> str:
-        """Build a re-hydration markdown block after context compaction (top-5 recent files, todos, and active plan)."""
-        sections: list[str] = []
-        with self._read_file_lock:
-            read_items = list(self._read_file_state.items())
-        if read_items:
-            recent = sorted(
-                read_items,
-                key=lambda item: (item[1].read_seq, item[1].mtime_ns),
-                reverse=True,
-            )[:5]
-            file_blocks: list[str] = []
-            for rel_path, _record in recent:
-                try:
-                    content, _ = self.workspace.read_text(rel_path)
-                except Exception:
-                    continue
-                snippet = content[:3000]
-                if len(content) > 3000:
-                    snippet += "\n... [truncated for post-compact re-hydration]"
-                file_blocks.append(f"#### `{rel_path}`\n```\n{snippet}\n```")
-            if file_blocks:
-                sections.append("### Recently Accessed Files (Re-hydrated)\n" + "\n\n".join(file_blocks))
-        if self._todos:
-            todo_lines: list[str] = []
-            for item in self._todos:
-                status = item.get("status", "pending")
-                marker = "[x]" if status == "completed" else "[~]" if status == "in_progress" else "[ ]"
-                active = f" ({item['active_form']})" if status == "in_progress" and item.get("active_form") else ""
-                todo_lines.append(f"- {marker} {item.get('id', '')}: {item.get('content', '')}{active}")
-            sections.append("### Current Todo List\n" + "\n".join(todo_lines))
-        working_state = self._working_state_section()
-        if working_state:
-            sections.append(working_state)
-        try:
-            plans_dir = self.workspace.root / ".orin" / "plans"
-            plan_files = (
-                sorted(f".orin/plans/{p.name}" for p in plans_dir.glob("*.md") if p.is_file())
-                if plans_dir.is_dir()
-                else []
-            )
-        except Exception:
-            plan_files = []
-        if plan_files:
-            plan_path = max(plan_files, key=lambda rel: (self.workspace.root / rel).stat().st_mtime_ns)
-            try:
-                plan_text, _ = self.workspace.read_text(plan_path)
-                if plan_text.strip():
-                    sections.append(f"### Active Plan (`{plan_path}`)\n{plan_text[:2000]}")
-            except Exception:
-                pass
-        return "\n\n".join(sections)
 
 
 

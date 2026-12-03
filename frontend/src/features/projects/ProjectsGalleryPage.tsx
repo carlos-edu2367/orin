@@ -4,6 +4,7 @@ import { type ApiClient, createBrowserApiClient } from '../../api/client'
 import { ensureFriendConversation } from '../../api/conversations'
 import { createProject, listProjectSidebar, type ProjectSidebarItem } from '../../api/projects'
 import { OrinActivityCenter } from '../../components/OrinActivityCenter'
+import { useInsideWorkspaceShell, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
 import { WorkspaceNavigation } from './WorkspaceNavigation'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
 
@@ -123,44 +124,49 @@ export function ProjectsGalleryPage({ client }: ProjectsGalleryPageProps) {
     }
   }
 
-  return (
-    <div className="projects-gallery-layout workspace-shell">
-      <aside className="workspace-navigation">
-        <WorkspaceNavigation client={apiClient} initialView="projects" hideProjectChatSublist={true} />
-      </aside>
+  const inWorkspaceShell = useInsideWorkspaceShell()
+  const startVoiceFromGallery = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
+    void ensureFriendConversation(apiClient)
+      .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
+      .catch(() => navigate('/?mode=friend'))
+  }, [apiClient, navigate])
+  const galleryShellSlots = useMemo(
+    () => (inWorkspaceShell ? { onStartVoice: startVoiceFromGallery } : null),
+    [inWorkspaceShell, startVoiceFromGallery],
+  )
+  useWorkspaceShellSlots(galleryShellSlots)
 
+  const galleryMain = (
       <main className="projects-gallery">
-        <header className="projects-gallery__topbar canvas-header" data-testid="canvas-header">
-          <div className="canvas-header__left" />
-          <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
-          <div className="canvas-header__right">
-            <button
-              type="button"
-              className="canvas-header__voice-btn"
-              data-testid="topbar-voice-button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
-                void ensureFriendConversation(apiClient)
-                  .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
-                  .catch(() => navigate('/?mode=friend'))
-              }}
-            >
-              <svg
-                className="canvas-header__voice-icon"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                aria-hidden="true"
+        {!inWorkspaceShell && (
+          <header className="projects-gallery__topbar canvas-header" data-testid="canvas-header">
+            <div className="canvas-header__left" />
+            <div className="canvas-header__center"><PinnedSessionTabs client={apiClient} /></div>
+            <div className="canvas-header__right">
+              <button
+                type="button"
+                className="canvas-header__voice-btn"
+                data-testid="topbar-voice-button"
+                onClick={startVoiceFromGallery}
               >
-                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-              </svg>
-              <span>Conversar por voz</span>
-            </button>
-            <OrinActivityCenter client={apiClient} />
-          </div>
-        </header>
+                <svg
+                  className="canvas-header__voice-icon"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  strokeLinecap="round"
+                  aria-hidden="true"
+                >
+                  <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+                </svg>
+                <span>Conversar por voz</span>
+              </button>
+              <OrinActivityCenter client={apiClient} />
+            </div>
+          </header>
+        )}
 
         <div className="projects-gallery__content">
           <section className="projects-gallery__hero">
@@ -371,6 +377,17 @@ export function ProjectsGalleryPage({ client }: ProjectsGalleryPageProps) {
           </div>
         </div>
       </main>
+  )
+
+  if (inWorkspaceShell) {
+    return galleryMain
+  }
+  return (
+    <div className="projects-gallery-layout workspace-shell">
+      <aside className="workspace-navigation">
+        <WorkspaceNavigation client={apiClient} initialView="projects" hideProjectChatSublist={true} />
+      </aside>
+      {galleryMain}
     </div>
   )
 }

@@ -1,15 +1,21 @@
 """Preview tools: methods of AgentToolset that live in their own module (W4 split)."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 import ipaddress
 import json
 import re
 import socket
 import time
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from agentos.agentic.tools._shared import AgentToolError, ToolOutcome, _TEXT, _schema
 from agentos.agentic.tools.spec import ToolSpec
+
+# Carries a delegated `ask` permission verdict from AgentToolset.invoke into PreviewTools.preview_start
+# so `preview_start` emits at most ONE permission request with the complete ResolvedLaunchSpec.
+_PREVIEW_PERMISSION_GATE: ContextVar[dict[str, Any] | None] = ContextVar("_PREVIEW_PERMISSION_GATE", default=None)
 
 # Dev servers that hot-reload the page themselves: the Bancada skips its own auto-reload for them.
 _HMR_COMMAND = re.compile(
@@ -27,9 +33,14 @@ def _has_hmr(command: object) -> bool:
     return isinstance(command, str) and bool(_HMR_COMMAND.search(command))
 
 
+_AUTHORITY_SPLIT_RE = re.compile(r"[/?#]")
+
+
 def _is_allowed_preview_host(host: str) -> bool:
-    lowered = host.lower().rstrip(".")
-    if lowered == "localhost" or lowered.endswith(".localhost"):
+    lowered = host.lower()
+    if not lowered:
+        return False
+    if lowered == "localhost":
         return True
     try:
         address = ipaddress.ip_address(lowered)
@@ -51,8 +62,16 @@ def normalize_preview_url(url: object, path: object = None) -> str:
     raw = url.strip()
     if len(raw) > _MAX_URL_CHARS or _has_control_chars(raw):
         raise AgentToolError("preview url is too long or contains control characters")
+    if "\\" in raw or any(ch.isspace() for ch in raw):
+        raise AgentToolError("preview url must not contain backslashes or whitespace")
     if "://" not in raw and not raw.lower().startswith(("javascript:", "data:", "file:", "vbscript:")):
         raw = f"http://{raw}"
+    if "://" in raw:
+        authority_raw = _AUTHORITY_SPLIT_RE.split(raw.split("://", 1)[1], maxsplit=1)[0]
+        if "@" in authority_raw:
+            raise AgentToolError("preview url must not contain credentials")
+        if "%" in authority_raw:
+            raise AgentToolError("preview url host must not contain percent-encoding")
     try:
         parts = urlsplit(raw)
         port = parts.port
@@ -62,7 +81,9 @@ def normalize_preview_url(url: object, path: object = None) -> str:
         raise AgentToolError("preview url must use http:// or https://")
     if parts.username is not None or parts.password is not None:
         raise AgentToolError("preview url must not contain credentials")
-    host = (parts.hostname or "").rstrip(".")
+    if port is not None and not (1 <= port <= 65535):
+        raise AgentToolError("preview url port is out of range")
+    host = parts.hostname or ""
     if not host or not _is_allowed_preview_host(host):
         raise AgentToolError(
             f"preview url host '{host or '?'}' is not allowed: use localhost, 127.0.0.0/8, ::1, 0.0.0.0 "
@@ -116,13 +137,143 @@ class PreviewTools:
         name: str | None = None,
         wait_timeout: float = 10.0,
     ) -> ToolOutcome:
-        from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager
+        from agentos.code_mode.models import CodePermissionMode
+        from agentos.code_mode.preview_server import (
+            OPAQUE_LAUNCH_WARNING,
+            PreviewServerError,
+            PreviewServerManager,
+            PreviewSpecChangedError,
+        )
+        from agentos.permissions.trust import WorkspaceTrustStore
 
         manager = PreviewServerManager(self.workspace.root, browser=self._browser)
         try:
-            result = manager.start_server(name=name, wait_timeout=float(wait_timeout))
+            spec = manager.resolve_spec(name)
         except PreviewServerError as error:
             raise AgentToolError(str(error)) from error
+
+        user_id = str(
+            getattr(self, "_user_id", None)
+            or getattr(self, "_project_user_id", None)
+            or getattr(self, "_mcp_user_id", None)
+            or ""
+        ).strip()
+        if not user_id:
+            trusted = False
+        else:
+            try:
+                trusted = WorkspaceTrustStore().is_trusted(user_id, self.workspace.root)
+            except Exception:  # noqa: BLE001 - unknown trust fails closed
+                trusted = False
+
+        gate = _PREVIEW_PERMISSION_GATE.get()
+        gate_ask = bool(gate and gate.get("ask"))
+        gate_requires_human = bool(gate and gate.get("requires_human"))
+        gate_reason = str((gate or {}).get("reason") or "")
+
+        can_prompt = (
+            bool(self._interactive_permissions)
+            and self._permission_broker is not None
+            and self._permission_mode is not CodePermissionMode.DONT_ASK
+        )
+
+        spec_details = spec.confirmation_details(self.workspace.root)
+        spec_details["workspace_trusted"] = bool(trusted)
+        prompt_arguments = {
+            "name": spec.name,
+            "command": spec.command_string(),
+            "argv": list(spec.argv),
+            "cwd": spec.cwd,
+            "env": spec.masked_env(),
+            "source": spec.source,
+            "source_kind": spec.source_kind,
+            "url": spec.target_url(),
+            "script_body": spec.script_body,
+            "scripts": {k: v for k, v in spec.scripts},
+            "opaque": spec.opaque,
+            "opaque_warning": OPAQUE_LAUNCH_WARNING if spec.opaque else None,
+            "fingerprint": spec.fingerprint,
+            "workspace_root": str(self.workspace.root),
+            "workspace_trusted": bool(trusted),
+            "launch_spec": spec_details,
+        }
+
+        should_persist_trust = False
+        if not trusted:
+            if can_prompt and self._permission_broker is not None:
+                perm_result = self._permission_broker.request_and_wait(
+                    tool_name="preview_start",
+                    arguments=prompt_arguments,
+                    turn_id=self.turn_id,
+                    conversation_id=self.conversation_id,
+                    permission_mode=self._permission_mode,
+                    emit_request=self._on_permission_request,
+                    cancelled=self._cancel_requested,
+                    allow_rule_suggestion=False,
+                    allow_always_without_rule=True,
+                )
+                decision = str(perm_result.get("decision") or "")
+                if decision == "allow_always" and user_id:
+                    should_persist_trust = True
+                if decision not in {"allow_once", "allow_always"}:
+                    raise AgentToolError(
+                        f"Workspace não confiável: execução de preview recusada ({spec.command_string()}).",
+                        error_code="WORKSPACE_TRUST_REQUIRED",
+                    )
+            elif self._should_deny_non_interactive_ask(requires_human=False):
+                refusal = self._non_interactive_ask_refusal(
+                    "preview_start",
+                    "terminal",
+                    f"workspace '{self.workspace.root}' não é confiável ({spec.command_string()})",
+                    requires_human=False,
+                )
+                raise AgentToolError(refusal.content, error_code=refusal.error_code)
+            else:
+                raise AgentToolError(
+                    f"Workspace '{self.workspace.root}' não é confiável para executar o preview "
+                    f"'{spec.name}' ({spec.command_string()}). Confirme ou confie na pasta antes de iniciar.",
+                    error_code="WORKSPACE_TRUST_REQUIRED",
+                )
+        elif gate_ask:
+            if can_prompt and self._permission_broker is not None:
+                perm_result = self._permission_broker.request_and_wait(
+                    tool_name="preview_start",
+                    arguments=prompt_arguments,
+                    turn_id=self.turn_id,
+                    conversation_id=self.conversation_id,
+                    permission_mode=self._permission_mode,
+                    emit_request=self._on_permission_request,
+                    cancelled=self._cancel_requested,
+                    allow_rule_suggestion=False,
+                )
+                decision = str(perm_result.get("decision") or "")
+                if decision not in {"allow_once", "allow_always"}:
+                    from agentos.permissions.outcomes import PermissionOutcomeCode, model_message
+
+                    reason_text = str(perm_result.get("reason") or "").strip() or None
+                    msg = model_message(
+                        PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON,
+                        tool_name="preview_start",
+                        reason=reason_text,
+                    )
+                    raise AgentToolError(msg, error_code=PermissionOutcomeCode.PERMISSION_DECLINED_BY_PERSON.value)
+            elif self._should_deny_non_interactive_ask(requires_human=gate_requires_human):
+                refusal = self._non_interactive_ask_refusal(
+                    "preview_start",
+                    "terminal",
+                    gate_reason,
+                    requires_human=gate_requires_human,
+                )
+                raise AgentToolError(refusal.content, error_code=refusal.error_code)
+
+        try:
+            result = manager.start_server(spec=spec, wait_timeout=float(wait_timeout))
+        except PreviewSpecChangedError as error:
+            raise AgentToolError(str(error), error_code="WORKSPACE_TRUST_REQUIRED") from error
+        except PreviewServerError as error:
+            raise AgentToolError(str(error)) from error
+        if should_persist_trust and user_id:
+            WorkspaceTrustStore().trust(user_id, self.workspace.root)
         summary = f"Preview server iniciado: {result.get('name')} ({result.get('url')})"
         # The activity payload drives the Bancada (it opens on Preview with this URL); logs stay in the content.
         preview = {

@@ -90,6 +90,8 @@ class SkillMetadata:
     name: str
     description: str
     tags: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    description_pt: str | None = None
     capabilities: tuple[str, ...] = ()
     when_to_use: tuple[str, ...] = ()
     when_not_to_use: tuple[str, ...] = ()
@@ -110,6 +112,9 @@ class SkillMetadata:
         _text(self.name, "skill name", maximum=128)
         _text(self.description, "skill description", maximum=2_000)
         object.__setattr__(self, "tags", _strings(self.tags, "tag"))
+        object.__setattr__(self, "aliases", _strings(self.aliases, "alias"))
+        if self.description_pt is not None:
+            _text(self.description_pt, "skill description_pt", maximum=2_000)
         object.__setattr__(self, "capabilities", _strings(self.capabilities, "capability"))
         object.__setattr__(self, "when_to_use", _strings(self.when_to_use, "when_to_use"))
         object.__setattr__(self, "when_not_to_use", _strings(self.when_not_to_use, "when_not_to_use"))
@@ -128,6 +133,8 @@ class Skill:
     description: str
     instructions: str | None = None
     tags: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    description_pt: str | None = None
     capabilities: tuple[str, ...] = ()
     when_to_use: tuple[str, ...] = ()
     when_not_to_use: tuple[str, ...] = ()
@@ -157,6 +164,9 @@ class Skill:
                 raise ValueError("content_digest does not match instructions")
             object.__setattr__(self, "content_digest", digest)
         object.__setattr__(self, "tags", _strings(self.tags, "tag"))
+        object.__setattr__(self, "aliases", _strings(self.aliases, "alias"))
+        if self.description_pt is not None:
+            _text(self.description_pt, "skill description_pt", maximum=2_000)
         object.__setattr__(self, "capabilities", _strings(self.capabilities, "capability"))
         object.__setattr__(self, "when_to_use", _strings(self.when_to_use, "when_to_use"))
         object.__setattr__(self, "when_not_to_use", _strings(self.when_not_to_use, "when_not_to_use"))
@@ -190,6 +200,8 @@ class Skill:
             name=self.name,
             description=self.description,
             tags=self.tags,
+            aliases=self.aliases,
+            description_pt=self.description_pt,
             capabilities=self.capabilities,
             when_to_use=self.when_to_use,
             when_not_to_use=self.when_not_to_use,

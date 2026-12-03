@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   startupStatus: () => ipcRenderer.invoke('desktop:startup-status'),
   loadApp: (url) => ipcRenderer.invoke('desktop:load-app', url),
   openLogs: () => ipcRenderer.invoke('desktop:open-logs'),
+  exportDiagnostics: () => ipcRenderer.invoke('desktop:export-diagnostics'),
   retry: () => ipcRenderer.invoke('desktop:retry'),
   close: () => ipcRenderer.invoke('desktop:close'),
   onUpdateAvailable: (callback) => {
@@ -15,8 +16,15 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   getPreferences: () => ipcRenderer.invoke('desktop:get-preferences'),
   setPreferences: (preferences) => ipcRenderer.invoke('desktop:set-preferences', preferences),
   applyUpdate: () => ipcRenderer.invoke('desktop:apply-update'),
+  applyRollback: (options) => ipcRenderer.invoke('desktop:apply-rollback', options || {}),
   notifyCodeMode: (notification) => ipcRenderer.invoke('desktop:notify-code-mode', notification),
+  onOpenConversation: (callback) => {
+    const listener = (_event, target) => callback(target)
+    ipcRenderer.on('desktop:open-conversation', listener)
+    return () => ipcRenderer.removeListener('desktop:open-conversation', listener)
+  },
   wakeToLiveFriend: () => ipcRenderer.invoke('desktop:wake-live-voice'),
+  setVoiceActive: (active, ownerId) => ipcRenderer.invoke('desktop:set-voice-active', Boolean(active), typeof ownerId === 'string' ? ownerId : undefined),
   onToggleLiveVoice: (callback) => {
     const listener = () => callback()
     ipcRenderer.on('desktop:toggle-live-voice', listener)

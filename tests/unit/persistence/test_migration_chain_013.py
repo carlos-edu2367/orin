@@ -31,6 +31,18 @@ EXPECTED_013_CHAIN = [
     "0066_agent_runs_and_task_board",
     "0067_pipeline_runs",
     "0068_user_agent_access_mode",
+    "0069_compaction_telemetry",
+    "0070_mcp_tool_annotations",
+    "0071_audit_attempts_and_initiator_kind",
+    "0072_conversation_permission_grants",
+    "0073_schedule_fatigue_and_runs",
+    "0074_web_search_settings",
+    "0075_mcp_oauth_iss_required",
+    "0076_tool_activity_user_created_idx",
+    "0077_instruction_lint_reports",
+    "0078_scheduled_chat_tasks_goal_bridge",
+    "0079_browser_handoff_requests",
+    "0080_discord_channel_routes",
 ]
 
 

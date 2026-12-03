@@ -22,6 +22,7 @@ function server(overrides: Record<string, unknown> = {}) {
   return {
     server_id: 's1', slug: 'github', display_name: 'GitHub', transport: 'stdio', command: 'npx',
     args: ['-y', 'server-github'], url: null, secret_names: ['GITHUB_PERSONAL_ACCESS_TOKEN'], catalog_id: 'github',
+    tool_allowlist: null,
     state: 'pending_approval', state_reason: '', protocol_version: '', tool_count: 0, auth_kind: 'none', ...overrides,
   }
 }
@@ -56,6 +57,20 @@ describe('MCP API client', () => {
     const servers = await listMcpServers(client)
 
     expect(servers).toEqual([server({ state: 'active', tool_count: 3 })])
+  })
+
+  it('parses tool_allowlist and rejects malformed values', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json([server({ tool_allowlist: ['search', 'read'] })]))
+      .mockResolvedValueOnce(json([{ ...server(), tool_allowlist: undefined }]))
+      .mockResolvedValueOnce(json([server({ tool_allowlist: 'search' })]))
+      .mockResolvedValueOnce(json([server({ tool_allowlist: [123] })]))
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+
+    expect((await listMcpServers(client))[0].tool_allowlist).toEqual(['search', 'read'])
+    expect((await listMcpServers(client))[0].tool_allowlist).toBeNull()
+    await expect(listMcpServers(client)).rejects.toBeInstanceOf(ApiError)
+    await expect(listMcpServers(client)).rejects.toBeInstanceOf(ApiError)
   })
 
   it('creates a pending server and posts only the given fields', async () => {

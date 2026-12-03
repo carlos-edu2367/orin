@@ -19,6 +19,7 @@ from agentos.agentic.tools.spec import ToolInput, ToolSpec
 from agentos.scheduler.cron import CronError, human_schedule, next_after, parse_cron
 
 MAX_CONVERSATION_JOBS = 20
+MODEL_MIN_RECURRING_INTERVAL_SECONDS = 15 * 60
 RECURRING_DAYS = 7
 MAX_JOB_PROMPT_CHARS = 16_000
 
@@ -75,6 +76,16 @@ class CronTools:
         now = datetime.now(UTC)
         common = dict(conversation_id=self.conversation_id, source="cron", cron=spec.expression)
         if recurring:
+            try:
+                zone = ZoneInfo(timezone)
+                t1 = next_after(spec, now.astimezone(zone))
+                t2 = next_after(spec, t1)
+                if int((t2 - t1).total_seconds()) < MODEL_MIN_RECURRING_INTERVAL_SECONDS:
+                    raise AgentToolError(
+                        "Recurring cron jobs must run at least 15 minutes apart (minimum interval guardrail)."
+                    )
+            except CronError as error:
+                raise AgentToolError(f"Invalid cron expression: {error}") from None
             request = ScheduledChatInput(
                 text, context["provider"], context["model_id"], timezone, "cron",
                 ends_at=now + timedelta(days=RECURRING_DAYS), **common,

@@ -37,11 +37,11 @@ def test_orin_logo_pngs_are_identical_1024_rgba_with_squircle_and_mascot() -> No
 
     assert desktop_png.is_file()
     assert frontend_src_png.is_file()
-    assert frontend_public_png.is_file()
+    # R-40 removed the duplicate asset under frontend/public/ (single source in frontend/src/assets/)
+    assert not frontend_public_png.exists()
 
     desktop_bytes = desktop_png.read_bytes()
     assert desktop_bytes == frontend_src_png.read_bytes()
-    assert desktop_bytes == frontend_public_png.read_bytes()
 
     with Image.open(desktop_png) as img:
         assert img.format == "PNG"

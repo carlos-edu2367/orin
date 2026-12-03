@@ -28,6 +28,7 @@ MAX_APPROVAL_DEPTH = MAX_ACTION_DEPTH + 2
 MAX_APPROVAL_ITEMS = 1600
 MAX_APPROVAL_TEXT = 2000
 MAX_CODE_PROPOSAL_TEXT = 16000
+MAX_OUTPUT_CHUNK_TEXT = 16_384
 _LARGE_BUDGET_KEYS = frozenset({
     "questions", "plugin", "server", "structured_patch", "artifacts",
     "permission_request", "todos", "code_session_proposal",
@@ -179,6 +180,21 @@ def _bounded(
                         parent_key=normalized_key,
                     )
                     continue
+            if (
+                parent_key == "permission_request"
+                and normalized_key in {"suggested_rule", "rule_suggestion"}
+            ):
+                result[key] = _bounded(
+                    item,
+                    depth=depth + 1,
+                    count=count,
+                    redact=False,
+                    depth_limit=depth_limit,
+                    item_limit=item_limit,
+                    text_limit=text_limit,
+                    parent_key=normalized_key,
+                )
+                continue
             if redact and _sensitive_key(key):
                 result[key] = REDACTED
                 continue
@@ -202,6 +218,17 @@ def _bounded(
                         if is_code_proposal
                         else (MAX_USER_QUESTION_TEXT if is_questions else MAX_APPROVAL_TEXT)
                     ),
+                    parent_key=normalized_key,
+                )
+            elif depth == 0 and key == "output_chunk" and isinstance(item, str):
+                result[key] = _bounded(
+                    item,
+                    depth=depth + 1,
+                    count=count,
+                    redact=redact,
+                    depth_limit=depth_limit,
+                    item_limit=item_limit,
+                    text_limit=MAX_OUTPUT_CHUNK_TEXT,
                     parent_key=normalized_key,
                 )
             elif depth == 0 and key in {"output_tail", "plan_content"} and isinstance(item, str):
@@ -254,28 +281,34 @@ def freeze_action_input(value: Mapping[str, object]) -> Mapping[str, object]:
     return result
 
 
-_APPROVAL_RAW_KEYS = frozenset(
-    {"permission_request", "command", "path", "structured_patch", "suggested_rule", "rule_suggestion"}
-)
+_APPROVAL_RAW_KEYS = frozenset({"suggested_rule", "rule_suggestion"})
 
 
-_TEXT_DELTA_RAW_KEYS = frozenset({"content", "delta"})  # W7-R3: the model's own words, not a secret to hide
+_TEXT_DELTA_RAW_KEYS = frozenset({"content", "delta", "segment_id", "segments", "message_id"})  # W7-R3 + R-35
+MAX_FINALIZED_SEGMENTS = 128
+MAX_SEGMENT_TEXT_CHARS = 65_536
 
 
-def sanitize_public_mapping(value: Mapping[str, object], *, raw_keys: frozenset[str] = frozenset()) -> Mapping[str, object]:
+def sanitize_public_mapping(
+    value: Mapping[str, object],
+    *,
+    raw_keys: frozenset[str] = frozenset(),
+    item_limit: int = MAX_ACTION_ITEMS,
+    text_limit: int = MAX_ACTION_TEXT,
+) -> Mapping[str, object]:
     """Redact an activity payload. Top-level keys in ``raw_keys`` are kept as the person approves or the model
     wrote them (W7-R1 approval subtrees, W7-R3 text deltas); every other key is redacted."""
     if not isinstance(value, Mapping):
         raise ValueError("payload must be a mapping")
     if not raw_keys:
-        result = _bounded(value, depth=0, count=[0], redact=True)
+        result = _bounded(value, depth=0, count=[0], redact=True, item_limit=item_limit, text_limit=text_limit)
         assert isinstance(result, Mapping)
         return result
     count = [0]
     raw = {key: item for key, item in value.items() if key in raw_keys}
     rest = {key: item for key, item in value.items() if key not in raw_keys}
-    redacted_rest = _bounded(rest, depth=0, count=count, redact=True)
-    raw_part = _bounded(raw, depth=0, count=count, redact=False)
+    redacted_rest = _bounded(rest, depth=0, count=count, redact=True, item_limit=item_limit, text_limit=text_limit)
+    raw_part = _bounded(raw, depth=0, count=count, redact=False, item_limit=item_limit, text_limit=text_limit)
     assert isinstance(redacted_rest, Mapping) and isinstance(raw_part, Mapping)
     merged = {key: (raw_part[key] if key in raw else redacted_rest[key]) for key in value}
     return MappingProxyType(merged)

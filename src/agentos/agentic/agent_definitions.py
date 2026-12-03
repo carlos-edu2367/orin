@@ -16,7 +16,7 @@ import logging
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from agentos.memory.agent_scope import VALID_AGENT_MEMORY_MODES, resolve_agent_memory_mode
 from agentos.skills.disk import split_frontmatter
@@ -27,7 +27,7 @@ MAX_AGENT_DEFINITIONS = 100
 MAX_AGENT_FILE_BYTES = 100_000
 MAX_AGENT_PROMPT_CHARS = 40_000
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_TOOL = re.compile(r"[A-Za-z_][\w.:-]*")
+_TOOL = re.compile(r"[A-Za-z_][\w.:*-]*")
 MODEL_ALIASES = ("sonnet", "opus", "haiku", "fable")
 DEFAULT_MODEL_ALIASES: Mapping[str, str] = {
     "haiku": "claude-haiku-5-5",
@@ -383,6 +383,48 @@ def resolve_agent_model(requested: str | None, aliases: Mapping[str, str] | None
     return value
 
 
+def _canonical_policy_tool_name(value: str) -> str:
+    from agentos.agentic.tools.public_names import canonical_tool_name
+
+    canon = canonical_tool_name(value)
+    if not canon.startswith("mcp__"):
+        return canon
+    parts = canon.split("__", 2)
+    if len(parts) == 3:
+        return f"mcp__{parts[1].lower()}__{parts[2]}"
+    if len(parts) == 2:
+        return f"mcp__{parts[1].lower()}"
+    return "mcp__"
+
+
+def match_tool_pattern(pattern: str, name: str) -> bool:
+    """Match a tool policy pattern against a tool name.
+
+    Both sides are canonicalized via ``canonical_tool_name`` (plus lowercase MCP
+    server slug). Without ``*``, matching is exact equality on the canonical name
+    (public aliases resolve through the canonical table, never by prefix), except
+    for Claude Code's server-level MCP shorthand ``mcp__<slug>`` (two segments,
+    ``count("__") == 1``), which matches ``mcp__<slug>__*`` (matching
+    ``permissions/rules.py``). With ``*``, matching is an anchored full-name glob
+    where ``*`` matches any character sequence (including ``__``) and all other
+    characters are escaped.
+    """
+    canon_pattern = _canonical_policy_tool_name(pattern)
+    canon_name = _canonical_policy_tool_name(name)
+    if not canon_pattern or not canon_name:
+        return False
+    if "*" not in canon_pattern:
+        if (
+            canon_pattern.startswith("mcp__")
+            and canon_pattern.count("__") == 1
+            and len(canon_pattern) > 5
+        ):
+            return canon_name == canon_pattern or canon_name.startswith(canon_pattern + "__")
+        return canon_pattern == canon_name
+    regex = ".*".join(re.escape(part) for part in canon_pattern.split("*"))
+    return re.fullmatch(regex, canon_name, re.DOTALL) is not None
+
+
 class AgentToolPolicy:
     """Narrows the tools a subagent may publish to its definition's ``tools`` minus ``disallowedTools``."""
 
@@ -394,24 +436,24 @@ class AgentToolPolicy:
         allow_agent_memory: bool = False,
         allow_task_board: bool = False,
     ) -> None:
-        from agentos.agentic.tools.public_names import internal_name
-
         self._base = base
         if definition.tools is None:
-            self._allowed = None
+            self._allowed: set[str] | None = None
         else:
-            allowed = {internal_name(item) for item in definition.tools} | set(definition.tools)
+            allowed = set(definition.tools)
             if allow_agent_memory:
-                allowed |= {"save_memory", "recall_memory", "remember", "recall", "Remember", "Recall"}
-            if allow_task_board and (
-                allowed & {"task_create", "task_update", "task_get", "task_list", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"}
+                allowed |= {"save_memory", "recall_memory", "remember", "recall"}
+            if allow_task_board and any(
+                match_tool_pattern(pat, task_tool)
+                for pat in allowed
+                for task_tool in ("task_create", "task_update", "task_get", "task_list")
             ):
-                allowed |= {"task_claim", "TaskClaim"}
+                allowed.add("task_claim")
             self._allowed = allowed
-        self._denied = {internal_name(item) for item in definition.disallowed_tools} | set(definition.disallowed_tools)
+        self._denied: set[str] = set(definition.disallowed_tools)
 
-    def _matches(self, name: str, names: set[str]) -> bool:
-        return name in names or any(item.startswith("mcp__") and (name == item or name.startswith(item.rstrip("*") if item.endswith("*") else item + "__")) for item in names)
+    def _matches(self, name: str, patterns: set[str]) -> bool:
+        return any(match_tool_pattern(pattern, name) for pattern in patterns)
 
     def allows(self, name: str, tags: tuple[str, ...]) -> bool:
         if self._base is not None and not self._base.allows(name, tags):
@@ -421,7 +463,65 @@ class AgentToolPolicy:
         return self._allowed is None or self._matches(name, self._allowed)
 
 
+class CompositeToolPolicy:
+    """Intersects two tool policies so a child subagent can only narrow its caller."""
+
+    def __init__(self, first: object, second: object) -> None:
+        self._first = first
+        self._second = second
+
+    def allows(self, name: str, tags: tuple[str, ...]) -> bool:
+        return bool(self._first.allows(name, tags)) and bool(self._second.allows(name, tags))
+
+
+def _policy_contains(policy: object | None, target: object) -> bool:
+    seen: set[int] = set()
+    stack = [policy]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        if cur is target:
+            return True
+        seen.add(id(cur))
+        for attr in ("_base", "_first", "_second"):
+            nxt = getattr(cur, attr, None)
+            if nxt is not None:
+                stack.append(nxt)
+    return False
+
+
+def inherit_agent_tool_policy(base_policy: object | None, caller_policy: object | None) -> object | None:
+    """Propagate a caller's tool policy monotonically to a child subagent without ever widening."""
+    if caller_policy is None:
+        return base_policy
+    if base_policy is None or _policy_contains(caller_policy, base_policy):
+        return caller_policy
+    if _policy_contains(base_policy, caller_policy):
+        return base_policy
+    return CompositeToolPolicy(base_policy, caller_policy)
+
+
+def inherit_tool_restrictions(
+    *sources: tuple[Iterable[str] | None, Iterable[str] | None],
+) -> tuple[frozenset[str] | None, frozenset[str]]:
+    """Combine tool restrictions monotonically: intersect non-None ``offered_tools`` and union ``withheld_tools``."""
+    from agentos.agentic.tools.public_names import canonical_tool_name
+
+    offered: frozenset[str] | None = None
+    withheld: set[str] = set()
+    for src_offered, src_withheld in sources:
+        if src_offered is not None:
+            norm = frozenset(canonical_tool_name(item) for item in src_offered if str(item).strip())
+            offered = norm if offered is None else (offered & norm)
+        if src_withheld:
+            withheld.update(canonical_tool_name(item) for item in src_withheld if str(item).strip())
+    return offered, frozenset(withheld)
+
+
 __all__ = [
-    "AgentCatalog", "AgentDefinition", "AgentToolPolicy", "BUILTIN_DEFINITIONS", "MAX_AGENT_DEFINITIONS", "VERIFIER",
-    "agent_roots", "child_permission_mode", "load_agent_definitions", "parse_agent_file", "resolve_agent_model",
+    "AgentCatalog", "AgentDefinition", "AgentToolPolicy", "BUILTIN_DEFINITIONS", "CompositeToolPolicy",
+    "MAX_AGENT_DEFINITIONS", "VERIFIER", "agent_roots", "child_permission_mode", "inherit_agent_tool_policy",
+    "inherit_tool_restrictions", "load_agent_definitions", "match_tool_pattern", "parse_agent_file",
+    "resolve_agent_model",
 ]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -706,6 +707,117 @@ def _update_mcp_config_timeout(
     )
 
 
+def _write_owner_only_bytes(path: Path, data: bytes) -> Path:
+    if _is_symlink_or_junction(path):
+        raise ValueError(f"Refusing to write to symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    if os.name == "nt":
+        flags |= getattr(os, "O_BINARY", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except Exception:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+        raise
+    return path
+
+
+_ANTIGRAVITY_AUTH_FILE_PATTERNS: tuple[str, ...] = (
+    "oauth_creds.json",
+    "google_accounts.json",
+    "auth*.json",
+    "credentials*.json",
+)
+
+
+def _is_antigravity_auth_filename(name: str) -> bool:
+    lowered = name.lower()
+    if lowered in {"mcp_config.json", "settings.json"}:
+        return False
+    return any(fnmatch.fnmatch(lowered, pattern) for pattern in _ANTIGRAVITY_AUTH_FILE_PATTERNS)
+
+
+def prepare_isolated_antigravity_home(
+    workdir: Path,
+    source_env: Mapping[str, str] | None = None,
+) -> tuple[Path, tuple[Path, ...]]:
+    """Create `<workdir>/.agy_home` carrying only OAuth/account files and an empty `mcp_config.json`.
+
+    Prevents `agy.EXE` from auto-spawning global MCP servers listed in the user's
+    `~/.gemini/antigravity-cli/mcp_config.json` while preserving login credentials.
+    """
+    if _is_symlink_or_junction(workdir):
+        raise ValueError(f"Refusing symlinked working directory: {workdir}")
+    isolated_home = workdir / ".agy_home"
+    if _is_symlink_or_junction(isolated_home):
+        raise ValueError(f"Refusing symlinked .agy_home directory: {isolated_home}")
+    isolated_home.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(isolated_home, 0o700)
+        except OSError:
+            pass
+
+    created: list[Path] = []
+    try:
+        real_home = resolve_antigravity_home(source_env)
+        try:
+            same_home = real_home.resolve() == isolated_home.resolve()
+        except OSError:
+            same_home = False
+
+        if not same_home and real_home.is_dir() and not _is_symlink_or_junction(real_home):
+            try:
+                entries = sorted(real_home.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                entries = []
+            for entry in entries:
+                if not _is_antigravity_auth_filename(entry.name):
+                    continue
+                if _is_symlink_or_junction(entry):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    raw_bytes = entry.read_bytes()
+                except OSError:
+                    continue
+                dest = isolated_home / entry.name
+                _write_owner_only_bytes(dest, raw_bytes)
+                created.append(dest)
+
+        empty_mcp_cfg = isolated_home / "mcp_config.json"
+        _write_owner_only_file(
+            empty_mcp_cfg,
+            json.dumps({"mcpServers": {}}, ensure_ascii=True, indent=2) + "\n",
+        )
+        created.append(empty_mcp_cfg)
+    except Exception:
+        for fpath in created:
+            try:
+                if not fpath.is_symlink():
+                    fpath.unlink(missing_ok=True)
+            except Exception:
+                pass
+        try:
+            if not _is_symlink_or_junction(isolated_home):
+                isolated_home.rmdir()
+        except OSError:
+            pass
+        raise
+
+    return isolated_home, tuple(created)
+
+
 def wire_antigravity_tool_server(
     handle: Any,
     directory: Path,
@@ -717,6 +829,7 @@ def wire_antigravity_tool_server(
     workspace_root: Path | str | None = None,
     additional_roots: Sequence[Path | str] = (),
     unrestricted: bool = False,
+    source_env: Mapping[str, str] | None = None,
 ) -> ToolServerWiring:
     """Create isolated `.agents/agents/orin.md`, `.agents/mcp_config.json`, and `.agents/orin_settings.json`.
 
@@ -822,6 +935,8 @@ def wire_antigravity_tool_server(
         else (agent_md_path, mcp_config_path, settings_file)
     )
 
+    isolated_home: Path | None = None
+    home_files: tuple[Path, ...] = ()
     try:
         for fpath in wiring_files:
             if fpath.is_symlink() or _is_symlink_or_junction(fpath):
@@ -938,18 +1053,28 @@ def wire_antigravity_tool_server(
                 json.dumps(gate_config_payload, ensure_ascii=True, indent=2)
                 + "\n",
             )
+        isolated_home, home_files = prepare_isolated_antigravity_home(
+            workdir, source_env
+        )
+        wiring_files = (*wiring_files, *home_files)
     except Exception:
-        for fpath in wiring_files:
+        for fpath in (*wiring_files, *home_files):
             try:
                 if not fpath.is_symlink():
                     fpath.unlink(missing_ok=True)
             except Exception:
                 pass
+        if isolated_home is not None:
+            try:
+                if not _is_symlink_or_junction(isolated_home):
+                    isolated_home.rmdir()
+            except OSError:
+                pass
         raise
 
     return ToolServerWiring(
         argv=("--agent", "orin", "--settings", str(settings_file)),
-        env={},
+        env={"ANTIGRAVITY_CLI_HOME": str(isolated_home)},
         files=wiring_files,
     )
 
@@ -1513,8 +1638,9 @@ def build_antigravity_command(
                     break
     if req_timeout_seconds is not None and eff_wiring is not None:
         for fpath in eff_wiring.files:
-            if Path(fpath).name == "mcp_config.json":
-                _update_mcp_config_timeout(Path(fpath), req_timeout_seconds)
+            p = Path(fpath)
+            if p.name == "mcp_config.json" and p.parent.name == ".agents":
+                _update_mcp_config_timeout(p, req_timeout_seconds)
                 break
 
     return cmd

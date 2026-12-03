@@ -131,3 +131,17 @@ def test_hash_after_unescaped_blank_is_still_a_comment() -> None:
     analysis = analyze_command("git status # note; rm -rf ~", shell="posix")
     assert analysis.subcommands == ("git status",)
     assert analysis.complex is False
+
+
+def test_trailing_control_operators_and_windows_nested_shell_paths() -> None:
+    from agentos.permissions.shell import is_single_simple_command
+
+    for shell in ("posix", "cmd"):
+        for cmd in ("git status &", "git status ;", "git status |"):
+            analysis = analyze_command(cmd, shell=shell)
+            assert analysis.has_control_operator is True
+            assert is_single_simple_command(analysis) is False
+
+    win_cmd = analyze_command(r"C:\Windows\System32\cmd.exe /c whoami", shell="cmd")
+    assert win_cmd.complex is True
+    assert any("nested shell" in r for r in win_cmd.reasons)

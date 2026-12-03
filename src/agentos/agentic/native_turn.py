@@ -6,6 +6,8 @@ from datetime import datetime
 from decimal import Decimal
 import hashlib
 import json
+from functools import lru_cache
+import inspect
 import logging
 import math
 from pathlib import Path
@@ -50,6 +52,7 @@ from agentos.agentic.tool_text_rules import (
     is_tool_result_block,
     strip_tool_use_records,
 )
+from agentos.agentic.tools._shared import AgentToolError
 from agentos.agentic.tools.public_names import (
     internal_name as _internal_tool_name,
     public_name as _public_tool_name,
@@ -98,6 +101,11 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 BATCH_GATHER_SECONDS: float = 0.1
+MAX_EMPTY_TURN_RETRIES = 2
+EMPTY_TURN_REMINDER = (
+    "[Sistema] Sua resposta anterior veio vazia e sem chamadas de ferramentas. "
+    "Continue a tarefa usando as ferramentas disponíveis ou forneça uma resposta direta ao usuário."
+)
 # When the stream did not say which assistant message an edit and a read belong to,
 # a read whose result was delivered longer ago than this is treated as seen by the
 # model: a new model round takes longer than that.
@@ -388,8 +396,8 @@ _LIMIT_ABORT_CODES = frozenset({"PROVIDER_TOKEN_LIMIT", "PROVIDER_COST_LIMIT", "
 def _strip_mcp_prefix(name: str) -> str:
     """Drop only the CLI's prefix for Orin's own server; a user MCP tool (mcp__<slug>__<tool>) keeps its name."""
     raw = str(name or "").strip()
-    if raw.startswith(_ORIN_MCP_PREFIX) and len(raw) > len(_ORIN_MCP_PREFIX):
-        return raw[len(_ORIN_MCP_PREFIX):]
+    if raw.lower().startswith(_ORIN_MCP_PREFIX) and len(raw) > len(_ORIN_MCP_PREFIX):
+        return raw[len(_ORIN_MCP_PREFIX):].strip()
     return raw
 
 
@@ -798,6 +806,11 @@ class ToolBatchCollector:
         return entry.result
 
 
+_DISPATCHED_MCP_TOOL_META_KEY = "_orin_dispatched_mcp_tool"
+_DISPATCHED_MCP_TOKEN_META_KEY = "_orin_dispatched_mcp_token"
+_DISPATCHED_MCP_WRAPPER_ASK_META_KEY = "_orin_dispatched_mcp_wrapper_ask"
+
+
 class RuntimeToolExecutor(ToolExecutor):
     """Bridges MCP `tools/list` and `tools/call` into `AgenticTurnRuntime._run_toolset`."""
 
@@ -826,6 +839,9 @@ class RuntimeToolExecutor(ToolExecutor):
         self._clock = clock
         self._allow_deferral = bool(allow_deferral)
         self.tool_search_dispatcher = bool(tool_search_dispatcher)
+        self._mcp_dispatch_token = object()
+        self._dispatched_mcp_call_ids: set[str] = set()
+        self._dispatched_mcp_wrapper_ask: dict[str, Any] = {}
         configure_dispatcher = getattr(runtime.toolset, "set_native_tool_dispatcher", None)
         if callable(configure_dispatcher):
             configure_dispatcher(self.tool_search_dispatcher)
@@ -950,13 +966,18 @@ class RuntimeToolExecutor(ToolExecutor):
         )
 
     def _resolve_internal_name(self, name: str) -> str:
+        from agentos.agentic.tools.public_names import canonical_tool_name, classify_tool_name
+
         cleaned = _strip_mcp_prefix(name)
-        resolved = cleaned
+        ref = classify_tool_name(cleaned)
+        if ref.is_mcp_surface:
+            return ref.canonical
+        resolved = ref.canonical
         if self.runtime._names is not None:
-            resolved = self.runtime._names.name_in(resolved)
+            resolved = canonical_tool_name(self.runtime._names.name_in(resolved))
         key_for = getattr(self.runtime.toolset, "key_for", None)
         if callable(key_for):
-            resolved = key_for(resolved)
+            resolved = canonical_tool_name(key_for(resolved))
         return str(resolved)
 
     def _is_read_only(self, public_name: str, internal_name: str) -> bool:
@@ -1349,8 +1370,16 @@ class RuntimeToolExecutor(ToolExecutor):
                 is_error=True,
             )
 
+        from agentos.agentic.tools.mcp.admin import (
+            check_phase_tool_allowed,
+            check_tool_visibility,
+            resolve_external_mcp_call_with_policy,
+        )
+        from agentos.agentic.tools.public_names import canonical_tool_name, classify_tool_name
+
         raw_name = _strip_mcp_prefix(request.name)
         internal_name = self._resolve_internal_name(raw_name)
+        tool_ref = classify_tool_name(internal_name)
         toolset = self.runtime.toolset
         sync_restrictions = getattr(toolset, "set_tool_restrictions", None)
         if callable(sync_restrictions):
@@ -1359,35 +1388,54 @@ class RuntimeToolExecutor(ToolExecutor):
                 withheld_tools=getattr(self.runtime, "withheld_tools", ()),
             )
         self._maybe_refresh_live_specs()
-        active_mcp = set(getattr(toolset, "active_mcp_tool_names", ()) or ())
+        active_mcp = {
+            canonical_tool_name(item)
+            for item in (getattr(toolset, "active_mcp_tool_names", ()) or ())
+            if isinstance(item, str) and item.strip()
+        }
         withheld = getattr(self.runtime, "withheld_tools", ()) or ()
+        norm_withheld = {canonical_tool_name(item) for item in withheld if isinstance(item, str) and item.strip()}
         offered = getattr(self.runtime, "offered_tools", None)
-        deferred = set(getattr(toolset, "deferred_tool_names", ()) or ())
+        norm_offered = (
+            {canonical_tool_name(item) for item in offered if isinstance(item, str) and item.strip()}
+            if offered is not None
+            else None
+        )
+        deferred = set() if tool_ref.is_mcp_surface else set(getattr(toolset, "deferred_tool_names", ()) or ())
         discovered = set(getattr(toolset, "discovered_tool_names", ()) or ())
+        is_dispatched_mcp = (
+            isinstance(request.meta, Mapping)
+            and request.meta.get(_DISPATCHED_MCP_TOOL_META_KEY) == tool_ref.canonical
+            and request.meta.get(_DISPATCHED_MCP_TOKEN_META_KEY) is self._mcp_dispatch_token
+            and tool_ref.is_external_mcp
+        )
 
+        vis_err = check_tool_visibility(
+            self.runtime,
+            raw_name,
+            tool_ref.canonical,
+            is_dispatched_mcp=is_dispatched_mcp,
+            tool_ref=tool_ref,
+        )
         if (
-            internal_name in withheld
-            or raw_name in withheld
+            vis_err is not None
             or (
-                offered is not None
-                and internal_name not in offered
-                and raw_name not in offered
-                and internal_name not in active_mcp
-            )
-            or (
-                internal_name not in self._valid_internal_names
-                and raw_name not in self._valid_public_names
-                and internal_name not in active_mcp
-                and internal_name not in deferred
-                and internal_name not in discovered
+                not is_dispatched_mcp
+                and (
+                    tool_ref.canonical not in self._valid_internal_names
+                    and raw_name not in self._valid_public_names
+                    and tool_ref.canonical not in active_mcp
+                    and tool_ref.canonical not in deferred
+                    and tool_ref.canonical not in discovered
+                )
             )
         ):
             valid_list = ", ".join(
                 sorted(
                     pub
                     for pub in self._valid_public_names
-                    if self._resolve_internal_name(pub) not in withheld
-                    and (offered is None or self._resolve_internal_name(pub) in offered)
+                    if self._resolve_internal_name(pub) not in norm_withheld
+                    and (norm_offered is None or self._resolve_internal_name(pub) in norm_offered)
                 )
             )
             return ToolCallResult(
@@ -1397,58 +1445,74 @@ class RuntimeToolExecutor(ToolExecutor):
 
         # Resolve the stable transport envelope BEFORE batching: the actual target must pass
         # the same phase, permission, hooks, accounting, cancellation and image pipeline as a direct call.
-        if (
-            self.tool_search_dispatcher
-            and internal_name == "call_mcp_tool"
-            and str(request.arguments.get("server") or "").strip().lower() == "orin"
-        ):
+        if tool_ref.is_call_mcp_tool:
+            if not isinstance(request.arguments, Mapping):
+                return ToolCallResult(
+                    text="Invalid MCP tool invocation (INVALID_ARGUMENTS): arguments must be a JSON object.",
+                    is_error=True,
+                )
+            if (
+                self.tool_search_dispatcher
+                and str(request.arguments.get("server") or "").strip().lower() == "orin"
+            ):
+                try:
+                    if set(request.arguments) - {"server", "tool", "arguments"}:
+                        raise ValueError("Unexpected dispatcher arguments")
+                    target = request.arguments.get("tool")
+                    if not isinstance(target, str) or not target.strip():
+                        raise ValueError("Provide the Orin tool name")
+                    target = _strip_mcp_prefix(target.strip())
+                    target_key = self._resolve_internal_name(target)
+                    target_ref = classify_tool_name(target_key)
+                    if target_ref.is_mcp_surface:
+                        raise ValueError("The orin dispatcher accepts native tools only, without recursive calls")
+                    arguments = request.arguments.get("arguments", {})
+                    if isinstance(arguments, str):
+                        arguments = json.loads(arguments)
+                    if not isinstance(arguments, Mapping):
+                        raise ValueError("Tool arguments must be a JSON object")
+                except (ValueError, TypeError) as error:
+                    return ToolCallResult(text=f"Invalid Orin tool invocation (INVALID_ARGUMENTS): {error}", is_error=True)
+                call_id = self.correlate(raw_name, request.arguments, request.meta)
+                base_meta = dict(request.meta) if isinstance(request.meta, Mapping) else {}
+                return self.call_tool(ToolCallRequest(
+                    name=target, arguments=dict(arguments),
+                    meta={**base_meta, TOOL_USE_ID_META_KEY: call_id},
+                    cancelled=request.cancelled,
+                ))
+
             try:
-                if set(request.arguments) - {"server", "tool", "arguments"}:
-                    raise ValueError("Unexpected dispatcher arguments")
-                target = request.arguments.get("tool")
-                if not isinstance(target, str) or not target.strip():
-                    raise ValueError("Provide the Orin tool name")
-                target = _strip_mcp_prefix(target.strip())
-                target_key = self._resolve_internal_name(target)
-                if target_key == "call_mcp_tool" or target_key.startswith("mcp__"):
-                    raise ValueError("The orin dispatcher accepts native tools only, without recursive calls")
-                arguments = request.arguments.get("arguments", {})
-                if isinstance(arguments, str):
-                    arguments = json.loads(arguments)
-                if not isinstance(arguments, Mapping):
-                    raise ValueError("Tool arguments must be a JSON object")
-            except (ValueError, TypeError) as error:
-                return ToolCallResult(text=f"Invalid Orin tool invocation: {error}", is_error=True)
+                resolved_name, parsed_args, wrapper_ask = resolve_external_mcp_call_with_policy(
+                    toolset, request.arguments
+                )
+            except AgentToolError as err:
+                return ToolCallResult(text=str(err), is_error=True)
             call_id = self.correlate(raw_name, request.arguments, request.meta)
+            base_meta = dict(request.meta) if isinstance(request.meta, Mapping) else {}
             return self.call_tool(ToolCallRequest(
-                name=target, arguments=dict(arguments),
-                meta={**request.meta, TOOL_USE_ID_META_KEY: call_id},
+                name=resolved_name,
+                arguments=parsed_args,
+                meta={
+                    **base_meta,
+                    TOOL_USE_ID_META_KEY: call_id,
+                    _DISPATCHED_MCP_TOOL_META_KEY: resolved_name,
+                    _DISPATCHED_MCP_TOKEN_META_KEY: self._mcp_dispatch_token,
+                    _DISPATCHED_MCP_WRAPPER_ASK_META_KEY: wrapper_ask,
+                },
                 cancelled=request.cancelled,
             ))
 
-        if self.runtime.phases is not None:
-            phase_schemas = self.runtime._tool_schemas(self.turn)
-            phase_allowed: set[str] = set()
-            for s in phase_schemas:
-                if isinstance(s, Mapping):
-                    fn = s.get("function") if isinstance(s.get("function"), Mapping) else s
-                    sname = str(fn.get("name") or "").strip()
-                    if sname:
-                        phase_allowed.add(self._resolve_internal_name(sname))
-            if internal_name not in phase_allowed and (
-                self.runtime.phases.current == phases.Phase.VERIFY
-                or internal_name not in active_mcp
-            ):
-                allowed_str = ", ".join(sorted(phase_allowed)) or "none"
-                return ToolCallResult(
-                    text=(
-                        f"Tool '{request.name}' is not allowed in phase "
-                        f"'{self.runtime.phases.current.value}'. "
-                        f"Allowed tools in this phase: {allowed_str}"
-                        + phases.toolkit_hint(internal_name, self.runtime.phases.current)
-                    ),
-                    is_error=True,
-                )
+        phase_err = check_phase_tool_allowed(
+            self.runtime,
+            self.turn,
+            request.name,
+            tool_ref.canonical,
+            is_dispatched_mcp=is_dispatched_mcp,
+            resolve_internal_name=self._resolve_internal_name,
+            tool_ref=tool_ref,
+        )
+        if phase_err is not None:
+            return ToolCallResult(text=phase_err, is_error=True)
 
         call_id = self.correlate(raw_name, request.arguments, request.meta)
         with self._corr_lock:
@@ -1472,15 +1536,31 @@ class RuntimeToolExecutor(ToolExecutor):
         cancelled = getattr(request, "cancelled", None)
         if cancelled is not None:
             extra["cancelled"] = cancelled
-        return self._call_collector(
-            call_id,
-            internal_name,
-            request.arguments,
-            message_id=message_id,
-            read_only=read_only,
-            lane=lane,
-            **extra,
+        dispatched_wrapper_ask = (
+            request.meta.get(_DISPATCHED_MCP_WRAPPER_ASK_META_KEY)
+            if is_dispatched_mcp and isinstance(request.meta, Mapping)
+            else None
         )
+        if is_dispatched_mcp:
+            with self._corr_lock:
+                self._dispatched_mcp_call_ids.add(call_id)
+                if dispatched_wrapper_ask is not None:
+                    self._dispatched_mcp_wrapper_ask[call_id] = dispatched_wrapper_ask
+        try:
+            return self._call_collector(
+                call_id,
+                internal_name,
+                request.arguments,
+                message_id=message_id,
+                read_only=read_only,
+                lane=lane,
+                **extra,
+            )
+        finally:
+            if is_dispatched_mcp:
+                with self._corr_lock:
+                    self._dispatched_mcp_call_ids.discard(call_id)
+                    self._dispatched_mcp_wrapper_ask.pop(call_id, None)
 
     def _call_collector(self, *args: Any, **kwargs: Any) -> ToolCallResult:
         with self._in_flight_lock:
@@ -1820,10 +1900,29 @@ class RuntimeToolExecutor(ToolExecutor):
             ]
 
         abort_to_refuse: str | None = None
+        with self._corr_lock:
+            batch_dispatched_mcp = frozenset(
+                ent.call_id for ent in entries if ent.call_id in self._dispatched_mcp_call_ids
+            )
+            batch_wrapper_asks = {
+                ent.call_id: self._dispatched_mcp_wrapper_ask[ent.call_id]
+                for ent in entries
+                if ent.call_id in self._dispatched_mcp_wrapper_ask
+            }
         try:
+            if batch_dispatched_mcp:
+                self.runtime._native_dispatched_mcp_call_ids = batch_dispatched_mcp
+            if batch_wrapper_asks:
+                self.runtime._native_dispatched_mcp_wrapper_asks = batch_wrapper_asks
+            self.runtime._native_handles_browser_handoff = True
             try:
                 results = self.runtime._run_toolset(self.turn, raw_calls)
             finally:
+                self.runtime._native_handles_browser_handoff = False
+                if batch_dispatched_mcp:
+                    self.runtime._native_dispatched_mcp_call_ids = None
+                if batch_wrapper_asks:
+                    self.runtime._native_dispatched_mcp_wrapper_asks = None
                 with self._commit_lock:
                     if not is_delegation_batch and msg_first_reads is not None:
                         self.runtime._native_message_first_read_keys = None
@@ -1885,6 +1984,77 @@ class RuntimeToolExecutor(ToolExecutor):
                 ):
                     self._deferred_queued_records = []
                 for res in results:
+                    if bool(res.get("waiting_human_handoff")) and res.get("handoff_request_id"):
+                        from .agent_tools import ToolOutcome as _HandoffOutcome
+                        from .tools.browser_control import await_browser_handoff_if_needed
+                        _raw_handoff_payload = res.get("tool_payload")
+                        _handoff_payload = dict(_raw_handoff_payload) if isinstance(_raw_handoff_payload, Mapping) else {}
+                        _handoff_payload.setdefault("waiting_human_handoff", True)
+                        _handoff_payload.setdefault("handoff_request_id", res.get("handoff_request_id"))
+                        _handoff_payload.setdefault("handoff_kind", res.get("handoff_kind") or "help")
+                        _tool_name_h = str(res.get("name") or "")
+                        _inv_id_h = str(res.get("id") or "")
+                        self.runtime._life(
+                            self.turn,
+                            "waiting_browser_handoff",
+                            tool_name=_tool_name_h,
+                            invocation_id=_inv_id_h,
+                            tool_payload=_handoff_payload,
+                        )
+                        _ts = getattr(self.runtime, "toolset", None)
+                        _hstore = getattr(_ts, "_browser_handoff_store", None)
+                        _heng = getattr(getattr(_ts, "_chat_store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "engine", None) or getattr(getattr(self.runtime, "store", None), "_engine", None)
+
+                        def _handoff_is_cancelled() -> bool:
+                            return bool(
+                                self._closed.is_set()
+                                or self.runtime.cancelled(self.turn)
+                                or self._deadline_exceeded()
+                                or (
+                                    self.handle is not None
+                                    and callable(getattr(self.handle, "is_process_alive", None))
+                                    and not self.handle.is_process_alive()
+                                )
+                            )
+
+                        _resolved_out = await_browser_handoff_if_needed(
+                            _HandoffOutcome(
+                                str(res.get("status") or "succeeded"),
+                                "",
+                                str(res.get("content") or ""),
+                                _handoff_payload,
+                            ),
+                            handoff_store=_hstore,
+                            engine=_heng,
+                            is_cancelled=_handoff_is_cancelled,
+                            on_heartbeat=lambda: self.runtime._call_turn_heartbeat(self.runtime.store, self.turn),
+                        )
+                        res["status"] = _resolved_out.status
+                        res["content"] = _resolved_out.content
+                        res["error_code"] = _resolved_out.error_code
+                        res["waiting_human_handoff"] = False
+                        _resolved_payload = (
+                            dict(_resolved_out.payload)
+                            if isinstance(_resolved_out.payload, Mapping)
+                            else {}
+                        )
+                        if _resolved_payload:
+                            res["tool_payload"] = _resolved_payload
+                        # Emit the single authoritative terminal tool_finished event with final store status (R3-B02/R3-B03).
+                        self.runtime._life(
+                            self.turn,
+                            "tool_finished",
+                            tool_name=_tool_name_h,
+                            invocation_id=_inv_id_h,
+                            status=_resolved_out.status,
+                            summary=_resolved_out.summary,
+                            error_code=_resolved_out.error_code,
+                            tool_payload=_resolved_payload,
+                            tool_content=_resolved_out.content,
+                        )
+                        if not _handoff_is_cancelled():
+                            self.runtime._life(self.turn, "running")
+                        continue
                     if bool(res.get("wait_for_user")) and str(res.get("name") or "") == "ask_user":
                         had_ask_user_wait = True
                         pre_claimed = self._claim_queued_texts()
@@ -2107,6 +2277,56 @@ def _resolve_cli_autocompact(
     return "auto"
 
 
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return kwarg in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+
+def _emit_store_delta(store: Any, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
+    if segment_id is not None and _callable_accepts_kwarg(store.delta, "segment_id"):
+        store.delta(turn, text, segment_id=segment_id)
+    else:
+        store.delta(turn, text)
+
+
+def _finish_store(
+    store: Any,
+    turn: dict[str, object],
+    *,
+    failed: bool = False,
+    code: str | None = None,
+    segments: Sequence[Mapping[str, object]] | None = None,
+) -> None:
+    kwargs: dict[str, object] = {}
+    if failed:
+        kwargs["failed"] = True
+    if code is not None:
+        kwargs["code"] = code
+    if segments is not None and _callable_accepts_kwarg(store.finish, "segments"):
+        kwargs["segments"] = list(segments)
+    store.finish(turn, **kwargs)
+
+
 class _RunnerSink:
     def __init__(
         self,
@@ -2125,6 +2345,12 @@ class _RunnerSink:
         self._emitted_text_in_turn = False
         self._last_text_ended_with_newline = True
         self._message_wrote_text = False
+        self._text_segment_index: int = 0
+        self._text_segment_has_content: bool = False
+        self._thought_segment_index: int = 0
+        self._thought_segment_has_content: bool = False
+        self._segments_by_id: dict[str, list[str]] = {}
+        self._segment_order: list[str] = []
         self.text_parts: list[str] = []
         self._round_text_parts: list[str] = []
         self._round_thinking_parts: list[str] = []
@@ -2224,6 +2450,34 @@ class _RunnerSink:
         self._round_thinking_parts.clear()
         return t_parts, th_parts
 
+    def _current_text_segment_id(self) -> str:
+        msg_id = str(self._runner.turn.get("assistant_message_id") or self._runner.turn_id or "msg")
+        return f"text:{msg_id}:{self._text_segment_index}"
+
+    def _current_thought_segment_id(self) -> str:
+        turn_id = str(self._runner.turn.get("turn_id") or self._runner.turn_id or "turn")
+        main_fn = getattr(self._runner.runtime.store, "main_agent_id", None)
+        agent_id = str(main_fn(self._runner.turn)) if callable(main_fn) else "main"
+        return f"thought:{turn_id}:{agent_id}:{self._thought_segment_index}"
+
+    def _advance_text_segment(self) -> None:
+        if self._text_segment_has_content:
+            self._text_segment_index += 1
+            self._text_segment_has_content = False
+
+    def _advance_thought_segment(self) -> None:
+        if self._thought_segment_has_content:
+            self._thought_segment_index += 1
+            self._thought_segment_has_content = False
+
+    def finalized_segments(self) -> list[dict[str, object]]:
+        out: list[dict[str, object]] = []
+        for seg_id in self._segment_order:
+            joined = "".join(self._segments_by_id.get(seg_id, ()))
+            if joined:
+                out.append({"segment_id": seg_id, "kind": "text", "text": joined})
+        return out
+
     def _emit_visual_delta(self, chunk_text: str) -> None:
         if not chunk_text:
             return
@@ -2235,8 +2489,14 @@ class _RunnerSink:
         ):
             chunk_text = "\n\n" + chunk_text
         self._message_wrote_text = True
+        seg_id = self._current_text_segment_id()
+        self._text_segment_has_content = True
+        if seg_id not in self._segments_by_id:
+            self._segments_by_id[seg_id] = []
+            self._segment_order.append(seg_id)
+        self._segments_by_id[seg_id].append(chunk_text)
         self.text_parts.append(chunk_text)
-        self._runner.runtime.store.delta(self._runner.turn, chunk_text)
+        _emit_store_delta(self._runner.runtime.store, self._runner.turn, chunk_text, segment_id=seg_id)
         if chunk_text.strip():
             self._runner.runtime._note_visible_text()
         self._emitted_text_in_turn = True
@@ -2311,6 +2571,8 @@ class _RunnerSink:
 
     def _on_tool_batch_finished(self, results: list[dict[str, object]]) -> None:
         self._flush_residual_tool_filter()
+        self._advance_text_segment()
+        self._advance_thought_segment()
         # A real tool ran after the fake text: the model already recovered, nothing to correct.
         self._text_tool_call_seen = False
         self._residual_tool_filter = new_assistant_text_stream()
@@ -2363,6 +2625,8 @@ class _RunnerSink:
             self._emit_visual_delta(fin_tail)
 
     def reset_for_new_message(self) -> None:
+        self._advance_text_segment()
+        self._advance_thought_segment()
         self._message_wrote_text = False
         self._current_sink_message_id = None
         self._absorb_text_tool_call_flag()
@@ -2381,10 +2645,13 @@ class _RunnerSink:
         delta_text = "".join(self._thinking_buffer)
         self._thinking_buffer.clear()
         self._last_thinking_flush = time.monotonic()
+        seg_id = self._current_thought_segment_id()
+        self._thought_segment_has_content = True
         self._runner.runtime._life(
             self._runner.turn,
             "thinking_delta",
             delta=delta_text,
+            segment_id=seg_id,
             iteration=self._runner.iteration,
         )
 
@@ -2478,6 +2745,8 @@ class _RunnerSink:
             )
             if tail_text:
                 self._emit_visual_delta(tail_text)
+        self._advance_text_segment()
+        self._advance_thought_segment()
         self._message_wrote_text = False
         if self._adapter_name == "antigravity":
             return
@@ -2656,24 +2925,55 @@ class _RunnerSink:
         )
 
     def on_compacted(self) -> None:
-        self._runner.runtime._compaction_count += 1
-        if self._runner.runtime.context_reporting:
+        runtime = self._runner.runtime
+        runtime._compaction_count += 1
+        char_cap = self._runner._prior_history_char_cap()
+        window_tokens = runtime.limits.context_window_tokens
+        max_ctx = runtime.limits.max_context_tokens
+        try:
+            estimated_pre_tokens = max(
+                0, int(runtime._estimated_tokens({"messages": self._runner.messages}))
+            )
+            runtime._persist_compact_boundary(
+                self._runner.turn,
+                kind="compact",
+                trigger="cli",
+                pre_tokens=estimated_pre_tokens,
+                post_tokens=None,
+                summary=None,
+                through_sequence=None,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
+            )
+        except Exception:  # noqa: BLE001 - telemetry never breaks the turn
+            pass
+        if runtime.context_reporting:
             # The CLI folded its own session: tell the UI (the next usage report brings the new size).
             try:
-                self._runner.runtime._life(
-                    self._runner.turn, "context_compacted", boundary="compact", trigger="auto",
-                    source="cli", compaction_count=self._runner.runtime._compaction_count,
+                runtime._life(
+                    self._runner.turn,
+                    "context_compacted",
+                    boundary="compact",
+                    trigger="cli",
+                    source="cli",
+                    compaction_count=runtime._compaction_count,
+                    context_window_tokens=window_tokens,
+                    max_context_tokens=max_ctx,
+                    char_cap=char_cap,
+                    provider=self._runner.turn.get("provider"),
+                    model_id=self._runner.turn.get("model_id"),
                 )
             except Exception:  # noqa: BLE001 - a notice never breaks the turn
                 pass
         try:
-            self._runner.runtime._release_read_stubs(
+            runtime._release_read_stubs(
                 self._runner.messages, folded=True
             )
         except Exception:
             pass
         try:
-            self._runner.runtime._succeeded_reads.clear()
+            runtime._succeeded_reads.clear()
         except Exception:
             pass
 
@@ -2927,14 +3227,13 @@ class NativeTurnRunner:
             total_prior_chars = sum(
                 len(str(b.get("text") or "")) for b in prior_blocks
             )
-            eff_window = self.runtime.limits.context_window_tokens
+            threshold = self.runtime._autocompact_threshold()
             if (
                 _allow_pre_compact
-                and eff_window is not None
-                and eff_window > 0
+                and threshold is not None
+                and threshold > 0
                 and self.runtime._compaction_count < 8
             ):
-                threshold_85 = int(eff_window * 0.85)
                 est_blocks_tokens = (
                     (total_prior_chars + reserved_tail_chars) // 4
                     + len(cur_images) * 1200
@@ -2944,13 +3243,18 @@ class NativeTurnRunner:
                     self.runtime._estimated_tokens({"messages": source_msgs, "tools": tool_schemas})
                     + self.runtime._prompt_overhead_tokens()
                 )
-                if max(est_blocks_tokens, est_msgs_tokens) > threshold_85:
+                if max(est_blocks_tokens, est_msgs_tokens) >= threshold:
                     self.runtime._age_tool_results(self.messages, keep_recent=0)
                     self.runtime._release_read_stubs(self.messages)
                     try:
-                        self.runtime._compact_keeping_recent(self.messages, self.turn)
+                        self.runtime._compact_keeping_recent(
+                            self.messages,
+                            self.turn,
+                            trigger="pre85",
+                            char_cap=self._prior_history_char_cap(),
+                        )
                     except Exception:  # noqa: BLE001 - safety truncation below still bounds the prompt
-                        _LOGGER.warning("native turn: pre-spawn 85%% compaction failed", exc_info=True)
+                        _LOGGER.warning("native turn: pre-spawn compaction failed", exc_info=True)
                     refreshed_window: list[dict[str, object]] | None = None
                     if window is not None:
                         refreshed_window = self.runtime._request_messages(self.messages)
@@ -3056,6 +3360,16 @@ class NativeTurnRunner:
                 {
                     "type": "text",
                     "text": volatile_text,
+                }
+            )
+        memory_user_ctx = str(getattr(self.runtime, "memory_user_context", "") or "").strip()
+        if memory_user_ctx:
+            from .reminders import MAX_MEMORY_SECTION_CHARS
+
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": system_reminder(memory_user_ctx, limit=MAX_MEMORY_SECTION_CHARS + 1024),
                 }
             )
         if reminder_body:
@@ -3289,12 +3603,16 @@ class NativeTurnRunner:
         char_cap = self._prior_history_char_cap()
         pinned = runtime._pinned_index if isinstance(runtime._pinned_index, int) else len(self.messages)
 
-        def _over() -> bool:
+        def _measure() -> tuple[int, int]:
             prior_chars = sum(runtime._estimated_tokens(item) * 4 for item in self.messages[:pinned])
             estimate = (
                 runtime._estimated_tokens({"messages": self.messages, "tools": tool_schemas})
                 + runtime._prompt_overhead_tokens()
             )
+            return prior_chars, estimate
+
+        def _over() -> bool:
+            prior_chars, estimate = _measure()
             return estimate >= trigger or (char_cap is not None and prior_chars > char_cap)
 
         if not _over():
@@ -3302,10 +3620,21 @@ class NativeTurnRunner:
         # First step, no model call: earlier turns' tool results shrink to AGED_TOOL_RESULT_CHARS.
         runtime._age_tool_results(self.messages, keep_recent=0)
         runtime._release_read_stubs(self.messages)
-        if threshold is None or not _over():
+        if threshold is None:
             return False
+        prior_chars, estimate = _measure()
+        over_tokens = estimate >= trigger
+        over_char_cap = char_cap is not None and prior_chars > char_cap
+        if not (over_tokens or over_char_cap):
+            return False
+        real_trigger = "char_cap" if (over_char_cap and not over_tokens) else "threshold"
         try:
-            return runtime._compact_keeping_recent(self.messages, self.turn)
+            return runtime._compact_keeping_recent(
+                self.messages,
+                self.turn,
+                trigger=real_trigger,
+                char_cap=char_cap,
+            )
         except Exception:  # noqa: BLE001 - the cap below still bounds the prompt
             _LOGGER.warning("native turn: prior-history compaction failed", exc_info=True)
             return False
@@ -3505,6 +3834,7 @@ class NativeTurnRunner:
         process_count = 0
         verify_gate_attempts = 0
         text_tool_corrections = 0
+        empty_turn_retries = 0
         closing_sent = False
         resume_session_id: str | None = None
         initial_user_images_pending = bool(initial_user_image_paths)
@@ -3683,11 +4013,9 @@ class NativeTurnRunner:
                         )
                         if code == "HOOK_STOPPED":
                             reason = executor.stop_reason or "stopped"
-                            self.runtime.store.delta(
-                                self.turn, f"\n\n⏹ Interrompido por hook: {reason}"
-                            )
+                            sink._emit_visual_delta(f"\n\n⏹ Interrompido por hook: {reason}")
                             self.runtime._life(self.turn, "completed")
-                            self.runtime.store.finish(self.turn, code="HOOK_STOPPED")
+                            _finish_store(self.runtime.store, self.turn, code="HOOK_STOPPED", segments=sink.finalized_segments() or None)
                             self.runtime._settle_quality(self.turn, "completed")
                             return AgenticRunResult(
                                 "completed",
@@ -3723,7 +4051,7 @@ class NativeTurnRunner:
                                 stop_reason="waiting_user",
                                 last_assistant_message="".join(sink.text_parts)[:4000],
                             )
-                            self.runtime.store.finish(self.turn, code="WAITING_USER")
+                            _finish_store(self.runtime.store, self.turn, code="WAITING_USER", segments=sink.finalized_segments() or None)
                             self.runtime._settle_quality(self.turn, "waiting_user")
                             return AgenticRunResult(
                                 "waiting_user",
@@ -4130,6 +4458,56 @@ class NativeTurnRunner:
                             next_process = True
                             break
 
+                    # R-48: Empty-turn guard for native runtime (up to 2 reminders, then explicit error; subagents exempt)
+                    settled_reply = (sink.settled_assistant_text() or "").strip()
+                    if (
+                        not settled_reply
+                        and not is_subagent_turn
+                        and not closing_sent
+                        and not self.runtime.cancelled(self.turn)
+                    ):
+                        if empty_turn_retries < MAX_EMPTY_TURN_RETRIES:
+                            empty_turn_retries += 1
+                            reminder_body = EMPTY_TURN_REMINDER
+                            if persistent_stdin:
+                                try:
+                                    handle.send_user([{"type": "text", "text": reminder_body}])
+                                except (RuntimeError, NativeLoopUnavailable):
+                                    pass
+                                else:
+                                    sink.reset_for_new_message()
+                                    self.runtime._life(self.turn, "running")
+                                    continue
+                            self.runtime._effect_finished(
+                                self.turn,
+                                provider_effect_id,
+                                state="APPLIED",
+                                private_result={"outcome": "empty_turn_retry"},
+                            )
+                            if supports_session_resume and resume_session_id:
+                                user_content = [{"type": "text", "text": reminder_body}]
+                            else:
+                                self.messages.append({"role": "user", "content": reminder_body, "_synthetic_continuation": True})
+                                user_content = self._build_initial_user_content(tool_schemas)
+                            sink.reset_for_new_message()
+                            self.runtime._life(self.turn, "running")
+                            next_process = True
+                            break
+                        self.runtime._effect_finished(
+                            self.turn,
+                            provider_effect_id,
+                            state="APPLIED",
+                            error_code="EMPTY_MODEL_RESPONSE",
+                            private_result={"outcome": "empty_turn_failed"},
+                        )
+                        return self.runtime._fail(
+                            self.turn,
+                            "EMPTY_MODEL_RESPONSE",
+                            process_count,
+                            executor.action_count,
+                            message="O modelo retornou respostas vazias consecutivas sem executar ferramentas.",
+                        )
+
                     self.runtime._effect_finished(
                         self.turn,
                         provider_effect_id,
@@ -4174,7 +4552,7 @@ class NativeTurnRunner:
                             summary=caveat_summary,
                             open_findings=list(caveats_payload),
                         )
-                        self.runtime.store.finish(self.turn, code="COMPLETED_WITH_CAVEATS")
+                        _finish_store(self.runtime.store, self.turn, code="COMPLETED_WITH_CAVEATS", segments=sink.finalized_segments() or None)
                         self.runtime._settle_quality(self.turn, "completed_with_caveats")
                         return AgenticRunResult(
                             "completed_with_caveats",
@@ -4186,7 +4564,7 @@ class NativeTurnRunner:
                             caveats=caveats_payload,
                         )
                     self.runtime._life(self.turn, "completed")
-                    self.runtime.store.finish(self.turn)
+                    _finish_store(self.runtime.store, self.turn, segments=sink.finalized_segments() or None)
                     self.runtime._settle_quality(self.turn, "completed")
                     return AgenticRunResult(
                         "completed",
@@ -4439,6 +4817,12 @@ class NativeTurnRunner:
                 # the next process's ask_user return "interrupted" at once.
                 if not next_process:
                     executor.close()
+                    close_handoffs = getattr(self.runtime, "_close_turn_browser_handoffs", None)
+                    if callable(close_handoffs):
+                        close_handoffs(
+                            self.turn,
+                            new_status="cancelled" if self.runtime.cancelled(self.turn) else "interrupted",
+                        )
                 if handle is not None:
                     try:
                         handle.close()
@@ -4566,14 +4950,25 @@ class NativeTurnRunner:
         model_id = str(self.turn.get("model_id") or "")
         obs_sink = self.runtime.context_observation_sink
         if callable(obs_sink) and provider and model_id:
+            catalog_win = getattr(cur_limits, "context_window_tokens", None)
             try:
-                obs_sink(
-                    provider,
-                    model_id,
-                    learned_tokens,
-                    learned_source,
-                    first_message_tokens=int(first_n) if first_n > 0 else None,
-                )
+                try:
+                    obs_sink(
+                        provider,
+                        model_id,
+                        learned_tokens,
+                        learned_source,
+                        first_message_tokens=int(first_n) if first_n > 0 else None,
+                        catalog_window_tokens=int(catalog_win) if isinstance(catalog_win, int) and catalog_win > 0 else None,
+                    )
+                except TypeError:
+                    obs_sink(
+                        provider,
+                        model_id,
+                        learned_tokens,
+                        learned_source,
+                        first_message_tokens=int(first_n) if first_n > 0 else None,
+                    )
             except Exception:  # noqa: BLE001 - learning persistence never breaks overflow recovery
                 _LOGGER.debug("context observation learn failed for %s/%s", provider, model_id, exc_info=True)
 
@@ -4695,7 +5090,14 @@ class NativeTurnRunner:
         self.runtime._age_tool_results(self.messages, keep_recent=0)
         self.runtime._release_read_stubs(self.messages)
         try:
-            compacted = bool(self.runtime._compact_keeping_recent(self.messages, self.turn))
+            compacted = bool(
+                self.runtime._compact_keeping_recent(
+                    self.messages,
+                    self.turn,
+                    trigger="overflow",
+                    char_cap=self._prior_history_char_cap(),
+                )
+            )
         except Exception:  # noqa: BLE001 - reactive compaction failure becomes a clean CONTEXT_LENGTH_EXCEEDED
             _LOGGER.warning("native turn: reactive context-overflow compaction failed", exc_info=True)
             return False

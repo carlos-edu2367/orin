@@ -1,5 +1,11 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
+import { humanizeToolName } from '../../lib/toolHumanizer'
+import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
+import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
+import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
+import { useTheme } from '../../app/ThemeContext'
+import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
 import { CaveatsNotice, UnverifiedNotice } from './CodeModeCard'
@@ -89,6 +95,9 @@ export type TurnTimelineProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
+  onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -237,6 +246,36 @@ function turnModifiedTurnId(items: TimelineRenderItem[]): string | null {
   return null
 }
 
+function extractMcpReauthInfo(event: ConversationActivityEvent): McpReauthInfo | null {
+  const raw = event.payload?.mcp_reauth
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>
+    const serverId = typeof rec.server_id === 'string' ? rec.server_id.trim() : ''
+    const displayName = typeof rec.display_name === 'string' ? rec.display_name.trim() : ''
+    if (serverId && displayName) {
+      return {
+        serverId,
+        displayName,
+        state: typeof rec.state === 'string' ? rec.state : 'reauth_required',
+        oauthStartUrl: typeof rec.oauth_start_url === 'string' ? rec.oauth_start_url : undefined,
+        reason: typeof rec.reason === 'string' ? rec.reason : undefined,
+      }
+    }
+  }
+  if (event.errorCode === 'MCP_REAUTH_REQUIRED') {
+    const slug = typeof event.payload?.mcp_server === 'string' ? event.payload.mcp_server.trim() : ''
+    if (slug) {
+      return {
+        serverId: slug,
+        displayName: humanizeToolName(`mcp__${slug}__`),
+        state: 'reauth_required',
+        reason: event.summary,
+      }
+    }
+  }
+  return null
+}
+
 function formatPermissionReceiptLabel(event: ConversationActivityEvent): string {
   const perm = event.toolPermission as
     | (NonNullable<ConversationActivityEvent['toolPermission']> & { target?: string })
@@ -261,7 +300,8 @@ function formatPermissionReceiptLabel(event: ConversationActivityEvent): string 
   if (toolName === 'write_file') {
     return compactTarget ? `Write(${compactTarget})` : 'Write'
   }
-  return compactTarget ? `${toolName}(${compactTarget})` : toolName
+  const friendly = toolName.startsWith('mcp__') ? humanizeToolName(toolName) : toolName
+  return compactTarget ? `${friendly}(${compactTarget})` : friendly
 }
 
 function ThoughtBlock({
@@ -328,7 +368,7 @@ function RepeatedToolFailureGroup({
 
   return (
     <div
-      className="code-tool-failure-group my-1.5 rounded-lg border border-rose-500/30 bg-rose-950/15 px-3 py-2 text-[12px] text-[var(--text-primary)]"
+      className="code-tool-failure-group my-1.5 rounded-lg border border-[color:var(--danger)]/30 bg-[color:var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-primary)]"
       data-testid="code-tool-failure-group"
     >
       <button
@@ -339,29 +379,29 @@ function RepeatedToolFailureGroup({
         className="flex w-full items-center justify-between gap-2 text-left"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 font-mono">
-          <span className="inline-block w-3.5 shrink-0 text-center text-rose-400" aria-hidden="true">
+          <span className="inline-block w-3.5 shrink-0 text-center text-[var(--danger)]" aria-hidden="true">
             ✕
           </span>
-          <span className="font-semibold text-rose-300">
+          <span className="font-semibold text-[var(--danger)]">
             {events.length} falhas de {toolLabel} recolhidas
           </span>
           {firstSig.arg && (
-            <span className="truncate text-[11px] text-[var(--text-muted)]">
+            <span className="truncate text-xs text-[var(--text-muted)]">
               ({firstSig.arg})
             </span>
           )}
           {errorPreview && (
-            <span className="truncate text-[11px] text-rose-300/80">
+            <span className="truncate text-xs text-[var(--danger)] opacity-80">
               · {errorPreview}
             </span>
           )}
         </div>
-        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] text-rose-300 hover:bg-rose-500/15">
+        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-xs text-[var(--danger)] hover:bg-[color:var(--danger)]/15">
           {expanded ? 'Recolher ▴' : 'Expandir ▾'}
         </span>
       </button>
       {expanded && (
-        <div className="mt-2 space-y-1 border-t border-rose-500/20 pt-2">
+        <div className="mt-2 space-y-1 border-t border-[color:var(--danger)]/20 pt-2">
           {events.map((event) => (
             <CodeToolCallBlock
               key={event.originEventId ?? event.eventId}
@@ -655,6 +695,31 @@ function ParallelSubagentsGroup({
   )
 }
 
+function PacedMarkdownBlock({
+  content,
+  streaming,
+  conversationId,
+  client,
+  onPreview,
+}: {
+  content: string
+  streaming: boolean
+  conversationId?: string
+  client?: ApiClient
+  onPreview?: WorkspaceFilePreviewHandler
+}) {
+  const { reduceMotion } = useTheme()
+  const paced = usePacedReveal(content, { streaming, reduceMotion })
+  return (
+    <MarkdownMessage
+      content={paced}
+      conversationId={conversationId}
+      client={client}
+      onPreview={onPreview}
+    />
+  )
+}
+
 /**
  * One assistant turn, told in order: narration and the action it triggered,
  * back to back, instead of the finished text followed by a replayed log.
@@ -699,6 +764,9 @@ export const TurnTimeline = memo(function TurnTimeline({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  onRetryMcpTool,
+  onOpenBrowserTab,
+  browserHumanHandoffEnabled = false,
 }: TurnTimelineProps) {
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
@@ -1171,6 +1239,22 @@ export const TurnTimeline = memo(function TurnTimeline({
       )
     }
 
+    const deliveredEvent = group.events.find((ev) => {
+      const wf = ev.payload?.workspace_file
+      return wf && typeof wf === 'object' && typeof (wf as Record<string, unknown>).path === 'string'
+    })
+    if (deliveredEvent && conversationId) {
+      const wf = deliveredEvent.payload!.workspace_file as Record<string, unknown>
+      const wfPath = String(wf.path)
+      return (
+        <WorkspaceFileCard
+          reference={{ conversationId, path: wfPath }}
+          client={client}
+          onPreview={onPreview}
+        />
+      )
+    }
+
     if (first.toolPermission) {
       return renderToolPermissionTimelineNode(first, group)
     }
@@ -1187,6 +1271,40 @@ export const TurnTimeline = memo(function TurnTimeline({
           {cleanText && <p className="via-friend-row__text">{cleanText}</p>}
         </div>
       )
+    }
+
+    const reauthEvent = group.events.find((ev) => extractMcpReauthInfo(ev) !== null)
+    const reauthInfo = reauthEvent ? extractMcpReauthInfo(reauthEvent) : null
+    if (reauthEvent && reauthInfo) {
+      return (
+        <McpReauthCard
+          info={reauthInfo}
+          turnId={reauthEvent.turnId ?? ''}
+          client={client}
+          onRetryMcpTool={onRetryMcpTool}
+        />
+      )
+    }
+
+    const skillProposalEvent = group.events.find((ev) => extractSkillProposalInfo(ev) !== null)
+    const skillProposalInfo = skillProposalEvent ? extractSkillProposalInfo(skillProposalEvent) : null
+    if (skillProposalEvent && skillProposalInfo) {
+      return <SkillProposalCard info={skillProposalInfo} client={client} />
+    }
+
+    if (browserHumanHandoffEnabled) {
+      const browserHandoffEvent = [...group.events].reverse().find((ev) => extractBrowserHandoffInfo(ev) !== null)
+      const browserHandoffInfo = browserHandoffEvent ? extractBrowserHandoffInfo(browserHandoffEvent) : null
+      if (browserHandoffEvent && browserHandoffInfo) {
+        return (
+          <BrowserHandoffCard
+            info={browserHandoffInfo}
+            conversationId={conversationId ?? ''}
+            client={client}
+            onOpenBrowserTab={onOpenBrowserTab}
+          />
+        )
+      }
     }
 
     const friendDelivery = extractFriendDeliveryFromEvent(first)
@@ -1460,7 +1578,7 @@ export const TurnTimeline = memo(function TurnTimeline({
             <div
               role="alert"
               data-testid="rewind-turn-error"
-              className="w-full rounded-md border border-rose-500/30 bg-rose-950/30 px-2.5 py-1 font-mono text-[11px] text-rose-300"
+              className="w-full rounded-md border border-[color:var(--danger)]/30 bg-[color:var(--danger)]/15 px-2.5 py-1 font-mono text-xs text-[var(--danger)]"
             >
               {rewindError}
             </div>
@@ -1469,6 +1587,10 @@ export const TurnTimeline = memo(function TurnTimeline({
       )}
       {(() => {
         const timelineNodes: ReactNode[] = []
+        let lastTextIndex = -1
+        for (let i = 0; i < resolvedItems.length; i += 1) {
+          if (resolvedItems[i].kind === 'text') lastTextIndex = i
+        }
         let idx = 0
         while (idx < resolvedItems.length) {
           const item = resolvedItems[idx]
@@ -1585,8 +1707,9 @@ export const TurnTimeline = memo(function TurnTimeline({
           if (item.kind === 'text') {
             timelineNodes.push(
               <div key={item.id} className="turn-timeline__text">
-                <MarkdownMessage
+                <PacedMarkdownBlock
                   content={item.content}
+                  streaming={!turnCompleted && idx === lastTextIndex}
                   conversationId={conversationId}
                   client={client}
                   onPreview={onPreview}

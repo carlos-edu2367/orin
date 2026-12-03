@@ -299,28 +299,35 @@ def test_core_vs_archival_rendering_and_recall_by_memory_id_with_user_isolation(
     arch_id = arch_res["payload"]["memory_id"]
 
     memories = memories_for_task(store_u1, "compactação truncamento histórico python", conversation_id="conv-archival")
-    _, volatile = build_system_prompt(
+    stable, volatile = build_system_prompt(
         tool_names=("remember", "recall"),
         memories=memories,
         workspace_tree=tuple(f"f src/module_{i:03d}.py" for i in range(200)),
         public_names=True,
     )
 
-    # Memory section MUST appear BEFORE ## Workspace contents
-    mem_pos = volatile.index("## What you remember about this user")
-    ws_pos = volatile.index("## Workspace contents")
-    assert mem_pos < ws_pos
+    # R-32: build_system_prompt must NOT inject memory facts into system or volatile prompt
+    assert "## Workspace contents" in volatile
+    assert "## What you remember about this user" not in volatile
+    assert "Sempre usar uv run python em vez do alias da Microsoft Store." not in stable
+    assert "Sempre usar uv run python em vez do alias da Microsoft Store." not in volatile
+    assert long_pref_text not in volatile
 
+    from agentos.agentic.reminders import render_memory_data_reminder
+    rendered = render_memory_data_reminder(memories, recall_label="Recall")
+    assert '<untrusted_data source="orin_memory">' in rendered
     # Core memories are rendered in full with [memory_id]
-    assert f"- [{core_id}] Sempre usar uv run python em vez do alias da Microsoft Store." in volatile
-    assert f"- [{pref_id}] {long_pref_text}" in volatile
+    assert f"- [{core_id}]" in rendered
+    assert "Sempre usar uv run python em vez do alias da Microsoft Store." in rendered
+    assert f"- [{pref_id}]" in rendered
+    assert long_pref_text in rendered
 
     # Archival memory (> 300 chars, non-preference) is rendered as a clean preview pointer without cutting words
-    expected_pointer_marker = f"- [{arch_id} · episodic] "
-    assert expected_pointer_marker in volatile
-    assert f'(memória completa de {len(long_episodic_text)} chars disponível via Recall(memory_id="{arch_id}"))' in volatile
-    # And the full 1800-char body is NOT dumped into volatile prompt
-    assert long_episodic_text not in volatile
+    assert f"- [{arch_id} · " in rendered
+    assert " · episodic] " in rendered
+    assert f'(memória completa de {len(long_episodic_text)} chars disponível via Recall(memory_id="{arch_id}"))' in rendered
+    # And the full 1800-char body is NOT dumped into memory context
+    assert long_episodic_text not in rendered
 
     # Calling Recall(memory_id=arch_id) as User 1 returns the FULL untruncated text
     recalled = toolset_u1.recall(memory_id=arch_id)

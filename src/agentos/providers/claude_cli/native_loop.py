@@ -1112,13 +1112,21 @@ class NativeTurnHandle:
                     idle_deadline = now + idle_timeout
                     idle_extended = False
                 elif now >= idle_deadline:
+                    caps = getattr(self._adapter, "capabilities", None)
+                    cap_ext = getattr(caps, "idle_extension_seconds", None)
+                    extension = (
+                        float(cap_ext)
+                        if cap_ext is not None
+                        else (idle_timeout / 2.0)
+                    )
                     if (
                         not idle_extended
+                        and extension > 0
                         and self._proc.poll() is None
                         and now < self._deadline_monotonic
                     ):
                         idle_extended = True
-                        idle_deadline = now + (idle_timeout / 2.0)
+                        idle_deadline = now + extension
                         elapsed_idle = max(
                             int(idle_timeout),
                             int(round(now - idle_started_at)),
@@ -1128,6 +1136,13 @@ class NativeTurnHandle:
                         )
                     else:
                         self._end_reason = "idle_timeout"
+                        ticket_obj = getattr(self, "_ticket", None)
+                        queue_obj = getattr(self, "_queue", None) or getattr(ticket_obj, "_queue", None)
+                        if queue_obj is not None and hasattr(queue_obj, "record_reaped"):
+                            try:
+                                queue_obj.record_reaped()
+                            except Exception:
+                                pass
                         self.refuse_tools("idle timeout")
                         self.close()
                         tail = self._build_output_tail()
@@ -1298,10 +1313,21 @@ class NativeTurnHandle:
                 except Exception:
                     pass
 
+            agy_home_dirs: set[Path] = set()
             for tmp in self._temp_files:
                 try:
+                    if tmp.parent.name == ".agy_home":
+                        agy_home_dirs.add(tmp.parent)
                     tmp.unlink(missing_ok=True)
                 except Exception:
+                    pass
+            for agy_dir in agy_home_dirs:
+                try:
+                    if agy_dir.is_dir() and not agy_dir.is_symlink():
+                        import shutil
+
+                        shutil.rmtree(agy_dir, ignore_errors=True)
+                except OSError:
                     pass
 
             if self._process_cwd is not None:

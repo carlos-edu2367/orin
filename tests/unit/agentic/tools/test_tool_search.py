@@ -81,23 +81,27 @@ def test_select_returns_public_schemas_for_already_available_and_previously_disc
 
     monkeypatch.setattr(toolset, "discover", spy_discover)
 
-    outcome = toolset.invoke("ToolSearch", {"query": "select:Skill,Glob,Agent,nope"})
+    outcome = toolset.invoke("ToolSearch", {"query": "select:ReadSkillResource,Skill,Glob,Agent,nope"})
     assert outcome.status == "succeeded"
     payload = json.loads(outcome.content)
     output = outcome.data["tool_output"]
     ToolSearchOutput.model_validate(output)
 
-    assert output["matches"] == ["Skill"]
-    assert output["already_available"] == ["Glob", "Agent"]
+    assert output["matches"] == ["ReadSkillResource"]
+    assert output["already_available"] == ["Skill", "Glob", "Agent"]
     assert output["not_found"] == ["nope"]
-    assert payload["already_available"] == ["Glob", "Agent"]
+    assert payload["already_available"] == ["Skill", "Glob", "Agent"]
     assert payload["not_found"] == ["nope"]
-    assert [c for c in discovered_calls if c] == [["use_skill"]]
+    assert [c for c in discovered_calls if c] == [["read_skill_resource"]]
 
     tools_by_name = {item["name"]: item for item in payload["tools"]}
-    assert set(tools_by_name) == {"Skill", "Glob", "Agent"}
+    assert set(tools_by_name) == {"ReadSkillResource", "Skill", "Glob", "Agent"}
+    assert tools_by_name["ReadSkillResource"]["tool_kind"] == "native"
+    assert not tools_by_name["ReadSkillResource"].get("already_available")
+    assert "skill_id" in tools_by_name["ReadSkillResource"]["input_schema"]["properties"]
+
     assert tools_by_name["Skill"]["tool_kind"] == "native"
-    assert not tools_by_name["Skill"].get("already_available")
+    assert tools_by_name["Skill"]["already_available"] is True
     assert "skill" in tools_by_name["Skill"]["input_schema"]["properties"]
 
     assert tools_by_name["Glob"]["tool_kind"] == "native"
@@ -110,21 +114,21 @@ def test_select_returns_public_schemas_for_already_available_and_previously_disc
     assert "prompt" in tools_by_name["Agent"]["input_schema"]["properties"]
     assert "task" not in tools_by_name["Agent"]["input_schema"]["properties"]
 
-    # Selecting Skill a second time after discovery returns its schema with already_available=True
+    # Selecting ReadSkillResource a second time after discovery returns its schema with already_available=True
     discovered_calls.clear()
-    second = toolset.invoke("ToolSearch", {"query": "select:Skill"})
+    second = toolset.invoke("ToolSearch", {"query": "select:ReadSkillResource"})
     second_payload = json.loads(second.content)
     second_output = second.data["tool_output"]
     assert second_output["matches"] == []
-    assert second_output["already_available"] == ["Skill"]
-    assert second_payload["already_available"] == ["Skill"]
+    assert second_output["already_available"] == ["ReadSkillResource"]
+    assert second_payload["already_available"] == ["ReadSkillResource"]
     assert second_payload["not_found"] == []
     assert [c for c in discovered_calls if c] == []
     assert len(second_payload["tools"]) == 1
-    assert second_payload["tools"][0]["name"] == "Skill"
+    assert second_payload["tools"][0]["name"] == "ReadSkillResource"
     assert second_payload["tools"][0]["tool_kind"] == "native"
     assert second_payload["tools"][0]["already_available"] is True
-    assert "skill" in second_payload["tools"][0]["input_schema"]["properties"]
+    assert "skill_id" in second_payload["tools"][0]["input_schema"]["properties"]
 
 
 def test_select_already_available_uses_internal_schema_without_public_translator(tmp_path: Path) -> None:

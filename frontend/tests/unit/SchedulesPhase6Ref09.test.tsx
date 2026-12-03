@@ -160,17 +160,11 @@ describe('SchedulesPage — Phase 6 (ref-09)', () => {
     expect(submitBtn).toHaveTextContent('Criar ação')
     expect(submitBtn).toHaveAttribute('aria-label', 'Criar tarefa')
 
-    // Clicking Testar agora when message is empty uses neutral fallback text
-    await user.click(screen.getByTestId('schedule-test-now'))
-    const emptyFeedback = await screen.findByTestId('schedule-test-feedback')
-    expect(emptyFeedback).toHaveTextContent('Execução de teste da rotina')
-    expect(emptyFeedback).not.toHaveTextContent('Resumo diário das vendas')
+    // R-25: no placebo "Testar agora" / "Simulação pronta" button in creation drawer
+    expect(screen.queryByTestId('schedule-test-now')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('schedule-test-feedback')).not.toBeInTheDocument()
 
     await user.type(screen.getByLabelText('Instrução'), 'Gerar resumo matinal')
-    await user.click(screen.getByTestId('schedule-test-now'))
-
-    const feedback = await screen.findByTestId('schedule-test-feedback')
-    expect(feedback).toHaveTextContent(/Gerar resumo matinal/i)
 
     await user.click(submitBtn)
     await waitFor(() => expect(requests.some((req) => req.method === 'POST' && req.path === '/v1/schedules')).toBe(true))

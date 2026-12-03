@@ -81,6 +81,9 @@ def test_bad_input_is_refused(tmp_path: Path) -> None:
     assert toolset.invoke("CronCreate", {"cron": "61 * * * *", "prompt": "x"}).status == "failed"
     assert toolset.invoke("CronCreate", {"cron": "0 9 * * *", "prompt": "   "}).status == "failed"
     assert toolset.invoke("CronCreate", {"cron": "0 9 * * *", "prompt": "x" * 16_001}).status == "failed"
+    # R-55: recurring cron jobs under 15 minutes from the model are refused (one-shot remains allowed)
+    too_frequent = toolset.invoke("CronCreate", {"cron": "*/5 * * * *", "prompt": "spam", "recurring": True})
+    assert too_frequent.status == "failed" and "15" in too_frequent.content
 
 
 def test_a_conversation_holds_at_most_twenty_jobs(tmp_path: Path) -> None:

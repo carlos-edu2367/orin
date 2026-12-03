@@ -110,7 +110,7 @@ def _make_runtime(
 
 
 def test_r3_1_always_loaded_code_tools_exact_15_literal() -> None:
-    """Spec R3.1 / Task 1: ALWAYS_LOADED_CODE_TOOLS must match the exact 15 core tools."""
+    """Spec R3.1 / Task 1 + Onda 1 R-09: ALWAYS_LOADED_CODE_TOOLS has the 15 core tools + 4 memory/skill tools."""
     expected_internal = {
         "read_file",
         "write_file",
@@ -127,9 +127,13 @@ def test_r3_1_always_loaded_code_tools_exact_15_literal() -> None:
         "preview_start",
         "preview_stop",
         "search_mcp_tools",
+        "remember",
+        "recall",
+        "use_skill",
+        "search_skills",
     }
     assert ALWAYS_LOADED_CODE_TOOLS == expected_internal
-    assert len(ALWAYS_LOADED_CODE_TOOLS) == 15
+    assert len(ALWAYS_LOADED_CODE_TOOLS) == 19
     assert ALWAYS_LOADED_CODE_TOOLS <= CODE_MODE_CORE_TOOLS
 
 
@@ -259,7 +263,7 @@ def test_deferred_and_discovered_tools_cannot_bypass_permissions_plan_mode_reado
         deferred_mutation_arguments(ts_perm.workspace.root),
     )
     assert out_denied.status == "failed"
-    assert out_denied.error_code in {"PERMISSION_DENIED", "CODE_PERMISSION_DENIED", "TOOL_REFUSED"}
+    assert out_denied.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
     # 2. Plan mode read-only barrier on deferred mutation tool
     ts_plan = _make_code_toolset(
@@ -273,7 +277,7 @@ def test_deferred_and_discovered_tools_cannot_bypass_permissions_plan_mode_reado
         deferred_mutation_arguments(ts_plan.workspace.root),
     )
     assert out_plan.status == "failed"
-    assert out_plan.error_code in {"PLAN_MODE_BLOCKED", "CODE_PLAN_MODE_READONLY", "PERMISSION_DENIED", "TOOL_REFUSED"}
+    assert out_plan.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # 3. _read_only_mode barrier on deferred mutation tool
     ts_ro = _make_code_toolset(
@@ -295,14 +299,14 @@ def test_deferred_and_discovered_tools_cannot_bypass_permissions_plan_mode_reado
     ts_perm.discover(["notebook_edit"])
     out_nb_perm = ts_perm.invoke("notebook_edit", nb_args_perm)
     assert out_nb_perm.status == "failed"
-    assert out_nb_perm.error_code == "CODE_PERMISSION_DENIED"
+    assert out_nb_perm.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert "x = 2" not in (ts_perm.workspace.root / "demo.ipynb").read_text(encoding="utf-8")
 
     nb_args_plan = deferred_mutation_arguments(ts_plan.workspace.root, tool_name="notebook_edit")
     ts_plan.discover(["notebook_edit"])
     out_nb_plan = ts_plan.invoke("notebook_edit", nb_args_plan)
     assert out_nb_plan.status == "failed"
-    assert out_nb_plan.error_code == "CODE_PLAN_MODE_READONLY"
+    assert out_nb_plan.error_code == "PERMISSION_PLAN_MODE_READONLY"
     assert "x = 2" not in (ts_plan.workspace.root / "demo.ipynb").read_text(encoding="utf-8")
 
     nb_args_ro = deferred_mutation_arguments(ts_ro.workspace.root, tool_name="notebook_edit")
@@ -338,7 +342,7 @@ def test_powershell_specific_barriers_on_windows(tmp_path: Path) -> None:
     assert "powershell" in ts_perm.discovered_tool_names
     out_denied = ts_perm.invoke("powershell", {"command": "Write-Output pwn"})
     assert out_denied.status == "failed"
-    assert out_denied.error_code in {"PERMISSION_DENIED", "CODE_PERMISSION_DENIED", "TOOL_REFUSED"}
+    assert out_denied.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
     ts_plan = _make_code_toolset(
         tmp_path,
@@ -348,7 +352,7 @@ def test_powershell_specific_barriers_on_windows(tmp_path: Path) -> None:
     ts_plan.discover(["powershell"])
     out_plan = ts_plan.invoke("powershell", {"command": "Write-Output mutate"})
     assert out_plan.status == "failed"
-    assert out_plan.error_code in {"PLAN_MODE_BLOCKED", "CODE_PLAN_MODE_READONLY", "PERMISSION_DENIED", "TOOL_REFUSED"}
+    assert out_plan.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     ts_ro = _make_code_toolset(
         tmp_path,

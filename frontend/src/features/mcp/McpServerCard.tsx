@@ -107,6 +107,11 @@ export function McpServerCard({ server, client, onChanged }: McpServerCardProps)
         <div>
           <strong>{server.display_name}</strong>
           <span className="mcp-server-card__meta"><code>{server.transport}</code> · {server.tool_count} tool{server.tool_count === 1 ? '' : 's'}</span>
+          {server.tool_allowlist !== null && (
+            <span className="mcp-server-card__meta" data-testid="mcp-allowlist-badge">
+              Restrito por allowlist ({server.tool_allowlist.length} {server.tool_allowlist.length === 1 ? 'ferramenta' : 'ferramentas'})
+            </span>
+          )}
         </div>
         <span className={`mcp-server-card__state is-${server.state}`}>{STATE_LABEL[server.state] ?? server.state}</span>
       </header>
@@ -136,15 +141,24 @@ export function McpServerCard({ server, client, onChanged }: McpServerCardProps)
           {testResult && <p className="mcp-server-card__test-result">{testResult}</p>}
           {toolsOpen && tools && (
             <ul className="mcp-server-card__tools">
-              {tools.map((tool) => (
-                <li key={tool.name}>
-                  <label>
-                    <input type="checkbox" checked={tool.enabled} onChange={() => void toggleTool(tool)} disabled={busy} />
-                    <span>{tool.name}</span>
-                  </label>
-                  {tool.description && <p>{tool.description}</p>}
-                </li>
-              ))}
+              {tools.map((tool) => {
+                const disallowedByAllowlist =
+                  server.tool_allowlist !== null && !server.tool_allowlist.includes(tool.name)
+                return (
+                  <li key={tool.name}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={tool.enabled && !disallowedByAllowlist}
+                        onChange={() => void toggleTool(tool)}
+                        disabled={busy || disallowedByAllowlist}
+                      />
+                      <span>{tool.name}</span>
+                    </label>
+                    {tool.description && <p>{tool.description}</p>}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

@@ -16,7 +16,7 @@ import signal
 import threading
 import webbrowser
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -30,7 +30,7 @@ from .environment import RuntimeEnvironment, load_environment
 from .desktop import DesktopProcess, DesktopUnavailable, launch_desktop
 from .desktop_status import DesktopStatusWriter
 from .ports import PortChoice, select_port
-from .probes import ProbeResult, frontend_probe, heartbeat_probe, http_probe, wait_until
+from .probes import ProbeResult, frontend_probe, heartbeat_probe, http_probe, readyz_probe, wait_until
 from .processes import ProcessGroup, SupervisedProcess, child_environment
 from .services import apply_migrations, ensure_datastores
 from .state import (
@@ -49,6 +49,9 @@ WORKERS_READY_TIMEOUT = 60.0
 BACKEND_WATCHDOG_INTERVAL = 5.0
 BACKEND_WATCHDOG_TIMEOUT = 3.0
 BACKEND_WATCHDOG_FAILURE_THRESHOLD = 3
+WORKER_WATCHDOG_INTERVAL = 15.0
+WORKER_WATCHDOG_FAILURE_THRESHOLD = 3
+WORKER_HEARTBEAT_MAX_AGE = timedelta(seconds=35)
 SERVICE_RESTART_MAX_ATTEMPTS = 3
 SERVICE_RESTART_WINDOW = 120.0
 # Short on purpose. A cold OmniRoute can take minutes to serve its first
@@ -99,6 +102,9 @@ class Supervisor:
     _omniroute_deadline: float = field(default=0.0, init=False)
     _backend_next_health_check: float = field(default=0.0, init=False)
     _backend_health_failures: int = field(default=0, init=False)
+    _worker_next_heartbeat_check: float = field(default=0.0, init=False)
+    _worker_heartbeat_failures: dict[str, int] = field(default_factory=dict, init=False)
+    _terminal_error_published: bool = field(default=False, init=False)
     _restart_history: dict[str, list[float]] = field(default_factory=dict, init=False)
     _stop: threading.Event = field(default_factory=threading.Event, init=False)
     desktop_status: DesktopStatusWriter | None = field(default=None, init=False)
@@ -114,6 +120,16 @@ class Supervisor:
     @property
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
+
+    def _single_process_enabled(self) -> bool:
+        raw = ""
+        if self.environment is not None:
+            raw = str(self.environment.values.get("ORIN_SINGLE_PROCESS", "") or "").strip()
+        if not raw:
+            import os
+
+            raw = os.getenv("ORIN_SINGLE_PROCESS", "").strip()
+        return raw.lower() in {"1", "true", "yes", "on"}
 
     # -- startup --------------------------------------------------------
 
@@ -212,7 +228,19 @@ class Supervisor:
             self._desktop_service("database", "ready", status.database.detail)
             self._desktop_current_service = "migrations"
             self._desktop_service("migrations", "starting", "Aplicando atualizações do banco")
-            apply_migrations(self.environment, self.profile, log=self.log)
+            from agentos.installation.versions import installation_root
+            from .db_backup import read_previous_version_from_state
+
+            install_root = installation_root(self.profile)
+            previous_version = read_previous_version_from_state(install_root)
+            apply_migrations(
+                self.environment,
+                self.profile,
+                log=self.log,
+                previous_version=previous_version,
+                progress_cb=lambda msg: self._desktop_service("migrations", "starting", msg),
+                install_versions_root=install_root,
+            )
             if migrate_data_layout(self.paths):
                 self.log.info("moved managed workspaces into %s", self.paths.user_workspaces("local-user"))
         except StartupCancelled:
@@ -227,7 +255,8 @@ class Supervisor:
     def _step_backend(self) -> None:
         self._desktop_current_service = "backend"
         self._desktop_service("backend", "starting", "Iniciando API local")
-        process = self._spawn("backend")
+        service_name = "combined" if self._single_process_enabled() else "backend"
+        process = self._spawn(service_name)
         self._desktop_current_service = "health"
         self._desktop_service("health", "starting", "Aguardando /healthz")
         ready = wait_until(
@@ -256,6 +285,27 @@ class Supervisor:
 
     def _step_workers(self) -> None:
         assert self.environment is not None
+        if self._single_process_enabled():
+            combined = next((child for child in self.children if child.name == "combined"), None)
+            self._desktop_current_service = "worker"
+            self._desktop_service("worker", "starting", "Aguardando worker embutido")
+            self._desktop_current_service = "scheduler"
+            self._desktop_service("scheduler", "starting", "Aguardando tarefas agendadas")
+            ready = wait_until(
+                lambda: heartbeat_probe(self.environment.database_url, ("chat-worker", "scheduled-chat-worker")),  # type: ignore[union-attr]
+                timeout=WORKERS_READY_TIMEOUT,
+                interval=0.5,
+                abort=lambda: self._startup_abort(combined),
+            )
+            if not ready:
+                self.console.failed("Workers")
+                self._raise_if_startup_cancelled(ready)
+                assert combined is not None
+                raise StartupFailed(self._child_failure("Workers", combined, ready))
+            self._desktop_service("worker", "ready", "Worker conectado")
+            self._desktop_service("scheduler", "ready", "Tarefas agendadas conectadas")
+            self.console.step("Workers")
+            return
         self._desktop_current_service = "worker"
         self._desktop_service("worker", "starting", "Iniciando worker")
         worker = self._spawn("worker")
@@ -438,7 +488,7 @@ class Supervisor:
         restart_started_at = datetime.now(UTC)
         new_child = self._spawn(service, replace_at=idx)
 
-        if service == "backend":
+        if service in {"backend", "combined"}:
             ready = wait_until(
                 lambda: http_probe(f"{self.base_url}/healthz", timeout=2.0),
                 timeout=BACKEND_READY_TIMEOUT,
@@ -448,6 +498,17 @@ class Supervisor:
                 ready = wait_until(
                     lambda: http_probe(f"{self.base_url}/readyz", timeout=3.0),
                     timeout=BACKEND_READY_TIMEOUT,
+                    abort=lambda: self._startup_abort(new_child),
+                )
+            if ready and service == "combined" and self.environment is not None:
+                ready = wait_until(
+                    lambda: heartbeat_probe(
+                        self.environment.database_url,  # type: ignore[union-attr]
+                        ("chat-worker", "scheduled-chat-worker"),
+                        minimum_updated_at=restart_started_at,
+                    ),
+                    timeout=WORKERS_READY_TIMEOUT,
+                    interval=0.5,
                     abort=lambda: self._startup_abort(new_child),
                 )
             if ready:
@@ -509,18 +570,34 @@ class Supervisor:
         if self.desktop_status is not None:
             self.desktop_status.stopped(message)
 
+    def _close_desktop_logs(self) -> None:
+        desktop_process = self.desktop_process
+        if desktop_process is None:
+            return
+        close_logs = getattr(desktop_process, "close_logs", None)
+        if callable(close_logs):
+            # Never block supervisor shutdown if Electron is still exiting.
+            process = getattr(desktop_process, "process", None)
+            exited = process is not None and process.poll() is not None
+            try:
+                close_logs(timeout=2.0 if exited else 0.1)
+            except Exception:
+                self.log.debug("could not close desktop log pump cleanly", exc_info=True)
+
     # -- shutdown -------------------------------------------------------
 
     def _rollback(self) -> None:
         """Undo a partial startup, newest first."""
         revoke_api_token(self.paths.run)
         if not self.children:
+            self._close_desktop_logs()
             self.group.close()
             return
         request_stop(self.paths)
         try:
             self.console.stopping()
             self._stop_children()
+            self._close_desktop_logs()
             self.group.close()
         finally:
             clear_stop_request(self.paths)
@@ -540,7 +617,7 @@ class Supervisor:
                 self.console.step(f"{label} stopped")
         self.children.clear()
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, preserve_error_state: bool = False) -> None:
         request_stop(self.paths)
         self.console.stopping()
         self._stop_children()
@@ -553,7 +630,9 @@ class Supervisor:
         clear_state(self.paths)
         clear_stop_request(self.paths)
         revoke_api_token(self.paths.run)
-        self._desktop_stopped("Orin foi encerrado.")
+        if not preserve_error_state:
+            self._desktop_stopped("Orin foi encerrado.")
+        self._close_desktop_logs()
         self.console.stopped()
 
     # -- supervision ----------------------------------------------------
@@ -561,8 +640,19 @@ class Supervisor:
     def _supervise(self, lock: InstanceLock) -> int:
         self._install_signal_handlers()
         exit_code = 0
+        self._terminal_error_published = False
         self._backend_next_health_check = monotonic() + BACKEND_WATCHDOG_INTERVAL
         self._backend_health_failures = 0
+        self._worker_next_heartbeat_check = monotonic() + WORKER_WATCHDOG_INTERVAL
+        self._worker_heartbeat_failures = {"worker": 0, "scheduler": 0}
+        hb_engine = None
+        if self.environment is not None and self.environment.database_url.startswith("sqlite"):
+            try:
+                from agentos.persistence.sqlite import create_local_engine
+
+                hb_engine = create_local_engine(self.environment.database_url)
+            except Exception:
+                hb_engine = None
         try:
             while not self._stop.is_set():
                 if stop_requested(self.paths):
@@ -579,6 +669,7 @@ class Supervisor:
                         break
                     self._desktop_current_service = {"backend": "backend", "worker": "worker", "scheduler": "scheduler"}.get(dead.name, "backend")
                     self._desktop_failed(f"{_label(dead.name)} parou inesperadamente. Veja os logs para mais detalhes.")
+                    self._terminal_error_published = True
                     self.console.error(
                         f"{_label(dead.name)} stopped unexpectedly (exit code {exit_status}).\n"
                         f"  Log: {dead.log_path}"
@@ -589,46 +680,112 @@ class Supervisor:
                 now = monotonic()
                 if now >= self._backend_next_health_check:
                     self._backend_next_health_check = now + BACKEND_WATCHDOG_INTERVAL
-                    probe = http_probe(f"{self.base_url}/healthz", timeout=BACKEND_WATCHDOG_TIMEOUT)
-                    if probe.ready:
+                    hz_probe = http_probe(f"{self.base_url}/healthz", timeout=BACKEND_WATCHDOG_TIMEOUT)
+                    rz_probe = (
+                        readyz_probe(self.base_url, timeout=BACKEND_WATCHDOG_TIMEOUT)
+                        if hz_probe.ready
+                        else hz_probe
+                    )
+                    if hz_probe.ready and rz_probe.ready:
                         self._backend_health_failures = 0
                     else:
+                        failed_probe = hz_probe if not hz_probe.ready else rz_probe
+                        which = "/healthz" if not hz_probe.ready else "/readyz"
                         self._backend_health_failures += 1
                         self.log.warning(
-                            "backend /healthz check failed (%d/%d): %s",
+                            "backend %s check failed (%d/%d): %s",
+                            which,
                             self._backend_health_failures,
                             BACKEND_WATCHDOG_FAILURE_THRESHOLD,
-                            probe.detail,
+                            failed_probe.detail,
                         )
                         if self._backend_health_failures >= BACKEND_WATCHDOG_FAILURE_THRESHOLD:
+                            target_backend = "combined" if self._single_process_enabled() else "backend"
                             if self._restart_child(
-                                "backend",
-                                f"healthz failed {self._backend_health_failures} consecutive times ({probe.detail})",
+                                target_backend,
+                                f"{which} failed {self._backend_health_failures} consecutive times ({failed_probe.detail})",
                             ):
+                                self._backend_health_failures = 0
                                 continue
                             if self._stop.is_set() or stop_requested(self.paths):
                                 break
                             backend_child = next(
-                                (c for c in self.children if c.name == "backend"),
+                                (c for c in self.children if c.name == target_backend),
                                 self.children[0] if self.children else None,
                             )
                             self._desktop_current_service = "backend"
                             self._desktop_failed(
                                 "Backend parou de responder e não pôde ser recuperado. Veja os logs para mais detalhes."
                             )
+                            self._terminal_error_published = True
                             log_path = (
                                 backend_child.log_path
                                 if backend_child is not None
                                 else self.paths.service_log("backend")
                             )
-                            self.console.error(f"Backend stopped responding to /healthz.\n  Log: {log_path}")
+                            self.console.error(f"Backend stopped responding to {which}.\n  Log: {log_path}")
                             exit_code = 1
                             break
+
+                if now >= self._worker_next_heartbeat_check and self.environment is not None:
+                    self._worker_next_heartbeat_check = now + WORKER_WATCHDOG_INTERVAL
+                    worker_failed_terminal = False
+                    for service_name, component_name in (
+                        ("worker", "chat-worker"),
+                        ("scheduler", "scheduled-chat-worker"),
+                    ):
+                        restart_target = "combined" if self._single_process_enabled() else service_name
+                        if not any(child.name == restart_target for child in self.children):
+                            continue
+                        hb = heartbeat_probe(
+                            self.environment.database_url,
+                            (component_name,),
+                            maximum_age=WORKER_HEARTBEAT_MAX_AGE,
+                            engine=hb_engine,
+                        )
+                        if hb.ready:
+                            self._worker_heartbeat_failures[service_name] = 0
+                            continue
+                        failures = self._worker_heartbeat_failures.get(service_name, 0) + 1
+                        self._worker_heartbeat_failures[service_name] = failures
+                        self.log.warning(
+                            "%s heartbeat check failed (%d/%d): %s",
+                            component_name,
+                            failures,
+                            WORKER_WATCHDOG_FAILURE_THRESHOLD,
+                            hb.detail,
+                        )
+                        if failures >= WORKER_WATCHDOG_FAILURE_THRESHOLD:
+                            if self._restart_child(
+                                restart_target,
+                                f"{component_name} heartbeat stale {failures} consecutive times ({hb.detail})",
+                            ):
+                                self._worker_heartbeat_failures[service_name] = 0
+                                break
+                            if self._stop.is_set() or stop_requested(self.paths):
+                                worker_failed_terminal = True
+                                break
+                            self._desktop_current_service = service_name
+                            self._desktop_failed(
+                                f"{_label(service_name)} parou de responder ({component_name}) e não pôde ser recuperado."
+                            )
+                            self._terminal_error_published = True
+                            self.console.error(f"{component_name} stopped reporting heartbeats ({hb.detail}).")
+                            exit_code = 1
+                            worker_failed_terminal = True
+                            break
+                    if worker_failed_terminal:
+                        break
                 self._stop.wait(0.5)
         except KeyboardInterrupt:
             exit_code = 130
         finally:
-            self.shutdown()
+            if hb_engine is not None:
+                try:
+                    hb_engine.dispose()
+                except Exception:
+                    pass
+            self.shutdown(preserve_error_state=self._terminal_error_published)
             lock.release()
         return exit_code
 
@@ -661,7 +818,13 @@ class Supervisor:
 
 
 def _label(name: str) -> str:
-    return {"backend": "Backend", "worker": "Workers", "scheduler": "Workers", "frontend": "Frontend"}.get(name, name.title())
+    return {
+        "backend": "Backend",
+        "combined": "Orin",
+        "worker": "Workers",
+        "scheduler": "Workers",
+        "frontend": "Frontend",
+    }.get(name, name.title())
 
 
 def attach_to_running(console: Console, state: InstanceState, *, open_browser: bool = True) -> int:
@@ -690,6 +853,9 @@ __all__ = [
     "BACKEND_WATCHDOG_FAILURE_THRESHOLD",
     "BACKEND_WATCHDOG_INTERVAL",
     "BACKEND_WATCHDOG_TIMEOUT",
+    "WORKER_HEARTBEAT_MAX_AGE",
+    "WORKER_WATCHDOG_FAILURE_THRESHOLD",
+    "WORKER_WATCHDOG_INTERVAL",
     "LaunchOptions",
     "SERVICE_RESTART_MAX_ATTEMPTS",
     "SERVICE_RESTART_WINDOW",

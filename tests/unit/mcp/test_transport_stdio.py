@@ -243,3 +243,50 @@ def test_a_server_that_exits_when_its_input_closes_is_not_killed(tmp_path, monke
 def test_a_server_that_ignores_its_closed_input_is_killed_after_a_short_wait(tmp_path, monkeypatch):
     killed, process, elapsed = _closing(tmp_path, monkeypatch, STUBBORN_SERVER)
     assert killed == [process.pid] and 0.25 <= elapsed < 5
+
+
+def test_stdio_transport_merges_env_case_insensitively_on_windows(monkeypatch):
+    import agentos.mcp.transport_stdio as module
+
+    captured_env: dict[str, str] = {}
+
+    class _FakePipe:
+        def readline(self, size: int = -1) -> bytes:
+            return b""
+
+        def close(self) -> None:
+            pass
+
+    class _FakeProc:
+        pid = 999999
+        stdin = _FakePipe()
+        stdout = _FakePipe()
+
+        def poll(self) -> int:
+            return 0
+
+    def _fake_popen(*args, **kwargs):
+        captured_env.update(kwargs["env"])
+        return _FakeProc()
+
+    monkeypatch.setattr(module, "platform_environment", lambda: {"PATH": r"C:\Base", "SYSTEMROOT": r"C:\Windows"})
+    monkeypatch.setattr(module.subprocess, "Popen", _fake_popen)
+    monkeypatch.setattr(module.os, "name", "nt")
+    monkeypatch.setattr(module.StdioTransport, "_contain", lambda self, proc: None)
+
+    transport = StdioTransport(
+        command="python",
+        args=(),
+        env={"Path": r"C:\Custom", "API_TOKEN": "tok-1"},
+        allow_any_command=True,
+    )
+    transport.open()
+    try:
+        path_keys = [k for k in captured_env if k.upper() == "PATH"]
+        assert path_keys == ["PATH"]
+        assert captured_env["PATH"] == r"C:\Custom"
+        assert captured_env["API_TOKEN"] == "tok-1"
+    finally:
+        if transport._reader_thread is not None:
+            transport._reader_thread.join(timeout=2)
+        transport._process = None

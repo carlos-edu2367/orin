@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     String,
     Table,
@@ -238,6 +239,13 @@ schedules = Table(
     Column("timezone", String(128), nullable=False), Column("policies", JSON, nullable=False), Column("state", String(32), nullable=False), Column("version", Integer, nullable=False),
     Column("next_fire_at", DateTime(timezone=True)), Column("starts_at", DateTime(timezone=True), nullable=False), Column("ends_at", DateTime(timezone=True)),
     Column("idempotency_key", String(256), nullable=False), Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("consecutive_failures", Integer, nullable=False, server_default="0"),
+    Column("last_run_at", DateTime(timezone=True)),
+    Column("last_status", String(32)),
+    Column("last_error", String(512)),
+    Column("last_turn_id", String(255)),
+    Column("auto_paused_reason", String(64)),
+    Column("enabled_at", DateTime(timezone=True)),
     CheckConstraint("version > 0", name="ck_schedule_version"),
 )
 Index("ix_schedules_due", schedules.c.state, schedules.c.next_fire_at)
@@ -249,12 +257,25 @@ schedule_occurrences = Table(
     Column("state", String(32), nullable=False), Column("version", Integer, nullable=False), Column("state_fencing_token", Integer, nullable=False),
     Column("claim_id", String(512)), Column("claim_owner", String(255)), Column("claim_expires_at", DateTime(timezone=True)),
     Column("execution_id", String(255)), Column("dispatch_id", String(255)), Column("dispatch_attempt_count", Integer, nullable=False, server_default="0"),
-    Column("reason_code", String(96)), Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("reason_code", String(96)),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("error_message", String(512)),
+    Column("trigger_source", String(32), nullable=False, server_default="schedule"),
+    Column("idempotency_key", String(256)),
+    Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["schedule_id"], ["schedules.schedule_id"], name="fk_occurrence_schedule"),
     UniqueConstraint("schedule_id", "schedule_version", "logical_scheduled_at", name="uq_schedule_occurrence_logical"),
     CheckConstraint("version > 0 AND state_fencing_token >= 0", name="ck_schedule_occurrence_version"),
 )
 Index("ix_schedule_occurrence_recovery", schedule_occurrences.c.state, schedule_occurrences.c.claim_expires_at)
+Index(
+    "uq_schedule_occurrence_idempotency",
+    schedule_occurrences.c.schedule_id,
+    schedule_occurrences.c.idempotency_key,
+    unique=True,
+    sqlite_where=schedule_occurrences.c.idempotency_key.is_not(None),
+    postgresql_where=schedule_occurrences.c.idempotency_key.is_not(None),
+)
 
 
 security_pats = Table(
@@ -389,11 +410,17 @@ tool_activity_events = Table(
     Column("execution_id", String(255), nullable=False),
     Column("correlation_id", String(255), nullable=False),
     Column("invocation_id", String(255), nullable=False),
+    Column("conversation_id", String(255), nullable=True),
+    Column("turn_id", String(255), nullable=True),
+    Column("attempt_id", String(64), nullable=True),
+    Column("initiator_kind", String(32), nullable=True),
     Column("event", JSON, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("event_id", name="uq_tool_activity_events_event_id"),
 )
 Index("ix_tool_activity_events_scope", tool_activity_events.c.user_id, tool_activity_events.c.execution_id)
+Index("ix_tool_activity_attempt", tool_activity_events.c.conversation_id, tool_activity_events.c.attempt_id)
+Index("ix_tool_activity_events_user_created", tool_activity_events.c.user_id, tool_activity_events.c.created_at)
 
 tool_invocations = Table(
     "tool_invocations", metadata,
@@ -620,6 +647,7 @@ conversation_turns = Table(
     Column("provider", String(32), nullable=False), Column("model_id", String(512), nullable=False), Column("state", String(32), nullable=False),
     Column("idempotency_key", String(255), nullable=False), Column("created_at", DateTime(timezone=True), nullable=False),
     Column("scheduled_by_schedule_id", String(255), nullable=True),
+    Column("initiator_kind", String(32), nullable=False, server_default="person"),
     Column("code_mode", String(16), nullable=True),
     Column("turn_kind", String(16), nullable=True),
     # W6: the options `orin code` attached to the turn (agentos.code_mode.cli_options), as JSON; NULL otherwise.
@@ -630,6 +658,32 @@ conversation_turns = Table(
 )
 Index("ix_conversation_turns_conversation", conversation_turns.c.conversation_id, conversation_turns.c.created_at)
 Index("ix_conversation_turns_schedule", conversation_turns.c.scheduled_by_schedule_id, conversation_turns.c.created_at)
+
+conversation_permission_grants = Table(
+    "conversation_permission_grants", metadata,
+    Column("grant_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("conversation_id", String(255), nullable=False),
+    Column("tool_name", String(128), nullable=False),
+    Column("specifier", String(512), nullable=False),
+    Column("workspace_root", String(512), nullable=False, server_default=""),
+    Column("mcp_server", String(128), nullable=False, server_default=""),
+    Column("rule_text", String(640), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+)
+Index("ix_conv_perm_grants_conv", conversation_permission_grants.c.conversation_id, conversation_permission_grants.c.revoked_at)
+Index(
+    "uq_conv_perm_grant_active",
+    conversation_permission_grants.c.conversation_id,
+    conversation_permission_grants.c.tool_name,
+    conversation_permission_grants.c.specifier,
+    conversation_permission_grants.c.workspace_root,
+    conversation_permission_grants.c.mcp_server,
+    unique=True,
+    sqlite_where=conversation_permission_grants.c.revoked_at.is_(None),
+    postgresql_where=conversation_permission_grants.c.revoked_at.is_(None),
+)
 
 code_mode_runs = Table(
     "code_mode_runs", metadata,
@@ -660,6 +714,8 @@ scheduled_chat_tasks = Table(
     Column("user_id", String(255), nullable=False), Column("message", String(16000), nullable=False),
     Column("provider", String(32), nullable=False), Column("model_id", String(512), nullable=False),
     Column("project_id", String(255), nullable=True), Column("conversation_id", String(255), nullable=True),
+    Column("goal_run_id", String(64), nullable=True),
+    Column("auto_pause_on_goal_complete", Boolean(), nullable=False, server_default="1"),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["schedule_id"], ["schedules.schedule_id"], name="fk_scheduled_chat_schedule"),
 )
@@ -746,6 +802,9 @@ conversation_compact_boundaries = Table(
     Column("compact_trigger", String(16), nullable=False), Column("pre_tokens", Integer, nullable=False),
     Column("post_tokens", Integer, nullable=True), Column("cumulative_dropped_tokens", Integer, nullable=True),
     Column("summary", Text(), nullable=True), Column("through_sequence", Integer, nullable=True),
+    Column("context_window_tokens", Integer, nullable=True),
+    Column("max_context_tokens", Integer, nullable=True),
+    Column("char_cap", Integer, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 Index("ix_conversation_compact_boundaries_conversation", conversation_compact_boundaries.c.conversation_id, conversation_compact_boundaries.c.id)
@@ -1188,6 +1247,7 @@ mcp_server_tools = Table(
     Column("name", String(64), nullable=False),
     Column("description", Text(), nullable=False),
     Column("input_schema", JSON(), nullable=False),
+    Column("annotations", JSON(), nullable=True),
     Column("enabled", Boolean(), nullable=False, server_default="true"),
     Column("discovered_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("server_id", "name", name="uq_mcp_server_tools_ref"),
@@ -1241,6 +1301,7 @@ mcp_oauth_clients = Table(
     Column("client_secret_ciphertext", Text()),
     Column("token_endpoint_auth_method", String(32), nullable=False),
     Column("redirect_uri", String(512), nullable=False),
+    Column("iss_required", Boolean(), nullable=False, server_default="0"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["server_id"], ["mcp_servers.server_id"], name="fk_mcp_oauth_clients_server", ondelete="CASCADE"),
@@ -1554,6 +1615,86 @@ Index(
 )
 Index("ix_pipeline_step_runs_agent", pipeline_step_runs.c.agent_id)
 
+web_search_settings = Table(
+    "web_search_settings",
+    metadata,
+    Column("user_id", String(255), primary_key=True),
+    Column("provider", String(32), nullable=False, server_default="brave"),
+    Column("enabled", Boolean, nullable=False, server_default="false"),
+    Column("api_key_ciphertext", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+
+instruction_lint_reports = Table(
+    "instruction_lint_reports", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", String(255), nullable=False),
+    Column("workspace_key", String(255), nullable=False),
+    Column("contradiction_count", Integer, nullable=False, server_default="0"),
+    Column("report_json", JSON, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_instruction_lint_reports_user_created",
+    instruction_lint_reports.c.user_id,
+    instruction_lint_reports.c.created_at,
+)
+
+browser_handoff_requests = Table(
+    "browser_handoff_requests",
+    metadata,
+    Column("request_id", String(64), primary_key=True),
+    Column("conversation_id", String(255), nullable=False),
+    Column("turn_id", String(255), nullable=False),
+    Column("user_id", String(255), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("source", String(16), nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("field_label", String(255), nullable=True),
+    Column("field_ref", String(128), nullable=True),
+    Column("snapshot_id", String(64), nullable=True),
+    Column("secret_ending", String(32), nullable=True),
+    Column("held_by", String(255), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+)
+Index(
+    "ix_browser_handoff_requests_conv_status",
+    browser_handoff_requests.c.conversation_id,
+    browser_handoff_requests.c.status,
+)
+
+browser_cdp_sessions = Table(
+    "browser_cdp_sessions",
+    metadata,
+    Column("conversation_id", String(255), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("cdp_port", Integer, nullable=False),
+    Column("proxy_port", Integer, nullable=False),
+    Column("worker_control_port", Integer, nullable=False),
+    Column("control_token_ciphertext", Text, nullable=False),
+    Column("latest_snapshot_id", String(64), nullable=True),
+    Column("pid", Integer, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+discord_channel_routes = Table(
+    "discord_channel_routes",
+    metadata,
+    Column("user_id", String(255), nullable=False),
+    Column("channel_id", String(64), nullable=False),
+    Column("thread_id", String(64), nullable=False, server_default=""),
+    Column("conversation_id", String(255), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("user_id", "channel_id", "thread_id", name="pk_discord_channel_routes"),
+)
+Index("ix_discord_channel_routes_conversation", discord_channel_routes.c.conversation_id)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -1620,5 +1761,10 @@ __all__ = [
     "task_board_items",
     "pipeline_runs",
     "pipeline_step_runs",
+    "web_search_settings",
+    "instruction_lint_reports",
+    "browser_handoff_requests",
+    "browser_cdp_sessions",
+    "discord_channel_routes",
     "create_engine_for_tests",
 ]

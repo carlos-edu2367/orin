@@ -17,6 +17,9 @@ const waitLabel = document.querySelector('#wait-label')
 const failure = document.querySelector('#failure')
 const details = document.querySelector('#details')
 const toggle = document.querySelector('#toggle-details')
+const exportBtn = document.querySelector('#export-diagnostics')
+const exportStatus = document.querySelector('#export-status')
+const dbWarning = document.querySelector('#db-warning')
 let loaded = false
 
 document.querySelector('#retry').addEventListener('click', async () => {
@@ -26,6 +29,33 @@ document.querySelector('#retry').addEventListener('click', async () => {
   await window.orinDesktop.retry()
 })
 document.querySelector('#open-logs').addEventListener('click', () => window.orinDesktop.openLogs())
+if (exportBtn) {
+  exportBtn.addEventListener('click', async () => {
+    exportBtn.disabled = true
+    exportBtn.textContent = 'Exportando…'
+    if (exportStatus) {
+      exportStatus.hidden = false
+      exportStatus.textContent = 'Coletando diagnóstico…'
+    }
+    try {
+      const result = await window.orinDesktop.exportDiagnostics()
+      if (exportStatus) {
+        exportStatus.hidden = false
+        exportStatus.textContent = result && result.ok
+          ? `Diagnóstico salvo em ${result.path}`
+          : (result && result.error) || 'Não foi possível exportar o diagnóstico.'
+      }
+    } catch {
+      if (exportStatus) {
+        exportStatus.hidden = false
+        exportStatus.textContent = 'Não foi possível exportar o diagnóstico.'
+      }
+    } finally {
+      exportBtn.disabled = false
+      exportBtn.textContent = 'Exportar diagnóstico'
+    }
+  })
+}
 document.querySelector('#close').addEventListener('click', () => window.orinDesktop.close())
 toggle.addEventListener('click', () => {
   const open = details.hidden
@@ -45,6 +75,14 @@ async function refresh() {
 }
 
 function render(status) {
+  if (dbWarning) {
+    if (typeof status.db_warning === 'string' && status.db_warning.trim().length > 0) {
+      dbWarning.textContent = status.db_warning.trim()
+      dbWarning.hidden = false
+    } else {
+      dbWarning.hidden = true
+    }
+  }
   const entries = Object.entries(status.services)
   const failed = entries.some(([, s]) => s && s.state === 'error')
   const phase = status.mode === 'error' || failed ? 'error' : status.mode === 'stopped' ? 'stopped' : status.mode === 'ready' ? 'ready' : 'starting'

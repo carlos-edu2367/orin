@@ -8,6 +8,7 @@ want, and none of them are required to use Orin.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -20,6 +21,7 @@ from agentos.installation import OrinPaths, RuntimeProfile, orin_paths, runtime_
 
 from .internal import SERVICES, run_service
 from .desktop import focus_desktop
+from .log_rotation import follow_file, tail_file
 from .ports import DEFAULT_PORT, port_is_listening
 from .probes import http_probe
 from .state import (
@@ -89,6 +91,8 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--to", dest="target", metavar="VERSION", default=None, help="install this exact version instead of the latest")
     update.add_argument("--force", action="store_true", help="reinstall even if this version is already installed")
     update.add_argument("--rollback", action="store_true", help="go back to the version this one replaced")
+    update.add_argument("--restore-db", action="store_true", help="with --rollback: restore the verified pre-migration SQLite backup (discards data created after migration)")
+    update.add_argument("--yes", action="store_true", help="with --rollback --restore-db: confirm destructive database restore without prompting")
     update.add_argument("--apply", action="store_true", help="activate the update the app already downloaded (stops Orin first)")
     update.add_argument("--restart", action="store_true", help="with --apply: reopen Orin Desktop afterwards, on the new version (or the old one if the update was undone)")
     update.add_argument("--detach", action="store_true", help="with --apply on Windows: respawn outside the launcher job object and exit")
@@ -114,10 +118,27 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument("-n", "--lines", type=int, default=50, help="how many lines to show (default 50)")
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new lines until interrupted")
 
+    doctor = commands.add_parser("doctor", help="collect redacted diagnostics for troubleshooting")
+    doctor.add_argument("--output", dest="output", metavar="PATH", default=None, help="write diagnostics .zip to PATH")
+    doctor.add_argument("--json", action="store_true", help="print summary JSON to stdout")
+    doctor.add_argument("--timeout", type=float, default=20.0, help="collection deadline in seconds (default 20)")
+
+    db_parser = commands.add_parser("db", help="local SQLite database maintenance")
+    db_sub = db_parser.add_subparsers(dest="db_command")
+    db_compact = db_sub.add_parser("compact", help="checkpoint WAL, VACUUM, and verify SQLite integrity")
+    db_compact.add_argument(
+        "--prune-days",
+        type=int,
+        default=None,
+        help="optionally prune conversation_activity_events older than N days before VACUUM",
+    )
+    db_compact.add_argument("--json", action="store_true", help="print compact result as JSON")
+
     # No `help=`: that is what keeps this verb out of the public command list.
     # It is a contract between the launcher and the children it spawns.
     internal = commands.add_parser("internal-service")
     internal.add_argument("service", choices=SERVICES)
+    internal.add_argument("--self-check", action="store_true", help="validate backend imports and isolated health endpoints without binding a port")
     commands.add_parser("internal-agy-media-gate")
 
     return parser
@@ -258,22 +279,11 @@ def command_logs(arguments: argparse.Namespace, paths: OrinPaths, console: Conso
 
 
 def _tail(path: Path, lines: int) -> list[str]:
-    try:
-        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
-    return content[-max(lines, 1):]
+    return tail_file(path, lines)
 
 
 def _follow(path: Path, console: Console) -> None:
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        handle.seek(0, 2)
-        while True:
-            line = handle.readline()
-            if line:
-                console.line(line.rstrip("\n"))
-                continue
-            sleep(0.3)
+    follow_file(path, console.line)
 
 
 def command_autostart(arguments: argparse.Namespace, profile: RuntimeProfile, console: Console) -> int:
@@ -337,21 +347,22 @@ def command_update(
     root = installation_root(profile)
     if root is None:
         return refuse("Este Orin não foi instalado pelo instalador oficial, então não sei atualizá-lo daqui. Reinstale pelo instalador.")
-    log_handler = configure_update_logging(paths) if apply else None
+    is_mutating = apply or rollback
+    log_handler = configure_update_logging(paths) if is_mutating else None
     lock_path = paths.run / UPDATE_APPLY_LOCK
     lock_acquired = False
     try:
-        if apply and _apply_lock_held_by_live_pid(lock_path):
-            logging.getLogger("orin.update").info("update apply: skipped because lock %s is held by a live pid", lock_path)
+        if is_mutating and _apply_lock_held_by_live_pid(lock_path):
+            logging.getLogger("orin.update").info("update apply/rollback: skipped because lock %s is held by a live pid", lock_path)
             return 0
-        if apply:
+        if is_mutating:
             if not _acquire_apply_lock(lock_path):
-                logging.getLogger("orin.update").info("update apply: skipped because lock %s is held by a live pid", lock_path)
+                logging.getLogger("orin.update").info("update apply/rollback: skipped because lock %s is held by a live pid", lock_path)
                 return 0
             lock_acquired = True
-        if detach and apply and os.name == "nt":
+        if detach and is_mutating and os.name == "nt":
             _spawn_detached_apply(
-                _detached_apply_argv(profile, options),
+                _detached_update_argv(profile, options),
                 lock_path=lock_path,
                 **({"popen": popen} if popen is not None else {}),
             )
@@ -374,9 +385,45 @@ def command_update(
             renderer.header()
         prepared = updater.prepared_release() if apply else None
         target_version = (prepared.version if prepared is not None else None) or getattr(options, "target", None) or profile.version
+        restore_db = bool(getattr(options, "restore_db", False))
+        yes = bool(getattr(options, "yes", False))
+        db_path = paths.data / "orin.db"
+        confirm_restore = False
+        if rollback and restore_db:
+            from .db_backup import find_matching_backup
+
+            snapshot_info = find_matching_backup(db_path, target_version=updater.previous_version()) if db_path.is_file() else None
+            if yes:
+                confirm_restore = True
+            else:
+                snap_name = snapshot_info["name"] if snapshot_info is not None else "backup mais recente"
+                snap_date = snapshot_info.get("created_at", "data desconhecida") if snapshot_info is not None else "data desconhecida"
+                prompt = (
+                    f"ATENÇÃO: restaurar o backup {snap_name} descartará todas as conversas e alterações "
+                    f"criadas após {snap_date}. Digite 'restaurar' para confirmar: "
+                )
+                try:
+                    answer = input(prompt).strip().lower()
+                except EOFError:
+                    answer = ""
+                if answer != "restaurar":
+                    console.stream.write("Rollback cancelado: confirmação não recebida.\n")
+                    return 1
+                confirm_restore = True
         try:
-            result = updater.rollback() if rollback else updater.apply_prepared() if apply else updater.run(
-                getattr(options, "target", None) or "latest", force=bool(getattr(options, "force", False)), check_only=check_only,
+            result = (
+                updater.rollback(
+                    restore_db=restore_db,
+                    confirm_restore=confirm_restore,
+                    db_path=db_path,
+                    lock_check=lambda: running_instance(paths) is not None,
+                )
+                if rollback
+                else updater.apply_prepared()
+                if apply
+                else updater.run(
+                    getattr(options, "target", None) or "latest", force=bool(getattr(options, "force", False)), check_only=check_only,
+                )
             )
         except UpdateError as error:
             if apply and prepared is not None and not error.rolled_back:
@@ -542,8 +589,13 @@ def _release_apply_lock(lock_path: Path) -> None:
         pass
 
 
-def _detached_apply_argv(profile: RuntimeProfile, options: argparse.Namespace) -> list[str]:
-    command = [*profile.launcher_command(), "update", "--apply"]
+def _detached_update_argv(profile: RuntimeProfile, options: argparse.Namespace) -> list[str]:
+    is_rollback = bool(getattr(options, "rollback", False))
+    command = [*profile.launcher_command(), "update", "--rollback" if is_rollback else "--apply"]
+    if is_rollback and getattr(options, "restore_db", False):
+        command.append("--restore-db")
+    if getattr(options, "yes", False):
+        command.append("--yes")
     if getattr(options, "restart", False):
         command.append("--restart")
     if getattr(options, "json", False):
@@ -551,6 +603,9 @@ def _detached_apply_argv(profile: RuntimeProfile, options: argparse.Namespace) -
     if getattr(options, "detach", False):
         command.append("--detach")
     return command
+
+
+_detached_apply_argv = _detached_update_argv
 
 
 def _spawn_detached_apply(argv: list[str], *, popen=subprocess.Popen, lock_path: Path | None = None) -> bool:
@@ -675,6 +730,89 @@ def command_uninstall(
 # -- entry point --------------------------------------------------------
 
 
+def command_doctor(
+    paths: OrinPaths,
+    profile: RuntimeProfile,
+    console: Console,
+    options: argparse.Namespace,
+) -> int:
+    from .diagnostics import collect_diagnostics, export_diagnostics_zip
+
+    timeout = float(getattr(options, "timeout", 20.0) or 20.0)
+    output_arg = getattr(options, "output", None)
+    as_json = bool(getattr(options, "json", False))
+    if output_arg:
+        out_path = Path(str(output_arg))
+        zip_path, summary = export_diagnostics_zip(out_path, paths, profile, deadline_seconds=timeout)
+        if as_json:
+            sys.stdout.write(json.dumps({"path": str(zip_path), "summary": summary}, ensure_ascii=False) + "\n")
+        else:
+            console.line(f"Diagnóstico salvo em: {zip_path}")
+            for warn in summary.get("warnings") or []:
+                console.line(f"Aviso: {warn}")
+        return 0
+    bundle = collect_diagnostics(paths, profile, deadline_seconds=timeout)
+    summary = bundle["summary"]
+    if as_json:
+        sys.stdout.write(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    else:
+        console.line(f"Orin doctor — versão {profile.version} ({profile.kind})")
+        db_stats = summary.get("sections", {}).get("database_stats", {})
+        if isinstance(db_stats, dict) and db_stats.get("exists"):
+            total_bytes = int(db_stats.get("total_bytes") or 0)
+            mb = total_bytes / (1024 * 1024)
+            console.line(f"Banco SQLite: {mb:.1f} MB (revisão {db_stats.get('alembic_revision')})")
+            from agentos.persistence.db_maintenance import DB_SIZE_ALERT_BYTES
+
+            if total_bytes >= DB_SIZE_ALERT_BYTES:
+                console.line("Aviso: banco SQLite >= 500 MB. Feche o Orin e execute `orin db compact`.")
+        for warn in summary.get("warnings") or []:
+            console.line(f"Aviso: {warn}")
+        if summary.get("not_collected"):
+            console.line(f"Não coletados ({len(summary['not_collected'])}):")
+            for item in summary["not_collected"]:
+                console.line(f"  - {item['name']}: {item['reason']}")
+    return 0
+
+
+def command_db(paths: OrinPaths, console: Console, options: argparse.Namespace) -> int:
+    from datetime import UTC, datetime, timedelta
+    from agentos.persistence.db_maintenance import (
+        DatabaseBusyError,
+        DatabaseMaintenanceError,
+        InsufficientDiskSpaceError,
+        compact_database,
+    )
+
+    sub = getattr(options, "db_command", None)
+    if sub != "compact":
+        console.error("Uso: orin db compact [--prune-days N] [--json]")
+        return 2
+    db_path = paths.data / "orin.db"
+    prune_days = getattr(options, "prune_days", None)
+    prune_before = (
+        datetime.now(UTC) - timedelta(days=max(1, int(prune_days)))
+        if prune_days is not None
+        else None
+    )
+    as_json = bool(getattr(options, "json", False))
+    try:
+        result = compact_database(db_path, prune_activity_before=prune_before)
+    except (FileNotFoundError, DatabaseBusyError, InsufficientDiskSpaceError, DatabaseMaintenanceError) as exc:
+        if as_json:
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False) + "\n")
+        else:
+            console.error(str(exc))
+        return 1
+    if as_json:
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    else:
+        before_mb = result["before_bytes"] / (1024 * 1024)
+        after_mb = result["after_bytes"] / (1024 * 1024)
+        console.line(f"Banco compactado: {before_mb:.1f} MB -> {after_mb:.1f} MB (integridade OK)")
+    return 0
+
+
 def _invoked_as_orin_code() -> bool:
     """A frozen build ships one binary; a copy named ``orin-code`` is ``orin code`` (what an SDK's ``cli_path`` runs)."""
     return Path(sys.argv[0]).stem.lower() == "orin-code"
@@ -697,6 +835,8 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(raw)
 
     if getattr(arguments, "command", None) == "internal-service":
+        if bool(getattr(arguments, "self_check", False)):
+            return run_service(arguments.service, self_check=True)
         return run_service(arguments.service)
 
     if getattr(arguments, "command", None) == "internal-agy-media-gate":
@@ -737,6 +877,10 @@ def main(argv: list[str] | None = None) -> int:
             return command_uninstall(paths, profile, console, arguments)
         if command == "status":
             return command_status(paths, profile, console)
+        if command == "doctor":
+            return command_doctor(paths, profile, console, arguments)
+        if command == "db":
+            return command_db(paths, console, arguments)
         if command == "logs":
             return command_logs(arguments, paths, console)
     except KeyboardInterrupt:

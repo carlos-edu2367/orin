@@ -38,7 +38,32 @@ class NetworkPolicy:
     # browser. Private LAN, link-local and reserved ranges always remain
     # blocked, even when this opt-in is enabled.
     allow_loopback: bool = False
+    # Loopback ports belonging to Orin's own internal services (backend, CDP, proxy, voice sidecar, worker control)
+    # that must ALWAYS be denied even when allow_loopback=True (R-67).
+    blocked_loopback_ports: frozenset[int] = frozenset()
     resolver: Callable[[str], tuple[str, ...]] = _default_resolver
+
+
+BROWSER_INTERACTIVE_NETWORK_POLICY = NetworkPolicy(
+    allowed_schemes=("http", "https"),
+    allowed_ports=(),
+    allow_loopback=True,
+)
+
+
+def browser_interactive_network_policy(
+    *,
+    blocked_loopback_ports: frozenset[int] = frozenset(),
+    resolver: Callable[[str], tuple[str, ...]] = _default_resolver,
+) -> NetworkPolicy:
+    """Build the interactive browser NetworkPolicy preserving dev-server loopback while blocking Orin ports."""
+    return NetworkPolicy(
+        allowed_schemes=("http", "https"),
+        allowed_ports=(),
+        allow_loopback=True,
+        blocked_loopback_ports=frozenset(int(p) for p in blocked_loopback_ports if int(p) > 0),
+        resolver=resolver,
+    )
 
 
 def sanitize_url(value: str) -> str:
@@ -95,10 +120,55 @@ def validate_url(value: str, policy: NetworkPolicy, *, redirect_count: int = 0) 
         raise NetworkPolicyError("port denied")
     for resolved in resolved_addresses:
         if resolved.is_loopback and policy.allow_loopback:
+            if port in policy.blocked_loopback_ports:
+                raise NetworkPolicyError("loopback port denied")
             continue
         if not resolved.is_global:
             raise NetworkPolicyError("destination denied")
     return navigable_url(value)
+
+
+def resolve_and_validate_target(
+    host: str,
+    port: int,
+    scheme: str,
+    policy: NetworkPolicy,
+) -> tuple[str, ...]:
+    """Resolve DNS once, validate every IP + scheme + port against ``policy``, and return the validated IPs."""
+    clean_host = str(host or "").strip().lower().rstrip(".")
+    if not clean_host or not isinstance(port, int) or port < 1 or port > 65535:
+        raise NetworkPolicyError("scheme or host denied")
+    clean_scheme = str(scheme or "http").strip().lower()
+    if clean_scheme in {"file", "data", "javascript"}:
+        raise NetworkPolicyError("scheme or host denied")
+    scheme_allowed = clean_scheme in tuple(item.lower() for item in policy.allowed_schemes)
+    port_allowed = not policy.allowed_ports or port in policy.allowed_ports
+    if policy.allowed_hosts and clean_host not in tuple(item.lower().rstrip(".") for item in policy.allowed_hosts):
+        raise NetworkPolicyError("host denied")
+    try:
+        literal_ip = ip_address(clean_host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        resolved_addresses = (literal_ip,)
+    else:
+        addresses = tuple(policy.resolver(clean_host))
+        if not addresses:
+            raise NetworkPolicyError("destination could not be resolved")
+        resolved_addresses = tuple(ip_address(address) for address in addresses)
+    loopback_destination = bool(resolved_addresses) and all(address.is_loopback for address in resolved_addresses)
+    if not scheme_allowed and not (policy.allow_loopback and loopback_destination):
+        raise NetworkPolicyError("scheme denied")
+    if not port_allowed and not (policy.allow_loopback and loopback_destination):
+        raise NetworkPolicyError("port denied")
+    for resolved in resolved_addresses:
+        if resolved.is_loopback and policy.allow_loopback:
+            if port in policy.blocked_loopback_ports:
+                raise NetworkPolicyError("loopback port denied")
+            continue
+        if not resolved.is_global:
+            raise NetworkPolicyError("destination denied")
+    return tuple(str(addr) for addr in resolved_addresses)
 
 
 def validate_redirect(value: str, policy: NetworkPolicy, previous_url: str, *, redirect_count: int, maximum_redirects: int) -> str:
@@ -126,4 +196,16 @@ def same_context(left: BrowserOperationContext, right: BrowserOperationContext) 
     return left.scope_key() == right.scope_key()
 
 
-__all__ = ["NetworkPolicy", "NetworkPolicyError", "sanitize_url", "navigable_url", "validate_url", "validate_redirect", "validate_grants", "same_context"]
+__all__ = [
+    "BROWSER_INTERACTIVE_NETWORK_POLICY",
+    "NetworkPolicy",
+    "NetworkPolicyError",
+    "browser_interactive_network_policy",
+    "navigable_url",
+    "resolve_and_validate_target",
+    "same_context",
+    "sanitize_url",
+    "validate_grants",
+    "validate_redirect",
+    "validate_url",
+]

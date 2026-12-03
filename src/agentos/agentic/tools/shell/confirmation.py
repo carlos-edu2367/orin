@@ -20,6 +20,11 @@ import re
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
 from agentos.agentic.tools._shared import ToolOutcome
+from agentos.permissions.outcomes import (
+    PermissionOutcomeCode,
+    model_message,
+    person_label,
+)
 from agentos.agentic.tools.shell.production import ProductionAction, production_actions
 from agentos.agentic.tools.shell.publish import publish_actions
 
@@ -151,6 +156,9 @@ def dialogue_approves(pairs: Iterable[tuple[str, str]], kinds: Iterable[str]) ->
 
 
 def _approval_pairs(toolset: "AgentToolset") -> list[tuple[str, str]]:
+    initiator_kind = str(getattr(toolset, "_initiator_kind", "person") or "person").strip().lower()
+    if not getattr(toolset, "_non_interactive_ask_allowed", True) or initiator_kind != "person":
+        return []
     pairs = list(getattr(toolset, "_user_answers", []) or [])
     source: Callable[[], Iterable[tuple[str, str]]] | None = getattr(toolset, "_approval_dialogue", None)
     if callable(source):
@@ -186,20 +194,39 @@ def needs_confirmation(toolset: "AgentToolset", name: str, arguments: Mapping[st
         return False
 
 
-def guard_sensitive_command(toolset: "AgentToolset", name: str, arguments: Mapping[str, Any], tool_kind: str) -> ToolOutcome | None:
+def guard_sensitive_command(
+    toolset: "AgentToolset",
+    name: str,
+    arguments: Mapping[str, Any],
+    tool_kind: str,
+    *,
+    attempt_id: str | None = None,
+) -> ToolOutcome | None:
     """None when the command may run; otherwise the failed outcome the model reads (nothing has run)."""
     command = str(arguments.get("command") or "")
     production, blocked = _blocked_actions(toolset, name, command)
     if not blocked:
         return None
     kinds = {kind for kind, _, _ in blocked}
-    error_code = "CODE_DEPLOY_CONFIRMATION_REQUIRED" if production else "CODE_PUSH_CONFIRMATION_REQUIRED"
-    title = "Confirmação necessária para produção" if production else "Confirmação necessária para publicar"
+    code = PermissionOutcomeCode.PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED
+    error_code = code.value
+    production_kind = "deploy" if production else "push"
     lines = "\n".join(f"- {label}" + (f" — trecho: `{segment[:160]}`" if segment else "") for _, label, segment in blocked)
-    payload = {"tool_kind": tool_kind, "code_mode": True, "sensitive_actions": [label for _, label, _ in blocked]}
+    payload = {
+        "tool_kind": tool_kind,
+        "code_mode": True,
+        "production_kind": production_kind,
+        "sensitive_actions": [label for _, label, _ in blocked],
+    }
+
+    initiator_kind = str(getattr(toolset, "_initiator_kind", "person") or "person").strip().lower()
+    non_interactive_denied = not getattr(toolset, "_non_interactive_ask_allowed", True)
+    is_non_interactive_turn = non_interactive_denied or initiator_kind != "person"
 
     approvals: set[str] = getattr(toolset, "_sensitive_approvals", set())
-    if command in approvals or dialogue_approves(_approval_pairs(toolset), kinds):
+    if command in approvals:
+        return None
+    if not is_non_interactive_turn and dialogue_approves(_approval_pairs(toolset), kinds):
         approvals.add(command)
         toolset._sensitive_approvals = approvals
         return None
@@ -210,13 +237,23 @@ def guard_sensitive_command(toolset: "AgentToolset", name: str, arguments: Mappi
             "conversation_id": toolset.conversation_id, "permission_mode": toolset._permission_mode,
             "emit_request": toolset._on_permission_request,
         }
+        extended_request = {
+            **request,
+            "sensitive": {"kinds": sorted(kinds), "labels": [label for _, label, _ in blocked]},
+            "attempt_id": attempt_id,
+            "initiator_kind": initiator_kind,
+            "interactive": True,
+        }
         try:
             try:
-                result = toolset._permission_broker.request_and_wait(
-                    **request, sensitive={"kinds": sorted(kinds), "labels": [label for _, label, _ in blocked]},
-                )
-            except TypeError:  # a broker without production cards still asks for the command itself
-                result = toolset._permission_broker.request_and_wait(**request)
+                result = toolset._permission_broker.request_and_wait(**extended_request)
+            except TypeError:  # a broker without extended kwargs still asks for the command itself
+                try:
+                    result = toolset._permission_broker.request_and_wait(
+                        **request, sensitive={"kinds": sorted(kinds), "labels": [label for _, label, _ in blocked]},
+                    )
+                except TypeError:
+                    result = toolset._permission_broker.request_and_wait(**request)
         except Exception as error:  # noqa: BLE001 - a broken card must not run the command
             result = {"decision": "deny", "reason": f"falha ao pedir aprovação: {error}"}
         if result.get("decision") in {"allow_once", "allow_always"}:
@@ -226,22 +263,43 @@ def guard_sensitive_command(toolset: "AgentToolset", name: str, arguments: Mappi
         reason = str(result.get("reason") or "").strip()
         status = str(result.get("status") or "")
         why = "a aprovação expirou sem resposta" if status == "timed_out" else "a pessoa negou a aprovação"
+        detail = f"{why}. Ações que precisavam de aprovação:\n{lines}" + (f"\nOrientação da pessoa: {reason}" if reason else "")
         return ToolOutcome(
-            "failed", "Ação de produção não aprovada",
-            f"Nada foi executado: {why}, então o comando inteiro foi barrado antes de rodar (nenhum trecho dele rodou).\n"
-            f"Ações que precisavam de aprovação:\n{lines}"
-            + (f"\nOrientação da pessoa: {reason}" if reason else ""),
-            {**payload, "permission_request_id": result.get("request_id")}, error_code,
+            "failed",
+            person_label(code),
+            model_message(code, tool_name=name, reason=detail),
+            {**payload, "permission_request_id": result.get("request_id")},
+            error_code,
         )
 
-    return ToolOutcome(
-        "failed", title,
-        "Nada foi executado: o comando inteiro foi barrado antes de rodar (nenhum trecho dele rodou, nem os de leitura).\n"
+    if is_non_interactive_turn:
+        refusal_fn = getattr(toolset, "_non_interactive_ask_refusal", None)
+        if callable(refusal_fn):
+            refusal = refusal_fn(
+                name,
+                tool_kind,
+                "; ".join(label for _, label, _ in blocked),
+                requires_human=True,
+            )
+            return ToolOutcome(
+                refusal.status,
+                refusal.summary,
+                refusal.content,
+                {**payload, **refusal.payload},
+                refusal.error_code,
+            )
+
+    hint = (
         f"Precisa da confirmação explícita da pessoa:\n{lines}\n"
         "Como liberar: pergunte à pessoa com AskUserQuestion citando a ação e o alvo (ex.: \"Posso fazer o deploy da função X "
-        "em produção?\"). Se a resposta aprovar, rode o mesmo comando de novo; a aprovação vale para o resto deste turno. "
-        "Comandos só de leitura (git status, git log, grep) podem rodar separados, sem esta confirmação.",
-        payload, error_code,
+        "em produção?\"). Comandos só de leitura (git status, git log, grep) podem rodar separados, sem esta confirmação."
+    )
+    return ToolOutcome(
+        "failed",
+        person_label(code),
+        model_message(code, tool_name=name, reason=f"production_kind={production_kind}", hint=hint),
+        payload,
+        error_code,
     )
 
 

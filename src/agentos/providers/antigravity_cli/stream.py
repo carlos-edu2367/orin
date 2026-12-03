@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
+from agentos import fast_json
 from agentos.providers.antigravity_cli.media_gate import MediaReadPolicy
 from agentos.providers.cli_adapter import (
     CliEvent,
@@ -393,7 +394,7 @@ class AntigravityStreamTranslator:
         if not stripped:
             return []
         try:
-            packet = json.loads(stripped)
+            packet = fast_json.loads(stripped)
         except json.JSONDecodeError:
             return []
         if not isinstance(packet, Mapping):

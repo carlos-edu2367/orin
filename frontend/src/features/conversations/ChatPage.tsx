@@ -3,16 +3,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, createConversation, getConversation, listConversations, listOlderConversationActivities, listOlderConversationMessages, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, streamConversationEvents, submitToolPermission, updateConversationPermissionMode,
-  type Conversation, type ConversationMessage, type ConversationMode, type ConversationTurn,
-  getFriendPersona, updateFriendPersona, syncFriendSoul, listFriendMemories, deleteFriendMemory,
-  type FriendPersonaState, type FriendMemoryEntry,
-} from '../../api/conversations'
+  cancelConversation, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
+  type Conversation, type ConversationMessage, type ConversationMode,
+  updateFriendPersona, syncFriendSoul, deleteFriendMemory,
+  } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
 import { listCustomAgents } from '../../api/customAgents'
-import { approveMcpServer } from '../../api/mcp'
 import { createProject, listProjects, type Project } from '../../api/projects'
-import { approvePlugin, listPluginCommands, type PluginCommand } from '../../api/plugins'
+import { listPluginCommands, type PluginCommand } from '../../api/plugins'
 import { listSkills, type SkillSummary } from '../../api/skills'
 import {
   PROVIDER_NAMES, getVisionModelSetting, listProviderModels,
@@ -20,9 +18,10 @@ import {
 } from '../../api/providers'
 import { deleteUpload, uploadFile } from '../../api/uploads'
 import {
-  getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree, normalizeCodePermissionMode,
+  getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree,
   type CodePermissionMode,
 } from '../../api/codeMode'
+import { getEffectiveSettings, readBrowserHumanHandoffEnabled } from '../../api/settings'
 import { attachWorkspaceFolder, detachWorkspaceFolder, inspectWorkspaceFolder, type WorkspaceState } from '../../api/workspace'
 import { CommandPalette } from '../../components/CommandPalette'
 import { ModelPicker } from '../../components/ModelPicker'
@@ -32,6 +31,7 @@ import {
   rewindMessage, runShell, TOO_LARGE_TO_BACK_UP, type CatalogCommand, type FileHistoryItem, type QueuedInput,
 } from '../../api/sessionTools'
 import { QueuePanel } from './QueuePanel'
+import { ConversationGrantsBar } from './ConversationGrantsBar'
 import { RewindPicker, type RewindMode } from './RewindPicker'
 import {
   CodeWorkbenchPanel,
@@ -54,26 +54,26 @@ import { attachmentNotice } from './attachmentNotice'
 import { pendingMessageId } from './pendingMessageId'
 import {
   CodePermissionDock,
-  type CodePermissionDockDecision,
-  type DockToolPermissionRequest,
 } from './CodePermissionDock'
-import type { CodeSessionProposalDecision } from './CodeSessionProposalCard'
 import { Composer } from './Composer'
 import type { MentionAgent } from './FileMentionPicker'
 import { FriendSoulDrawer } from './FriendSoulDrawer'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
-import { LiveVoiceStage, type LiveVoiceTranscriptItem } from './LiveVoiceStage'
+import { LiveVoiceStage } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
 import { ContextIndicator } from './ContextIndicator'
+import { getPendingBrowserHandoffKey } from './BrowserHandoffCard'
 import { ChatMessageRow } from './ChatMessageRow'
-import { PushNotificationToast, isFreshNotice, type PushNotice } from './PushNotificationToast'
+import { PushNotificationToast, type PushNotice } from './PushNotificationToast'
 import { StatusLineBar } from './StatusLineBar'
 import { TasksPanel } from './TasksPanel'
 import { SceneView, type SceneAgentControlResult } from './scene/SceneView'
 import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
+import { createPortal } from 'react-dom'
 import { useTheme } from '../../app/ThemeContext'
-import { noticeForEvent } from '../notifications/agentNotices'
+import { useWorkspaceShellContext, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
+import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
 import { TurnTimeline } from './TurnTimeline'
 import { WorkspaceFilePreview, type WorkspaceFileReference } from './WorkspaceFileCard'
@@ -85,9 +85,15 @@ import { applyAgentMessageEvent, recordOptimisticAgentMessage, type AgentMessage
 import { reduceAgentProgressEvents } from './agentTree'
 import { applyFriendDeliveryStatusEvent, type FriendDeliveryItem } from './FriendDeliveryCard'
 import { formatTurnWorkDuration } from './activitySummary'
-import type { ConversationActivityEvent, StructuredPatchHunk, ToolPermissionDecision } from './activityTypes'
-import type { UserQuestionAnswer } from './UserQuestionCard'
-import { buildMessageTimelines, resolveTurnId } from './turnTimelineFold'
+import type { ConversationActivityEvent, StructuredPatchHunk } from './activityTypes'
+import { resolveTurnId } from './turnTimelineFold'
+import { INITIAL_MESSAGE_WINDOW, useConversationStream } from './hooks/useConversationStream'
+import { useChatApprovals } from './hooks/useChatApprovals'
+import { useChatVoiceAndScene } from './hooks/useChatVoiceAndScene'
+import {
+  isQueuedAnswerMessage,
+  useTurnProjection,
+} from './hooks/useTurnProjection'
 import { rootTerminalTurns as computeRootTerminalTurns, terminalConversationState } from './turnLiveness'
 import { BtwCard } from './BtwCard'
 import { useBtwChatControls, useBtwSession } from './useBtwSession'
@@ -101,9 +107,6 @@ import { useSessionStore } from '../sessions/sessionStore'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
-const SNAPSHOT_MESSAGE_LIMIT = 50
-const INITIAL_MESSAGE_WINDOW = 40
-const MESSAGE_WINDOW_STEP = 40
 
 function buildOversizedPromptMessage(rawText: string): string {
   const firstLine = rawText
@@ -143,36 +146,6 @@ const MANAGED_WORKSPACE: WorkspaceState = { kind: 'managed', path: null, folderN
 
 const RUNNING_STATES = new Set(['queued', 'starting', 'running', 'streaming', 'cancelling'])
 
-/** How submitQuestionAnswers starts an answer; the native turn also reads a queued text with it as an answer. */
-const QUESTION_ANSWERS_HEADER = 'Respostas às perguntas do agente:'
-/** Id prefix of the user bubble shown for a free-text message a live turn read from the queue as the answer. */
-const QUEUED_ANSWER_MESSAGE_PREFIX = 'queued-answer-'
-
-function queuedInputId(event: ConversationActivityEvent): string | null {
-  const raw = (event as { queueId?: unknown }).queueId
-    ?? (event as { queue_id?: unknown }).queue_id
-    ?? event.payload?.queue_id
-  return typeof raw === 'string' && raw ? raw : null
-}
-
-/** The back-end delivered a queued input (an ask_user answer or a normal queued message) to the running turn. */
-function isQueuedInputEvent(event: ConversationActivityEvent): boolean {
-  if (event.type === 'turn.queued_input') return true
-  return (event.type === 'turn.started' || event.type === 'TURN_STARTED') && queuedInputId(event) !== null
-}
-
-const isQueuedAnswerMessage = (message: ConversationMessage) => message.message_id.startsWith(QUEUED_ANSWER_MESSAGE_PREFIX)
-
-/** A subagent's plan approval (exit_plan_mode / plan_ready): its leader reads it, the person never decides it. */
-const isSubagentPlanEvent = (event: ConversationActivityEvent) => Boolean(event.parentAgentId) && (
-  Boolean(event.planApproval)
-  || event.type === 'code_mode.plan_ready'
-  || event.tool === 'exit_plan_mode'
-  || event.toolName === 'exit_plan_mode'
-)
-
-/** An ask_user answer (built by submitQuestionAnswers): it shows once, in the question card / tool result, never as a bubble. */
-const isQuestionAnswerMessage = (message: ConversationMessage) => message.role === 'user' && message.content.trimStart().startsWith(QUESTION_ANSWERS_HEADER)
 
 function asProviderName(value: string): ProviderName | null {
   return PROVIDER_NAMES.includes(value as ProviderName) ? value as ProviderName : null
@@ -202,6 +175,7 @@ export function ChatPage() {
   useEffect(() => { composerTextRef.current = message }, [message])
   const [codePermissionMode, setCodePermissionMode] = useState<CodePermissionMode>('ask_permissions')
   const [codeSystemNotifications, setCodeSystemNotifications] = useState(false)
+  const [browserHumanHandoffEnabled, setBrowserHumanHandoffEnabled] = useState(false)
   const codeNoticePrefsRef = useRef({ notify_permissions: true, notify_completion: true, notification_sound: true })
   const [pushNotice, setPushNotice] = useState<PushNotice | null>(null)
   const shownNoticesRef = useRef(new Set<string>())
@@ -219,8 +193,6 @@ export function ChatPage() {
   // Queue ids of texts sent here as an answer to an open in-turn question (from its card or the composer).
   const [answerQueueIds, setAnswerQueueIds] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
-  const [loadFailure, setLoadFailure] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [stopping, setStopping] = useState(false)
   // A successful cancel receipt is authoritative even while a stale snapshot
@@ -266,6 +238,7 @@ export function ChatPage() {
     initialMessageId?: string | null; unbackable?: string[]; unbackableFor?: string | null
   } | null>(null)
   const theme = useTheme()
+  const { insideShell: inWorkspaceShell, portalHosts } = useWorkspaceShellContext()
   // W7 Batch D2: the background tasks panel and the detailed transcript (ctrl+o).
   const [tasksOpen, setTasksOpen] = useState(false)
   const [transcriptOpen, setTranscriptOpen] = useState(false)
@@ -276,48 +249,27 @@ export function ChatPage() {
     'app:toggleTodos': () => setTodosHidden((hidden) => !hidden),
   })
   const [preferencesOpen, setPreferencesOpen] = useState(false)
-  const [friendSoulOpen, setFriendSoulOpen] = useState(false)
-  const [friendPersona, setFriendPersona] = useState<FriendPersonaState | null>(null)
-  const [friendMemories, setFriendMemories] = useState<FriendMemoryEntry[]>([])
-  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false)
-  const [liveVoiceSettingsOpen, setLiveVoiceSettingsOpen] = useState(false)
-  const pendingWakeUtteranceRef = useRef<string | null>(null)
+  const liveVoiceOpenRef = useRef(false)
   const [visionSetting, setVisionSetting] = useState<VisionModelSetting | null>(null)
   const [chatProvider, setChatProvider] = useState<ProviderName | null>(null)
   const [chatModelId, setChatModelId] = useState('')
   const [chatModels, setChatModels] = useState<ProviderModel[]>([])
   const [chatModelsLoading, setChatModelsLoading] = useState(false)
   const [chatModelsFailed, setChatModelsFailed] = useState(false)
-  const [streamedByMessage, setStreamedByMessage] = useState<Map<string, string>>(() => new Map())
   const [oversizedInput, setOversizedInput] = useState<{ text: string; attachments: string[] } | null>(null)
   const [sendingOversizedInput, setSendingOversizedInput] = useState(false)
-  const [hasOlderActivities, setHasOlderActivities] = useState(false)
-  const [oldestActivityId, setOldestActivityId] = useState<number | null>(null)
-  const [loadingOlderActivities, setLoadingOlderActivities] = useState(false)
-  const [hasOlderMessages, setHasOlderMessages] = useState(false)
-  const [oldestMessageSequence, setOldestMessageSequence] = useState<number | null>(null)
-  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false)
-  const [visibleMessageCount, setVisibleMessageCount] = useState(INITIAL_MESSAGE_WINDOW)
-  const [historicalMessageIds, setHistoricalMessageIds] = useState<ReadonlySet<string>>(() => new Set())
-
-  const cursorRef = useRef('0')
   const scrollRef = useRef<HTMLDivElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
   // Chat offset when the Cena opened, restored when the reader comes back.
   const chatScrollRestoreRef = useRef<{ conversationId: string; top: number } | null>(null)
-  const loadingOlderRef = useRef(false)
-  const loadingOlderMessagesRef = useRef(false)
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number; activityId?: number | null } | null>(null)
   const autoActivityBlockedIdRef = useRef<number | null>(null)
   const observedContentRef = useRef(new Set<string>())
   const observedConversationRef = useRef(conversationId)
-  const streamedDeltaIdsRef = useRef(new Set<string>())
-  const streamedConversationRef = useRef(conversationId)
   const userChangedPermissionRef = useRef(false)
   useEffect(() => {
     userChangedPermissionRef.current = false
-    loadingOlderMessagesRef.current = false
     pendingPrependScrollRef.current = null
     autoActivityBlockedIdRef.current = null
   }, [conversationId])
@@ -331,322 +283,105 @@ export function ChatPage() {
   // The event stream reads the mode through a ref, so a mode change does not reconnect it.
   const conversationModeRef = useRef(conversationMode)
   useEffect(() => { conversationModeRef.current = conversationMode }, [conversationMode])
+  const projectIdRef = useRef<string | null>(projectId ?? null)
+  useEffect(() => { projectIdRef.current = conversation?.project_id ?? projectId ?? null }, [conversation?.project_id, projectId])
+  const pendingAttentionStateRef = useRef<{ conversationId: string; pending: boolean }>({
+    conversationId,
+    pending: false,
+  })
+  const noticeSchedulerRef = useRef<ConversationNoticeScheduler | null>(null)
+
+  useEffect(() => {
+    const scheduler = createConversationNoticeScheduler({
+      dispatch: (notice) => notifySystem(notice),
+      isAway: () => windowIsAway(),
+      hasPendingAttention: (id) =>
+        pendingAttentionStateRef.current.conversationId === id
+        && pendingAttentionStateRef.current.pending,
+    })
+    noticeSchedulerRef.current = scheduler
+    return () => {
+      scheduler.dispose()
+      if (noticeSchedulerRef.current === scheduler) {
+        noticeSchedulerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    pendingAttentionStateRef.current = { conversationId, pending: false }
+    if (!conversationId) return
+    const handleReturn = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        noticeSchedulerRef.current?.cancelConversation(conversationId)
+      }
+    }
+    window.addEventListener('focus', handleReturn)
+    document.addEventListener('visibilitychange', handleReturn)
+    return () => {
+      window.removeEventListener('focus', handleReturn)
+      document.removeEventListener('visibilitychange', handleReturn)
+      noticeSchedulerRef.current?.cancelConversation(conversationId)
+    }
+  }, [conversationId])
 
   const showOverview = location.pathname.endsWith('/overview')
   const conversationPath = projectId === undefined
     ? `/chats/${encodeURIComponent(conversationId)}`
     : `/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(conversationId)}`
 
-  const loadSnapshot = useCallback(async (resetActivity: boolean) => {
-    const next = await getConversation(client, conversationId, { messageLimit: SNAPSHOT_MESSAGE_LIMIT })
-    if (resetActivity) {
-      setHistoricalMessageIds(new Set(next.messages.map((m) => m.message_id)))
-      setConversation(next)
-      setHasOlderMessages(Boolean(next.has_older_messages))
-      setOldestMessageSequence(next.oldest_message_sequence ?? null)
-      setLoadingOlderMessages(false)
-      loadingOlderMessagesRef.current = false
-      setVisibleMessageCount(INITIAL_MESSAGE_WINDOW)
-    } else {
-      setConversation((current) => {
-        if (!current || current.conversation_id !== next.conversation_id) {
-          setHasOlderMessages(Boolean(next.has_older_messages))
-          setOldestMessageSequence(next.oldest_message_sequence ?? null)
-          return next
-        }
-        if (!next.has_older_messages) {
-          setHasOlderMessages(false)
-          setOldestMessageSequence(null)
-          return next
-        }
-        const nextMsgIds = new Set(next.messages.map((m) => m.message_id))
-        const firstNextSeq = next.messages[0]?.sequence
-        const olderKept = current.messages.filter(
-          (m) =>
-            !nextMsgIds.has(m.message_id) &&
-            (firstNextSeq === undefined || m.sequence === undefined || m.sequence < firstNextSeq),
-        )
-        if (olderKept.length === 0) {
-          setHasOlderMessages(Boolean(next.has_older_messages))
-          setOldestMessageSequence(next.oldest_message_sequence ?? null)
-          return next
-        }
-        const nextTurnMap = new Map<string, ConversationTurn>(next.turns.map((t) => [t.turn_id, t]))
-        const mergedTurns: ConversationTurn[] = []
-        const seenTurnIds = new Set<string>()
-        for (const t of current.turns) {
-          const updated = nextTurnMap.get(t.turn_id) ?? t
-          mergedTurns.push(updated)
-          seenTurnIds.add(t.turn_id)
-        }
-        for (const t of next.turns) {
-          if (!seenTurnIds.has(t.turn_id)) {
-            mergedTurns.push(t)
-          }
-        }
-        return {
-          ...next,
-          messages: [...olderKept, ...next.messages],
-          turns: mergedTurns,
-        }
-      })
-    }
-    if (!userChangedPermissionRef.current) {
-      const resolvedPerm = next.permission_mode ?? (next.mode === 'code' ? 'accept_edits' : 'ask_permissions')
-      setCodePermissionMode(normalizeCodePermissionMode(resolvedPerm))
-    }
-    if (resetActivity) {
-      cursorRef.current = next.activity_cursor
-      setHasOlderActivities(Boolean(next.has_older_activities))
-      setOldestActivityId(next.oldest_activity_id ?? null)
-      setLoadingOlderActivities(false)
-      loadingOlderRef.current = false
-      autoActivityBlockedIdRef.current = null
-      dispatch({ type: 'snapshot', events: next.activities, cursor: next.activity_cursor })
-    } else if (next.state !== 'working' && !RUNNING_STATES.has(next.state)) {
-      if (next.activity_cursor) {
-        cursorRef.current = next.activity_cursor
-      }
-      for (const item of next.activities) {
-        if (item.type === 'assistant.delta') {
-          streamedDeltaIdsRef.current.add(item.eventId)
-        }
-      }
-      dispatch({
-        type: 'reconcile_snapshot',
-        events: next.activities,
-        cursor: next.activity_cursor,
-        conversationState: next.state,
-      })
-    }
-    return next
-  }, [client, conversationId])
-
-  const loadOlderMessages = useCallback(async (inMemoryHiddenCount = 0) => {
-    if (inMemoryHiddenCount > 0) {
-      const el = scrollRef.current
-      if (el) {
-        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
-      }
-      pinnedRef.current = false
-      setVisibleMessageCount((prev) => prev + MESSAGE_WINDOW_STEP)
-      return
-    }
-    if (!hasOlderMessages || oldestMessageSequence === null || loadingOlderMessagesRef.current) return
-    loadingOlderMessagesRef.current = true
-    setLoadingOlderMessages(true)
-    try {
-      const page = await listOlderConversationMessages(client, conversationId, oldestMessageSequence, MESSAGE_WINDOW_STEP)
-      const el = scrollRef.current
-      if (el) {
-        pendingPrependScrollRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
-      }
-      pinnedRef.current = false
-      for (const m of page.messages) {
-        observedContentRef.current.add(`message:${m.message_id}:${m.status}:${m.content.length}`)
-      }
-      if (page.messages.length > 0) {
-        setHistoricalMessageIds((prev) => {
-          const nextIds = new Set(prev)
-          for (const m of page.messages) nextIds.add(m.message_id)
-          return nextIds
-        })
-        setConversation((current) => {
-          if (!current || current.conversation_id !== conversationId) return current
-          const existingIds = new Set(current.messages.map((m) => m.message_id))
-          const prepended = page.messages.filter((m) => !existingIds.has(m.message_id))
-          if (prepended.length === 0) return current
-          const existingTurnIds = new Set(current.turns.map((t) => t.turn_id))
-          const prependedTurns = page.turns.filter((t) => !existingTurnIds.has(t.turn_id))
-          setVisibleMessageCount((prev) => prev + prepended.length)
-          return {
-            ...current,
-            messages: [...prepended, ...current.messages],
-            turns: [...prependedTurns, ...current.turns],
-          }
-        })
-      }
-      if (
-        page.messages.length === 0 ||
-        !page.has_older_messages ||
-        page.oldest_message_sequence === null ||
-        page.oldest_message_sequence === oldestMessageSequence
-      ) {
-        setHasOlderMessages(false)
-        setOldestMessageSequence(null)
-      } else {
-        setHasOlderMessages(true)
-        setOldestMessageSequence(page.oldest_message_sequence)
-      }
-    } catch {
-      // Ignore transient pagination errors so the user can retry by scrolling/clicking
-    } finally {
-      loadingOlderMessagesRef.current = false
-      setLoadingOlderMessages(false)
-    }
-  }, [client, conversationId, hasOlderMessages, oldestMessageSequence])
-
-  const loadOlderActivities = useCallback(async () => {
-    if (!hasOlderActivities || oldestActivityId === null || loadingOlderRef.current) return
-    loadingOlderRef.current = true
-    setLoadingOlderActivities(true)
-    const requestOldestId = oldestActivityId
-    try {
-      const page = await listOlderConversationActivities(client, conversationId, requestOldestId, 150)
-      const scrollEl = scrollRef.current
-      const nextOldest = page.has_older_activities ? page.oldest_activity_id : null
-      if (scrollEl && page.activities.length > 0) {
-        pendingPrependScrollRef.current = {
-          scrollHeight: scrollEl.scrollHeight,
-          scrollTop: scrollEl.scrollTop,
-          activityId: nextOldest,
-        }
-      }
-      if (page.activities.length === 0 || !page.has_older_activities || page.oldest_activity_id === requestOldestId) {
-        if (page.activities.length > 0) {
-          for (const item of page.activities) {
-            observedContentRef.current.add(`activity:${item.eventId}`)
-          }
-          pinnedRef.current = false
-          dispatch({ type: 'prepend_older', events: page.activities })
-        }
-        setHasOlderActivities(false)
-        setOldestActivityId(null)
-      } else {
-        for (const item of page.activities) {
-          observedContentRef.current.add(`activity:${item.eventId}`)
-        }
-        pinnedRef.current = false
-        dispatch({ type: 'prepend_older', events: page.activities })
-        setHasOlderActivities(true)
-        setOldestActivityId(page.oldest_activity_id)
-      }
-    } catch {
-      // Ignore transient pagination errors so the user can retry by scrolling/clicking
-    } finally {
-      loadingOlderRef.current = false
-      setLoadingOlderActivities(false)
-    }
-  }, [client, conversationId, hasOlderActivities, oldestActivityId])
-
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-    let attempts = 0
-    const controller = new AbortController()
-
-    const reconnect = async (): Promise<void> => {
-      if (cancelled) return
-      dispatch({ type: 'connection', connection: 'connecting' })
-      try {
-        await streamConversationEvents(client, conversationId, cursorRef.current, {
-          onEvent: (event) => {
-            cursorRef.current = event.cursor
-            if (!streamedDeltaIdsRef.current.has(event.eventId)) {
-              if (event.type === 'assistant.delta' && event.messageId && event.content) {
-                streamedDeltaIdsRef.current.add(event.eventId)
-                const msgId = event.messageId
-                const deltaContent = event.content
-                setStreamedByMessage((current) => {
-                  const next = new Map(current)
-                  next.set(msgId, (next.get(msgId) ?? '') + deltaContent)
-                  return next
-                })
-              } else if (event.type === 'message.reset' && event.messageId) {
-                streamedDeltaIdsRef.current.add(event.eventId)
-                const msgId = event.messageId
-                setStreamedByMessage((current) => {
-                  if (!current.has(msgId)) return current
-                  const next = new Map(current)
-                  next.delete(msgId)
-                  return next
-                })
-              }
-            }
-            dispatch({ type: 'event', event })
-            const notice = noticeForEvent(event, {
-              mode: conversationModeRef.current,
-              away: windowIsAway(),
-              shownIds: shownNoticesRef.current,
-              system_notifications: codeSystemNotifications,
-              notify_permissions: codeNoticePrefsRef.current.notify_permissions,
-              notify_completion: codeNoticePrefsRef.current.notify_completion,
-            })
-            if (notice) {
-              notifySystem({ ...notice, sound: codeNoticePrefsRef.current.notification_sound })
-            }
-            // PushNotification: a system notification while the window is hidden, otherwise a toast. Only a
-            // fresh event pops up, once; the timeline keeps the record either way.
-            if (event.type === 'notification.pushed' && event.notificationMessage && isFreshNotice(event.occurredAt)
-              && !shownNoticesRef.current.has(event.eventId)) {
-              shownNoticesRef.current.add(event.eventId)
-              const body = event.notificationMessage
-              if (!(codeSystemNotifications && windowIsAway() && notifySystem({ title: 'Orin', body }))) {
-                setPushNotice({ id: event.eventId, message: body })
-              }
-            }
-            const terminalState = !event.parentAgentId ? terminalConversationState(event) : null
-            if (terminalState) {
-              setConversation((current) => current === null ? current : {
-                ...current,
-                state: terminalState,
-                turns: current.turns.map((turn) => turn.turn_id === event.turnId
-                  ? { ...turn, state: terminalState, finished_at: turn.finished_at ?? event.occurredAt ?? null }
-                  : turn),
-              })
-              void loadSnapshot(false).catch(() => undefined)
-              window.dispatchEvent(new Event('orin:conversations-updated'))
-            }
-          },
-          onCursor: (cursor) => {
-            cursorRef.current = cursor
-            dispatch({ type: 'cursor', cursor })
-          },
-        }, controller.signal)
-        if (cancelled) return
-        attempts = 0
-        dispatch({ type: 'connection', connection: 'live' })
-        await loadSnapshot(false)
-        timer = window.setTimeout(() => { void reconnect() }, 250)
-      } catch (caught) {
-        if (cancelled || controller.signal.aborted) return
-        if (isResyncError(caught)) {
-          streamedDeltaIdsRef.current = new Set()
-          setStreamedByMessage(new Map())
-          dispatch({ type: 'resync' })
-          cursorRef.current = '0'
-          try { await loadSnapshot(true) } catch { setError('Não foi possível ressincronizar esta conversa.') }
-          timer = window.setTimeout(() => { void reconnect() }, 250)
-          return
-        }
-        attempts = Math.min(attempts + 1, 5)
-        dispatch({ type: 'connection', connection: 'degraded' })
-        try { await loadSnapshot(false) } catch { /* the retry below is the recovery */ }
-        timer = window.setTimeout(() => { void reconnect() }, Math.min(5000, 400 * 2 ** attempts))
-      }
-    }
-
-    const start = async () => {
-      setLoadFailure(null)
-      try {
-        await loadSnapshot(true)
-        void listConversations(client).then((list) => { if (!cancelled) setChats(list.items) }).catch(() => undefined)
-        void reconnect()
-      } catch (caught) {
-        if (!cancelled) setLoadFailure(conversationLoadHeadline(caught))
-        if (!cancelled) setError('Não foi possível carregar esta conversa.')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    }
-    void start()
-
-    return () => {
-      cancelled = true
-      controller.abort()
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [client, codeSystemNotifications, conversationId, loadAttempt, loadSnapshot])
+  const {
+    loading,
+    setLoading,
+    loadFailure,
+    hasOlderActivities,
+    setHasOlderActivities,
+    oldestActivityId,
+    setOldestActivityId,
+    loadingOlderActivities,
+    hasOlderMessages,
+    setHasOlderMessages,
+    setOldestMessageSequence,
+    loadingOlderMessages,
+    setLoadingOlderMessages,
+    hasMoreTurns,
+    oldestTurnCursor,
+    loadingOlderTurns,
+    visibleMessageCount,
+    setVisibleMessageCount,
+    historicalMessageIds,
+    setHistoricalMessageIds,
+    loadingOlderRef,
+    loadingOlderMessagesRef,
+    loadSnapshot,
+    loadOlderMessages,
+    loadOlderTurns,
+    loadOlderActivities,
+  } = useConversationStream({
+    client,
+    conversationId,
+    loadAttempt,
+    codeSystemNotifications,
+    dispatch,
+    setConversation,
+    setChats,
+    setError,
+    setCodePermissionMode,
+    setPushNotice,
+    terminalConversationState,
+    scrollRef,
+    pinnedRef,
+    pendingPrependScrollRef,
+    autoActivityBlockedIdRef,
+    observedContentRef,
+    userChangedPermissionRef,
+    conversationModeRef,
+    projectIdRef,
+    pendingAttentionStateRef,
+    noticeSchedulerRef,
+    shownNoticesRef,
+    codeNoticePrefsRef,
+  })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -658,6 +393,11 @@ export function ChatPage() {
           notify_completion: settings.notify_completion !== false,
           notification_sound: settings.notification_sound !== false,
         }
+      }
+    }).catch(() => undefined)
+    void getEffectiveSettings(client, null, controller.signal).then((effective) => {
+      if (!controller.signal.aborted) {
+        setBrowserHumanHandoffEnabled(readBrowserHumanHandoffEnabled(effective))
       }
     }).catch(() => undefined)
     return () => controller.abort()
@@ -845,6 +585,23 @@ export function ChatPage() {
   const [teamPaused, setTeamPaused] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [workbenchTab, setWorkbenchTab] = useState<CodeWorkbenchTab>('preview')
+  const [browserHandoffOpenedForKey, setBrowserHandoffOpenedForKey] = useState<string | null>(null)
+  const pendingBrowserHandoffKey = useMemo(
+    () => (browserHumanHandoffEnabled ? getPendingBrowserHandoffKey(activity.events) : null),
+    [activity.events, browserHumanHandoffEnabled],
+  )
+  const handleOpenBrowserTab = useCallback(() => {
+    if (!browserHumanHandoffEnabled) return
+    if (conversationMode === 'code') {
+      setWorkbenchOpen(true)
+      setWorkbenchTab('browser')
+      return
+    }
+    if (pendingBrowserHandoffKey !== null) {
+      setBrowserHandoffOpenedForKey(pendingBrowserHandoffKey)
+      setWorkbenchTab('browser')
+    }
+  }, [browserHumanHandoffEnabled, conversationMode, pendingBrowserHandoffKey])
   const [selectedWorkbenchFile, setSelectedWorkbenchFile] = useState<string | null>(null)
   const [changedFilesExpanded, setChangedFilesExpanded] = useState(false)
   const [selectionFor, setSelectionFor] = useState('')
@@ -865,6 +622,7 @@ export function ChatPage() {
     setTeamPaused(false)
     setWorkbenchOpen(false)
     setWorkbenchTab('preview')
+    setBrowserHandoffOpenedForKey(null)
     setSelectedWorkbenchFile(null)
     setChangedFilesExpanded(false)
     setHasOlderActivities(false)
@@ -964,12 +722,12 @@ export function ChatPage() {
       const receipt = await sendConversationMessage(
         client, conversationId, text, attachments, chatSelection,
         conversationMode === 'code' ? 'code' : 'auto', undefined, undefined,
-        Boolean(liveModeOverride ?? liveVoiceOpen), effortPayload,
+        Boolean(liveModeOverride ?? liveVoiceOpenRef.current), effortPayload,
       )
       if (effortPayload.boost) effortSelection.consumeBoost()
       return receipt
     },
-    [chatSelection, client, conversationId, conversationMode, effortSelection, liveVoiceOpen],
+    [chatSelection, client, conversationId, conversationMode, effortSelection],
   )
   const handleOpenWorktree = useCallback((worktreePath: string) => {
     setCommandNotice(`Worktree: ${worktreePath}`)
@@ -980,6 +738,14 @@ export function ChatPage() {
   const handleAskAgentToResolveMerge = useCallback((prompt: string) => {
     return sendChatMessage(prompt).then(() => undefined)
   }, [sendChatMessage])
+  const handleRetryMcpTool = useCallback(
+    ({ displayName }: { turnId: string; serverId: string; displayName: string }) => {
+      return sendChatMessage(
+        `Servidor MCP ${displayName} reconectado. Pode tentar novamente a ação anterior.`,
+      ).then(() => undefined)
+    },
+    [sendChatMessage],
+  )
   const visionModel = chooseVisionModel(visionCandidates, effectiveChatProvider ?? provider ?? '', visionSetting)
   const notice = attachmentNotice({
     hasVisualAttachment,
@@ -988,133 +754,35 @@ export function ChatPage() {
     visionModelName: visionModel?.model_id ?? null,
   })
 
-  // Keep the streamed text separate from the bounded activity feed. The feed
-  // intentionally retains only its last 500 events, but a long assistant reply
-  // can contain more than 500 deltas before the durable snapshot catches up.
-  useEffect(() => {
-    if (streamedConversationRef.current !== conversationId) {
-      streamedConversationRef.current = conversationId
-      streamedDeltaIdsRef.current = new Set()
-      setStreamedByMessage(new Map())
-      return
-    }
-    const turnToMessageId = new Map<string, string>()
-    for (const event of activity.events) {
-      if (event.turnId && event.messageId) {
-        turnToMessageId.set(event.turnId, event.messageId)
-      }
-    }
-    const unseen = activity.events.filter((event) => {
-      if (streamedDeltaIdsRef.current.has(event.eventId)) return false
-      if (event.type === 'assistant.delta' && Boolean(event.messageId) && Boolean(event.content)) {
-        return true
-      }
-      if (event.type === 'message.reset') {
-        return Boolean(event.messageId || (event.turnId && turnToMessageId.has(event.turnId)))
-      }
-      return false
-    })
-    if (unseen.length === 0) return
-    for (const event of unseen) streamedDeltaIdsRef.current.add(event.eventId)
-    setStreamedByMessage((current) => {
-      const next = new Map(current)
-      for (const event of unseen) {
-        if (event.type === 'message.reset') {
-          const messageId = event.messageId ?? (event.turnId ? turnToMessageId.get(event.turnId) : undefined)
-          if (messageId) {
-            next.delete(messageId)
-          }
-          continue
-        }
-        const messageId = event.messageId as string
-        next.set(messageId, (next.get(messageId) ?? '') + event.content)
-      }
-      return next
-    })
-  }, [activity.events, conversationId])
+  const [resolvedPermissionDecisions, setResolvedPermissionDecisions] = useState<Map<string, 'allowed' | 'denied'>>(() => new Map())
 
-  // ask_user answers a live (native) turn read from the queue, derived from the activity so they survive a reload.
-  // A queued-input delivery is the answer when its text is one (submitQuestionAnswers builds them), when its queue
-  // id came from an answer sent here, or when it arrives while the turn waits in the turn for the answer (it then
-  // takes the next queued input as the answer). A normal message queued earlier and delivered before that wait is
-  // not an answer: the question stays open. A question is closed once answered here or by such a delivery; a later
-  // ask_user of the same turn stays open.
-  const { closedQuestionEventIds, answerDeliveries, waitingTurnIds } = useMemo(() => {
-    const closed = new Set(answeredQuestionEventIds)
-    const deliveries: ConversationActivityEvent[] = []
-    const askedByTurn = new Map<string, string[]>()
-    const waitingTurnIds = new Set<string>()
-    for (const event of activity.events) {
-      if (!event.turnId || event.parentAgentId) continue
-      if (event.questions) {
-        askedByTurn.set(event.turnId, [...(askedByTurn.get(event.turnId) ?? []), event.eventId])
-        waitingTurnIds.delete(event.turnId)
-      } else if (event.type === 'turn.waiting_user' && event.payload?.in_turn === true) {
-        waitingTurnIds.add(event.turnId)
-      } else if (isQueuedInputEvent(event)) {
-        const text = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text : ''
-        const queueId = queuedInputId(event)
-        const isAnswer = text.trimStart().startsWith(QUESTION_ANSWERS_HEADER)
-          || (queueId !== null && answerQueueIds.has(queueId))
-          || waitingTurnIds.has(event.turnId)
-        if (!isAnswer) continue
-        for (const eventId of askedByTurn.get(event.turnId) ?? []) closed.add(eventId)
-        askedByTurn.delete(event.turnId)
-        waitingTurnIds.delete(event.turnId)
-        deliveries.push(event)
-      }
-    }
-    // waitingTurnIds: turns the back-end is waiting in for an answer now (a queued text it reads is the answer).
-    return { closedQuestionEventIds: closed, answerDeliveries: deliveries, waitingTurnIds: waitingTurnIds as ReadonlySet<string> }
-  }, [activity.events, answerQueueIds, answeredQuestionEventIds])
-  const answerDeliveryEventIds = useMemo(() => new Set(answerDeliveries.map((event) => event.eventId)), [answerDeliveries])
-
-  const messages = useMemo(() => {
-    // An ask_user answer is not a bubble (live or persisted): the question card / tool result already shows it.
-    // A message typed in the composer while a question is pending is an ordinary message and stays.
-    const base = (conversation?.messages ?? []).filter((item) => !isQuestionAnswerMessage(item)).map((item) => {
-      if (item.role !== 'assistant') return item
-      const streamed = streamedByMessage.get(item.message_id)
-      if (streamed && streamed.length > (item.content?.length ?? 0)) {
-        return { ...item, content: streamed }
-      }
-      return item
-    })
-    // A free-text message the live turn read from the queue as the answer gets one bubble, right after that turn's
-    // assistant message (or at the end), unless the same turn already persisted that text after its assistant
-    // message. A card answer (QUESTION_ANSWERS_HEADER) never does: the card / tool result shows it.
-    const lastAssistantIndexByTurn = new Map<string, number>()
-    base.forEach((item, index) => { if (item.role === 'assistant' && item.turn_id) lastAssistantIndexByTurn.set(item.turn_id, index) })
-    const answersByTurn = new Map<string, ConversationMessage[]>()
-    for (const event of answerDeliveries) {
-      const content = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
-      if (!content || !event.turnId || content.startsWith(QUESTION_ANSWERS_HEADER)) continue
-      const turnId = event.turnId
-      const anchor = lastAssistantIndexByTurn.get(turnId)
-      const persisted = anchor !== undefined && base.slice(anchor + 1).some(
-        (item) => item.role === 'user' && (!item.turn_id || item.turn_id === turnId) && item.content.trim() === content,
-      )
-      if (persisted) continue
-      const answer: ConversationMessage = {
-        message_id: `${QUEUED_ANSWER_MESSAGE_PREFIX}${event.eventId}`, role: 'user', content, status: 'completed', retryable: false, attachments: [], command: null,
-      }
-      answersByTurn.set(turnId, [...(answersByTurn.get(turnId) ?? []), answer])
-    }
-    const withAnswers: ConversationMessage[] = []
-    base.forEach((item, index) => {
-      withAnswers.push(item)
-      if (item.turn_id && lastAssistantIndexByTurn.get(item.turn_id) === index) {
-        withAnswers.push(...(answersByTurn.get(item.turn_id) ?? []))
-        answersByTurn.delete(item.turn_id)
-      }
-    })
-    for (const answers of answersByTurn.values()) withAnswers.push(...answers)
-    // The optimistic echo is dropped as soon as the durable snapshot contains
-    // the same text, so a re-render can never show the message twice.
-    const alreadyDurable = pendingUserMessage !== null
-      && (conversation?.messages ?? []).some((item) => item.role === 'user' && item.content.trim() === pendingUserMessage.content.trim())
-    return pendingUserMessage && !alreadyDurable && !isQuestionAnswerMessage(pendingUserMessage) ? [...withAnswers, pendingUserMessage] : withAnswers
-  }, [answerDeliveries, conversation?.messages, streamedByMessage, pendingUserMessage])
+  const {
+    closedQuestionEventIds,
+    waitingTurnIds,
+    messages,
+    consolidatedEvents,
+    sceneEvents,
+    hiddenMessageCount,
+    visibleMessages,
+    turnById,
+    scheduledTurnIds,
+    visibleStickyItems,
+    timelinesByMessage,
+    unclaimedEvents,
+    contextUsage,
+    openQuestionTurnIds,
+  } = useTurnProjection({
+    conversation,
+    events: activity.events,
+    answerQueueIds,
+    answeredQuestionEventIds,
+    cancelledTurnIds,
+    resolvedPermissionDecisions,
+    decidedPlanKeys,
+    pendingUserMessage,
+    visibleMessageCount,
+    terminalConversationState,
+  })
 
   if (
     pendingUserMessage !== null &&
@@ -1125,273 +793,11 @@ export function ChatPage() {
     setPendingUserMessage(null)
   }
 
-  const [resolvedPermissionDecisions, setResolvedPermissionDecisions] = useState<Map<string, 'allowed' | 'denied'>>(() => new Map())
-
-  const consolidatedEvents = useMemo(() => {
-    const lastTerminalLifecycleByTurn = new Map<string, string>()
-    const cancelledTurns = new Set<string>(cancelledTurnIds)
-    for (const event of activity.events) {
-      if (event.parentAgentId) continue
-      const term = terminalConversationState(event)
-      if (term === 'cancelled' && event.turnId) {
-        cancelledTurns.add(event.turnId)
-      }
-      if (event.kind === 'lifecycle' && event.turnId && (term === 'completed' || term === 'failed' || term === 'cancelled')) {
-        lastTerminalLifecycleByTurn.set(event.turnId, event.eventId)
-      }
-    }
-    const persistedAnswerTexts = (conversation?.messages ?? []).filter(isQuestionAnswerMessage).map((message) => message.content)
-    const usedAnswers = new Set<number>()
-    const answerByAsk = new Map<string, number>()
-    return activity.events
-      .filter((event) => {
-        // Speech events feed the Live voice, not the visible timeline.
-        if (event.type.startsWith('speak.')) return false
-        if (event.kind === 'lifecycle' && Boolean(event.parentAgentId)) return false
-        if ((event.type === 'delegation.failed' || event.type === 'DELEGATION_FAILED') && event.turnId && cancelledTurns.has(event.turnId)) {
-          return false
-        }
-        const term = terminalConversationState(event)
-        if (event.kind === 'lifecycle' && event.turnId && (term === 'completed' || term === 'failed' || term === 'cancelled')) {
-          const lastId = lastTerminalLifecycleByTurn.get(event.turnId)
-          if (lastId && lastId !== event.eventId) return false
-        }
-        return true
-      })
-      .map((event): ConversationActivityEvent => {
-        if (event.questions) {
-          // The persisted answer is not a bubble (see isQuestionAnswerMessage): its card shows it, also after a
-          // reload. Answers are matched in order, so a question asked twice gets its own answer each time.
-          const firstQuestion = event.questions[0]?.question
-          const askKey = event.invocationId ?? event.eventId
-          let answerIndex = answerByAsk.get(askKey) ?? -1
-          if (!answerByAsk.has(askKey) && firstQuestion) {
-            answerIndex = persistedAnswerTexts.findIndex((text, index) => !usedAnswers.has(index) && text.includes(firstQuestion))
-            answerByAsk.set(askKey, answerIndex)
-            if (answerIndex >= 0) usedAnswers.add(answerIndex)
-          }
-          const answerText = answerIndex >= 0 ? persistedAnswerTexts[answerIndex] : undefined
-          const answered = closedQuestionEventIds.has(event.eventId)
-          if (answered || answerText) {
-            return { ...event, ...(answered ? { questionsAnswered: true } : {}), ...(answerText ? { questionsAnswerText: answerText } : {}) }
-          }
-        }
-        const reqId = event.toolPermission?.requestId
-        const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
-        if (!resolvedState || !event.toolPermission) return event
-        return {
-          ...event,
-          state: resolvedState === 'allowed' ? 'completed' : 'failed',
-          toolPermission: {
-            ...event.toolPermission,
-            state: resolvedState,
-          },
-        }
-      })
-  }, [activity.events, cancelledTurnIds, closedQuestionEventIds, conversation?.messages, resolvedPermissionDecisions])
-
-  const sceneEvents = useMemo(() => {
-    if (closedQuestionEventIds.size === 0 && resolvedPermissionDecisions.size === 0) {
-      return activity.events
-    }
-    return activity.events.map((event): ConversationActivityEvent => {
-      if (event.questions && closedQuestionEventIds.has(event.eventId)) {
-        return { ...event, questionsAnswered: true }
-      }
-      const reqId = event.toolPermission?.requestId
-      const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
-      if (resolvedState && event.toolPermission) {
-        return {
-          ...event,
-          state: resolvedState === 'allowed' ? 'completed' : 'failed',
-          toolPermission: {
-            ...event.toolPermission,
-            state: resolvedState,
-          },
-        }
-      }
-      return event
-    })
-  }, [activity.events, closedQuestionEventIds, resolvedPermissionDecisions])
-
-  const hiddenMessageCount = Math.max(0, messages.length - visibleMessageCount)
-  const visibleMessages = useMemo(
-    () => (hiddenMessageCount > 0 ? messages.slice(hiddenMessageCount) : messages),
-    [hiddenMessageCount, messages],
-  )
-  const conversationTurns = conversation?.turns
-  const turnById = useMemo(
-    () => new Map((conversationTurns ?? []).map((t) => [t.turn_id, t])),
-    [conversationTurns],
-  )
   const chatModelsByProvider = useMemo(
     () => (effectiveChatProvider ? { [effectiveChatProvider]: chatModels } : undefined),
     [chatModels, effectiveChatProvider],
   )
-  const visibleStickyItems = useMemo(
-    () =>
-      visibleMessages
-        .filter((item) => item.role === 'user' && (item.content.trim().length > 0 || item.attachments.length > 0))
-        .map((item) => ({ id: item.message_id, content: item.content, attachments: item.attachments })),
-    [visibleMessages],
-  )
 
-  // Each visible assistant message gets its own text/action timeline, folded from the
-  // turn it belongs to; a turn no message could claim (still running before
-  // its first delta, or older than the 500-event window) stays visible
-  // through the flat stream below instead of disappearing.
-  const { timelines: timelinesByMessage, claimedTurnIds } = useMemo(
-    () => buildMessageTimelines(visibleMessages, consolidatedEvents),
-    [visibleMessages, consolidatedEvents],
-  )
-  const olderHiddenTurnIds = useMemo(() => {
-    const visibleTurnIds = new Set<string>()
-    let firstVisibleTurnId: string | null = null
-    for (const m of visibleMessages) {
-      if (m.turn_id) {
-        visibleTurnIds.add(m.turn_id)
-        if (!firstVisibleTurnId) firstVisibleTurnId = m.turn_id
-      }
-    }
-    const hidden = new Set<string>()
-    if (hiddenMessageCount > 0) {
-      for (let i = 0; i < hiddenMessageCount; i += 1) {
-        const tid = messages[i]?.turn_id
-        if (tid && !visibleTurnIds.has(tid)) hidden.add(tid)
-      }
-    }
-    if (firstVisibleTurnId && conversationTurns) {
-      for (const t of conversationTurns) {
-        if (t.turn_id === firstVisibleTurnId) break
-        if (!visibleTurnIds.has(t.turn_id)) hidden.add(t.turn_id)
-      }
-    }
-    return hidden
-  }, [conversationTurns, hiddenMessageCount, messages, visibleMessages])
-  const hasTerminalPlaceholderMessage = useMemo(
-    () => visibleMessages.some((m) => m.role === 'assistant' && !m.content.trim() && (m.status === 'cancelled' || m.status === 'failed' || m.status === 'completed')),
-    [visibleMessages],
-  )
-  const unclaimedEvents = useMemo(
-    () => consolidatedEvents.filter((event) => {
-      if (claimedTurnIds.has(event.turnId ?? '') || event.type.startsWith('context.')) return false
-      if (event.turnId && olderHiddenTurnIds.has(event.turnId)) return false
-      const term = terminalConversationState(event)
-      if (hasTerminalPlaceholderMessage && event.kind === 'lifecycle' && (term === 'cancelled' || term === 'failed' || term === 'completed')) {
-        return false
-      }
-      return true
-    }),
-    [consolidatedEvents, claimedTurnIds, olderHiddenTurnIds, hasTerminalPlaceholderMessage],
-  )
-  const contextUsage = useMemo(
-    () => [...activity.events].reverse().find((event) => event.contextUsage)?.contextUsage ?? conversation?.context_usage ?? null,
-    [activity.events, conversation?.context_usage],
-  )
-  const openQuestionTurnIds = useMemo(() => {
-    const terminalTurnIds = new Set(
-      (conversation?.turns ?? [])
-        .filter((turn) => turn.state === 'completed' || turn.state === 'failed' || turn.state === 'cancelled' || cancelledTurnIds.has(turn.turn_id))
-        .map((turn) => turn.turn_id),
-    )
-    const ids = new Set(
-      (conversation?.turns ?? [])
-        .filter((turn) => turn.state === 'waiting_user' && !terminalTurnIds.has(turn.turn_id))
-        .map((turn) => turn.turn_id),
-    )
-    for (const event of activity.events) {
-      if (!event.turnId || terminalTurnIds.has(event.turnId) || decidedPlanKeys.has(event.turnId) || decidedPlanKeys.has(event.eventId)) continue
-      // A subagent's plan (exit_plan_mode) goes back to its leader, never to the person: it opens no decision of the
-      // turn. Counting it stopped `running` while the leader kept working, so the next message started a new turn.
-      if (isSubagentPlanEvent(event)) continue
-      const permReq = event.toolPermission
-      const isResolvedPerm = Boolean(
-        permReq?.requestId &&
-          (resolvedPermissionDecisions.has(permReq.requestId) ||
-            permReq.state === 'allowed' ||
-            permReq.state === 'denied'),
-      )
-      if (
-        !isResolvedPerm && (
-          event.type === 'turn.waiting_user'
-          || event.type === 'code_mode.blocked'
-          || event.type === 'code_mode.plan_ready'
-          || event.type === 'code_mode.decision_required'
-          || event.type === 'tool.permission_required'
-          || Boolean(event.toolPermission)
-          || Boolean(event.planApproval)
-          || Boolean(event.mcpApproval)
-          || Boolean(event.pluginApproval)
-          || Boolean(event.questions)
-          || Boolean((event as { codeSessionProposal?: unknown }).codeSessionProposal)
-          || event.tool === 'exit_plan_mode'
-          || event.toolName === 'exit_plan_mode'
-        )
-      ) {
-        ids.add(event.turnId)
-      }
-      if (answerDeliveryEventIds.has(event.eventId)) {
-        ids.delete(event.turnId)
-      }
-      if (
-        event.type === 'turn.completed'
-        || event.type === 'TURN_COMPLETED'
-        || event.type === 'code_mode.completed'
-        || event.type === 'code_mode.completed_with_caveats'
-        || event.type === 'turn.failed'
-        || event.type === 'TURN_FAILED'
-        || event.type === 'turn.cancelled'
-        || event.type === 'TURN_CANCELLED'
-        || event.type === 'execution.canceled'
-        || event.type === 'EXECUTION_CANCELED'
-      ) {
-        ids.delete(event.turnId)
-      }
-    }
-    for (const key of decidedPlanKeys) {
-      ids.delete(key)
-    }
-    return ids
-  }, [activity.events, answerDeliveryEventIds, cancelledTurnIds, conversation?.turns, decidedPlanKeys, resolvedPermissionDecisions])
-
-  const pendingToolPermissions = useMemo<DockToolPermissionRequest[]>(() => {
-    const map = new Map<string, DockToolPermissionRequest>()
-    const rawPendingFromState = (activity as { pendingPermissions?: DockToolPermissionRequest[] }).pendingPermissions
-    if (Array.isArray(rawPendingFromState)) {
-      for (const req of rawPendingFromState) {
-        if (
-          req &&
-          req.requestId &&
-          (req.state ?? 'pending') === 'pending' &&
-          req.toolName !== 'exit_plan_mode' &&
-          !req.planApproval &&
-          !resolvedPermissionDecisions.has(req.requestId)
-        ) {
-          map.set(req.requestId, req)
-        }
-      }
-    }
-    for (const event of activity.events) {
-      const req = event.toolPermission as DockToolPermissionRequest | undefined
-      if (!req || !req.requestId) continue
-      if (req.toolName === 'exit_plan_mode' || req.planApproval || event.planApproval) continue
-      const turnId = req.turnId ?? event.turnId
-      const isSettled =
-        resolvedPermissionDecisions.has(req.requestId) ||
-        req.state === 'allowed' ||
-        req.state === 'denied' ||
-        event.state === 'completed' ||
-        event.state === 'failed' ||
-        event.state === 'cancelled' ||
-        (turnId ? cancelledTurnIds.has(turnId) || !openQuestionTurnIds.has(turnId) : false)
-      if (isSettled) {
-        map.delete(req.requestId)
-      } else {
-        map.set(req.requestId, { ...req, turnId })
-      }
-    }
-    return Array.from(map.values())
-  }, [activity, cancelledTurnIds, openQuestionTurnIds, resolvedPermissionDecisions])
 
   const activeTurn = useMemo(
     () =>
@@ -1451,88 +857,42 @@ export function ChatPage() {
   }, [activity.events, closedQuestionEventIds, isLiveTurn, openQuestionTurnIds, stopping])
   const liveTurnAwaitingAnswer = liveQuestionTurnId !== null
 
-  const friendDisplayName = friendPersona?.display_name || (conversationMode === 'friend' ? conversation?.title : undefined) || 'Orin'
-
-  // Auto-open LiveVoiceStage when navigated from background wake word (`?live=1` or `orin:open-friend-live`).
+  const {
+    friendSoulOpen,
+    setFriendSoulOpen,
+    friendPersona,
+    setFriendPersona,
+    friendMemories,
+    setFriendMemories,
+    liveVoiceOpen,
+    setLiveVoiceOpen,
+    liveVoiceSettingsOpen,
+    setLiveVoiceSettingsOpen,
+    pendingWakeUtteranceRef,
+    friendDisplayName,
+    liveVoiceTranscriptItems,
+    latestDelegatedCodeSession,
+    liveWorkingStatus,
+  } = useChatVoiceAndScene({
+    client,
+    conversationId,
+    conversationPath,
+    conversationMode,
+    conversation,
+    messages,
+    events: activity.events,
+    running,
+    location,
+    navigate,
+  })
   useEffect(() => {
-    const params = new URLSearchParams(location.search)
-    const locState = (location.state as { openLiveVoice?: boolean; initialLiveUtterance?: string } | null) ?? null
-    const wantsLive = params.get('live') === '1' || Boolean(locState?.openLiveVoice)
-    if (!wantsLive) return
-    const utterance = (params.get('utterance') ?? locState?.initialLiveUtterance ?? '').trim()
-    if (utterance) {
-      pendingWakeUtteranceRef.current = utterance
-    }
-    queueMicrotask(() => setLiveVoiceOpen(true))
-    navigate(conversationPath, { replace: true, state: null })
-  }, [conversationPath, location.search, location.state, navigate])
+    liveVoiceOpenRef.current = liveVoiceOpen
+  }, [liveVoiceOpen])
 
-  useEffect(() => {
-    const onOpenFriendLive = (event: Event) => {
-      const detail = (event as CustomEvent<{ conversationId?: string; commandRemainder?: string }>).detail
-      if (detail?.conversationId && detail.conversationId !== conversationId) return
-      const remainder = detail?.commandRemainder?.trim() ?? ''
-      if (remainder) {
-        pendingWakeUtteranceRef.current = remainder
-      }
-      queueMicrotask(() => setLiveVoiceOpen(true))
-    }
-    window.addEventListener('orin:open-friend-live', onOpenFriendLive)
-    return () => window.removeEventListener('orin:open-friend-live', onOpenFriendLive)
-  }, [conversationId])
-
-  // The persona is the friend conversation's identity: load it with the conversation or when live voice opens.
-  useEffect(() => {
-    if (conversationMode !== 'friend' && !liveVoiceOpen) return
-    const controller = new AbortController()
-    getFriendPersona(client, controller.signal).then(setFriendPersona).catch(() => {})
-    return () => controller.abort()
-  }, [client, conversationMode, conversationId, liveVoiceOpen])
-  useEffect(() => {
-    if (!friendSoulOpen) return
-    const controller = new AbortController()
-    getFriendPersona(client, controller.signal).then(setFriendPersona).catch(() => {})
-    listFriendMemories(client, controller.signal).then(setFriendMemories).catch(() => {})
-    return () => controller.abort()
-  }, [client, friendSoulOpen])
-
-  const liveVoiceTranscriptItems = useMemo<LiveVoiceTranscriptItem[]>(() => {
-    const turnById = new Map((conversation?.turns ?? []).map((t) => [t.turn_id, t]))
-    return messages
-      .filter((m): m is ConversationMessage & { role: 'user' | 'assistant' } =>
-        (m.role === 'user' || m.role === 'assistant') && m.content.trim().length > 0,
-      )
-      .slice(-6)
-      .map((m) => {
-        const rawCreatedAt =
-          (m as { created_at?: string }).created_at ??
-          (m.turn_id ? turnById.get(m.turn_id)?.created_at : undefined)
-        return {
-          id: m.message_id,
-          role: m.role === 'user' ? 'user' : 'assistant',
-          content: m.content,
-          timestamp: rawCreatedAt,
-        }
-      })
-  }, [conversation?.turns, messages])
-
-  const latestDelegatedCodeSession = useMemo(
-    () => [...activity.events].reverse().find((ev) => Boolean(ev.delegatedCodeSession))?.delegatedCodeSession ?? null,
-    [activity.events],
-  )
-
-  // What the Live voice should say: the turn's `<speak>` chunks as they stream,
-  // plus any unspoken remainder (or full cleaned answer when no `<speak>` arrived).
   const assistantSpeech = useMemo(
     () => buildAssistantSpeech(activity.events, messages),
     [activity.events, messages],
   )
-
-  const liveWorkingStatus = useMemo(() => {
-    if (!running) return null
-    const latestTool = [...activity.events].reverse().find((event) => event.kind === 'tool' && !event.parentAgentId)
-    return latestTool && latestTool.state === 'working' ? latestTool.summary || null : null
-  }, [activity.events, running])
 
 
   const userInitial = useMemo(() => {
@@ -1737,299 +1097,50 @@ export function ChatPage() {
     else element.scrollTop = element.scrollHeight
   }, [reduced])
 
-  const questionSubmitInFlightRef = useRef(false)
-
-  const submitQuestionAnswers = useCallback(async (event: ConversationActivityEvent, answers: UserQuestionAnswer[]) => {
-    if (
-      !event.questions || !event.turnId || !openQuestionTurnIds.has(event.turnId) || closedQuestionEventIds.has(event.eventId)
-      || running || questionSubmitInFlightRef.current
-    ) return
-    questionSubmitInFlightRef.current = true
-    const byId = new Map(event.questions.map((question) => [question.id, question]))
-    const text = [QUESTION_ANSWERS_HEADER]
-    for (const answer of answers) {
-      const question = byId.get(answer.id)
-      if (!question) continue
-      const labels = answer.selected.map((id) => question.options.find((option) => option.id === id)?.label).filter((label): label is string => Boolean(label))
-      text.push(`\n${question.question}\n${labels.length ? `Seleção: ${labels.join(', ')}` : 'Seleção: nenhuma'}`)
-      const note = answer.note.trim()
-      if (note) text.push(`Observação: ${note}`)
-    }
-    const response = text.join('\n').trim()
-    setError(null)
-    // The question's own turn, not the last turn: a message queued behind it as a new turn would otherwise send
-    // the answer as yet another turn, and the asking turn would wait until its tool timed out.
-    const isLiveActiveTurn = Boolean(conversationId && isLiveTurn(event.turnId))
-    const answeredEventId = event.eventId
-    if (isLiveActiveTurn) {
-      // The turn reads the answer from the queue and reports it (turn.started with queue_id): no optimistic
-      // bubble here, or the answer would show twice. The card closes now; a later ask_user stays open.
-      setAnsweredQuestionEventIds((current) => new Set(current).add(answeredEventId))
-    } else {
-      setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    }
-    try {
-      if (isLiveActiveTurn) {
-        const receipt = await enqueueMessage(client, conversationId, response)
-        const queueId = receipt.queueId
-        if (queueId) setAnswerQueueIds((current) => new Set(current).add(queueId))
-      } else {
-        await sendChatMessage(response)
-      }
-      await loadSnapshot(false)
-      void listConversations(client).then((value) => setChats(value.items)).catch(() => undefined)
-    } catch (caught) {
-      if (isLiveActiveTurn) {
-        setAnsweredQuestionEventIds((current) => {
-          const next = new Set(current)
-          next.delete(answeredEventId)
-          return next
-        })
-      } else {
-        setPendingUserMessage(null)
-      }
-      setError('Não foi possível enviar as respostas. Tente novamente.')
-      throw caught
-    } finally {
-      questionSubmitInFlightRef.current = false
-    }
-  }, [client, closedQuestionEventIds, conversationId, isLiveTurn, loadSnapshot, openQuestionTurnIds, running, sendChatMessage])
-
-  const submitMcpApproval = useCallback(async (event: ConversationActivityEvent, secrets: Record<string, string>) => {
-    if (!event.mcpApproval || !event.turnId || !openQuestionTurnIds.has(event.turnId) || running) return
-    const server = event.mcpApproval
-    setError(null)
-    try {
-      await approveMcpServer(client, server.server_id, secrets)
-    } catch (caught) {
-      setError(`Não foi possível conectar ${server.display_name}. Tente novamente.`)
-      throw caught
-    }
-    const response = `Conectei o servidor ${server.display_name}.`
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    try {
-      await sendChatMessage(response)
-      await loadSnapshot(false)
-      void listConversations(client).then((value) => setChats(value.items)).catch(() => undefined)
-    } catch (caught) {
-      setPendingUserMessage(null)
-      setError('A conexão foi concluída, mas não foi possível avisar o agente. Tente novamente.')
-      throw caught
-    }
-  }, [client, loadSnapshot, openQuestionTurnIds, running, sendChatMessage])
-
-  const declineMcpApproval = useCallback(async (event: ConversationActivityEvent) => {
-    if (!event.mcpApproval || !event.turnId || !openQuestionTurnIds.has(event.turnId) || running) return
-    const response = `Não quero conectar o servidor ${event.mcpApproval.display_name} agora.`
-    setError(null)
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    try {
-      await sendChatMessage(response)
-      await loadSnapshot(false)
-      void listConversations(client).then((value) => setChats(value.items)).catch(() => undefined)
-    } catch (caught) {
-      setPendingUserMessage(null)
-      setError('Não foi possível registrar a recusa. Tente novamente.')
-      throw caught
-    }
-  }, [client, loadSnapshot, openQuestionTurnIds, running, sendChatMessage])
-
-  const submitPluginApproval = useCallback(async (event: ConversationActivityEvent) => {
-    if (!event.pluginApproval || !event.turnId || !openQuestionTurnIds.has(event.turnId) || running) return
-    await approvePlugin(client, event.pluginApproval.plugin_id)
-    const response = `Instalei o plugin ${event.pluginApproval.display_name}.`
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    await sendChatMessage(response)
-    await loadSnapshot(false)
-  }, [client, loadSnapshot, openQuestionTurnIds, running, sendChatMessage])
-
-  const declinePluginApproval = useCallback(async (event: ConversationActivityEvent) => {
-    if (!event.pluginApproval || !event.turnId || !openQuestionTurnIds.has(event.turnId) || running) return
-    const response = `Não quero instalar o plugin ${event.pluginApproval.display_name} agora.`
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    await sendChatMessage(response)
-    await loadSnapshot(false)
-  }, [loadSnapshot, openQuestionTurnIds, running, sendChatMessage])
-
-  const submitCodeSessionProposal = useCallback(async (event: ConversationActivityEvent, decision: CodeSessionProposalDecision) => {
-    if (!event.codeSessionProposal) return
-    setError(null)
-    const convProjectId = (conversation as { project_id?: string | null } | null)?.project_id ?? null
-    const targetProjectId = decision.project_id ?? convProjectId ?? projectId ?? null
-    try {
-      const receipt = await createConversation(client, {
-        message: decision.prompt,
-        provider: decision.provider,
-        model_id: decision.model_id,
-        project_id: targetProjectId,
-        workspace_path: decision.workspace_path,
-        workspace_acknowledged_risk: true,
-        mode: 'code',
-        permission_mode: decision.permission_mode,
-      })
-      try {
-        localStorage.setItem(
-          `orin.launched-code-session.${event.codeSessionProposal.proposal_id}`,
-          JSON.stringify({
-            conversation_id: receipt.conversation_id,
-            project_id: targetProjectId,
-            title: decision.title,
-          }),
-        )
-      } catch {
-        // Ignore storage write errors
-      }
-      const nextUrl = targetProjectId
-        ? `/projects/${encodeURIComponent(targetProjectId)}/chats/${encodeURIComponent(receipt.conversation_id)}`
-        : `/chats/${encodeURIComponent(receipt.conversation_id)}`
-      navigate(nextUrl)
-    } catch (caught) {
-      setError('Não foi possível iniciar a sessão no Orin Code. Tente novamente.')
-      throw caught
-    }
-  }, [client, conversation, navigate, projectId])
-
-  const declineCodeSessionProposal = useCallback(async (event: ConversationActivityEvent) => {
-    if (!event.codeSessionProposal || running) return
-    const response = 'Prefiro continuar por aqui no Chat sem abrir o Orin Code.'
-    setError(null)
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    try {
-      await sendChatMessage(response)
-      await loadSnapshot(false)
-    } catch (caught) {
-      setPendingUserMessage(null)
-      setError('Não foi possível registrar sua escolha. Tente novamente.')
-      throw caught
-    }
-  }, [loadSnapshot, running, sendChatMessage])
-
-  const submitToolPermissionDecision = useCallback(async (event: ConversationActivityEvent, decision: ToolPermissionDecision) => {
-    const request = event.toolPermission
-    const turnId = request?.turnId ?? event.turnId
-    if (!request || !turnId || !openQuestionTurnIds.has(turnId)) return
-    setError(null)
-    const resolvedState: 'allowed' | 'denied' = decision === 'deny' ? 'denied' : 'allowed'
-    setResolvedPermissionDecisions((current) => {
-      const next = new Map(current)
-      next.set(request.requestId, resolvedState)
-      return next
-    })
-    await submitToolPermission(client, conversationId, turnId, request.requestId, decision)
-  }, [client, conversationId, openQuestionTurnIds])
-
-  const handleResolveDockPermission = useCallback(async (
-    requestId: string,
-    decisionPayload: CodePermissionDockDecision,
-  ) => {
-    const targetReq = pendingToolPermissions.find((req) => req.requestId === requestId)
-    const turnId = targetReq?.turnId ?? activeTurn?.turn_id
-    if (!turnId) return
-    // W7: an edit's "don't ask again" switches this session to accept-edits and allows this call once.
-    const editsForSession = decisionPayload.behavior === 'allow' && decisionPayload.kind === 'edits'
-    const apiDecision: ToolPermissionDecision =
-      decisionPayload.behavior === 'deny'
-        ? 'deny'
-        : editsForSession
-          ? 'allow_once'
-          : decisionPayload.scope === 'project' || decisionPayload.scope === 'session'
-            ? 'allow_always'
-            : 'allow_once'
-    if (editsForSession && codePermissionMode !== 'accept_edits') changeCodePermissionMode('accept_edits')
-    const resolvedState: 'allowed' | 'denied' = apiDecision === 'deny' ? 'denied' : 'allowed'
-    setError(null)
-    setResolvedPermissionDecisions((current) => {
-      const next = new Map(current)
-      next.set(requestId, resolvedState)
-      return next
-    })
-    try {
-      await submitToolPermission(
-        client,
-        conversationId,
-        turnId,
-        requestId,
-        apiDecision,
-        decisionPayload.reason,
-      )
-    } catch {
-      setResolvedPermissionDecisions((current) => {
-        const next = new Map(current)
-        next.delete(requestId)
-        return next
-      })
-      setError('Não foi possível enviar a decisão de permissão. Tente novamente.')
-    }
-  }, [activeTurn?.turn_id, changeCodePermissionMode, client, codePermissionMode, conversationId, pendingToolPermissions])
-
-  const handleApprovePlanAcceptEdits = useCallback(async (event: ConversationActivityEvent) => {
-    const request = event.toolPermission
-    const turnId = request?.turnId ?? event.turnId
-    if (turnId && (!openQuestionTurnIds.has(turnId) || decidedPlanKeys.has(turnId))) return
-    if (decidedPlanKeys.has(event.eventId)) return
-    setError(null)
-    setDecidedPlanKeys((current) => {
-      const next = new Set(current)
-      next.add(event.eventId)
-      if (turnId) next.add(turnId)
-      return next
-    })
-    changeCodePermissionMode('accept_edits')
-    if (request && turnId) {
-      await submitToolPermission(client, conversationId, turnId, request.requestId, 'allow_always')
-      await loadSnapshot(false)
-      return
-    }
-    const response = 'Plano aprovado. Pode prosseguir com accept edits.'
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    await sendChatMessage(response)
-    await loadSnapshot(false)
-  }, [changeCodePermissionMode, client, conversationId, decidedPlanKeys, loadSnapshot, openQuestionTurnIds, sendChatMessage])
-
-  const handleApprovePlanAskPermissions = useCallback(async (event: ConversationActivityEvent) => {
-    const request = event.toolPermission
-    const turnId = request?.turnId ?? event.turnId
-    if (turnId && (!openQuestionTurnIds.has(turnId) || decidedPlanKeys.has(turnId))) return
-    if (decidedPlanKeys.has(event.eventId)) return
-    setError(null)
-    setDecidedPlanKeys((current) => {
-      const next = new Set(current)
-      next.add(event.eventId)
-      if (turnId) next.add(turnId)
-      return next
-    })
-    changeCodePermissionMode('ask_permissions')
-    if (request && turnId) {
-      await submitToolPermission(client, conversationId, turnId, request.requestId, 'allow_once')
-      await loadSnapshot(false)
-      return
-    }
-    const response = 'Plano aprovado. Pode prosseguir pedindo permissão para edições.'
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: response, status: 'completed', retryable: false, attachments: [], command: null })
-    await sendChatMessage(response)
-    await loadSnapshot(false)
-  }, [changeCodePermissionMode, client, conversationId, decidedPlanKeys, loadSnapshot, openQuestionTurnIds, sendChatMessage])
-
-  const handleRequestPlanChanges = useCallback(async (feedback: string, event: ConversationActivityEvent) => {
-    const request = event.toolPermission
-    const turnId = request?.turnId ?? event.turnId
-    if (turnId && (!openQuestionTurnIds.has(turnId) || decidedPlanKeys.has(turnId))) return
-    if (decidedPlanKeys.has(event.eventId)) return
-    setError(null)
-    setDecidedPlanKeys((current) => {
-      const next = new Set(current)
-      next.add(event.eventId)
-      if (turnId) next.add(turnId)
-      return next
-    })
-    if (request && turnId) {
-      await submitToolPermission(client, conversationId, turnId, request.requestId, 'deny')
-    }
-    const normalizedFeedback = feedback.trim()
-    setPendingUserMessage({ message_id: pendingMessageId(), role: 'user', content: normalizedFeedback, status: 'completed', retryable: false, attachments: [], command: null })
-    await sendChatMessage(normalizedFeedback)
-    await loadSnapshot(false)
-  }, [client, conversationId, decidedPlanKeys, loadSnapshot, openQuestionTurnIds, sendChatMessage])
+  const {
+    pendingToolPermissions,
+    conversationGrants,
+    handleRevokeConversationGrant,
+    submitQuestionAnswers,
+    submitMcpApproval,
+    declineMcpApproval,
+    submitPluginApproval,
+    declinePluginApproval,
+    submitCodeSessionProposal,
+    declineCodeSessionProposal,
+    submitToolPermissionDecision,
+    handleResolveDockPermission,
+    handleApprovePlanAcceptEdits,
+    handleApprovePlanAskPermissions,
+    handleRequestPlanChanges,
+  } = useChatApprovals({
+    client,
+    conversationId,
+    projectId,
+    conversation,
+    activity,
+    activeTurn,
+    running,
+    codePermissionMode,
+    changeCodePermissionMode,
+    openQuestionTurnIds,
+    closedQuestionEventIds,
+    cancelledTurnIds,
+    decidedPlanKeys,
+    resolvedPermissionDecisions,
+    setResolvedPermissionDecisions,
+    setDecidedPlanKeys,
+    setAnsweredQuestionEventIds,
+    setAnswerQueueIds,
+    setPendingUserMessage,
+    setChats,
+    setError,
+    pendingAttentionStateRef,
+    isLiveTurn,
+    sendChatMessage,
+    loadSnapshot,
+    navigate,
+  })
 
   const copyAssistantMessage = useCallback(async (messageId: string, content: string) => {
     if (!content.trim()) return
@@ -2714,6 +1825,7 @@ export function ChatPage() {
         const command = event.command ?? event.bashOutput?.command ?? event.label ?? 'command'
         const stdout = event.bashOutput?.stdout
         const stderr = event.bashOutput?.stderr
+        const rawChunk = typeof event.payload?.output_chunk === 'string' ? event.payload.output_chunk : ''
         const output = [stdout, stderr, event.outputTail].filter(Boolean).join('\n') || undefined
         const status: CodeWorkbenchTerminalEntry['status'] =
           event.state === 'failed'
@@ -2721,12 +1833,28 @@ export function ChatPage() {
             : event.state === 'working' || event.state === 'queued'
               ? 'running'
               : 'completed'
-        terminalList.push({
-          id: event.eventId || `term-${terminalList.length}`,
-          command,
-          output,
-          status,
-        })
+        const invKey = typeof event.payload?.invocation_id === 'string' && event.payload.invocation_id
+          ? event.payload.invocation_id
+          : null
+        const existingIdx = invKey ? terminalList.findIndex((item) => item.id === invKey) : -1
+        if (existingIdx >= 0) {
+          const prev = terminalList[existingIdx]
+          const nextChunks = rawChunk ? [...(prev.chunks ?? []), rawChunk] : prev.chunks
+          terminalList[existingIdx] = {
+            ...prev,
+            output: output ?? prev.output,
+            chunks: nextChunks,
+            status,
+          }
+        } else {
+          terminalList.push({
+            id: invKey || event.eventId || `term-${terminalList.length}`,
+            command,
+            output,
+            ...(rawChunk ? { chunks: [rawChunk] } : {}),
+            status,
+          })
+        }
       }
     }
 
@@ -2755,7 +1883,13 @@ export function ChatPage() {
     setWorkbenchTab('preview')
   }, [conversationMode, running, workbenchPreview?.token])
 
-  const isCodeSplit = conversationMode === 'code' && workbenchOpen
+  const showBrowserOnlyWorkbench =
+    browserHumanHandoffEnabled &&
+    conversationMode !== 'code' &&
+    pendingBrowserHandoffKey !== null &&
+    browserHandoffOpenedForKey === pendingBrowserHandoffKey
+  const showWorkbench = (conversationMode === 'code' && workbenchOpen) || showBrowserOnlyWorkbench
+  const isCodeSplit = showWorkbench
   const chatMainRef = useRef<HTMLElement | null>(null)
   const {
     width: chatPaneWidth,
@@ -2769,40 +1903,8 @@ export function ChatPage() {
     style: chatPaneStyle,
   } = useChatPaneWidth({ enabled: isCodeSplit, containerRef: chatMainRef })
 
-  return (
-    <PipelineProjectionContext.Provider value={activity.pipelines}>
-    <main
-      ref={chatMainRef}
-      className={
-        isCodeSplit
-          ? chatPaneResizing
-            ? 'chat chat--code-split chat--resizing'
-            : 'chat chat--code-split'
-          : 'chat'
-      }
-      style={chatPaneStyle}
-    >
-      <PushNotificationToast notice={pushNotice} onDismiss={dismissPushNotice} />
-      {infoPanel && <CommandInfoDialog panel={infoPanel} commands={chatCommands.offered} onClose={() => setInfoPanel(null)} />}
-      {tasksOpen && <TasksPanel client={client} conversationId={conversationId} agentMessages={agentMessages} agentProgress={agentProgress} onAgentMessageSent={handleAgentMessageSent} onClose={() => setTasksOpen(false)} />}
-      {transcriptOpen && <TranscriptView messages={messages} events={activity.events} onClose={() => setTranscriptOpen(false)} />}
-      {rewindState && (
-        <RewindPicker
-          messages={messages.filter((item) => item.role === 'user' && !item.message_id.startsWith('pending-') && !isQueuedAnswerMessage(item)).map((item) => ({ messageId: item.message_id, content: item.content }))}
-          history={rewindState.history}
-          busy={rewindState.busy}
-          error={rewindState.error}
-          initialMessageId={rewindState.initialMessageId ?? null}
-          unbackable={rewindState.unbackable ?? []}
-          unbackableFor={rewindState.unbackableFor ?? null}
-          projectName={activeConvProjectName}
-          filePatches={latestFilePatchesByPath}
-          onRewind={(messageId, mode, force) => { void rewindTo(messageId, mode, force) }}
-          onClose={() => setRewindState(null)}
-        />
-      )}
-      <header className="chat__bar canvas-header" data-testid="canvas-header">
-        <div className="chat__bar-left canvas-header__left">
+  const chatHeaderLeft = (
+    <>
           {effectiveChatProvider && (
             <ModelPicker
               variant="unified"
@@ -2842,9 +1944,10 @@ export function ChatPage() {
               {activeConvProjectName}
             </Link>
           ) : null}
-        </div>
-
-        <div className="chat__title canvas-header__center">
+    </>
+  )
+  const chatHeaderCenter = (
+    <>
           <PinnedSessionTabs
             client={client}
             current={conversation && conversationId ? {
@@ -2853,9 +1956,10 @@ export function ChatPage() {
             fallback={<h1 title={headerTitle}>{headerTitle}</h1>}
           />
           {conversation && <span className="chat__model visually-hidden">{conversation.provider} · {conversation.model_id}</span>}
-        </div>
-
-        <div className="chat__bar-actions canvas-header__right">
+    </>
+  )
+  const chatHeaderRight = (
+    <>
           {conversationMode === 'code' && (
             <>
               <button
@@ -3077,23 +2181,84 @@ export function ChatPage() {
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
             <span className="chat__action-label">Voz</span>
           </button>
-          <CommandPalette conversations={chats} />
-          <button
-            type="button"
-            className="canvas-header__voice-btn"
-            data-testid="chat-voice-button"
-            onClick={() => setLiveVoiceOpen((prev) => !prev)}
-          >
-            <svg className="canvas-header__voice-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-              <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-            </svg>
-            <span>Conversar por voz</span>
-          </button>
-          <OrinActivityCenter client={client} activeConversationId={conversationId} />
-        </div>
-      </header>
+    </>
+  )
+  const toggleLiveVoiceFromShell = useCallback(() => {
+    setLiveVoiceOpen((prev) => !prev)
+  }, [setLiveVoiceOpen])
+  const chatShellSlots = useMemo(
+    () =>
+      inWorkspaceShell
+        ? {
+            hasPortalHeaderCenter: true,
+            onStartVoice: toggleLiveVoiceFromShell,
+            voiceButtonTestId: 'chat-voice-button',
+            activeConversationId: conversationId,
+          }
+        : null,
+    [conversationId, inWorkspaceShell, toggleLiveVoiceFromShell],
+  )
+  useWorkspaceShellSlots(chatShellSlots)
 
-      {preferencesOpen && (
+  return (
+    <PipelineProjectionContext.Provider value={activity.pipelines}>
+    <main
+      ref={chatMainRef}
+      className={
+        isCodeSplit
+          ? chatPaneResizing
+            ? 'chat chat--code-split chat--resizing'
+            : 'chat chat--code-split'
+          : 'chat'
+      }
+      style={chatPaneStyle}
+    >
+      <PushNotificationToast notice={pushNotice} onDismiss={dismissPushNotice} />
+      {infoPanel && <CommandInfoDialog panel={infoPanel} commands={chatCommands.offered} onClose={() => setInfoPanel(null)} />}
+      {tasksOpen && <TasksPanel client={client} conversationId={conversationId} agentMessages={agentMessages} agentProgress={agentProgress} onAgentMessageSent={handleAgentMessageSent} onClose={() => setTasksOpen(false)} />}
+      {transcriptOpen && <TranscriptView messages={messages} events={activity.events} onClose={() => setTranscriptOpen(false)} />}
+      {rewindState && (
+        <RewindPicker
+          messages={messages.filter((item) => item.role === 'user' && !item.message_id.startsWith('pending-') && !isQueuedAnswerMessage(item)).map((item) => ({ messageId: item.message_id, content: item.content }))}
+          history={rewindState.history}
+          busy={rewindState.busy}
+          error={rewindState.error}
+          initialMessageId={rewindState.initialMessageId ?? null}
+          unbackable={rewindState.unbackable ?? []}
+          unbackableFor={rewindState.unbackableFor ?? null}
+          projectName={activeConvProjectName}
+          filePatches={latestFilePatchesByPath}
+          onRewind={(messageId, mode, force) => { void rewindTo(messageId, mode, force) }}
+          onClose={() => setRewindState(null)}
+        />
+      )}
+      {inWorkspaceShell && portalHosts.headerLeftEl && createPortal(chatHeaderLeft, portalHosts.headerLeftEl)}
+      {inWorkspaceShell && portalHosts.headerCenterEl && createPortal(chatHeaderCenter, portalHosts.headerCenterEl)}
+      {inWorkspaceShell && portalHosts.headerRightEl && createPortal(chatHeaderRight, portalHosts.headerRightEl)}
+      {!inWorkspaceShell && (
+        <header className="chat__bar canvas-header" data-testid="canvas-header">
+          <div className="chat__bar-left canvas-header__left">{chatHeaderLeft}</div>
+          <div className="chat__title canvas-header__center">{chatHeaderCenter}</div>
+          <div className="chat__bar-actions canvas-header__right">
+            {chatHeaderRight}
+            <CommandPalette conversations={chats} />
+            <button
+              type="button"
+              className="canvas-header__voice-btn"
+              data-testid="chat-voice-button"
+              onClick={toggleLiveVoiceFromShell}
+            >
+              <svg className="canvas-header__voice-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+              </svg>
+              <span>Conversar por voz</span>
+            </button>
+            <OrinActivityCenter client={client} activeConversationId={conversationId} />
+          </div>
+        </header>
+      )}
+
+      {!inWorkspaceShell && preferencesOpen && (
         <PreferencesModal
           open={preferencesOpen}
           onClose={() => setPreferencesOpen(false)}
@@ -3101,14 +2266,16 @@ export function ChatPage() {
         />
       )}
 
-      <aside className="workspace-navigation">
-        <WorkspaceNavigation
-          client={client}
-          onChatsChange={setChats}
-          onOpenPreferences={() => setPreferencesOpen(true)}
-          initialView={projectId ? 'projects' : undefined}
-        />
-      </aside>
+      {!inWorkspaceShell && (
+        <aside className="workspace-navigation">
+          <WorkspaceNavigation
+            client={client}
+            onChatsChange={setChats}
+            onOpenPreferences={() => setPreferencesOpen(true)}
+            initialView={projectId ? 'projects' : undefined}
+          />
+        </aside>
+      )}
 
       <div className="chat__body" style={conversationMode === 'code' && workspaceDrawerOpen ? { position: 'relative' } : undefined}>
         <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {
@@ -3186,6 +2353,20 @@ export function ChatPage() {
             )}
             {loading && <p className="chat__placeholder" role="status">Carregando conversa…</p>}
             {!loading && messages.length === 0 && <p className="chat__placeholder">Esta conversa ainda não tem mensagens.</p>}
+
+            {!loading && !loadFailure && hasMoreTurns && oldestTurnCursor && (
+              <div className="flex justify-center py-2">
+                <button
+                  type="button"
+                  data-testid="load-older-turns"
+                  disabled={loadingOlderTurns}
+                  onClick={() => { void loadOlderTurns() }}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                >
+                  {loadingOlderTurns ? 'Carregando turnos anteriores…' : 'Carregar turnos anteriores'}
+                </button>
+              </div>
+            )}
 
             {!loading && !loadFailure && (hiddenMessageCount > 0 || hasOlderMessages) && (
               <div className="flex justify-center py-2">
@@ -3357,6 +2538,10 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onRetryMcpTool={handleRetryMcpTool}
+                    onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
+                    isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                   />
                 )
               })
@@ -3397,6 +2582,9 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onRetryMcpTool={handleRetryMcpTool}
+                    onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                   />
                 )
                 : (
@@ -3424,6 +2612,8 @@ export function ChatPage() {
                     onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
                     friendDeliveries={friendDeliveries}
                     onOpenTargetConversation={openTargetConversation}
+                    onOpenBrowserTab={handleOpenBrowserTab}
+                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                   />
                 )
             })()}
@@ -3679,6 +2869,10 @@ export function ChatPage() {
           requests={pendingToolPermissions}
           onResolve={(requestId, decision) => { void handleResolveDockPermission(requestId, decision) }}
         />
+        <ConversationGrantsBar
+          grants={conversationGrants}
+          onRevoke={handleRevokeConversationGrant}
+        />
         {commandNotice && <p className="chat__command-notice" role="status">{commandNotice}</p>}
         <GoalBanner client={client} conversationId={conversationId} refreshKey={goalRefreshKey} />
         <BtwCard
@@ -3735,6 +2929,16 @@ export function ChatPage() {
           onRunCommand={(text) => void submit(text)}
           onQueue={() => void queueMessage()}
           onSendNow={() => void sendNow(message)}
+          queuedCount={queue.length}
+          queuedPreview={queue[0]?.content}
+          onInterruptAndResend={() => {
+            const first = queue[0]
+            if (first) {
+              void sendNow(first.content, first.queueId)
+            } else if (message.trim()) {
+              void sendNow(message)
+            }
+          }}
           onOpenRewind={() => void openRewind()}
           codeMode={conversationMode}
           conversationMode={conversationMode}
@@ -3785,7 +2989,7 @@ export function ChatPage() {
         />
         <StatusLineBar client={client} conversationId={conversationId} refreshKey={`${running ? 'running' : 'idle'}:${conversation?.turns.length ?? 0}`} />
       </footer>}
-      {!loadFailure && conversationMode === 'code' && workbenchOpen && (
+      {!loadFailure && showWorkbench && (
         <>
           <PaneSplitter
             value={chatPaneWidth}
@@ -3799,18 +3003,26 @@ export function ChatPage() {
           <CodeWorkbenchPanel
             files={codeWorkbenchFiles}
             terminalEntries={codeWorkbenchTerminalEntries}
-            activeTab={workbenchTab}
+            activeTab={showBrowserOnlyWorkbench ? 'browser' : workbenchTab}
             onTabChange={setWorkbenchTab}
+            allowedTabs={showBrowserOnlyWorkbench ? ['browser'] : undefined}
+            browserHumanHandoffEnabled={browserHumanHandoffEnabled}
             initialPreviewUrl={detectedPreviewUrl}
             preview={workbenchPreview ?? null}
             conversationId={conversationId}
-            onStartPreview={() => startConversationPreview(client, conversationId)}
+            onStartPreview={(options) => startConversationPreview(client, conversationId, options)}
             fileChangeToken={workbenchFileChangeToken}
             rootName={conversation?.workspace?.folderName ?? conversation?.workspace?.path?.split(/[\\/]/).filter(Boolean).pop() ?? null}
             running={running}
             selectedFilePath={selectedWorkbenchFile}
             onSelectFile={setSelectedWorkbenchFile}
-            onClose={() => setWorkbenchOpen(false)}
+            onClose={() => {
+              if (showBrowserOnlyWorkbench) {
+                setBrowserHandoffOpenedForKey(null)
+              } else {
+                setWorkbenchOpen(false)
+              }
+            }}
           />
         </>
       )}
@@ -4095,16 +3307,5 @@ export function buildAssistantSpeech(
   return items
 }
 
-function conversationLoadHeadline(error: unknown): string {
-  if (error instanceof ApiError && error.status === 404) return 'Esta conversa não está disponível neste workspace.'
-  if (error instanceof ApiError && (error.status === 0 || error.code === 'network_error')) return 'Não foi possível alcançar o backend local. Confirme se o Orin está em execução.'
-  return 'A conversa não pôde ser carregada agora. Tente novamente.'
-}
-
-function isResyncError(value: unknown): boolean {
-  if (!(value instanceof ApiError)) return false
-  const code = value.code.toLowerCase().replaceAll('-', '_')
-  return value.status === 409 || code === 'cursor_invalid' || code === 'invalid_cursor' || code === 'cursor_expired' || code === 'retention_expired' || code === 'sequence_gap'
-}
 
 export type { ConversationActivityEvent }

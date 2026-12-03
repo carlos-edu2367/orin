@@ -301,3 +301,44 @@ def test_snapshot_activity_cursors_are_valid_for_activity_store_replay() -> None
     replayed = activity_store.replay("user_1", receipt.conversation_id, cursor=first_cursor)
     assert len(replayed.events) >= 1
 
+
+def test_output_chunk_carve_out_allows_16384_while_regular_fields_stay_bounded_at_512() -> None:
+    from agentos.agentic.models import MAX_OUTPUT_CHUNK_TEXT
+
+    assert MAX_OUTPUT_CHUNK_TEXT == 16_384
+    chunk_ok = "a" * MAX_OUTPUT_CHUNK_TEXT
+    event = AgentActivityEvent(
+        event_id="evt_chunk_ok",
+        conversation_id="conv_1",
+        turn_id="turn_1",
+        execution_id="exec_1",
+        user_id="user_1",
+        workspace_id=None,
+        agent_id="agent:conv_1:main",
+        parent_agent_id=None,
+        event_type=AgentActivityEventType.TOOL_PROGRESSED,
+        sequence=2,
+        summary="Executando",
+        payload={"tool_name": "run_command", "output_chunk": chunk_ok, "output_tail": "b" * 2000},
+        created_at=datetime.now(UTC),
+    )
+    assert len(str(event.payload["output_chunk"])) == MAX_OUTPUT_CHUNK_TEXT
+    assert len(str(event.payload["output_tail"])) == 2000
+
+    with pytest.raises(ValueError, match="payload text exceeds limit"):
+        AgentActivityEvent(
+            event_id="evt_regular_over",
+            conversation_id="conv_1",
+            turn_id="turn_1",
+            execution_id="exec_1",
+            user_id="user_1",
+            workspace_id=None,
+            agent_id="agent:conv_1:main",
+            parent_agent_id=None,
+            event_type=AgentActivityEventType.TOOL_PROGRESSED,
+            sequence=3,
+            summary="Executando",
+            payload={"tool_name": "run_command", "other_field": "c" * 513},
+            created_at=datetime.now(UTC),
+        )
+

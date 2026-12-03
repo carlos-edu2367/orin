@@ -9,8 +9,6 @@ from collections.abc import Mapping, Sequence
 import math
 import re
 
-import numpy as np
-
 
 DEFAULT_ALPHA = 0.85
 DEFAULT_MAX_ITER = 20
@@ -139,6 +137,7 @@ def personalized_pagerank(
                     query_sym_matches.add(path)
 
     has_signals = bool(focus_set or query_path_matches or query_sym_matches)
+    import numpy as np
 
     if not has_signals:
         p = np.full(n, 1.0 / n, dtype=np.float64)

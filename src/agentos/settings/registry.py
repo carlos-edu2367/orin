@@ -478,11 +478,17 @@ def resolve(settings: EffectiveSettings, path: str) -> ResolvedSetting:
 
 # Register built-in Package E, Messages, Package D memory, Package A verifier, and Package B worktree keys on import.
 from . import keys_effort_quota as _keys_effort_quota  # noqa: E402, F401
+from . import keys_maintenance as _keys_maintenance  # noqa: E402, F401
 from . import keys_memory as _keys_memory  # noqa: E402, F401
 from . import keys_messages as _keys_messages  # noqa: E402, F401
+from . import keys_permissions as _keys_permissions  # noqa: E402, F401
 from . import keys_pipelines as _keys_pipelines  # noqa: E402, F401
+from . import keys_schedules as _keys_schedules  # noqa: E402, F401
+from . import keys_shell_env as _keys_shell_env  # noqa: E402, F401
+from . import keys_tools as _keys_tools  # noqa: E402, F401
 from . import keys_verifier as _keys_verifier  # noqa: E402, F401
 from . import keys_verifier_thresholds as _keys_verifier_thresholds  # noqa: E402, F401
+from . import keys_web_browser as _keys_web_browser  # noqa: E402, F401
 from . import keys_worktree as _keys_worktree  # noqa: E402, F401
 
 __all__ = [

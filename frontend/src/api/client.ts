@@ -65,6 +65,16 @@ export class ApiClient {
     return this.csrf()
   }
 
+  /** True when the client authenticates via an explicit Authorization Bearer header (PAT). */
+  hasCustomAuthHeader(): boolean {
+    return Boolean(this.bearerToken)
+  }
+
+  /** Build a validated same-origin or configured-base API URL for EventSource/downloads. */
+  resolveUrl(path: string, query?: Record<string, string | number | boolean | null | undefined>): string {
+    return this.safeUrl(path, query)
+  }
+
   createMutationIntent(): MutationIntent {
     return Object.freeze({ idempotencyKey: this.createKey() })
   }

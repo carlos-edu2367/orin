@@ -15,7 +15,6 @@ from typing import Any, Callable, Mapping
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
-from PIL import Image, UnidentifiedImageError
 
 from agentos.agentic.tools.agents.agent import CHARACTER_NAME_MAX_LEN, sanitize_character_name
 from agentos.installation import orin_paths
@@ -226,6 +225,8 @@ def normalize_character_sprite(raw_bytes: bytes, *, field_name: str = "image") -
         return None, [f"'{field_name}' file is empty"]
     if len(raw_bytes) > MAX_IMAGE_BYTES:
         return None, [f"'{field_name}' exceeds the 2 MB size limit"]
+
+    from PIL import Image, UnidentifiedImageError
 
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:

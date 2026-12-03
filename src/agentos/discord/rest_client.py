@@ -438,6 +438,29 @@ class DiscordRestClient:
         )
         return dict(result) if isinstance(result, Mapping) else {}
 
+    async def register_application_commands(
+        self,
+        application_id: str,
+        commands: Sequence[Mapping[str, Any]],
+        *,
+        guild_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Bulk-overwrite global or guild application slash commands (PUT /applications/{id}/commands)."""
+        clean_app = str(application_id or "").strip()
+        if not clean_app:
+            raise ValueError("application_id is required to register application commands")
+        clean_guild = str(guild_id or "").strip()
+        path = (
+            f"/applications/{clean_app}/guilds/{clean_guild}/commands"
+            if clean_guild
+            else f"/applications/{clean_app}/commands"
+        )
+        body = [dict(cmd) for cmd in commands]
+        result = await self._request("PUT", path, json_body=body)
+        if isinstance(result, list):
+            return [dict(item) for item in result if isinstance(item, Mapping)]
+        return []
+
     async def download_attachment(
         self,
         url: str,

@@ -125,7 +125,8 @@ def code_mode_toolset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def test_a_push_spelling_is_refused_without_push_permission(code_mode_toolset, tool: str, command: str) -> None:
     make, started = code_mode_toolset
     outcome = make().invoke(tool, {"command": command, "description": "push"})
-    assert outcome.error_code == "CODE_PUSH_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.payload.get("production_kind") == "push"
     assert started == []
 
 
@@ -134,7 +135,8 @@ def test_a_push_spelling_is_refused_without_push_permission(code_mode_toolset, t
 def test_a_pull_request_spelling_is_refused_without_pr_permission(code_mode_toolset, tool: str, command: str) -> None:
     make, started = code_mode_toolset
     outcome = make().invoke(tool, {"command": command, "description": "pr"})
-    assert outcome.error_code == "CODE_PUSH_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.payload.get("production_kind") == "push"
     assert started == []
 
 
@@ -142,7 +144,7 @@ def test_a_pull_request_spelling_is_refused_without_pr_permission(code_mode_tool
 def test_a_push_spelling_is_allowed_with_push_permission(code_mode_toolset, command: str) -> None:
     make, started = code_mode_toolset
     outcome = make(permits_push=True).invoke("Bash", {"command": command, "description": "push"})
-    assert outcome.error_code != "CODE_PUSH_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
     assert started, "the permitted push should reach the process layer (and is stopped there)"
 
 

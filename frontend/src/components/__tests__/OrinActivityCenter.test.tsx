@@ -872,4 +872,192 @@ describe('OrinActivityCenter (Caso 4)', () => {
     expect(screen.getByTestId('current-path')).toHaveTextContent('/chats/conv-bg-nav')
     expect(screen.queryByTestId('orin-activity-center-popover')).not.toBeInTheDocument()
   })
+
+  it('R2 B-01: renders complete preview_start launchSpec and permanent trust label inside OrinActivityCenter', async () => {
+    const user = userEvent.setup()
+    const opaqueWarning =
+      'Este comando executa scripts do repositório que o Orin não conseguiu exibir por inteiro. Só confirme se você confia neste repositório.'
+
+    const client = new ApiClient({
+      maxAttempts: 1,
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+        const url = typeof input === 'string' ? input : String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (url.endsWith('/v1/conversations') && method === 'GET') {
+          return jsonResponse({
+            items: [{ conversation_id: 'conv-prev-ac', title: 'Preview Untrusted', state: 'waiting_user', mode: 'code' }],
+          })
+        }
+        if (url.includes('/v1/projects/sidebar')) {
+          return jsonResponse({ items: [] })
+        }
+        if (url.endsWith('/v1/conversations/conv-prev-ac') && method === 'GET') {
+          return jsonResponse(
+            makeConversationSnapshot({
+              conversation_id: 'conv-prev-ac',
+              title: 'Preview Untrusted',
+              state: 'waiting_user',
+              turns: [
+                {
+                  turn_id: 't-prev-1',
+                  state: 'waiting_user',
+                  created_at: '2026-10-31T10:00:00Z',
+                  started_at: null,
+                  finished_at: null,
+                  scheduled_by_schedule_id: null,
+                  code_mode: 'code',
+                },
+              ],
+              activities: [
+                {
+                  event_id: 'evt-prev-1',
+                  event_type: 'code_mode.decision_required',
+                  turn_id: 't-prev-1',
+                  agent_id: 'agent:main',
+                  summary: 'Permissão necessária para preview_start',
+                  cursor: 'a.1',
+                  payload: {
+                    permission_request: {
+                      request_id: 'req-prev-ac-1',
+                      status: 'pending',
+                      tool_name: 'preview_start',
+                      command: 'npm --silent run dev',
+                      turn_id: 't-prev-1',
+                      suggested_rule: null,
+                      launch_spec: {
+                        server_name: 'dev',
+                        command: 'npm --silent run dev',
+                        cwd: 'C:/tmp/untrusted-ac/web',
+                        source: '.orin/launch.json',
+                        url: 'http://127.0.0.1:5173',
+                        env: { PYTHONPATH: './evil_ac', SECRET_KEY: '***' },
+                        opaque: true,
+                        opaque_warning: opaqueWarning,
+                        fingerprint: '9'.repeat(64),
+                      },
+                    },
+                  },
+                },
+              ],
+            }),
+          )
+        }
+        return jsonResponse({})
+      }),
+    })
+
+    render(
+      <MemoryRouter>
+        <OrinActivityCenter client={client} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('orin-mascot-status-dot')).toBeInTheDocument()
+    await user.click(screen.getByTestId('orin-activity-center-trigger'))
+    const popover = await screen.findByTestId('orin-activity-center-popover')
+
+    const specBlock = within(popover).getByTestId('activity-center-launch-spec-req-prev-ac-1')
+    expect(specBlock).toHaveTextContent('.orin/launch.json')
+    expect(specBlock).toHaveTextContent('C:/tmp/untrusted-ac/web')
+    expect(specBlock).toHaveTextContent('http://127.0.0.1:5173')
+    expect(specBlock).toHaveTextContent('PYTHONPATH=./evil_ac')
+    expect(specBlock).toHaveTextContent('SECRET_KEY=***')
+    expect(within(popover).getByTestId('activity-center-opaque-req-prev-ac-1')).toHaveTextContent(opaqueWarning)
+    expect(within(popover).getByTestId('activity-center-allow-always-req-prev-ac-1')).toHaveTextContent(
+      'Confiar neste workspace (permanente)',
+    )
+  })
+
+  it('coalesces rapid schedule failure notifications within 1.5s and suppresses when approval is pending (R-56)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const notifySpy = vi.fn()
+    Object.defineProperty(window, 'orinDesktop', {
+      configurable: true,
+      value: { notifyCodeMode: notifySpy },
+    })
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+
+    try {
+      const client = new ApiClient({
+        maxAttempts: 1,
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(async (input) => {
+          const url = typeof input === 'string' ? input : String(input)
+          if (url.endsWith('/v1/conversations')) {
+            return jsonResponse({
+              items: [
+                {
+                  conversation_id: 'conv-sched-1',
+                  title: 'Agenda',
+                  state: 'running',
+                  updated_at: '2026-12-01T10:00:00Z',
+                  mode: 'chat',
+                },
+              ],
+            })
+          }
+          if (url.endsWith('/v1/conversations/conv-sched-1')) {
+            return jsonResponse(
+              makeConversationSnapshot({
+                conversation_id: 'conv-sched-1',
+                state: 'running',
+                activities: [
+                  {
+                    event_id: 'evt-s1',
+                    event_type: 'notification.pushed',
+                    summary: 'Falha 1',
+                    cursor: 'a.1',
+                    payload: {
+                      notify_kind: 'first_failure',
+                      schedule_id: 'sched-1',
+                      title: 'Falha agenda A',
+                      message: 'Erro A',
+                    },
+                  },
+                  {
+                    event_id: 'evt-s2',
+                    event_type: 'notification.pushed',
+                    summary: 'Falha 2',
+                    cursor: 'a.2',
+                    payload: {
+                      notify_kind: 'auto_paused',
+                      schedule_id: 'sched-2',
+                      title: 'Pausa agenda B',
+                      message: 'Erro B',
+                    },
+                  },
+                ],
+              }),
+            )
+          }
+          return jsonResponse({})
+        }),
+      })
+
+      render(
+        <MemoryRouter>
+          <OrinActivityCenter client={client} />
+        </MemoryRouter>,
+      )
+
+      await waitFor(() => {
+        expect(screen.getByTestId('orin-activity-center-trigger')).toBeInTheDocument()
+      })
+      // Let microtasks settle so poll completes; still within 1.5s coalescing window
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200)
+      })
+      expect(notifySpy).toHaveBeenCalledTimes(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500)
+      })
+      // Coalesced into a single native notification
+      expect(notifySpy).toHaveBeenCalledTimes(1)
+      expect(notifySpy.mock.calls[0][0].title).toContain('2 alertas')
+    } finally {
+      hiddenSpy.mockRestore()
+      Reflect.deleteProperty(window, 'orinDesktop')
+      vi.useRealTimers()
+    }
+  })
 })

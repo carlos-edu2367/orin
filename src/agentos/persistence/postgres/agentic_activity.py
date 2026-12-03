@@ -12,6 +12,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos import fast_json
 from agentos.agentic.events import AgentActivityEvent, AgentActivityEventType
 from agentos.agentic.models import (
     MAX_ACTION_DEPTH,
@@ -266,7 +267,17 @@ class PostgresAgenticActivityStore:
                         raise ValueError("event_id already exists with a different event") from None
                     return False
                 raise ValueError("conversation turn sequence already exists") from None
-            return True
+        try:
+            from agentos.events.signal_bus import get_activity_signal_bus
+
+            extra = [f"conversation:{event.conversation_id}"]
+            if event.execution_id:
+                extra.append(f"execution:{event.execution_id}")
+            get_activity_signal_bus().notify(f"user:{event.user_id}", extra_keys=extra)
+        except Exception:
+            # Never fail activity persistence because of a wakeup hint.
+            pass
+        return True
 
     append = record_event
     insert = record_event
@@ -348,7 +359,7 @@ class PostgresAgenticActivityStore:
                 raise ValueError
             body, signature = raw[:-33], raw[-32:]
             expected = hmac.new(self._cursor_secret, body, hashlib.sha256).digest()
-            payload = json.loads(body.decode())
+            payload = fast_json.loads(body)
             if not isinstance(payload, dict):
                 raise ValueError
             if (

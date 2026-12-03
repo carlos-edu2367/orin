@@ -54,3 +54,20 @@ def test_cli_writes_the_merged_manifest_to_stdout(tmp_path: Path):
     output = json.loads(result.stdout)
     assert output["version"] == "0.3.0"
     assert output["platforms"]["linux-x64"]["archive_url"] == "https://x/l.tar.gz"
+
+
+def test_merge_propagates_optional_archive_sig_urls():
+    windows = {
+        "version": "0.14.0",
+        "archive_url": "https://x/Orin-0.14.0-windows-x64.zip",
+        "archive_sha256": "a" * 64,
+        "archive_sig_url": "https://x/Orin-0.14.0-windows-x64.zip.sig",
+    }
+    linux = {
+        "archive_url": "https://x/Orin-0.14.0-linux-x64.tar.gz",
+        "archive_sha256": "b" * 64,
+        "archive_sig_url": "https://x/Orin-0.14.0-linux-x64.tar.gz.sig",
+    }
+    manifest = merge_manifest(windows, linux, release_url="https://x/releases/tag/v0.14.0")
+    assert manifest["archive_sig_url"] == windows["archive_sig_url"]
+    assert manifest["platforms"]["linux-x64"]["archive_sig_url"] == linux["archive_sig_url"]

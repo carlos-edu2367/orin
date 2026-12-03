@@ -27,21 +27,8 @@ try {
     $setup = Join-Path $root 'dist\OrinSetup.exe'
     if (-not (Test-Path $setup)) { throw 'OrinSetup.exe was not produced.' }
 
-    if ($env:ORIN_CODESIGN_PFX) {
-        $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
-        if (-not $signtool) {
-            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -like '*x64*' } | Select-Object -Last 1
-        }
-        if (-not $signtool) { throw 'ORIN_CODESIGN_PFX is set but signtool.exe was not found.' }
-        $path = if ($signtool -is [System.Management.Automation.ApplicationInfo]) { $signtool.Source } else { $signtool.FullName }
-        & $path sign /fd SHA256 /f $env:ORIN_CODESIGN_PFX /p $env:ORIN_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $setup
-        if ($LASTEXITCODE -ne 0) { throw 'Signing OrinSetup.exe failed.' }
-        Write-Host 'OrinSetup.exe signed.'
-    }
-    else {
-        Write-Warning 'OrinSetup.exe is NOT signed (ORIN_CODESIGN_PFX is not set); SmartScreen will warn users.'
-    }
+    & (Join-Path $PSScriptRoot 'sign-windows-binary.ps1') -TargetPath $setup
+    if ($LASTEXITCODE -ne 0) { throw 'Signing OrinSetup.exe failed.' }
 
     $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Host "Installer: $setup"

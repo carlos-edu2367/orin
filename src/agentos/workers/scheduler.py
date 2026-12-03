@@ -186,6 +186,15 @@ def _maybe_run_instruction_lint(
                 project_id=project_id,
                 dry_run=False,
             )
+            from agentos.api.memory_lint_routes import persist_instruction_lint_report
+
+            persist_instruction_lint_report(
+                engine,
+                user_id,
+                Path(workspace_root).as_posix(),
+                report,
+                now=current,
+            )
             reports.append(report)
             if report.contradictions:
                 logger.info(
@@ -203,12 +212,24 @@ def _maybe_run_instruction_lint(
     return reports
 
 
-def main() -> None:
+def run_scheduler_loop(
+    stop_event: object,
+    *,
+    engine: Engine | None = None,
+    configure_logging: bool = True,
+    poll_seconds: float = POLL_SECONDS,
+) -> None:
+    """Run the scheduled-chat and periodic maintenance loop until ``stop_event`` is set."""
+    import threading
     import time
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    settings = ProductionSettings()
-    engine = create_local_engine(settings.DATABASE_URL)
+    event = stop_event if isinstance(stop_event, threading.Event) else threading.Event()
+    if configure_logging:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    owns_engine = engine is None
+    if engine is None:
+        settings = ProductionSettings()
+        engine = create_local_engine(settings.DATABASE_URL)
     service = ScheduledChatService(engine)
     chat_store = PostgresChatStore(engine)
     quota_store = QuotaSnapshotStore(engine)
@@ -219,30 +240,44 @@ def main() -> None:
     lint_state = InstructionLintState()
     next_prune_mono = 0.0
     last_heartbeat_mono: float | None = None
-    while True:
-        try:
-            now_mono = time.monotonic()
-            if last_heartbeat_mono is None or now_mono - last_heartbeat_mono >= HEARTBEAT_REFRESH_SECONDS:
-                service.heartbeat("scheduled-chat-worker")
-                last_heartbeat_mono = now_mono
-            service.run_due(worker_id="scheduled-chat-worker", due_before=datetime.now(UTC))
-            next_prune_mono = _maybe_prune_activity_events(
-                chat_store,
-                now_mono=time.monotonic(),
-                next_prune_mono=next_prune_mono,
-                quota_store=quota_store,
-                memory_lifecycle=memory_lifecycle,
-                promotion_gate=promotion_gate,
-            )
-            next_pipeline_prune_mono = _maybe_prune_pipeline_runs(
-                pipeline_store,
-                now_mono=time.monotonic(),
-                next_prune_mono=next_pipeline_prune_mono,
-            )
-            _maybe_run_instruction_lint(engine, state=lint_state)
-        except Exception:
-            logging.getLogger("agentos.workers.scheduler").exception("scheduler tick failed")
-        time.sleep(POLL_SECONDS)
+    try:
+        while not event.is_set():
+            try:
+                now_mono = time.monotonic()
+                if last_heartbeat_mono is None or now_mono - last_heartbeat_mono >= HEARTBEAT_REFRESH_SECONDS:
+                    service.heartbeat("scheduled-chat-worker")
+                    last_heartbeat_mono = now_mono
+                service.run_due(worker_id="scheduled-chat-worker", due_before=datetime.now(UTC))
+                next_prune_mono = _maybe_prune_activity_events(
+                    chat_store,
+                    now_mono=time.monotonic(),
+                    next_prune_mono=next_prune_mono,
+                    quota_store=quota_store,
+                    memory_lifecycle=memory_lifecycle,
+                    promotion_gate=promotion_gate,
+                )
+                next_pipeline_prune_mono = _maybe_prune_pipeline_runs(
+                    pipeline_store,
+                    now_mono=time.monotonic(),
+                    next_prune_mono=next_pipeline_prune_mono,
+                )
+                _maybe_run_instruction_lint(engine, state=lint_state)
+            except Exception:
+                logging.getLogger("agentos.workers.scheduler").exception("scheduler tick failed")
+            if event.wait(poll_seconds):
+                break
+    finally:
+        if owns_engine:
+            try:
+                engine.dispose()
+            except Exception:
+                pass
+
+
+def main() -> None:
+    import threading
+
+    run_scheduler_loop(threading.Event(), engine=None, configure_logging=True)
 
 
 if __name__ == "__main__":

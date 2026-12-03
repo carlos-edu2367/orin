@@ -381,7 +381,8 @@ def test_wiring_enables_media_gate_per_model_and_text_only_stays_byte_for_byte_u
         model="gpt-oss-120b-medium",
         workspace_root=ws_root,
     )
-    assert len(claude_wiring.files) == 3
+    assert len([f for f in claude_wiring.files if ".agents" in f.parts]) == 3
+    assert (claude_dir / ".agy_home" / "mcp_config.json") in claude_wiring.files
     assert not (claude_dir / ".agents" / "hooks.json").exists()
     assert not (claude_dir / ".agents" / MEDIA_GATE_CONFIG_FILENAME).exists()
     assert (claude_dir / ".agents" / "agents" / "orin.md").read_bytes() == (
@@ -406,7 +407,8 @@ def test_wiring_enables_media_gate_per_model_and_text_only_stays_byte_for_byte_u
         model="google-antigravity/gemini-3.8-flash-medium",
         workspace_root=ws_root,
     )
-    assert len(gemini_wiring.files) == 5
+    assert len([f for f in gemini_wiring.files if ".agents" in f.parts]) == 5
+    assert (gemini_dir / ".agy_home" / "mcp_config.json") in gemini_wiring.files
     agent_md = gemini_dir / ".agents" / "agents" / "orin.md"
     settings_json = gemini_dir / ".agents" / "orin_settings.json"
     hooks_json = gemini_dir / ".agents" / "hooks.json"

@@ -42,6 +42,8 @@ class HookSpec:
     plugin_env: tuple[tuple[str, str], ...] = ()
     # W6: an SDK host's hook (type "callback"), answered by the host behind `orin code`.
     callback_id: str = ""
+    # R-20: opt-in raw tool_input for HTTP hooks (honored only for managed/user sources).
+    raw_tool_input: bool = False
 
     def identity(self) -> tuple[Any, ...]:
         return (self.event, self.type, self.command, self.url, self.prompt, self.matcher, self.plugin_root, self.callback_id, self.agent)
@@ -98,7 +100,13 @@ def _entry(event: HookEvent, matcher: str, source: str, raw: Any) -> HookSpec | 
         headers = raw.get("headers") if isinstance(raw.get("headers"), Mapping) else {}
         pairs = tuple((str(key)[:200], str(value)[:4000]) for key, value in headers.items() if isinstance(value, (str, int, float)))
         allowed = tuple(str(item) for item in raw.get("allowedEnvVars") or () if isinstance(item, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", item))
-        return HookSpec(**common, url=url.strip(), headers=pairs, allowed_env_vars=allowed)
+        return HookSpec(
+            **common,
+            url=url.strip(),
+            headers=pairs,
+            allowed_env_vars=allowed,
+            raw_tool_input=raw.get("rawToolInput") is True,
+        )
     prompt = raw.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_TEXT:
         return f"{kind} hook needs a non-empty 'prompt'"

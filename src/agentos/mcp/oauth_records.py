@@ -49,6 +49,7 @@ class McpOAuthClient:
     client_secret: str | None
     token_endpoint_auth_method: str
     redirect_uri: str
+    iss_required: bool = False
 
     def provider_config(self) -> OAuthProviderConfig:
         return OAuthProviderConfig(
@@ -91,6 +92,7 @@ class McpOAuthRecords:
             revocation_endpoint=row["revocation_endpoint"], resource=str(row["resource"]), scope=row["scope"],
             client_id=str(row["client_id"]), client_secret=_cipher().decrypt(secret) if secret else None,
             token_endpoint_auth_method=str(row["token_endpoint_auth_method"]), redirect_uri=str(row["redirect_uri"]),
+            iss_required=bool(row.get("iss_required", False)),
         )
 
     def save_client(self, client: McpOAuthClient) -> None:
@@ -103,6 +105,7 @@ class McpOAuthRecords:
                 resource=client.resource, scope=client.scope, client_id=client.client_id,
                 client_secret_ciphertext=_cipher().encrypt(client.client_secret) if client.client_secret else None,
                 token_endpoint_auth_method=client.token_endpoint_auth_method, redirect_uri=client.redirect_uri,
+                iss_required=bool(client.iss_required),
                 created_at=now, updated_at=now,
             ))
 

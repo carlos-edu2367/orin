@@ -182,6 +182,8 @@ def test_removing_a_server_removes_its_oauth_rows(service):
 
 
 def test_propose_hydrates_transport_and_command_from_catalog_id(service):
+    from agentos.mcp.catalog import PLAYWRIGHT_MCP_PACKAGE
+
     created = service.propose({
         "user_id": "u1",
         "catalog_id": "playwright",
@@ -190,7 +192,7 @@ def test_propose_hydrates_transport_and_command_from_catalog_id(service):
     assert created["catalog_id"] == "playwright"
     assert created["transport"] == "stdio"
     assert created["command"] == "npx"
-    assert "@playwright/mcp@latest" in created["args"]
+    assert PLAYWRIGHT_MCP_PACKAGE in created["args"]
     assert created["secret_names"] == []
 
 

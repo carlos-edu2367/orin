@@ -213,3 +213,275 @@ def test_a_manual_compaction_still_covers_the_whole_history() -> None:
     history = store.history_for_turn(nxt)
     assert history[0]["role"] == "system" and _fact_numbers(history[:1]) == {1, 2, 3}
     assert not [item for item in history[1:] if "FACT-1" in str(item["content"]) or "FACT-2" in str(item["content"]) or "FACT-3" in str(item["content"])]
+
+
+def test_compaction_records_real_trigger_window_max_context_and_char_cap() -> None:
+    """R-11: every compaction path records real trigger, context_window_tokens, max_context_tokens and char_cap."""
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from agentos.agentic.native_turn import NativeTurnRunner, _RunnerSink
+    from agentos.agentic.runtime import COMPACTION_TRIGGERS
+    from agentos.persistence.postgres.schema import conversation_compact_boundaries
+
+    assert {"char_cap", "threshold", "pre85", "overflow", "manual", "cli", "auto"} <= COMPACTION_TRIGGERS
+
+    class _TelemetryStore(_Loads):
+        def __init__(self, chat_store: PostgresChatStore, turn: dict) -> None:
+            super().__init__(chat_store, turn)
+            self.events: list[tuple[str, dict]] = []
+
+        def lifecycle(self, turn, state, **payload) -> None:
+            self.events.append((state, dict(payload)))
+
+        def effect_finished(self, *args, **kwargs) -> None:
+            pass
+
+    def _seed_conversation(chat_store: PostgresChatStore, prefix: str, turns: int = 8, payload_chars: int = 1200) -> tuple[str, dict]:
+        conv_id = None
+        for idx in range(1, turns + 1):
+            t = _turn(chat_store, f"{prefix}-user-{idx} " + "x" * payload_chars, f"{prefix}-k-{idx}", conv_id)
+            conv_id = str(t["conversation_id"])
+            chat_store.delta(t, f"{prefix}-assistant-{idx} " + "y" * payload_chars)
+            chat_store.finish(t)
+        active = _turn(chat_store, f"{prefix}-current", f"{prefix}-k-cur", conv_id)
+        return str(conv_id), active
+
+    def _boundary_rows(chat_store: PostgresChatStore, conversation_id: str) -> list[dict]:
+        with chat_store._engine.connect() as conn:
+            rows = conn.execute(
+                select(conversation_compact_boundaries)
+                .where(conversation_compact_boundaries.c.conversation_id == conversation_id)
+                .order_by(conversation_compact_boundaries.c.id.asc())
+            ).mappings().all()
+            return [dict(r) for r in rows]
+
+    # 1) threshold (via _maybe_compact: microcompact + compact, char_cap=None)
+    db1 = _db_store()
+    conv1, turn1 = _seed_conversation(db1, "thr", turns=8, payload_chars=800)
+    wrap1 = _TelemetryStore(db1, turn1)
+    rt1 = AgenticTurnRuntime(
+        store=wrap1,
+        provider=Summarizer(),
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=3_000, context_window_tokens=10_000),
+    )
+    msgs1 = list(db1.history_for_turn(turn1))
+    # Insert 20 distinct bulky tool results so _dedupe_stale_reads leaves them intact and _microcompact fires
+    tool_msgs: list[dict[str, object]] = []
+    for idx in range(20):
+        tool_msgs.append(
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"tc{idx}",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": f'{{"path": "f{idx}.py"}}'},
+                    }
+                ],
+            }
+        )
+        tool_msgs.append({"role": "tool", "tool_call_id": f"tc{idx}", "content": f"tool-{idx} " + "z" * 600})
+    msgs1 = msgs1[:-1] + tool_msgs + msgs1[-1:]
+    rt1._pinned_index = len(msgs1) - 1
+    rt1._maybe_compact(msgs1, turn1, [])
+
+    rows1 = _boundary_rows(db1, conv1)
+    micro_rows = [r for r in rows1 if r["kind"] == "microcompact"]
+    compact_rows = [r for r in rows1 if r["kind"] == "compact"]
+    assert micro_rows and micro_rows[0]["compact_trigger"] == "threshold"
+    assert micro_rows[0]["context_window_tokens"] == 10_000
+    assert micro_rows[0]["max_context_tokens"] == 3_000
+    assert micro_rows[0]["char_cap"] is None
+    assert compact_rows and compact_rows[0]["compact_trigger"] == "threshold"
+    assert compact_rows[0]["context_window_tokens"] == 10_000
+    assert compact_rows[0]["max_context_tokens"] == 3_000
+    assert compact_rows[0]["char_cap"] is None
+    ev1 = [p for s, p in wrap1.events if s == "context_compacted"]
+    assert ev1 and ev1[0]["trigger"] == "threshold"
+    assert ev1[0]["context_window_tokens"] == 10_000
+    assert ev1[0]["max_context_tokens"] == 3_000
+    assert ev1[0]["char_cap"] is None
+    assert ev1[0]["provider"] == turn1["provider"] and ev1[0]["model_id"] == turn1["model_id"]
+
+    # 2) char_cap (via NativeTurnRunner._compact_prior_history: prior_chars > char_cap, estimate < trigger)
+    db2 = _db_store()
+    conv2, turn2 = _seed_conversation(db2, "cap", turns=8, payload_chars=2_500)
+    wrap2 = _TelemetryStore(db2, turn2)
+    caps_provider = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=30_000, history_in_system_prompt=False)),
+    )
+    rt2 = AgenticTurnRuntime(
+        store=wrap2,
+        provider=caps_provider,
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=200_000, context_window_tokens=250_000),
+    )
+    msgs2 = list(db2.history_for_turn(turn2))
+    rt2._pinned_index = len(msgs2) - 1
+    runner2 = NativeTurnRunner(
+        rt2, caps_provider, turn2, turn_id=str(turn2["turn_id"]), messages=msgs2, deadline=datetime.now(UTC) + timedelta(minutes=5)
+    )
+    expected_cap2 = runner2._prior_history_char_cap()
+    assert expected_cap2 is not None
+    assert runner2._compact_prior_history([]) is True
+    rows2 = _boundary_rows(db2, conv2)
+    assert rows2 and rows2[-1]["compact_trigger"] == "char_cap"
+    assert rows2[-1]["context_window_tokens"] == 250_000
+    assert rows2[-1]["max_context_tokens"] == 200_000
+    assert rows2[-1]["char_cap"] == expected_cap2
+    ev2 = [p for s, p in wrap2.events if s == "context_compacted"]
+    assert ev2 and ev2[-1]["trigger"] == "char_cap" and ev2[-1]["char_cap"] == expected_cap2
+
+    # 3) pre85 (via NativeTurnRunner._build_initial_user_content)
+    db3 = _db_store()
+    conv3, turn3 = _seed_conversation(db3, "pre", turns=8, payload_chars=1_200)
+    wrap3 = _TelemetryStore(db3, turn3)
+    provider3 = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=None, history_in_system_prompt=False)),
+    )
+    rt3 = AgenticTurnRuntime(
+        store=wrap3,
+        provider=provider3,
+        context_reporting=True,
+        autocompact=2_000,
+        limits=AgenticLimits(max_context_tokens=6_000, context_window_tokens=8_000),
+    )
+    msgs3 = list(db3.history_for_turn(turn3))
+    rt3._pinned_index = len(msgs3) - 1
+    runner3 = NativeTurnRunner(
+        rt3, provider3, turn3, turn_id=str(turn3["turn_id"]), messages=msgs3, deadline=datetime.now(UTC) + timedelta(minutes=5)
+    )
+    runner3._build_initial_user_content([])
+    rows3 = _boundary_rows(db3, conv3)
+    assert rows3 and rows3[-1]["compact_trigger"] == "pre85"
+    assert rows3[-1]["context_window_tokens"] == 8_000
+    assert rows3[-1]["max_context_tokens"] == 6_000
+    assert rows3[-1]["char_cap"] is None
+    ev3 = [p for s, p in wrap3.events if s == "context_compacted"]
+    assert ev3 and ev3[-1]["trigger"] == "pre85" and ev3[-1]["context_window_tokens"] == 8_000
+
+    # 4a) overflow via runtime._force_compact (char_cap=None)
+    db4a = _db_store()
+    conv4a, turn4a = _seed_conversation(db4a, "ovf-rt", turns=8, payload_chars=600)
+    wrap4a = _TelemetryStore(db4a, turn4a)
+    rt4a = AgenticTurnRuntime(
+        store=wrap4a,
+        provider=Summarizer(),
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=16_000, context_window_tokens=32_000),
+    )
+    msgs4a = list(db4a.history_for_turn(turn4a))
+    rt4a._pinned_index = len(msgs4a) - 1
+    assert rt4a._force_compact(msgs4a, turn4a, []) is True
+    rows4a = _boundary_rows(db4a, conv4a)
+    assert rows4a and rows4a[-1]["compact_trigger"] == "overflow"
+    assert rows4a[-1]["context_window_tokens"] == 32_000
+    assert rows4a[-1]["max_context_tokens"] == 16_000
+    assert rows4a[-1]["char_cap"] is None
+    ev4a = [p for s, p in wrap4a.events if s == "context_compacted"]
+    assert ev4a and ev4a[-1]["trigger"] == "overflow" and ev4a[-1]["char_cap"] is None
+
+    # 4b) overflow via native_turn._recover_context_overflow (with char_cap)
+    db4b = _db_store()
+    conv4b, turn4b = _seed_conversation(db4b, "ovf-nt", turns=8, payload_chars=600)
+    wrap4b = _TelemetryStore(db4b, turn4b)
+    provider4b = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=40_000, history_in_system_prompt=False)),
+    )
+    rt4b = AgenticTurnRuntime(
+        store=wrap4b,
+        provider=provider4b,
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=24_000, context_window_tokens=32_000),
+    )
+    msgs4b = list(db4b.history_for_turn(turn4b))
+    rt4b._pinned_index = len(msgs4b) - 1
+    runner4b = NativeTurnRunner(
+        rt4b, provider4b, turn4b, turn_id=str(turn4b["turn_id"]), messages=msgs4b, deadline=datetime.now(UTC) + timedelta(minutes=5)
+    )
+    fake_executor = SimpleNamespace(drain=lambda **_: None, handle=None, _in_flight=0)
+    real_sink = _RunnerSink(runner4b, fake_executor)  # type: ignore[arg-type]
+    assert runner4b._recover_context_overflow(
+        RuntimeError("prompt is too long: 35000 tokens > 32000 maximum"),
+        fake_executor,  # type: ignore[arg-type]
+        real_sink,
+        None,
+        [],
+    ) is True
+    rows4b = _boundary_rows(db4b, conv4b)
+    expected_cap4b = runner4b._prior_history_char_cap()
+    assert rows4b and rows4b[-1]["compact_trigger"] == "overflow"
+    assert rows4b[-1]["context_window_tokens"] == 32_000
+    assert rows4b[-1]["max_context_tokens"] == 24_000
+    assert rows4b[-1]["char_cap"] == expected_cap4b
+    ev4b = [p for s, p in wrap4b.events if s == "context_compacted"]
+    assert ev4b and ev4b[-1]["trigger"] == "overflow" and ev4b[-1]["char_cap"] == expected_cap4b
+
+    # 5) manual (via /compact turn)
+    db5 = _db_store()
+    conv5, prev5 = _seed_conversation(db5, "man", turns=4, payload_chars=400)
+    db5.finish(prev5)
+    cmd5 = _turn(db5, "/compact", "man-cmd", conv5)
+    wrap5 = _TelemetryStore(db5, cmd5)
+    rt5 = AgenticTurnRuntime(
+        store=wrap5,
+        provider=Summarizer(),
+        compact_request="",
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=50_000, context_window_tokens=100_000),
+    )
+    assert rt5.run(str(cmd5["turn_id"])).state == "completed"
+    rows5 = _boundary_rows(db5, conv5)
+    assert rows5 and rows5[-1]["compact_trigger"] == "manual"
+    assert rows5[-1]["context_window_tokens"] == 100_000
+    assert rows5[-1]["max_context_tokens"] == 50_000
+    assert rows5[-1]["char_cap"] is None
+    ev5 = [p for s, p in wrap5.events if s == "context_compacted"]
+    assert ev5 and ev5[-1]["trigger"] == "manual" and ev5[-1]["context_window_tokens"] == 100_000
+
+    # 6) cli (via _RunnerSink.on_compacted: records boundary with summary=None, through_sequence=None)
+    db6 = _db_store()
+    conv6, turn6 = _seed_conversation(db6, "cli", turns=3, payload_chars=300)
+    wrap6 = _TelemetryStore(db6, turn6)
+    provider6 = SimpleNamespace(
+        stream=Summarizer().stream,
+        adapter=SimpleNamespace(capabilities=SimpleNamespace(max_user_message_bytes=50_000, history_in_system_prompt=False)),
+    )
+    rt6 = AgenticTurnRuntime(
+        store=wrap6,
+        provider=provider6,
+        context_reporting=True,
+        limits=AgenticLimits(max_context_tokens=180_000, context_window_tokens=200_000),
+    )
+    msgs6 = list(db6.history_for_turn(turn6))
+    runner6 = NativeTurnRunner(
+        rt6, provider6, turn6, turn_id=str(turn6["turn_id"]), messages=msgs6, deadline=datetime.now(UTC) + timedelta(minutes=5)
+    )
+    sink6 = _RunnerSink(runner6, SimpleNamespace(_in_flight=0, handle=None))  # type: ignore[arg-type]
+    sink6.on_compacted()
+    rows6 = _boundary_rows(db6, conv6)
+    expected_cap6 = runner6._prior_history_char_cap()
+    assert rows6 and rows6[-1]["compact_trigger"] == "cli"
+    assert rows6[-1]["summary"] is None
+    assert rows6[-1]["through_sequence"] is None
+    assert rows6[-1]["post_tokens"] is None
+    assert rows6[-1]["pre_tokens"] > 0
+    assert rows6[-1]["context_window_tokens"] == 200_000
+    assert rows6[-1]["max_context_tokens"] == 180_000
+    assert rows6[-1]["char_cap"] == expected_cap6
+    # Verify summary=None/through_sequence=None does NOT interfere with history_for_turn reconstruction
+    history6 = db6.history_for_turn(turn6)
+    assert any("cli-user-1" in str(m.get("content") or "") for m in history6)
+    ev6 = [p for s, p in wrap6.events if s == "context_compacted"]
+    assert ev6 and ev6[-1]["trigger"] == "cli"
+    assert ev6[-1]["context_window_tokens"] == 200_000
+    assert ev6[-1]["max_context_tokens"] == 180_000
+    assert ev6[-1]["char_cap"] == expected_cap6

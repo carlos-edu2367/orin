@@ -39,6 +39,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     items: [
       { id: 'skills', label: 'Skills', path: '/settings/skills', lede: 'Procedimentos que o agente carrega quando a tarefa pede.', badge: 'skills' },
       { id: 'mcp', label: 'MCP', path: '/settings/mcp', lede: 'Servidores MCP conectados e as tools que cada um publica.', badge: 'mcp' },
+      { id: 'web-search', label: 'Pesquisa web', path: '/settings/web-search', lede: 'Configure um provedor opt-in de busca web com chave cifrada no cofre.' },
       { id: 'plugins', label: 'Plugins', path: '/settings/plugins', lede: 'Pacotes instalados e o que cada um contribui.', badge: 'plugins' },
     ],
   },

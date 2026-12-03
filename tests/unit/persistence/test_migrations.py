@@ -116,3 +116,29 @@ def test_migration_0046_creates_accounts_and_session_expiry():
     assert {"users", "instance_setup", "auth_login_attempts"} <= tables
     columns = {column["name"] for column in inspect(engine).get_columns("security_sessions")}
     assert {"expires_at", "last_seen_at"} <= columns
+
+
+def test_migration_0069_compaction_telemetry_upgrade_downgrade_cycle(tmp_path):
+    from agentos.persistence.postgres.migrate import downgrade
+
+    db_path = tmp_path / "m0069.db"
+    engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    telemetry_cols = {"context_window_tokens", "max_context_tokens", "char_cap"}
+    try:
+        upgrade(engine, "0068_user_agent_access_mode")
+        cols_0068 = {c["name"] for c in inspect(engine).get_columns("conversation_compact_boundaries")}
+        assert not (telemetry_cols & cols_0068)
+
+        upgrade(engine, "0069_compaction_telemetry")
+        cols_0069 = {c["name"] for c in inspect(engine).get_columns("conversation_compact_boundaries")}
+        assert telemetry_cols <= cols_0069
+
+        downgrade(engine, "0068_user_agent_access_mode")
+        cols_back = {c["name"] for c in inspect(engine).get_columns("conversation_compact_boundaries")}
+        assert not (telemetry_cols & cols_back)
+
+        upgrade(engine, "0069_compaction_telemetry")
+        cols_reup = {c["name"] for c in inspect(engine).get_columns("conversation_compact_boundaries")}
+        assert telemetry_cols <= cols_reup
+    finally:
+        engine.dispose()

@@ -108,12 +108,18 @@ def sqlite_probe(dsn: str) -> ProbeResult:
         return ProbeResult(False, f"SQLite unavailable ({type(error).__name__})")
 
 
+def readyz_probe(base_url: str, *, timeout: float = 3.0) -> ProbeResult:
+    """Check ``/readyz`` readiness endpoint (database & dependencies reachable)."""
+    return http_probe(f"{base_url.rstrip('/')}/readyz", timeout=timeout)
+
+
 def heartbeat_probe(
     dsn: str,
     components: tuple[str, ...],
     *,
     maximum_age: timedelta = timedelta(seconds=30),
     minimum_updated_at: datetime | None = None,
+    engine=None,
 ) -> ProbeResult:
     """Whether the given runtime components reported in recently.
 
@@ -127,9 +133,10 @@ def heartbeat_probe(
         from agentos.persistence.postgres.schema import runtime_heartbeats
         from agentos.persistence.sqlite import create_local_engine
 
-        engine = create_local_engine(dsn)
+        owns_engine = engine is None
+        resolved_engine = engine if engine is not None else create_local_engine(dsn)
         try:
-            with engine.connect() as connection:
+            with resolved_engine.connect() as connection:
                 rows = dict(
                     connection.execute(
                         select(runtime_heartbeats.c.component, runtime_heartbeats.c.updated_at).where(
@@ -138,7 +145,8 @@ def heartbeat_probe(
                     ).all()
                 )
         finally:
-            engine.dispose()
+            if owns_engine:
+                resolved_engine.dispose()
     except Exception as error:
         return ProbeResult(False, f"heartbeat table unreadable ({type(error).__name__})")
 

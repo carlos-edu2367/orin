@@ -82,6 +82,27 @@ def clean_model_id(model: str | None) -> str | None:
     return cleaned
 
 
+_OFFICIAL_ANTHROPIC_HOSTS: frozenset[str] = frozenset({"api.anthropic.com", "anthropic.com"})
+
+
+def should_enable_tool_search(source_env: Mapping[str, str] | None = None) -> bool:
+    """Enable Claude CLI native tool search only when no custom ANTHROPIC_BASE_URL is active (R-58)."""
+    from urllib.parse import urlsplit
+
+    env = os.environ if source_env is None else source_env
+    force_raw = str(env.get("ORIN_FORCE_TOOL_SEARCH", "") or "").strip().lower()
+    if force_raw in {"1", "true", "yes", "on"}:
+        return True
+    raw_base = str(env.get("ANTHROPIC_BASE_URL", "") or "").strip()
+    if not raw_base:
+        return True
+    try:
+        host = (urlsplit(raw_base).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in _OFFICIAL_ANTHROPIC_HOSTS
+
+
 def build_isolated_claude_env(
     base_env: Mapping[str, str] | None = None,
     *,
@@ -102,6 +123,10 @@ def build_isolated_claude_env(
     isolated["PYTHONIOENCODING"] = "utf-8"
     isolated["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     isolated["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1"
+    if should_enable_tool_search(source):
+        isolated["ENABLE_TOOL_SEARCH"] = "1"
+    else:
+        isolated.pop("ENABLE_TOOL_SEARCH", None)
     if max_output_tokens is not None:
         if (
             not isinstance(max_output_tokens, int)

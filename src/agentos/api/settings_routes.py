@@ -96,6 +96,35 @@ class TrustedFolderChange(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
 
 
+class CandidateRulesPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    allow: list[str] = Field(default_factory=list, max_length=128)
+    ask: list[str] = Field(default_factory=list, max_length=128)
+    deny: list[str] = Field(default_factory=list, max_length=128)
+
+
+class PermissionWhatIfRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_id: str | None = Field(default=None, max_length=200)
+    tool_name: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    mode: str = Field(default="ask_permissions", max_length=64)
+    initiator_kind: Literal["person", "schedule", "subagent", "channel", "webhook", "mcp"] = "person"
+    turn_tainted: bool = False
+    taint_policy: Literal["audit", "enforce", "off"] = "audit"
+    plan_mode_active: bool = False
+    policy_tags: list[str] = Field(default_factory=list, max_length=32)
+    candidate_rules: CandidateRulesPayload | None = None
+
+
+class PermissionBacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    conversation_id: str | None = Field(default=None, max_length=200)
+    candidate_rules: CandidateRulesPayload
+    days: int = Field(default=30, ge=1, le=90)
+    limit: int = Field(default=5000, ge=1, le=5000)
+
+
 def _rejected(error: SettingsRejected) -> JSONResponse:
     return JSONResponse(
         {"error": {"code": error.code, "category": "VALIDATION", "message_key": error.code, "retryable": False,
@@ -636,6 +665,63 @@ def register_settings_routes(
                 raise ApplicationNotFoundError("conversation folder")
             change_mcp_approval(root, trusted, payload)
             return mcp_report(root, trusted, personal=services.capabilities.host_folders)
+
+        return JSONResponse(await run_in_threadpool(_sync))
+
+    @app.post("/v1/settings/permissions/what-if")
+    async def simulate_permission_what_if(payload: PermissionWhatIfRequest, request: Request) -> JSONResponse:
+        from agentos.permissions.engine import PermissionEngine
+        from agentos.permissions.simulator import simulate_what_if, validate_candidate_rules
+
+        def _sync() -> dict[str, object]:
+            principal = owner(request, mutable=False, purpose="settings.permissions.what_if")
+            root, trusted = folder_of(principal, payload.conversation_id)
+            candidate_dict = payload.candidate_rules.model_dump() if payload.candidate_rules else None
+            problems = validate_candidate_rules(candidate_dict)
+            if problems:
+                raise SettingsRejected("invalid_rule", problems)
+            settings = _settings(root, trusted)
+            engine = PermissionEngine(root or Path.cwd(), settings)
+            return simulate_what_if(
+                engine,
+                tool_name=payload.tool_name,
+                arguments=payload.arguments,
+                mode=payload.mode,
+                initiator_kind=payload.initiator_kind,
+                turn_tainted=payload.turn_tainted,
+                taint_policy=payload.taint_policy,
+                candidate_rules=candidate_dict,
+                policy_tags=tuple(payload.policy_tags),
+                plan_mode_active=payload.plan_mode_active,
+            )
+
+        return JSONResponse(await run_in_threadpool(_sync))
+
+    @app.post("/v1/settings/permissions/backtest")
+    async def run_permissions_backtest(payload: PermissionBacktestRequest, request: Request) -> JSONResponse:
+        from agentos.persistence.postgres.tool_activity import list_attempts_for_backtest
+        from agentos.permissions.engine import PermissionEngine
+        from agentos.permissions.simulator import run_rule_backtest, validate_candidate_rules
+        from .friend_routes import engine_from_services
+
+        def _sync() -> dict[str, object]:
+            principal = owner(request, mutable=False, purpose="settings.permissions.backtest")
+            root, trusted = folder_of(principal, payload.conversation_id)
+            candidate_dict = payload.candidate_rules.model_dump()
+            problems = validate_candidate_rules(candidate_dict)
+            if problems:
+                raise SettingsRejected("invalid_rule", problems)
+            db_engine = engine_from_services(services)
+            attempts = (
+                list_attempts_for_backtest(db_engine, principal.user_id, days=payload.days, limit=payload.limit)
+                if db_engine is not None
+                else []
+            )
+            settings = _settings(root, trusted)
+            perm_engine = PermissionEngine(root or Path.cwd(), settings)
+            result = run_rule_backtest(perm_engine, candidate_dict, attempts)
+            result["days"] = payload.days
+            return result
 
         return JSONResponse(await run_in_threadpool(_sync))
 

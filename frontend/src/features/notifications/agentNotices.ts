@@ -8,6 +8,12 @@ export type AgentNotice = {
   kind: AgentNoticeKind
   title: string
   body: string
+  conversationId?: string
+  projectId?: string | null
+  eventType?: string
+  turnId?: string
+  requestId?: string
+  dedupId?: string
 }
 
 export type AgentNoticeOptions = {
@@ -30,11 +36,114 @@ export type AgentNoticeContext = {
   system_notifications?: boolean
   notify_permissions?: boolean
   notify_completion?: boolean
+  conversationId?: string
+  projectId?: string | null
+  hasPendingAttention?: boolean
 }
 
 export type NoticeEventInput = Partial<ConversationActivityEvent> & {
   type: string
   eventId?: string
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+export function resolvePermissionRequestId(event: NoticeEventInput): string | undefined {
+  const permPayload = asRecord(event.payload?.permission_request)
+  return (
+    nonEmptyString(event.toolPermission?.requestId) ??
+    nonEmptyString(event.payload?.permission_request_id) ??
+    nonEmptyString(event.payload?.request_id) ??
+    nonEmptyString(permPayload?.request_id)
+  )
+}
+
+function isResolvedPermissionEvent(event: NoticeEventInput): boolean {
+  if (event.toolPermission?.state === 'allowed' || event.toolPermission?.state === 'denied') {
+    return true
+  }
+  const permPayload = asRecord(event.payload?.permission_request)
+  const rawState = nonEmptyString(permPayload?.state) ?? nonEmptyString(permPayload?.status)
+  return rawState === 'allowed' || rawState === 'denied' || rawState === 'resolved'
+}
+
+function resolveQuestionId(event: NoticeEventInput): string | undefined {
+  const fromPayload =
+    nonEmptyString(event.payload?.question_id) ??
+    nonEmptyString(event.payload?.question_batch_id) ??
+    nonEmptyString(event.payload?.prompt_id) ??
+    nonEmptyString(event.payload?.request_id)
+  if (fromPayload) return fromPayload
+  if (Array.isArray(event.questions) && event.questions.length > 0) {
+    const ids = event.questions
+      .map((item) => nonEmptyString(item?.id))
+      .filter((item): item is string => Boolean(item))
+    if (ids.length > 0) return ids.join(',')
+  }
+  if (Array.isArray(event.payload?.questions) && event.payload.questions.length > 0) {
+    const ids = (event.payload.questions as unknown[])
+      .map((item) => nonEmptyString(asRecord(item)?.id))
+      .filter((item): item is string => Boolean(item))
+    if (ids.length > 0) return ids.join(',')
+  }
+  return undefined
+}
+
+function resolveSubagentId(event: NoticeEventInput): string | undefined {
+  return (
+    nonEmptyString(event.agentId) ??
+    nonEmptyString(event.payload?.subagent_id) ??
+    nonEmptyString(event.payload?.agent_id)
+  )
+}
+
+function resolveStableDedupId(event: NoticeEventInput, kind: AgentNoticeKind): string | undefined {
+  const turnId = nonEmptyString(event.turnId)
+  if (event.type === 'tool.permission_required') {
+    const reqId = resolvePermissionRequestId(event)
+    return reqId ? `perm:${reqId}` : undefined
+  }
+  if (event.type === 'code_mode.decision_required') {
+    const reqId = resolvePermissionRequestId(event)
+    return reqId ? `decision:${reqId}` : undefined
+  }
+  if (event.type === 'turn.waiting_user') {
+    if (event.parentAgentId) {
+      const subId = resolveSubagentId(event)
+      if (!subId || !turnId) return undefined
+      const qId = resolveQuestionId(event)
+      return qId ? `subagent_wait:${subId}:${turnId}:${qId}` : `subagent_wait:${subId}:${turnId}`
+    }
+    const qId = resolveQuestionId(event)
+    return qId ? `question:${qId}` : undefined
+  }
+  if (event.type === 'host.request') {
+    const id = resolvePermissionRequestId(event) ?? resolveQuestionId(event)
+    return id ? `host:${id}` : undefined
+  }
+  if (event.type === 'workspace.trust_required') {
+    const trustPayload = asRecord(event.payload?.workspace_trust)
+    const path =
+      nonEmptyString(event.workspaceTrust?.path) ??
+      nonEmptyString(trustPayload?.path) ??
+      nonEmptyString(event.payload?.path)
+    return path ? `trust:${path}` : undefined
+  }
+  if (kind === 'done') {
+    return turnId ? `done:${turnId}` : undefined
+  }
+  if (kind === 'failed') {
+    return turnId ? `failed:${turnId}` : undefined
+  }
+  return undefined
 }
 
 function resolveActorName(event: NoticeEventInput): string {
@@ -68,7 +177,7 @@ function resolveToolName(event: NoticeEventInput): string | null {
   return null
 }
 
-function isUserFacingHostRequest(event: NoticeEventInput): boolean {
+export function isUserFacingHostRequest(event: NoticeEventInput): boolean {
   if (event.toolPermission) return true
   if (Array.isArray(event.questions) && event.questions.length > 0) return true
   const payload = event.payload
@@ -88,7 +197,7 @@ function candidateNotice(event: NoticeEventInput): AgentNotice | null {
 
   // 1. Attention events
   if (type === 'tool.permission_required') {
-    if (event.toolPermission?.state === 'allowed' || event.toolPermission?.state === 'denied') {
+    if (isResolvedPermissionEvent(event)) {
       return null
     }
     const actor = resolveActorName(event)
@@ -130,6 +239,9 @@ function candidateNotice(event: NoticeEventInput): AgentNotice | null {
   }
 
   if (type === 'code_mode.decision_required') {
+    if (isResolvedPermissionEvent(event)) {
+      return null
+    }
     return {
       kind: 'attention',
       title: 'Decisão necessária no Modo Code',
@@ -231,7 +343,7 @@ export function noticeForEvent(
   }
 
   const shownIds = ctx.shownIds ?? ctx.seenEventIds
-  const eventId = typeof event.eventId === 'string' && event.eventId.trim() ? event.eventId.trim() : null
+  const eventId = nonEmptyString(event.eventId) ?? null
   if (eventId && shownIds?.has(eventId)) {
     return null
   }
@@ -245,8 +357,11 @@ export function noticeForEvent(
   if ((notice.kind === 'done' || notice.kind === 'failed') && !notifyCompletion) {
     return null
   }
+  if (notice.kind === 'done' && ctx.hasPendingAttention === true) {
+    return null
+  }
 
-  const turnId = typeof event.turnId === 'string' && event.turnId.trim() ? event.turnId.trim() : '__turn__'
+  const turnId = nonEmptyString(event.turnId) ?? '__turn__'
   const codeDoneKey = `code_done:${turnId}`
 
   if (
@@ -268,5 +383,16 @@ export function noticeForEvent(
     shownIds.add(eventId)
   }
 
-  return notice
+  const scopedTurnId = nonEmptyString(event.turnId)
+  const scopedRequestId = resolvePermissionRequestId(event)
+  const scopedDedupId = resolveStableDedupId(event, notice.kind)
+
+  return {
+    ...notice,
+    ...(ctx.conversationId ? { conversationId: ctx.conversationId, eventType: event.type } : {}),
+    ...(ctx.projectId !== undefined ? { projectId: ctx.projectId } : {}),
+    ...(ctx.conversationId && scopedTurnId ? { turnId: scopedTurnId } : {}),
+    ...(ctx.conversationId && scopedRequestId ? { requestId: scopedRequestId } : {}),
+    ...(ctx.conversationId && scopedDedupId ? { dedupId: scopedDedupId } : {}),
+  }
 }

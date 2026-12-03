@@ -81,3 +81,55 @@ def test_malformed_json_becomes_no_results() -> None:
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=b"not-json")))
 
     assert BraveSearchClient("key", client).search("orin") == []
+
+
+def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
+    import sqlalchemy as sa
+    from agentos.agentic.web_search import (
+        PostgresWebSearchSettingsStore,
+        SEARCH_PROVIDERS,
+        SearchClient,
+        create_search_client_for_user,
+    )
+    from agentos.persistence.postgres.schema import metadata, web_search_settings
+    from agentos.persistence.provider_secrets import ProviderSecretCipher
+
+    engine = sa.create_engine(f"sqlite:///{(tmp_path / 'ws.db').as_posix()}", future=True)
+    metadata.create_all(engine)
+    cipher = ProviderSecretCipher("test-master-key-for-web-search")
+    store = PostgresWebSearchSettingsStore(engine, cipher=cipher)
+
+    # Disabled by default when no key and no env (D-08)
+    assert create_search_client_for_user(engine, "u1", env={}, cipher=cipher) is None
+    assert "brave" in SEARCH_PROVIDERS
+
+    # Stored key is encrypted in DB, never plaintext
+    saved = store.save("u1", provider="brave", enabled=True, api_key="bsa-super-secret", env={})
+    assert saved["enabled"] is True
+    assert saved["has_stored_key"] is True
+    assert saved["effective_active"] is True
+    assert "bsa-super-secret" not in str(saved)
+    with engine.connect() as conn:
+        raw = conn.execute(
+            sa.select(web_search_settings.c.api_key_ciphertext).where(web_search_settings.c.user_id == "u1")
+        ).scalar_one()
+    assert raw.startswith("enc:v1:")
+    assert "bsa-super-secret" not in raw
+
+    client = create_search_client_for_user(engine, "u1", env={}, cipher=cipher)
+    assert isinstance(client, BraveSearchClient)
+    assert isinstance(client, SearchClient)
+
+    # Deleting key falls back to env when env is set, else returns None
+    store.delete_key("u1", env={})
+    assert create_search_client_for_user(engine, "u1", env={}, cipher=cipher) is None
+    fallback_client = create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher)
+    assert isinstance(fallback_client, BraveSearchClient)
+
+    # Explicitly saving enabled=False without a stored key disables even env fallback
+    disabled = store.save("u1", provider="brave", enabled=False, api_key=None, env={"AGENTOS_SEARCH_API_KEY": "env-key"})
+    assert disabled["enabled"] is False
+    assert disabled["effective_active"] is False
+    assert create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher) is None
+    engine.dispose()
+

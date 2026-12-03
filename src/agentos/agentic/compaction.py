@@ -43,6 +43,23 @@ COMPACTION_INSTRUCTION = (
     "Write the summary in the same language the person uses in the conversation."
 )
 MICROCOMPACT_MARKER = "[microcompacted: an older tool result was cleared to save context; run the tool again if you need it]"
+MICROCOMPACT_MARKER_PREFIX = "[This result was cleared to make room in the conversation."
+
+
+def format_microcompact_marker(call_id: str, output_path: str | None = None) -> str:
+    """Structured reversible marker pointing the model to ``recall_earlier_results`` (R-19)."""
+    clean_id = str(call_id or "").strip() or "unknown"
+    return (
+        f'{MICROCOMPACT_MARKER_PREFIX} '
+        f'Call recall_earlier_results with call_id "{clean_id}" to read it again.]'
+    )
+
+
+def is_microcompact_marker(text: str) -> bool:
+    """True for both the reversible R-19 marker and legacy transcripts using ``MICROCOMPACT_MARKER``."""
+    if not isinstance(text, str):
+        return False
+    return text.startswith(MICROCOMPACT_MARKER_PREFIX) or text == MICROCOMPACT_MARKER
 
 COMPACT_RETAINED_USER_TOKENS = 16_000
 RETAINED_USER_REQUESTS_HEADING = "### Verbatim User Requests (authoritative)"
@@ -840,7 +857,7 @@ def dedupe_stale_reads_in_messages(
             )
             if (
                 not current_text
-                or current_text == MICROCOMPACT_MARKER
+                or is_microcompact_marker(current_text)
                 or current_text.startswith("[duplicate read elided:")
                 or current_text.startswith("[stale read elided:")
             ):
@@ -890,6 +907,9 @@ __all__ = [
     "COMPACTION_SECTIONS",
     "MAX_SINGLE_USER_REQUEST_CHARS",
     "MICROCOMPACT_MARKER",
+    "MICROCOMPACT_MARKER_PREFIX",
+    "format_microcompact_marker",
+    "is_microcompact_marker",
     "RETAINED_USER_REQUESTS_HEADING",
     "_stringify_content",
     "_truncate_single_user_request",

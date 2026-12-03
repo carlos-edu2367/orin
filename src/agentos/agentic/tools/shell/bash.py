@@ -51,6 +51,33 @@ from agentos.agentic.tools._shared import (
 from agentos.agentic.tools.public_names import public_name
 from agentos.agentic.tools.spec import ToolSpec, ToolInput
 
+_DANGEROUS_ANSI_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC
+    r"|\x1bP[^\x1b]*\x1b\\"               # DCS
+    r"|\x1b[\^_X][^\x1b]*\x1b\\"          # PM / APC / SOS
+)
+_ALL_ANSI_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1bP[^\x1b]*\x1b\\"
+    r"|\x1b[\^_X][^\x1b]*\x1b\\"
+    r"|\x1b\[[0-9;?]*[ -/]*[@-~]"
+)
+MAX_TERMINAL_OUTPUT_CHUNK = 16_384
+
+
+def sanitize_ansi_chunk(text: str) -> str:
+    """Preserve safe ANSI SGR color sequences while stripping dangerous OSC/DCS/APC control sequences (R-68)."""
+    if not text:
+        return ""
+    cleaned = _DANGEROUS_ANSI_RE.sub("", text)
+    if len(cleaned) > MAX_TERMINAL_OUTPUT_CHUNK:
+        cleaned = cleaned[-MAX_TERMINAL_OUTPUT_CHUNK:]
+    return cleaned
+
+
+def _strip_ansi_text(text: str) -> str:
+    return _ALL_ANSI_RE.sub("", text) if text else ""
+
 def _job_for(process: Any) -> Any:
     """Put a foreground command's process tree in a Windows Job Object, so a timeout reaches all of it.
 
@@ -382,21 +409,24 @@ class BashTools:
         self._resolve_cwd_after_command(command, working_directory, precheck=True, dialect=effective_dialect)
         tracking_since = time.monotonic()
         change_baseline = self.workspace.begin_change_tracking()
-        environment = {
-            **os.environ,
-            **self._extra_env,
-            "PYTHONIOENCODING": "utf-8",
-            "NO_COLOR": "1",
-            # A model cannot answer an interactive prompt, so an installer or
-            # scaffolding tool that would ask one must instead fail fast (with
-            # stdin closed below) or take its non-interactive default.
-            "CI": "1",
-            "npm_config_yes": "true",
-            "npm_config_fund": "false",
-            "npm_config_audit": "false",
-            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-            "DEBIAN_FRONTEND": "noninteractive",
-        }
+        from agentos.agentic.tools.shell.env import agent_process_environment
+
+        environment = agent_process_environment(
+            extra_env={
+                **self._extra_env,
+                "PYTHONIOENCODING": "utf-8",
+                "NO_COLOR": "1",
+                # A model cannot answer an interactive prompt, so an installer or
+                # scaffolding tool that would ask one must instead fail fast (with
+                # stdin closed below) or take its non-interactive default.
+                "CI": "1",
+                "npm_config_yes": "true",
+                "npm_config_fund": "false",
+                "npm_config_audit": "false",
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+                "DEBIAN_FRONTEND": "noninteractive",
+            }
+        )
         process_options: dict[str, Any] = {
             "shell": argv is None,
             "cwd": str(working_directory),
@@ -551,6 +581,8 @@ class BashTools:
                 next_cancel_check = 0.0
                 last_emit_at = 0.0
                 last_emitted_count = 0
+                last_chunk_emitted_count = 0
+                ansi_terminal_enabled = callable(self._on_tool_progress)
                 is_dev_server_cmd = bool(_DEV_SERVER_CMD_RE.search(command))
                 ready_match_at: float | None = None
                 detected_url: str | None = None
@@ -794,17 +826,25 @@ class BashTools:
 
                     if callable(self._on_tool_progress):
                         if current_count > last_emitted_count and tail_snapshot and (last_emitted_count == 0 or now - last_emit_at >= 0.25):
+                            with stream_lock:
+                                raw_new_chunk = "".join(live_parts[last_chunk_emitted_count:current_count]) if ansi_terminal_enabled else ""
+                                last_chunk_emitted_count = current_count
                             last_emitted_count = current_count
                             last_emit_at = now
+                            clean_tail = _strip_ansi_text(tail_snapshot)[-2000:].strip()
                             progress_payload = {
                                 "tool_name": tool_name,
                                 "tool_kind": "terminal",
                                 "invocation_id": getattr(self, "_active_invocation_id", None) or "",
                                 "command": command[:240],
                                 "description": clean_description,
-                                "output_tail": tail_snapshot,
+                                "output_tail": clean_tail,
                                 "elapsed_ms": int(elapsed * 1000),
                             }
+                            if ansi_terminal_enabled and raw_new_chunk:
+                                safe_chunk = sanitize_ansi_chunk(raw_new_chunk)
+                                if safe_chunk:
+                                    progress_payload["output_chunk"] = safe_chunk
                             try:
                                 try:
                                     self._on_tool_progress(tool_name,f"Executando: {(clean_description or command)[:60]}", progress_payload)
@@ -828,17 +868,24 @@ class BashTools:
                     with stream_lock:
                         current_count = len(live_parts)
                         tail_snapshot = "".join(live_parts)[-2000:].strip()
+                        raw_new_chunk = "".join(live_parts[last_chunk_emitted_count:current_count]) if ansi_terminal_enabled else ""
+                        last_chunk_emitted_count = current_count
                     if current_count > last_emitted_count and tail_snapshot:
                         elapsed = time.monotonic() - started_at
+                        clean_tail = _strip_ansi_text(tail_snapshot)[-2000:].strip()
                         progress_payload = {
                             "tool_name": tool_name,
                             "tool_kind": "terminal",
                             "invocation_id": getattr(self, "_active_invocation_id", None) or "",
                             "command": command[:240],
                             "description": clean_description,
-                            "output_tail": tail_snapshot,
+                            "output_tail": clean_tail,
                             "elapsed_ms": int(elapsed * 1000),
                         }
+                        if ansi_terminal_enabled and raw_new_chunk:
+                            safe_chunk = sanitize_ansi_chunk(raw_new_chunk)
+                            if safe_chunk:
+                                progress_payload["output_chunk"] = safe_chunk
                         try:
                             try:
                                 self._on_tool_progress(tool_name,f"Executando: {(clean_description or command)[:60]}", progress_payload)

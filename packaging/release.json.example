@@ -1,12 +1,14 @@
 {
-  "version": "0.1.0",
-  "archive_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.1.0/Orin-0.1.0-windows-x64.zip",
+  "version": "0.14.0",
+  "archive_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.14.0/Orin-0.14.0-windows-x64.zip",
   "archive_sha256": "replace-with-the-sha256-of-the-windows-zip",
-  "release_url": "https://github.com/carlos-edu2367/orin/releases/tag/v0.1.0",
+  "archive_sig_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.14.0/Orin-0.14.0-windows-x64.zip.sig",
+  "release_url": "https://github.com/carlos-edu2367/orin/releases/tag/v0.14.0",
   "platforms": {
     "linux-x64": {
-      "archive_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.1.0/Orin-0.1.0-linux-x64.tar.gz",
-      "archive_sha256": "replace-with-the-sha256-of-the-linux-tarball"
+      "archive_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.14.0/Orin-0.14.0-linux-x64.tar.gz",
+      "archive_sha256": "replace-with-the-sha256-of-the-linux-tarball",
+      "archive_sig_url": "https://github.com/carlos-edu2367/orin/releases/download/v0.14.0/Orin-0.14.0-linux-x64.tar.gz.sig"
     }
   }
 }

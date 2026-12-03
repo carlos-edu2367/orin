@@ -111,12 +111,27 @@ def _verify_custom_target_skill(user_id: str, target_skill_id: str, skill_librar
     raise SkillValidationError("Skill library does not support target skill verification.")
 
 
+def _normalize_operation_and_action(values: Mapping[str, Any]) -> tuple[str, str]:
+    """Normalize ``action`` (create|edit|remove) and ``operation`` (create|update|remove) retrocompatibly."""
+    raw_op = str(values.get("operation") or "").strip().lower()
+    raw_action = str(values.get("action") or "").strip().lower()
+    raw = raw_op or raw_action or "create"
+    if raw == "create":
+        return "create", "create"
+    if raw in {"edit", "update"}:
+        return "update", "edit"
+    if raw == "remove":
+        return "remove", "remove"
+    raise SkillValidationError(f"Unsupported skill proposal action/operation '{raw}'.")
+
+
 def validate_skill_proposal(
     values: Mapping[str, Any],
     *,
     user_id: str,
     skill_library: object | None = None,
     available_tools: Collection[str] | None = None,
+    require_evidence: bool = False,
 ) -> dict[str, Any]:
     """Dry-run validate a candidate skill proposal using ``build_validated_skill_command`` and safety rules."""
     if not isinstance(values, Mapping):
@@ -125,13 +140,44 @@ def validate_skill_proposal(
     if not clean_user:
         raise SkillValidationError("user_id is required.")
 
-    action = str(values.get("action") or "create").strip().lower()
-    if action not in {"create", "edit"}:
-        raise SkillValidationError(f"Unsupported skill proposal action '{action}'.")
+    operation, action = _normalize_operation_and_action(values)
 
     raw_target = values.get("target_skill_id")
     target_skill_id = str(raw_target).strip() if isinstance(raw_target, str) and raw_target.strip() else None
-    if action == "edit":
+
+    evidence = _clean_str_list(
+        values.get("evidence"),
+        field_name="evidence",
+        require_non_empty=bool(require_evidence or operation == "remove"),
+    )
+    for item in evidence:
+        _check_text_safety(item, field_name="evidence")
+
+    if operation == "remove":
+        if not target_skill_id:
+            raise SkillValidationError("Remove skill proposal requires target_skill_id.")
+        _verify_custom_target_skill(clean_user, target_skill_id, skill_library)
+        name = str(values.get("name") or target_skill_id).strip()[:128]
+        description = str(
+            values.get("description") or f"Remover skill customizada '{target_skill_id}'."
+        ).strip()[:2000]
+        _check_text_safety(name, field_name="name")
+        _check_text_safety(description, field_name="description")
+        return {
+            "action": "remove",
+            "operation": "remove",
+            "target_skill_id": target_skill_id,
+            "name": name,
+            "description": description,
+            "when_to_use": [],
+            "when_not_to_use": [],
+            "requires_tools": [],
+            "tags": [],
+            "instructions": "",
+            "evidence": evidence,
+        }
+
+    if operation == "update":
         if not target_skill_id:
             raise SkillValidationError("Edit skill proposal requires target_skill_id.")
         _verify_custom_target_skill(clean_user, target_skill_id, skill_library)
@@ -205,6 +251,7 @@ def validate_skill_proposal(
 
     return {
         "action": action,
+        "operation": operation,
         "target_skill_id": target_skill_id,
         "name": name,
         "description": description,
@@ -213,6 +260,7 @@ def validate_skill_proposal(
         "requires_tools": normalized_tools,
         "tags": tags,
         "instructions": instructions,
+        "evidence": evidence,
     }
 
 
@@ -279,12 +327,14 @@ class SkillProposalStore:
         conversation_id: str | None = None,
         skill_library: object | None = None,
         available_tools: Collection[str] | None = None,
+        require_evidence: bool = False,
     ) -> dict[str, Any]:
         validated = validate_skill_proposal(
             values,
             user_id=user_id,
             skill_library=skill_library,
             available_tools=available_tools,
+            require_evidence=require_evidence,
         )
         now_iso = datetime.now(UTC).isoformat()
         conv_id = (
@@ -312,11 +362,13 @@ class SkillProposalStore:
             record: dict[str, Any] = {
                 "proposal_id": f"sprop_{uuid.uuid4().hex[:16]}",
                 "action": validated["action"],
+                "operation": validated["operation"],
                 "target_skill_id": validated["target_skill_id"],
                 "name": validated["name"],
                 "description": validated["description"],
                 "when_to_use": validated["when_to_use"],
                 "when_not_to_use": validated["when_not_to_use"],
+                "evidence": validated["evidence"],
                 "requires_tools": validated["requires_tools"],
                 "tags": validated["tags"],
                 "instructions": validated["instructions"],
@@ -441,7 +493,14 @@ class SkillProposalStore:
                 available_tools=available_tools,
             )
 
-            if validated["action"] == "edit" and validated["target_skill_id"]:
+            if validated["operation"] == "remove" and validated["target_skill_id"]:
+                delete_fn = getattr(skill_library, "delete_custom_skill")
+                delete_fn(user_id, validated["target_skill_id"])
+                published: dict[str, Any] = {
+                    "id": validated["target_skill_id"],
+                    "removed": True,
+                }
+            elif validated["action"] == "edit" and validated["target_skill_id"]:
                 update_fn = getattr(skill_library, "update")
                 published = update_fn(
                     {

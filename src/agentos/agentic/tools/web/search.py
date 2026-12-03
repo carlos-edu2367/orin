@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentos.agentic.tools._shared import AgentToolError, _public_url, _TEXT, _schema
 from agentos.agentic.tools.spec import ToolSpec, ToolInput
+from agentos.permissions.taint import frame_untrusted_content
 
 MAX_SEARCH_DOMAINS = 20
 _DOMAIN = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -88,10 +89,15 @@ class WebSearchTools:
                 "payload": {"count": 0, "label": clean_query[:80]}, "tool_output": output,
             }
         body = "\n\n".join("\n".join(item) for item in safe_results)
+        framed = frame_untrusted_content(
+            body,
+            source_label=f"web_search ({clean_query[:80]})",
+            tag_prefix="search",
+        )
         return {
             "summary": f"Buscou na web: {len(safe_results)} {'resultado' if len(safe_results) == 1 else 'resultados'}",
-            "content": body,
-            "payload": {"count": len(safe_results), "label": clean_query[:80]},
+            "content": framed,
+            "payload": {"count": len(safe_results), "label": clean_query[:80], "untrusted_external": True},
             "tool_output": output,
         }
 

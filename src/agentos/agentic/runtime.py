@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import contextvars
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from itertools import count
 import hashlib
+from functools import lru_cache
 import inspect
 import json
 import os
@@ -53,11 +55,14 @@ from .compaction import (
 CODE_COMPACTION_SECTIONS = COMPACTION_SECTIONS
 CODE_COMPACTION_INSTRUCTION = COMPACTION_INSTRUCTION
 
+from agentos.permissions.outcomes import PERMISSION_REFUSAL_OUTCOME_CODES
+
 POLICY_REFUSAL_CODES = frozenset({
     "CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED", "CODE_PERMISSION_DENIED",
     "CODE_PLAN_MODE_READONLY", "CODE_PLAN_APPROVAL_REQUIRED",
+    "PHASE_TOOL_NOT_ALLOWED", "TOOL_NOT_ALLOWED",
     "STOPPED_BY_USER",
-})
+}) | PERMISSION_REFUSAL_OUTCOME_CODES
 
 MAX_PARALLEL_TOOLS = 8
 MAX_PARALLEL_SUBAGENT_TOOLS = max(8, int(os.environ.get("ORIN_MAX_CONCURRENT_SUBAGENTS", "16") or "16"))
@@ -69,12 +74,17 @@ RECENT_UNAGED_TOOL_RESULTS = 8
 MAX_STREAM_KEEPALIVE_STALL_SECONDS = 180.0
 MICROCOMPACT_TOOL_RESULT_CHARS = 3_000
 MICROCOMPACT_THRESHOLD = 0.65
-MICROCOMPACT_KEEP_RECENT = 16
+MICROCOMPACT_KEEP_RECENT = 10
+MICROCOMPACT_CLEAR_AT_LEAST_TOKENS = 20_000
+MICROCOMPACT_NEVER_CLEARED: frozenset[str] = frozenset({"search_mcp_tools", "recall_earlier_results"})
+CHARS_PER_TOKEN = 2.3
+MICROCOMPACT_PRUNING_STAGES: tuple[int, ...] = (10, 3, 1, 0)
 MICROCOMPACT_MIN_CHARS = 200
 AUTOCOMPACT_OUTPUT_RESERVE_TOKENS = 20_000
 AUTOCOMPACT_MARGIN_TOKENS = 13_000
 AUTOCOMPACT_WINDOW_FRACTION = 0.90
 AUTOCOMPACT_MAX_TOKENS = 400_000
+COMPACTION_TRIGGERS = frozenset({"char_cap", "threshold", "pre85", "overflow", "manual", "cli", "auto"})
 
 #
 PREFIX_CACHING_PROVIDERS = frozenset({"anthropic"})
@@ -82,18 +92,75 @@ CONTEXT_COMPACTION_THRESHOLD = 0.82
 CONTEXT_COMPACTION_KEEP_UNITS = 6
 PLAN_MODE_REMINDER_EVERY = 5
 TODO_REMINDER_EVERY = 8
-STATUS_NUDGE_MIN_TOOL_ROUNDS = 8
+STATUS_NUDGE_MIN_TOOL_ROUNDS = 5
 STATUS_NUDGE_WINDOW_SECONDS = 180.0
 STATUS_NUDGE_REMINDER = (
     "You have run several tool rounds without updating the user. "
     "Write one brief status line on your current phase and progress."
 )
+LAST_STEP_NOTICE = (
+    "You are on the penultimate step of this turn's budget. "
+    "Avoid starting new exploratory work; wrap up and prepare a clear final response."
+)
+PROMISE_NUDGE_REMINDER = (
+    "Your previous reply promised a next action instead of executing it. "
+    "Either invoke the needed tool right now or provide the concrete final answer directly."
+)
+NATIVE_COMPLETION_CHECKLIST_REMINDER = (
+    "Before concluding this native turn, verify your completion checklist: "
+    "(1) all requested changes are actually written and verified, "
+    "(2) no promised steps were left unexecuted, and "
+    "(3) report exact files and test results concisely."
+)
+_PROMISE_PATTERNS = (
+    "vou verificar",
+    "vou checar",
+    "vou analisar",
+    "vou rodar",
+    "vou executar",
+    "vou inspecionar",
+    "vou procurar",
+    "deixe-me verificar",
+    "deixa eu verificar",
+    "aguarde enquanto",
+    "i will check",
+    "i'll check",
+    "let me check",
+    "let me inspect",
+    "i will run",
+    "i'll run",
+    "i will verify",
+    "i'll verify",
+    "i'll look into",
+)
+
+
+def looks_like_unfulfilled_promise(text: str) -> bool:
+    """Detect a short reply that promises future tool work instead of doing it (R-48)."""
+    clean = " ".join(str(text or "").strip().split())
+    if not clean or len(clean) > 600 or "```" in str(text or ""):
+        return False
+    lowered = clean.lower()
+    return any(pat in lowered for pat in _PROMISE_PATTERNS)
+
+
+def build_native_completion_checklist(action_count: int, writes_count: int = 0) -> str | None:
+    """Return the native-runtime completion checklist reminder when work was performed (R-48)."""
+    if action_count <= 0 and writes_count <= 0:
+        return None
+    return NATIVE_COMPLETION_CHECKLIST_REMINDER
 PLAN_MODE_REMINDER = (
     "Plan mode is on: explore and read only, change nothing, and finish by presenting the plan with ExitPlanMode "
     "(exit_plan_mode) when it is ready."
 )
 BROWSER_TOOL_NAMES: frozenset[str] = frozenset()
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, CODE_MODE_CORE_TOOLS, tool_search_enabled
+from .tool_deferral import (
+    ALWAYS_LOADED_CODE_TOOLS,
+    CODE_MODE_CORE_TOOLS,
+    resolve_provider_tool_cap,
+    select_tools_for_request,
+    tool_search_enabled,
+)
 
 _PIN_UNSET = object()
 
@@ -332,6 +399,56 @@ def _accepts_call_id(invoke: Callable[..., object]) -> bool:
     return "call_id" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return kwarg in sig.parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+
+def _emit_store_delta(store: Any, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
+    if segment_id is not None and _callable_accepts_kwarg(store.delta, "segment_id"):
+        store.delta(turn, text, segment_id=segment_id)
+    else:
+        store.delta(turn, text)
+
+
+def _finish_store(
+    store: Any,
+    turn: dict[str, object],
+    *,
+    failed: bool = False,
+    code: str | None = None,
+    segments: Sequence[Mapping[str, object]] | None = None,
+) -> None:
+    kwargs: dict[str, object] = {}
+    if failed:
+        kwargs["failed"] = True
+    if code is not None:
+        kwargs["code"] = code
+    if segments is not None and _callable_accepts_kwarg(store.finish, "segments"):
+        kwargs["segments"] = list(segments)
+    store.finish(turn, **kwargs)
+
+
 class AgenticTurnRuntime:
     offered_tools: frozenset[str] | None = None
     withheld_tools: frozenset[str] = frozenset()
@@ -366,6 +483,7 @@ class AgenticTurnRuntime:
         fallback_models: tuple[str, ...] | list[str] = (),
         fallback_provider_factory: Callable[[str], object] | None = None,
         first_user_context: str = "",
+        memory_user_context: str = "",
         autocompact: object = "auto",
         prompt_renderer: Callable[[], str] | None = None,
         compact_request: str | None = None,
@@ -437,6 +555,7 @@ class AgenticTurnRuntime:
         self._fallback_models: list[str] = [str(model).strip() for model in fallback_models if str(model or "").strip()]
         self._fallback_provider_factory = fallback_provider_factory
         self.first_user_context = str(first_user_context or "")
+        self.memory_user_context = str(memory_user_context or "")
         self.autocompact = autocompact
         self._prompt_renderer = prompt_renderer
         self._stop_hook_active = False
@@ -445,9 +564,11 @@ class AgenticTurnRuntime:
         self._started_mono = time.monotonic()
         self._last_visible_text_at: datetime | None = None
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
         self._last_status_nudge_at: datetime | None = None
         self._max_tokens_recoveries = 0
         self._stream_resumes_used = 0
+        self._last_lifecycle_state: str | None = None
         self._tool_effects_lock = threading.Lock()
         self._in_flight_tool_effects: dict[str, str] = {}
         self._unknown_tool_effects: dict[str, str] = {}
@@ -489,6 +610,10 @@ class AgenticTurnRuntime:
         self._consecutive_tool_failures: dict[str, int] = {}
         self._succeeded_reads: dict[str, tuple[str, int]] = {}
         self._writes = 0
+        self._verified_at_change_events = 0
+        self._verify_repair_rounds = 0
+        self._pending_verification: Mapping[str, object] | None = None
+        self._pinned_index: object = _PIN_UNSET
         self._toolset_state_lock = threading.RLock()
 
     def close(self) -> None:
@@ -516,6 +641,7 @@ class AgenticTurnRuntime:
     def _note_visible_text(self) -> None:
         self._last_visible_text_at = self.clock()
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
 
     def _note_tool_round(self) -> None:
         if self._last_visible_text_at is None:
@@ -524,7 +650,11 @@ class AgenticTurnRuntime:
         self._maybe_add_status_nudge()
 
     def _maybe_add_status_nudge(self) -> None:
-        if self.reminders is None or self._silent_tool_rounds < STATUS_NUDGE_MIN_TOOL_ROUNDS:
+        if (
+            self.reminders is None
+            or self._progress_nudge_sent_in_streak
+            or self._silent_tool_rounds < STATUS_NUDGE_MIN_TOOL_ROUNDS
+        ):
             return
         now = self.clock()
         anchor = self._last_visible_text_at or self._started_at or now
@@ -537,6 +667,7 @@ class AgenticTurnRuntime:
             return
         if self.reminders.add("status_nudge", STATUS_NUDGE_REMINDER, key="status_nudge"):
             self._last_status_nudge_at = now
+            self._progress_nudge_sent_in_streak = True
 
     def _add_periodic_reminders(self) -> None:
         """Plan mode and an open todo list are restated every few model requests, as Claude Code does."""
@@ -943,10 +1074,45 @@ class AgenticTurnRuntime:
         try:
             return self._run_with_queued_count(turn_id, turn=resolved_turn)
         finally:
+            self._close_turn_browser_handoffs(
+                resolved_turn,
+                new_status="cancelled" if self.cancelled(resolved_turn) else "interrupted",
+            )
             if conv_id:
                 from .background_agents import BACKGROUND_AGENTS
 
                 BACKGROUND_AGENTS.end_turn(conv_id)
+
+    def _close_turn_browser_handoffs(
+        self,
+        turn: Mapping[str, object],
+        *,
+        new_status: str = "interrupted",
+    ) -> int:
+        """Mark any pending/taken handoff for ``turn`` as cancelled/interrupted on turn end (R3-B01)."""
+        turn_id = str(turn.get("turn_id") or "").strip()
+        if not turn_id:
+            return 0
+        conv_id = str(turn.get("conversation_id") or "").strip() or None
+        hstore = getattr(self.toolset, "_browser_handoff_store", None)
+        if hstore is None:
+            eng = (
+                getattr(getattr(self.toolset, "_chat_store", None), "engine", None)
+                or getattr(getattr(self.toolset, "_chat_store", None), "_engine", None)
+                or getattr(self.store, "engine", None)
+                or getattr(self.store, "_engine", None)
+            )
+            if eng is not None:
+                from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+
+                hstore = PostgresBrowserHandoffStore(eng)
+        close_fn = getattr(hstore, "close_turn_handoffs", None)
+        if callable(close_fn):
+            try:
+                return int(close_fn(turn_id=turn_id, conversation_id=conv_id, new_status=new_status) or 0)
+            except Exception:
+                return 0
+        return 0
 
     def _run_with_queued_count(self, turn_id: str, *, turn: dict[str, object] | None = None) -> AgenticRunResult:
         try:
@@ -975,6 +1141,7 @@ class AgenticTurnRuntime:
         self._started_mono = time.monotonic()
         self._last_visible_text_at: datetime | None = None
         self._silent_tool_rounds = 0
+        self._progress_nudge_sent_in_streak = False
         self._last_status_nudge_at: datetime | None = None
         self._max_tokens_recoveries = 0
         self._output_cap = None
@@ -1014,6 +1181,7 @@ class AgenticTurnRuntime:
         provider_retries = 0
         reactive_compacted = False
         empty_response_retries = 0
+        promise_nudge_retries = 0
         total_tokens = 0
         total_cost = Decimal("0")
         model_turns = 0
@@ -1041,8 +1209,47 @@ class AgenticTurnRuntime:
             if outcome is not None:
                 return outcome
 
+        _text_segment_index = 0
+        _text_segment_has_content = False
+        _thought_segment_index = 0
+        _thought_segment_has_content = False
+        _segments_by_id: dict[str, list[str]] = {}
+        _segment_order: list[str] = []
+
+        def _emit_text_seg(chunk: str) -> None:
+            nonlocal _text_segment_has_content
+            if not chunk:
+                return
+            msg_id = str(turn.get("assistant_message_id") or turn_id or "msg")
+            seg_id = f"text:{msg_id}:{_text_segment_index}"
+            _text_segment_has_content = True
+            if seg_id not in _segments_by_id:
+                _segments_by_id[seg_id] = []
+                _segment_order.append(seg_id)
+            _segments_by_id[seg_id].append(chunk)
+            _emit_store_delta(self.store, turn, chunk, segment_id=seg_id)
+
+        def _advance_segments() -> None:
+            nonlocal _text_segment_index, _text_segment_has_content, _thought_segment_index, _thought_segment_has_content
+            if _text_segment_has_content:
+                _text_segment_index += 1
+                _text_segment_has_content = False
+            if _thought_segment_has_content:
+                _thought_segment_index += 1
+                _thought_segment_has_content = False
+
+        def _finalized_segments() -> list[dict[str, object]] | None:
+            out = [
+                {"segment_id": sid, "kind": "text", "text": "".join(_segments_by_id[sid])}
+                for sid in _segment_order
+                if "".join(_segments_by_id.get(sid, ()))
+            ]
+            return out or None
+
         iterations = range(1, self.limits.max_iterations + 1) if self.limits.max_iterations is not None else count(1)
         for iteration in iterations:
+            if iteration > 1:
+                _advance_segments()
             self.counters.note_iteration()
             if self.cancelled(turn):
                 return self._cancel(turn, iteration, action_count)
@@ -1059,13 +1266,29 @@ class AgenticTurnRuntime:
                 (self.limits.max_iterations is not None and iteration == self.limits.max_iterations)
                 or (self.phases is not None and self.phases.is_final)
             )
+            penultimate_iteration = (
+                (self.limits.max_iterations is not None and self.limits.max_iterations >= 2 and iteration == self.limits.max_iterations - 1)
+                or (
+                    self.limits.safety_max_tool_rounds is not None
+                    and self.limits.safety_max_tool_rounds >= 2
+                    and tool_rounds == self.limits.safety_max_tool_rounds - 1
+                )
+            )
+            if penultimate_iteration and self.reminders is not None:
+                self.reminders.add("last_step_notice", LAST_STEP_NOTICE, key="last_step_notice")
             self._check_external_changes(turn)
             self._inject_reminders(messages)
+            self._sync_recall_tool_for_markers(messages)
             tool_schemas = self._tool_schemas(turn)
             if self._names is not None:
                 tool_schemas = self._names.schemas_out(tool_schemas)
+            recall_before = bool(getattr(self, "_recall_earlier_results_needed", False))
             self._dedupe_stale_reads(messages)
             self._maybe_compact(messages, turn, tool_schemas)
+            if not recall_before and bool(getattr(self, "_recall_earlier_results_needed", False)):
+                tool_schemas = self._tool_schemas(turn)
+                if self._names is not None:
+                    tool_schemas = self._names.schemas_out(tool_schemas)
             if self.cancelled(turn):
                 return self._cancel(turn, iteration, action_count)
             window = self._request_messages(messages)
@@ -1175,13 +1398,17 @@ class AgenticTurnRuntime:
                 )
 
             def flush_thinking_buffer() -> None:
-                nonlocal last_thinking_flush
+                nonlocal last_thinking_flush, _thought_segment_has_content
                 if not thinking_buffer:
                     return
                 delta_text = "".join(thinking_buffer)
                 thinking_buffer.clear()
                 last_thinking_flush = time.monotonic()
-                self._life(turn, "thinking_delta", delta=delta_text, iteration=iteration)
+                main_fn = getattr(self.store, "main_agent_id", None)
+                agent_id = str(main_fn(turn)) if callable(main_fn) else "main"
+                thought_seg_id = f"thought:{turn_id}:{agent_id}:{_thought_segment_index}"
+                _thought_segment_has_content = True
+                self._life(turn, "thinking_delta", delta=delta_text, segment_id=thought_seg_id, iteration=iteration)
 
             last_empty_thinking_flush: float | None = None
             last_progress_at = self.clock()
@@ -1273,7 +1500,7 @@ class AgenticTurnRuntime:
                                 chunk_text = "\n\n" + chunk_text
                             text_parts.append(chunk_text)
                             continuing_text = False
-                            self.store.delta(turn, chunk_text)
+                            _emit_text_seg(chunk_text)
                             if chunk_text.strip():
                                 self._note_visible_text()
                             emitted_text_in_turn = True
@@ -1284,7 +1511,7 @@ class AgenticTurnRuntime:
                             tail_text = emit_speak_parse_result(speak_parser.on_non_text_boundary("tool_call"))
                             if tail_text:
                                 text_parts.append(tail_text)
-                                self.store.delta(turn, tail_text)
+                                _emit_text_seg(tail_text)
                                 if tail_text.strip():
                                     self._note_visible_text()
                                 emitted_text_in_turn = True
@@ -1352,7 +1579,7 @@ class AgenticTurnRuntime:
                     filter_tail = emit_speak_parse_result(speak_parser.feed(filter_tail))
                 if filter_tail:
                     text_parts.append(filter_tail)
-                    self.store.delta(turn, filter_tail)
+                    _emit_text_seg(filter_tail)
                     if filter_tail.strip():
                         self._note_visible_text()
                     emitted_text_in_turn = True
@@ -1363,7 +1590,7 @@ class AgenticTurnRuntime:
                     fin_tail = emit_speak_parse_result(fin_res)
                     if fin_tail:
                         text_parts.append(fin_tail)
-                        self.store.delta(turn, fin_tail)
+                        _emit_text_seg(fin_tail)
                         if fin_tail.strip():
                             self._note_visible_text()
                         emitted_text_in_turn = True
@@ -1620,9 +1847,9 @@ class AgenticTurnRuntime:
                     return self._cancel(turn, iteration, action_count)
                 stop_reason = getattr(self.toolset, "stop_requested", None)
                 if stop_reason:
-                    self.store.delta(turn, f"\n\n⏹ Interrompido por hook: {stop_reason}")
+                    _emit_text_seg(f"\n\n⏹ Interrompido por hook: {stop_reason}")
                     self._life(turn, "completed")
-                    self.store.finish(turn, code="HOOK_STOPPED")
+                    _finish_store(self.store, turn, code="HOOK_STOPPED", segments=_finalized_segments())
                     self._settle_quality(turn, "completed")
                     return AgenticRunResult("completed", iteration, action_count, "HOOK_STOPPED")
                 if max(self._consecutive_tool_failures.values(), default=0) >= 3:
@@ -1648,7 +1875,7 @@ class AgenticTurnRuntime:
                 if any(bool(result.get("wait_for_user")) for result in results):
                     self._life(turn, "waiting_user")
                     self._emit(HookEvent.STOP, stop_hook_active=False, stop_reason="waiting_user", last_assistant_message="".join(text_parts)[:4000])
-                    self.store.finish(turn, code="WAITING_USER")
+                    _finish_store(self.store, turn, code="WAITING_USER", segments=_finalized_segments())
                     self._settle_quality(turn, "waiting_user")
                     return AgenticRunResult("waiting_user", iteration, action_count)
                 if self.reconciliation_required(turn):
@@ -1677,6 +1904,19 @@ class AgenticTurnRuntime:
                         ),
                     })
                     self._life(turn, "running")
+                continue
+            if (
+                has_text
+                and not is_subagent
+                and not final_iteration
+                and promise_nudge_retries < 1
+                and looks_like_unfulfilled_promise("".join(text_parts))
+            ):
+                promise_nudge_retries += 1
+                self._effect_finished(turn, provider_effect_id, state="APPLIED", private_result={"outcome": "promise_nudge"})
+                messages.append({"role": "assistant", "content": "".join(text_parts)})
+                messages.append({"role": "user", "content": system_reminder(PROMISE_NUDGE_REMINDER), "_reminder": True})
+                self._life(turn, "running")
                 continue
             if (finish is not None or has_text) and not (final_iteration and not has_text):
                 gate_action = self._get_verification_gate().evaluate_turn_end(
@@ -1808,7 +2048,7 @@ class AgenticTurnRuntime:
                         turn, "completed_with_caveats",
                         summary=caveat_summary, open_findings=list(caveats_payload),
                     )
-                    self.store.finish(turn, code="COMPLETED_WITH_CAVEATS")
+                    _finish_store(self.store, turn, code="COMPLETED_WITH_CAVEATS", segments=_finalized_segments())
                     self._settle_quality(turn, "completed_with_caveats")
                     return AgenticRunResult(
                         "completed_with_caveats", iteration, action_count,
@@ -1818,7 +2058,7 @@ class AgenticTurnRuntime:
                         caveats=caveats_payload,
                     )
                 self._life(turn, "completed")
-                self.store.finish(turn)
+                _finish_store(self.store, turn, segments=_finalized_segments())
                 self._settle_quality(turn, "completed")
                 return AgenticRunResult("completed", iteration, action_count, budget_exhausted=final_iteration and (iteration > 1 or bool(calls)), verification=verification)
             self._effect_finished(turn, provider_effect_id, state="APPLIED", private_result={"outcome": "empty"})
@@ -1870,6 +2110,9 @@ class AgenticTurnRuntime:
                     allowed = set(CODE_MODE_CORE_TOOLS)
                 if getattr(self.toolset, "_open_verification_findings", None):
                     allowed.add("resolve_findings")
+                if not self._browser_handoff_active():
+                    allowed.discard("browser_request_help")
+                    allowed.discard("browser_request_secret")
                 if self.offered_tools is not None:
                     allowed &= self.offered_tools
                 allowed -= self.withheld_tools
@@ -1877,28 +2120,106 @@ class AgenticTurnRuntime:
                 if active_mcp:
                     allowed.update(active_mcp)
                 try:
-                    return self.toolset.schemas(allowed)
+                    schemas = self.toolset.schemas(allowed)
                 except TypeError:
-                    return self.toolset.schemas()
+                    schemas = self.toolset.schemas()
+                return self._apply_provider_tool_cap(turn, schemas)
             schemas = self.toolset.schemas()
             if self._is_live_or_friend(turn):
                 schemas = [
                     s for s in schemas
                     if str((s.get("function") or {}).get("name") or "") not in {"write_contract", "report_verification"}
                 ]
-            return schemas
+            return self._apply_provider_tool_cap(turn, schemas)
         toolkits = self.contract.toolkits if self.contract is not None else None
         allowed = phases.tools_for(self.phases.current, toolkits)
         if getattr(self.toolset, "_open_verification_findings", None):
             allowed = allowed | frozenset({"resolve_findings"})
+        discovered_names = set(getattr(self.toolset, "discovered_tool_names", ()))
+        if (
+            self.phases.current is not phases.Phase.RESPOND
+            and (
+                "recall_earlier_results" in discovered_names
+                or getattr(self, "_recall_earlier_results_needed", False)
+            )
+        ):
+            allowed = allowed | frozenset({"recall_earlier_results"})
+        if (
+            self.phases.current in (phases.Phase.ORIENT, phases.Phase.EXECUTE)
+            and self._browser_handoff_active()
+        ):
+            allowed = allowed | frozenset({"browser_request_help", "browser_request_secret"})
         if not allowed:
             return []
         try:
-            return self.toolset.schemas(allowed, phases.kinds_for(toolkits, phase=self.phases.current))
+            schemas = self.toolset.schemas(allowed, phases.kinds_for(toolkits, phase=self.phases.current))
         except TypeError:
             # A toolset that predates phase-aware publication still works; it
             # simply publishes everything, as it did before.
-            return self.toolset.schemas()
+            schemas = self.toolset.schemas()
+        return self._apply_provider_tool_cap(turn, schemas)
+
+    def _browser_handoff_active(self) -> bool:
+        """True only when browser.humanHandoff.enabled, browser_handoff_store and an active browser MCP server exist."""
+        from agentos.settings.keys_web_browser import is_browser_human_handoff_enabled
+
+        toolset = self.toolset
+        if toolset is None or getattr(toolset, "_browser_handoff_store", None) is None:
+            return False
+        eff = getattr(toolset, "_effective_settings", None) or getattr(self, "effective_settings", None)
+        if not is_browser_human_handoff_enabled(eff):
+            return False
+        mcp_provider = getattr(toolset, "_mcp_provider", None)
+        if mcp_provider is None:
+            return False
+        checker = getattr(mcp_provider, "has_active_browser_server", None)
+        if callable(checker):
+            try:
+                return bool(checker())
+            except Exception:
+                return False
+        return False
+
+    def _apply_provider_tool_cap(
+        self,
+        turn: Mapping[str, object],
+        schemas: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        if not schemas:
+            return schemas
+        provider_name = str(turn.get("provider") or getattr(self.provider, "provider", "") or "").strip().lower()
+        eff_settings = getattr(self.toolset, "_effective_settings", None)
+        cap = resolve_provider_tool_cap(provider_name, settings=eff_settings)
+        if len(schemas) <= cap:
+            return schemas
+        discovered = set(getattr(self.toolset, "discovered_tool_names", ()))
+        active_mcp = set(getattr(self.toolset, "active_mcp_tool_names", ()))
+        recent = list(getattr(self.toolset, "_recent_action_tools", ()))
+        kept, pruned = select_tools_for_request(
+            schemas,
+            cap=cap,
+            core_tools=ALWAYS_LOADED_CODE_TOOLS,
+            active_tools=discovered | active_mcp,
+            recent_tools=recent,
+        )
+        if pruned:
+            try:
+                self._activity(
+                    turn,
+                    AgentActivityEventType.TOOLS_PRUNED_TO_CAP,
+                    f"{len(pruned)} ferramenta(s) ocultada(s) pelo limite de {cap} do provedor",
+                    payload={
+                        "provider": provider_name or "default",
+                        "cap": cap,
+                        "total_before": len(schemas),
+                        "kept_count": len(kept),
+                        "pruned_count": len(pruned),
+                        "pruned_tools": pruned[:25],
+                    },
+                )
+            except Exception:
+                pass
+        return kept
 
     def _context_usage(
         self,
@@ -2020,17 +2341,85 @@ class AgenticTurnRuntime:
             return True
         return callable(getattr(self.toolset, "post_compact_enrichment", None))
 
+    @staticmethod
+    def _tool_call_meta_map(messages: Sequence[Mapping[str, object]]) -> dict[str, tuple[str, str]]:
+        """Map tool_call_id -> (canonical_tool_name, arguments_summary) from prior assistant messages."""
+        from agentos.agentic.tools.public_names import internal_name
+
+        meta: dict[str, tuple[str, str]] = {}
+        for msg in messages:
+            if msg.get("role") != "assistant":
+                continue
+            tool_calls = msg.get("tool_calls")
+            if isinstance(tool_calls, list):
+                for tc in tool_calls:
+                    if not isinstance(tc, Mapping):
+                        continue
+                    cid = str(tc.get("id") or "").strip()
+                    fn = tc.get("function")
+                    if not cid or not isinstance(fn, Mapping):
+                        continue
+                    raw_name = str(fn.get("name") or "").strip()
+                    canon = raw_name if raw_name.startswith("mcp__") else internal_name(raw_name)
+                    args_str = str(fn.get("arguments") or "")[:300]
+                    meta[cid] = (canon, args_str)
+            content = msg.get("content")
+            if isinstance(content, list):
+                for blk in content:
+                    if isinstance(blk, Mapping) and blk.get("type") == "tool_use":
+                        cid = str(blk.get("id") or "").strip()
+                        raw_name = str(blk.get("name") or "").strip()
+                        if cid and raw_name:
+                            canon = raw_name if raw_name.startswith("mcp__") else internal_name(raw_name)
+                            args_str = str(blk.get("input") or "")[:300]
+                            meta[cid] = (canon, args_str)
+        return meta
+
+    def _ensure_recall_earlier_results_discovered(self) -> None:
+        """Make ``recall_earlier_results`` immediately available in tool schemas once any pruned marker exists (R-19)."""
+        self._recall_earlier_results_needed = True
+        discover_fn = getattr(self.toolset, "discover", None) if self.toolset is not None else None
+        if callable(discover_fn):
+            try:
+                discover_fn(["recall_earlier_results"])
+            except Exception:
+                pass
+
+    def _sync_recall_tool_for_markers(self, messages: list[dict[str, object]]) -> bool:
+        """Detect pre-existing microcompaction markers (e.g. rehydrated history) and surface recall_earlier_results."""
+        from agentos.agentic.compaction import is_microcompact_marker
+
+        for message in messages:
+            if not self._is_tool_result(message):
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and is_microcompact_marker(content):
+                self._ensure_recall_earlier_results_discovered()
+                return True
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, Mapping) and block.get("type") == "tool_result":
+                        if is_microcompact_marker(str(block.get("content", ""))):
+                            self._ensure_recall_earlier_results_discovered()
+                            return True
+        return False
+
     def _microcompact(
         self,
         messages: list[dict[str, object]],
         *,
-        keep_recent: int = RECENT_UNAGED_TOOL_RESULTS,
+        keep_recent: int = MICROCOMPACT_KEEP_RECENT,
         keep_recent_units: int | None = None,
         max_chars: int | None = None,
+        min_tokens_to_clear: int = MICROCOMPACT_CLEAR_AT_LEAST_TOKENS,
     ) -> int:
-        """Level 1, no model call: clear every tool result except the ``keep_recent`` newest."""
+        """Level 1, no model call: reversibly clear old tool results except the ``keep_recent`` newest (R-19)."""
+        from agentos.agentic.compaction import format_microcompact_marker, is_microcompact_marker
+        from agentos.agentic.tools.orin.working_state import persist_pruned_tool_output
+
         keep = max(0, int(keep_recent_units if keep_recent_units is not None else keep_recent))
         floor = int(max_chars) if max_chars is not None else MICROCOMPACT_MIN_CHARS
+        min_tokens = max(0, int(min_tokens_to_clear))
         pinned = getattr(self, "_pinned_index", _PIN_UNSET)
         protected: set[int] = set()
         if isinstance(pinned, int):
@@ -2038,38 +2427,106 @@ class AgenticTurnRuntime:
         indexes = [index for index, message in enumerate(messages) if index not in protected and self._is_tool_result(message)]
         # Results after the last tool-call message are the batch the model has not read yet: never cleared.
         last_call = max((index for index, message in enumerate(messages) if self._is_tool_call_message(message)), default=-1)
-        cleared = 0
+        call_meta = self._tool_call_meta_map(messages)
+
+        # Pass 1: identify eligible targets and estimate freed tokens BEFORE mutating (preserves prompt cache).
+        # Each target: (msg_index, kind, block_index_or_None, call_id, tool_name, args_summary, old_text)
+        targets: list[tuple[int, str, int | None, str, str, str, str]] = []
+        estimated_chars = 0
         for index in indexes[: max(0, len(indexes) - keep)]:
             if index > last_call:
                 continue
             message = messages[index]
             if bool(message.get("_tool_image_result")):
                 if message.get("content") != "[earlier tool image omitted]":
-                    message["content"] = "[earlier tool image omitted]"
-                    message["_content_shrunk"] = True
-                    cleared += 1
+                    targets.append((index, "image", None, str(message.get("tool_call_id") or f"img_{index}"), "", "", ""))
+                    estimated_chars += max(len(str(message.get("content") or "")), 4_000)
                 continue
             content = message.get("content")
             if isinstance(content, str):
-                if content != MICROCOMPACT_MARKER and len(content) > floor:
-                    message["content"] = MICROCOMPACT_MARKER
-                    message["_content_shrunk"] = True
-                    cleared += 1
+                cid = str(message.get("tool_call_id") or f"call_{index}")
+                t_name, t_args = call_meta.get(cid, ("", ""))
+                if t_name in MICROCOMPACT_NEVER_CLEARED:
+                    continue
+                if not is_microcompact_marker(content) and len(content) > floor:
+                    targets.append((index, "str", None, cid, t_name, t_args, content))
+                    estimated_chars += len(content)
             elif isinstance(content, list):
-                changed = False
-                blocks: list[object] = []
-                for block in content:
-                    text = str(block.get("content", "")) if isinstance(block, Mapping) else ""
-                    if isinstance(block, Mapping) and block.get("type") == "tool_result" and text != MICROCOMPACT_MARKER and len(text) > floor:
-                        blocks.append({**block, "content": MICROCOMPACT_MARKER})
-                        changed = True
+                for b_idx, block in enumerate(content):
+                    if not (isinstance(block, Mapping) and block.get("type") == "tool_result"):
+                        continue
+                    cid = str(block.get("tool_use_id") or message.get("tool_call_id") or f"call_{index}_{b_idx}")
+                    t_name, t_args = call_meta.get(cid, ("", ""))
+                    if t_name in MICROCOMPACT_NEVER_CLEARED:
+                        continue
+                    text = str(block.get("content", ""))
+                    if not is_microcompact_marker(text) and len(text) > floor:
+                        targets.append((index, "block", b_idx, cid, t_name, t_args, text))
+                        estimated_chars += len(text)
+
+        if not targets:
+            return 0
+        estimated_tokens = estimated_chars / CHARS_PER_TOKEN
+        if min_tokens > 0 and estimated_tokens < min_tokens:
+            return 0
+
+        ws_obj = getattr(self.toolset, "workspace", None) if self.toolset is not None else None
+        workspace_root = getattr(self.toolset, "workspace_root", None) if self.toolset is not None else None
+        if workspace_root is None and ws_obj is not None:
+            workspace_root = getattr(ws_obj, "root", None)
+        conversation_id = (
+            getattr(self.toolset, "conversation_id", None) if self.toolset is not None else None
+        ) or str(getattr(self, "conversation_id", "") or "")
+
+        cleared_msg_indexes: set[int] = set()
+        block_replacements: dict[int, dict[int, str]] = {}
+        for index, kind, b_idx, cid, t_name, t_args, old_text in targets:
+            message = messages[index]
+            if kind == "image":
+                message["content"] = "[earlier tool image omitted]"
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+                continue
+            saved_path: str | None = None
+            if workspace_root is not None and conversation_id:
+                try:
+                    saved = persist_pruned_tool_output(
+                        workspace_root,
+                        conversation_id,
+                        cid,
+                        t_name,
+                        t_args,
+                        old_text,
+                    )
+                    saved_path = str(saved)
+                except Exception:
+                    saved_path = None
+            marker = format_microcompact_marker(cid, output_path=saved_path)
+            if kind == "str":
+                message["content"] = marker
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+            elif kind == "block" and b_idx is not None:
+                block_replacements.setdefault(index, {})[b_idx] = marker
+
+        for index, repls in block_replacements.items():
+            message = messages[index]
+            content = message.get("content")
+            if isinstance(content, list):
+                new_blocks: list[object] = []
+                for b_idx, block in enumerate(content):
+                    if b_idx in repls and isinstance(block, Mapping):
+                        new_blocks.append({**block, "content": repls[b_idx]})
                     else:
-                        blocks.append(block)
-                if changed:
-                    message["content"] = blocks
-                    message["_content_shrunk"] = True
-                    cleared += 1
-        return cleared
+                        new_blocks.append(block)
+                message["content"] = new_blocks
+                message["_content_shrunk"] = True
+                cleared_msg_indexes.add(index)
+        if cleared_msg_indexes:
+            self._ensure_recall_earlier_results_discovered()
+        else:
+            self._sync_recall_tool_for_markers(messages)
+        return len(cleared_msg_indexes)
 
     def _dedupe_stale_reads(self, messages: list[dict[str, object]]) -> int:
         """Elide duplicate or post-mutation stale read_file results in the active window."""
@@ -2094,9 +2551,24 @@ class AgenticTurnRuntime:
     ) -> bool:
         """Level 3 reactive compaction: force immediate microcompaction + summary compaction on context overflow."""
         deduped = self._dedupe_stale_reads(messages)
-        shrunk = self._microcompact(messages, keep_recent_units=1, max_chars=AGED_TOOL_RESULT_CHARS)
+        stage = int(getattr(self, "_pruning_stage", 0))
+        stage_keep = MICROCOMPACT_PRUNING_STAGES[min(stage, len(MICROCOMPACT_PRUNING_STAGES) - 1)]
+        self._pruning_stage = min(stage + 1, len(MICROCOMPACT_PRUNING_STAGES) - 1)
+        shrunk = self._microcompact(
+            messages,
+            keep_recent_units=min(1, stage_keep),
+            max_chars=AGED_TOOL_RESULT_CHARS,
+            min_tokens_to_clear=0,
+        )
         before_len = len(messages)
-        self._run_compaction(messages, turn, keep_units=min(2, CONTEXT_COMPACTION_KEEP_UNITS), allow_block=False)
+        self._run_compaction(
+            messages,
+            turn,
+            keep_units=min(2, CONTEXT_COMPACTION_KEEP_UNITS),
+            allow_block=False,
+            trigger="overflow",
+            char_cap=None,
+        )
         self._age_tool_results(messages, keep_recent=1)
         self._release_read_stubs(messages)
         return deduped > 0 or shrunk > 0 or len(messages) < before_len
@@ -2116,28 +2588,51 @@ class AgenticTurnRuntime:
         trigger = threshold if threshold is not None else self._context_trigger_tokens()
         if estimate >= trigger:
             before = estimate
-            if self._microcompact(messages, keep_recent=MICROCOMPACT_KEEP_RECENT):
+            eff_min_tokens = MICROCOMPACT_CLEAR_AT_LEAST_TOKENS if trigger >= MICROCOMPACT_CLEAR_AT_LEAST_TOKENS * 2 else 0
+            if self._microcompact(messages, keep_recent=MICROCOMPACT_KEEP_RECENT, min_tokens_to_clear=eff_min_tokens):
                 self._release_read_stubs(messages)
                 estimate = self._estimated_tokens({"messages": messages, "tools": tool_schemas}) + overhead
-                self._persist_compact_boundary(turn, kind="microcompact", trigger="auto", pre_tokens=before, post_tokens=estimate)
+                self._persist_compact_boundary(
+                    turn,
+                    kind="microcompact",
+                    trigger="threshold",
+                    pre_tokens=before,
+                    post_tokens=estimate,
+                    context_window_tokens=self.limits.context_window_tokens,
+                    max_context_tokens=self.limits.max_context_tokens,
+                    char_cap=None,
+                )
                 if self.context_reporting:
                     self._life(turn, "context_microcompacted", pre_tokens=before, post_tokens=estimate)
         if threshold is None or estimate < threshold:
             return
-        self._compact_keeping_recent(messages, turn)
+        self._compact_keeping_recent(messages, turn, trigger="threshold", char_cap=None)
 
-    def _compact_keeping_recent(self, messages: list[dict[str, object]], turn: Mapping[str, object]) -> bool:
+    def _compact_keeping_recent(
+        self,
+        messages: list[dict[str, object]],
+        turn: Mapping[str, object],
+        *,
+        trigger: str = "threshold",
+        char_cap: int | None = None,
+    ) -> bool:
         """Summarize keeping the usual recent units; with too few units for that, keep only the last two.
 
         A window filled by a handful of large units (big tool results, a small local model) has no more
         than ``CONTEXT_COMPACTION_KEEP_UNITS`` units, so the first attempt folds nothing and the old units
         would only be dropped by the trim, with no summary.
         """
-        if self._run_compaction(messages, turn, keep_units=CONTEXT_COMPACTION_KEEP_UNITS):
+        if self._run_compaction(
+            messages,
+            turn,
+            keep_units=CONTEXT_COMPACTION_KEEP_UNITS,
+            trigger=trigger,
+            char_cap=char_cap,
+        ):
             return True
         if self._last_compaction_block is not None:
             return False
-        return self._run_compaction(messages, turn, keep_units=2)
+        return self._run_compaction(messages, turn, keep_units=2, trigger=trigger, char_cap=char_cap)
 
     def _prompt_overhead_tokens(self) -> int:
         """Tokens every request carries outside ``messages``: system prompt, volatile prompt, contract, first-user context."""
@@ -2149,6 +2644,8 @@ class AgenticTurnRuntime:
                 pass
         if self.first_user_context:
             parts.append(str(self.first_user_context))
+        if self.memory_user_context:
+            parts.append(str(self.memory_user_context))
         return sum(self._estimated_tokens({"role": "system", "content": part}) for part in parts if part)
 
     def _autocompact_threshold(self) -> int | None:
@@ -2189,6 +2686,7 @@ class AgenticTurnRuntime:
         allow_block: bool = True,
         trigger: str = "auto",
         custom_instructions: str = "",
+        char_cap: int | None = None,
     ) -> bool:
         self._last_compaction = None
         self._last_compaction_block = None
@@ -2271,18 +2769,39 @@ class AgenticTurnRuntime:
         self._compaction_count += 1
         post_tokens = self._estimated_tokens({"messages": messages})
         self._last_compaction = {"pre_tokens": pre_tokens, "post_tokens": post_tokens}
+        window_tokens = self.limits.context_window_tokens
+        max_ctx = self.limits.max_context_tokens
         if folded_through is not None:
             # No sequenced message was folded (only this turn's own steps): nothing
             # in the stored history is summarized, so no boundary is written.
             self._persist_compact_boundary(
-                turn, kind="compact", trigger=trigger, pre_tokens=pre_tokens, post_tokens=post_tokens,
-                summary=body, through_sequence=folded_through,
+                turn,
+                kind="compact",
+                trigger=trigger,
+                pre_tokens=pre_tokens,
+                post_tokens=post_tokens,
+                summary=body,
+                through_sequence=folded_through,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
             )
         if self.context_reporting:
             self._life(
-                turn, "context_compacted", removed_messages=len(compact_indices),
-                summary_tokens=self._estimated_tokens(replacement), compaction_count=self._compaction_count,
-                boundary="compact", trigger=trigger, pre_tokens=pre_tokens, post_tokens=post_tokens,
+                turn,
+                "context_compacted",
+                removed_messages=len(compact_indices),
+                summary_tokens=self._estimated_tokens(replacement),
+                compaction_count=self._compaction_count,
+                boundary="compact",
+                trigger=trigger,
+                pre_tokens=pre_tokens,
+                post_tokens=post_tokens,
+                context_window_tokens=window_tokens,
+                max_context_tokens=max_ctx,
+                char_cap=char_cap,
+                provider=turn.get("provider"),
+                model_id=turn.get("model_id"),
             )
         self._hooks(turn, "PostCompact", compaction_count=self._compaction_count)
         self._emit(HookEvent.POST_COMPACT, trigger=trigger, compaction_count=self._compaction_count, pre_tokens=pre_tokens, post_tokens=post_tokens)
@@ -2590,6 +3109,18 @@ class AgenticTurnRuntime:
                     "_first_user_context": True,
                 },
             )
+        if self.memory_user_context:
+            from .reminders import MAX_MEMORY_SECTION_CHARS
+
+            mem_pos = next((offset for offset, item in enumerate(window) if item.get("role") in {"user", "assistant"}), len(window))
+            window.insert(
+                mem_pos,
+                {
+                    "role": "user",
+                    "content": system_reminder(self.memory_user_context, limit=MAX_MEMORY_SECTION_CHARS + 1024),
+                    "_memory_user_context": True,
+                },
+            )
         # The contract is rebuilt into every request instead of living in
         # ``messages``: a message can be trimmed away or folded into a
         # compaction summary, and the definition of the task must outlive
@@ -2638,6 +3169,7 @@ class AgenticTurnRuntime:
                 index for index in range(len(messages) - 1, -1, -1)
                 if messages[index].get("role") == "user"
                 and not messages[index].get("_first_user_context")
+                and not messages[index].get("_memory_user_context")
                 and not cls._is_tool_result_message(messages[index])
             ),
             None,
@@ -2819,6 +3351,8 @@ class AgenticTurnRuntime:
         in the order the model requested them.
         """
         from .agent_tools import AgentToolError, ToolOutcome, parse_arguments
+        from .tools.mcp.admin import CALL_MCP_TOOL_ALLOWED_KEYS, resolve_and_gate_tool_call
+        from .tools.public_names import classify_tool_name
 
         is_read_only = getattr(self.toolset, "is_read_only", None)
         is_mutating = getattr(self.toolset, "is_mutating", None)
@@ -2875,19 +3409,42 @@ class AgenticTurnRuntime:
                     withheld_tools=self.withheld_tools,
                 )
             prepared: list[tuple[str, str, dict[str, object] | None, str | None]] = []
+            preflight_outcomes: list[ToolOutcome | None] = []
+            wrapper_asks: list[object | None] = []
+            batch_phase_allowed: set[str] | None = None
+            native_wrapper_asks = getattr(self, "_native_dispatched_mcp_wrapper_asks", None) or {}
             for call in calls:
-                name = str(call.get("name") or "")
+                raw_name = str(call.get("name") or "")
+                tool_ref = classify_tool_name(raw_name)
+                internal_name = tool_ref.canonical
+                name = tool_ref.canonical if tool_ref.is_mcp_surface else raw_name
                 call_id = str(call.get("id") or "")
+                dispatched_ids = getattr(self, "_native_dispatched_mcp_call_ids", None) or ()
+                is_dispatched_mcp = (
+                    bool(call_id)
+                    and call_id in dispatched_ids
+                    and tool_ref.is_external_mcp
+                )
                 argument_names = getattr(self.toolset, "argument_names", None)
                 parsed_args: dict[str, object] | None = None
                 parse_err: str | None = None
                 names_translator = getattr(self, "_names", None)
-                known_keys = names_translator.argument_names(name) if names_translator is not None else None
-                if known_keys is None and callable(argument_names):
-                    known_keys = argument_names(name)
+                if tool_ref.is_call_mcp_tool:
+                    known_keys = CALL_MCP_TOOL_ALLOWED_KEYS
+                elif tool_ref.is_external_mcp:
+                    # Avoid materializing MCP provider definitions before visibility/phase/subagent gates.
+                    known_keys = (
+                        argument_names(name)
+                        if callable(argument_names) and getattr(self.toolset, "_definitions", None) is not None
+                        else None
+                    )
+                else:
+                    known_keys = names_translator.argument_names(name) if names_translator is not None else None
+                    if known_keys is None and callable(argument_names):
+                        known_keys = argument_names(name)
                 try:
                     parsed_args = parse_arguments(call.get("arguments") or "{}", known_keys)
-                    if names_translator is not None and isinstance(parsed_args, dict):
+                    if names_translator is not None and isinstance(parsed_args, dict) and not tool_ref.is_mcp_surface:
                         parsed_args = names_translator.arguments_in(name, parsed_args)
                 except AgentToolError as error:
                     parse_err = str(error)
@@ -2900,6 +3457,23 @@ class AgenticTurnRuntime:
                 except Exception as error:  # noqa: BLE001 - model-chosen values must never crash the turn
                     parsed_args = None
                     parse_err = f"Invalid arguments for {name}: {type(error).__name__}"
+
+                preflight: ToolOutcome | None = None
+                wrapper_ask: object | None = None
+                if parse_err is None:
+                    name, parsed_args, preflight, batch_phase_allowed, wrapper_ask = resolve_and_gate_tool_call(
+                        self,
+                        turn,
+                        raw_name,
+                        internal_name,
+                        parsed_args,
+                        is_dispatched_mcp=is_dispatched_mcp,
+                        phase_allowed=batch_phase_allowed,
+                        tool_ref=tool_ref,
+                    )
+                    if wrapper_ask is None and is_dispatched_mcp and isinstance(native_wrapper_asks, Mapping):
+                        wrapper_ask = native_wrapper_asks.get(call_id)
+
                 started_meta: dict[str, object] = {}
                 if isinstance(parsed_args, Mapping):
                     desc = parsed_args.get("description") or parsed_args.get("subject")
@@ -2923,20 +3497,24 @@ class AgenticTurnRuntime:
                     tool_input=dict(parsed_args) if isinstance(parsed_args, Mapping) else {}, **started_meta,
                 )
                 prepared.append((call_id, name, parsed_args, parse_err))
+                preflight_outcomes.append(preflight)
+                wrapper_asks.append(wrapper_ask)
 
             # A call whose exact (name, arguments) signature already failed
             # earlier in this turn is never invoked again — neither in the pool
             # nor sequentially — it is short-circuited with the earlier error.
             duplicate_prev: list[str | None] = [
                 self._failed_signatures.get(self._signature(name, arguments))
-                if error is None and arguments is not None
+                if error is None and preflight_outcomes[i] is None and arguments is not None
                 else None
-                for _, name, arguments, error in prepared
+                for i, (_, name, arguments, error) in enumerate(prepared)
             ]
             duplicate = [prev is not None for prev in duplicate_prev]
 
             repeated: list[ToolOutcome | None] = [
-                None if error is not None or duplicate[i] else cached_read(name, arguments)
+                None
+                if error is not None or preflight_outcomes[i] is not None or wrapper_asks[i] is not None or duplicate[i]
+                else cached_read(name, arguments)
                 for i, (_, name, arguments, error) in enumerate(prepared)
             ]
 
@@ -2946,7 +3524,7 @@ class AgenticTurnRuntime:
             for i, (_, name, _, error) in enumerate(prepared):
                 if write_seen:
                     repeated[i] = None
-                if error is None and not (callable(is_read_only) and is_read_only(name)):
+                if error is None and preflight_outcomes[i] is None and not (callable(is_read_only) and is_read_only(name)):
                     write_seen = True
 
             # An identical call later in the same batch runs once: the later copy
@@ -2954,7 +3532,7 @@ class AgenticTurnRuntime:
             first_index: list[int | None] = [None] * len(prepared)
             first_seen: dict[str, int] = {}
             for i, (_, name, arguments, error) in enumerate(prepared):
-                if error is not None or arguments is None:
+                if error is not None or preflight_outcomes[i] is not None or wrapper_asks[i] is not None or arguments is None:
                     continue
                 sig = self._signature(name, arguments)
                 if name in {"check_subagent", "read_process_output", "preview_logs", "preview_open"}:
@@ -2979,7 +3557,7 @@ class AgenticTurnRuntime:
                     set(native_msg_keys) if isinstance(native_msg_keys, set) else set()
                 )
                 for i, (_, name, arguments, error) in enumerate(prepared):
-                    if error is not None or not isinstance(arguments, Mapping):
+                    if error is not None or preflight_outcomes[i] is not None or not isinstance(arguments, Mapping):
                         continue
                     path = arguments.get("path")
                     if not isinstance(path, str) or not path:
@@ -2997,6 +3575,8 @@ class AgenticTurnRuntime:
 
             eligible = [
                 error is None
+                and preflight_outcomes[i] is None
+                and wrapper_asks[i] is None
                 and not duplicate[i]
                 and repeated[i] is None
                 and first_index[i] is None
@@ -3083,10 +3663,36 @@ class AgenticTurnRuntime:
                 except Exception:
                     pass
                 # Passed explicitly: the shared _active_invocation_id is not safe under the parallel pool.
-                if _accepts_call_id(self.toolset.invoke):
-                    outcome = self.toolset.invoke(name, arguments, call_id=call_id)
-                else:
-                    outcome = self.toolset.invoke(name, arguments)
+                with_wrapper_ask = getattr(self.toolset, "_with_wrapper_ask", None)
+                wrapper_ask_ctx = (
+                    with_wrapper_ask(wrapper_asks[index])
+                    if wrapper_asks[index] is not None and callable(with_wrapper_ask)
+                    else nullcontext()
+                )
+                with wrapper_ask_ctx:
+                    if _accepts_call_id(self.toolset.invoke):
+                        outcome = self.toolset.invoke(name, arguments, call_id=call_id)
+                    else:
+                        outcome = self.toolset.invoke(name, arguments)
+                if (
+                    isinstance(outcome.payload, Mapping)
+                    and outcome.payload.get("waiting_human_handoff")
+                    and not getattr(self, "_native_handles_browser_handoff", False)
+                ):
+                    from .tools.browser_control import await_browser_handoff_if_needed
+                    _hstore = getattr(self.toolset, "_browser_handoff_store", None)
+                    _heng = getattr(getattr(self.toolset, "_chat_store", None), "engine", None) or getattr(self.store, "engine", None) or getattr(self.store, "_engine", None)
+                    _ts_cancel = getattr(self.toolset, "_cancel_check", None)
+                    self._life(turn, "waiting_browser_handoff", tool_name=name, invocation_id=call_id, tool_payload=dict(outcome.payload))
+                    outcome = await_browser_handoff_if_needed(
+                        outcome,
+                        handoff_store=_hstore,
+                        engine=_heng,
+                        is_cancelled=lambda: bool(self.cancelled(turn)) or bool(callable(_ts_cancel) and _ts_cancel()),
+                        on_heartbeat=lambda: self._call_turn_heartbeat(self.store, turn),
+                    )
+                    if not self.cancelled(turn):
+                        self._life(turn, "running")
             except Exception as exc:
                 if is_persistence_error(exc):
                     with checkpoint_lock:
@@ -3148,7 +3754,9 @@ class AgenticTurnRuntime:
                 break
             if not eligible[index]:
                 _, name, arguments, error = prepared[index]
-                if same_batch_read[index]:
+                if preflight_outcomes[index] is not None:
+                    outcomes[index] = preflight_outcomes[index]
+                elif same_batch_read[index]:
                     outcomes[index] = ToolOutcome(
                         "failed", "Edição recusada: arquivo lido neste mesmo lote",
                         SAME_BATCH_READ_MESSAGE, {}, "READ_IN_SAME_BATCH",
@@ -3234,14 +3842,27 @@ class AgenticTurnRuntime:
                     # identical retry is allowed again; only back-to-back repeats of
                     # a failing call are short-circuited.
                     self._failed_signatures.clear()
-                elif outcome.status == "failed" and not duplicate[index] and not outcome.payload.get("transient") and outcome.error_code != "READ_IN_SAME_BATCH":
+                elif (
+                    outcome.status == "failed"
+                    and not duplicate[index]
+                    and not outcome.payload.get("transient")
+                    and outcome.error_code != "READ_IN_SAME_BATCH"
+                    and outcome.error_code not in POLICY_REFUSAL_CODES
+                ):
                     self._failed_signatures[sig] = outcome.content
-                self._life(
-                    turn, "tool_finished", tool_name=name, invocation_id=call_id, status=outcome.status,
-                    summary=outcome.summary, error_code=outcome.error_code, tool_payload=dict(outcome.payload),
-                    tool_arguments=dict(arguments), tool_content=outcome.content,
+                _defer_native_handoff_finish = bool(
+                    getattr(self, "_native_handles_browser_handoff", False)
+                    and isinstance(outcome.payload, Mapping)
+                    and outcome.payload.get("waiting_human_handoff")
                 )
-                self._hooks(turn, "PostToolUse", tool_name=name, status=outcome.status)
+                if not _defer_native_handoff_finish:
+                    self._life(
+                        turn, "tool_finished", tool_name=name, invocation_id=call_id, status=outcome.status,
+                        summary=outcome.summary, error_code=outcome.error_code, tool_payload=dict(outcome.payload),
+                        tool_arguments=dict(arguments) if isinstance(arguments, Mapping) else {}, tool_content=outcome.content,
+                    )
+                if preflight_outcomes[index] is None:
+                    self._hooks(turn, "PostToolUse", tool_name=name, status=outcome.status)
                 outcome_data = getattr(outcome, "data", None)
                 read_path = (
                     str(outcome_data["path"])
@@ -3312,9 +3933,14 @@ class AgenticTurnRuntime:
                     "id": call_id, "name": name, "status": outcome.status,
                     "content": outcome.content, "images": list(outcome.images or []),
                     "wait_for_user": bool(outcome.payload.get("wait_for_user")),
+                    "waiting_human_handoff": bool(outcome.payload.get("waiting_human_handoff")),
+                    "handoff_request_id": outcome.payload.get("handoff_request_id"),
+                    "handoff_kind": outcome.payload.get("handoff_kind"),
                     "error_code": outcome.error_code,
                     "read_path": read_path,
                 }
+                if outcome.payload.get("waiting_human_handoff"):
+                    res_entry["tool_payload"] = dict(outcome.payload)
                 if read_key_meta is not None:
                     res_entry["read_key"] = read_key_meta
                     res_entry["read_full"] = bool(read_full_meta)
@@ -3540,7 +4166,48 @@ class AgenticTurnRuntime:
                 pass
         self._life(turn, event_type.value, summary=summary, **payload)
 
+    _TRANSITION_LIFECYCLE_STATES = frozenset({
+        "waiting_tool",
+        "waiting_model",
+        "waiting_subagents",
+        "waiting_user",
+        "waiting_user_in_turn",
+        "waiting_browser_handoff",
+        "retrying",
+        "provider_waiting",
+        "thinking",
+        "finalizing",
+        "completed",
+        "failed",
+        "cancelled",
+    })
+
+    @staticmethod
+    def _call_turn_heartbeat(store: object, turn: dict[str, object]) -> bool:
+        hb = getattr(store, "heartbeat", None)
+        if not callable(hb):
+            return False
+        # Avoid calling PostgresChatStore.heartbeat(component: str) or proxies wrapping it.
+        code = getattr(hb, "__code__", None)
+        if code is not None:
+            arg_names = code.co_varnames[: code.co_argcount]
+            param_names = arg_names[1:] if getattr(hb, "__self__", None) is not None else arg_names
+            if param_names and param_names[0] == "component":
+                return False
+        hb(turn)
+        return True
+
     def _life(self, turn: dict[str, object], state: str, **payload: object) -> None:
+        last_state = getattr(self, "_last_lifecycle_state", None)
+        if state == "running" and not payload:
+            if last_state == "running":
+                self._call_turn_heartbeat(self.store, turn)
+                return
+            self._last_lifecycle_state = "running"
+        elif state == "running":
+            self._last_lifecycle_state = "running"
+        elif state in self._TRANSITION_LIFECYCLE_STATES:
+            self._last_lifecycle_state = state
         if hasattr(self.store, "lifecycle"):
             self.store.lifecycle(turn, state, **payload)
 
@@ -3714,6 +4381,7 @@ class AgenticTurnRuntime:
                     "claramente o que permanece quebrado ou não verificado."
                 )
             if self.phases.current is not previous:
+                self._failed_signatures.clear()
                 self._life(turn, "phase_changed", phase=str(self.phases.current), previous_phase=str(previous))
             return
         is_mutating = getattr(self.toolset, "is_mutating", None)
@@ -3731,6 +4399,7 @@ class AgenticTurnRuntime:
         if self.phases.current is Phase.EXECUTE and self.contract is not None:
             self._apply_elastic_execute_budget()
         if self.phases.current is not previous:
+            self._failed_signatures.clear()
             self._life(turn, "phase_changed", phase=str(self.phases.current), previous_phase=str(previous))
 
     def _apply_elastic_execute_budget(self) -> None:
@@ -4009,14 +4678,31 @@ class AgenticTurnRuntime:
         self._settle_quality(turn, "waiting_user", "SAFETY_TOOL_ROUNDS")
         return AgenticRunResult("waiting_user", iteration, actions, "SAFETY_TOOL_ROUNDS")
 
-    def _fail(self, turn: dict[str, object], code: str, iteration: int, actions: int) -> AgenticRunResult:
+    def _fail(
+        self,
+        turn: dict[str, object],
+        code: str,
+        iteration: int,
+        actions: int,
+        *,
+        message: str | None = None,
+    ) -> AgenticRunResult:
+        self._close_turn_browser_handoffs(turn, new_status="interrupted")
         self._emit(HookEvent.STOP_FAILURE, error_code=code)
         self._life(turn, "failed", code=code)
+        if message:
+            append_fn = getattr(self.store, "append_delta", None)
+            if callable(append_fn):
+                try:
+                    append_fn(turn, message)
+                except Exception:
+                    pass
         self.store.finish(turn, failed=True, code=code)
         self._settle_quality(turn, "failed", code)
-        return AgenticRunResult("failed", iteration, actions, code)
+        return AgenticRunResult("failed", iteration, actions, code, message=message)
 
     def _cancel(self, turn: dict[str, object], iteration: int, actions: int) -> AgenticRunResult:
+        self._close_turn_browser_handoffs(turn, new_status="cancelled")
         cancel = getattr(self.provider, "cancel", None)
         if callable(cancel):
             try:

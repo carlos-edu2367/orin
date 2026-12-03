@@ -80,6 +80,8 @@ export type Conversation = {
   oldest_activity_id?: number | null
   has_older_messages?: boolean
   oldest_message_sequence?: number | null
+  has_more_turns?: boolean
+  oldest_turn_cursor?: string | null
   workspace: WorkspaceState
   context_usage: ContextUsage | null
 }
@@ -181,6 +183,8 @@ export type OlderMessagesPage = {
   turns: ConversationTurn[]
   has_older_messages: boolean
   oldest_message_sequence: number | null
+  has_more_turns?: boolean
+  oldest_turn_cursor?: string | null
 }
 
 export function listOlderConversationMessages(
@@ -206,6 +210,13 @@ export function listOlderConversationMessages(
           typeof data.oldest_message_sequence === 'number' && Number.isFinite(data.oldest_message_sequence)
             ? data.oldest_message_sequence
             : null,
+        has_more_turns: typeof data.has_more_turns === 'boolean' ? data.has_more_turns : undefined,
+        oldest_turn_cursor:
+          typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim()
+            ? data.oldest_turn_cursor.trim()
+            : data.oldest_turn_cursor === null
+              ? null
+              : undefined,
       }
     },
   })
@@ -215,6 +226,64 @@ export type OlderActivitiesPage = {
   activities: ConversationActivityEvent[]
   has_older_activities: boolean
   oldest_activity_id: number | null
+}
+
+export type ConversationTurnsPage = {
+  turns: Array<ConversationTurn & { id?: number; user_message_id?: string | null; assistant_message_id?: string | null }>
+  messages: ConversationMessage[]
+  activities: ConversationActivityEvent[]
+  unclaimedEvents: ConversationActivityEvent[]
+  has_more: boolean
+  oldest_turn_cursor: string | null
+}
+
+export function getConversationTurnsPage(
+  client: ApiClient,
+  conversationId: string,
+  options?: {
+    limit?: number
+    beforeTurnId?: string | number | null
+    signal?: AbortSignal
+  },
+): Promise<ConversationTurnsPage> {
+  const query: Record<string, string | number | undefined> = {
+    limit: options?.limit ?? 15,
+  }
+  if (options?.beforeTurnId !== undefined && options.beforeTurnId !== null && String(options.beforeTurnId).trim() !== '') {
+    query.before_turn_id = String(options.beforeTurnId).trim()
+  }
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/turns`,
+    query,
+    signal: options?.signal,
+    parse: (value) => {
+      const data = record(value)
+      const rawTurns = Array.isArray(data.turns) ? data.turns : []
+      const rawMessages = Array.isArray(data.messages) ? data.messages : []
+      const parsedTurns = parseConversationTurnsList(rawTurns).map((turn, idx) => {
+        const rawRec = rawTurns[idx] && typeof rawTurns[idx] === 'object' ? (rawTurns[idx] as Record<string, unknown>) : {}
+        return {
+          ...turn,
+          id: typeof rawRec.id === 'number' && Number.isFinite(rawRec.id) ? rawRec.id : undefined,
+          user_message_id: typeof rawRec.user_message_id === 'string' ? rawRec.user_message_id : null,
+          assistant_message_id: typeof rawRec.assistant_message_id === 'string' ? rawRec.assistant_message_id : null,
+        }
+      })
+      return {
+        turns: parsedTurns,
+        messages: parseConversationMessagesList(rawMessages),
+        activities: parseSnapshotActivities(data.activities),
+        unclaimedEvents: parseSnapshotActivities(data.unclaimedEvents ?? data.unclaimed_events),
+        has_more: data.has_more === true,
+        oldest_turn_cursor:
+          typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim().length > 0
+            ? data.oldest_turn_cursor.trim()
+            : typeof data.oldest_turn_cursor === 'number' && Number.isFinite(data.oldest_turn_cursor)
+              ? String(data.oldest_turn_cursor)
+              : null,
+      }
+    },
+  })
 }
 
 export function listOlderConversationActivities(
@@ -744,14 +813,78 @@ export function submitToolPermission(
     body: { request_id: requestId, decision, ...(reason ? { reason } : {}) },
     parse: (value) => {
       const data = record(value)
-      const parsedDecision = data.decision === 'allow_once' || data.decision === 'allow_always' || data.decision === 'deny'
-        ? data.decision
-        : decision
+      const parsedDecision =
+        data.decision === 'allow_once' ||
+        data.decision === 'allow_conversation' ||
+        data.decision === 'allow_always' ||
+        data.decision === 'deny'
+          ? data.decision
+          : decision
       return {
         request_id: typeof data.request_id === 'string' ? data.request_id : requestId,
         decision: parsedDecision,
         allowed: data.allowed === true,
         persisted_rule: typeof data.persisted_rule === 'string' ? data.persisted_rule : null,
+      }
+    },
+  })
+}
+
+export type ConversationPermissionGrant = {
+  grant_id: string
+  tool_name: string
+  specifier: string
+  rule_text: string
+  workspace_root: string
+  mcp_server: string
+  created_at: string
+}
+
+export function listConversationPermissionGrants(
+  client: ApiClient,
+  conversationId: string,
+): Promise<{ grants: ConversationPermissionGrant[] }> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/permission-grants`,
+    method: 'GET',
+    parse: (value) => {
+      const data = record(value)
+      const rawGrants = Array.isArray(data.grants) ? data.grants : []
+      const grants: ConversationPermissionGrant[] = []
+      for (const item of rawGrants) {
+        if (!item || typeof item !== 'object') continue
+        const row = item as Record<string, unknown>
+        if (typeof row.grant_id !== 'string' || !row.grant_id) continue
+        grants.push({
+          grant_id: row.grant_id,
+          tool_name: typeof row.tool_name === 'string' ? row.tool_name : '',
+          specifier: typeof row.specifier === 'string' ? row.specifier : '',
+          rule_text: typeof row.rule_text === 'string' ? row.rule_text : '',
+          workspace_root: typeof row.workspace_root === 'string' ? row.workspace_root : '',
+          mcp_server: typeof row.mcp_server === 'string' ? row.mcp_server : '',
+          created_at: typeof row.created_at === 'string' ? row.created_at : '',
+        })
+      }
+      return { grants }
+    },
+  })
+}
+
+export function revokeConversationPermissionGrant(
+  client: ApiClient,
+  conversationId: string,
+  grantId: string,
+  intent = client.createMutationIntent(),
+): Promise<{ revoked: boolean; grant_id: string }> {
+  return client.request({
+    path: `/v1/conversations/${encodeURIComponent(conversationId)}/permission-grants/${encodeURIComponent(grantId)}`,
+    method: 'DELETE',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        revoked: data.revoked === true,
+        grant_id: typeof data.grant_id === 'string' ? data.grant_id : grantId,
       }
     },
   })
@@ -886,16 +1019,42 @@ function tokenUsage(value: unknown): TokenUsage {
   }
 }
 
+export type StartConversationPreviewOptions = {
+  name?: string
+  confirm_untrusted?: boolean
+  confirm_fingerprint?: string
+  trust_workspace?: boolean
+}
+
 export async function startConversationPreview(
   client: ApiClient,
   conversationId: string,
-  name?: string,
+  nameOrOptions?: string | StartConversationPreviewOptions,
 ): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> =
+    typeof nameOrOptions === 'string'
+      ? nameOrOptions
+        ? { name: nameOrOptions }
+        : {}
+      : nameOrOptions
+        ? {
+            ...(nameOrOptions.name ? { name: nameOrOptions.name } : {}),
+            ...(nameOrOptions.confirm_untrusted !== undefined
+              ? { confirm_untrusted: nameOrOptions.confirm_untrusted }
+              : {}),
+            ...(nameOrOptions.confirm_fingerprint !== undefined
+              ? { confirm_fingerprint: nameOrOptions.confirm_fingerprint }
+              : {}),
+            ...(nameOrOptions.trust_workspace !== undefined
+              ? { trust_workspace: nameOrOptions.trust_workspace }
+              : {}),
+          }
+        : {}
   return client.request({
     path: `/v1/conversations/${encodeURIComponent(conversationId)}/preview/start`,
     method: 'POST',
     expectedStatus: 202,
-    body: name ? { name } : {},
+    body,
     parse: (payload) => (payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}),
   })
 }
@@ -1049,6 +1208,25 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (payload.code_approval === true) event.codeApproval = true
   assign('memoryId', optionalText(payload.memory_id, 255))
   assign('memoryProjectId', optionalText(payload.project_id, 255))
+  assign('segmentId', optionalText(payload.segment_id, 255))
+  if (type === 'assistant.segments_finalized' && Array.isArray(payload.segments)) {
+    const parsedSegments: Array<{ segmentId: string; kind: string; text: string }> = []
+    for (const rawSeg of payload.segments) {
+      if (!rawSeg || typeof rawSeg !== 'object' || Array.isArray(rawSeg)) continue
+      const rec = rawSeg as Record<string, unknown>
+      const segId = optionalText(rec.segment_id, 255)
+      const segText = typeof rec.text === 'string' ? rec.text : typeof rec.content === 'string' ? rec.content : ''
+      if (!segId || !segText) continue
+      parsedSegments.push({
+        segmentId: segId,
+        kind: typeof rec.kind === 'string' && rec.kind ? rec.kind : 'text',
+        text: segText,
+      })
+    }
+    if (parsedSegments.length > 0) {
+      event.finalizedSegments = parsedSegments
+    }
+  }
   if (payload.scope === 'user' || payload.scope === 'project') event.memoryScope = payload.scope
   const trust = payload.workspace_trust
   if (trust && typeof trust === 'object' && !Array.isArray(trust)) {
@@ -1200,6 +1378,67 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (type.startsWith('verifier.') || type === 'code_mode.completed_with_caveats') {
     for (const [k, v] of Object.entries(payload)) {
       if (v !== undefined && !(k in extraPayload)) extraPayload[k] = v
+    }
+  }
+  const sanitizeBrowserHandoffFields = (raw: unknown): Record<string, unknown> | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const src = raw as Record<string, unknown>
+    const clean: Record<string, unknown> = {}
+    if (typeof src.waiting_human_handoff === 'boolean') {
+      clean.waiting_human_handoff = src.waiting_human_handoff
+    }
+    if (typeof src.resolved === 'boolean') {
+      clean.resolved = src.resolved
+    }
+    const textAllowlist: ReadonlyArray<readonly [string, number]> = [
+      ['handoff_request_id', 128],
+      ['request_id', 128],
+      ['handoff_kind', 32],
+      ['kind', 32],
+      ['handoff_status', 32],
+      ['status', 32],
+      ['reason', 1000],
+      ['field_label', 255],
+      ['field_ref', 128],
+      ['snapshot_id', 64],
+      ['secret_ending', 32],
+      ['created_at', 64],
+      ['updated_at', 64],
+      ['resolved_at', 64],
+    ]
+    for (const [key, maxLen] of textAllowlist) {
+      const value = optionalText(src[key], maxLen)
+      if (value) clean[key] = value
+    }
+    return Object.keys(clean).length > 0 ? clean : undefined
+  }
+  const handoffToolName = optionalText(payload.tool_name, 128)
+  const isBrowserHandoffEvent =
+    type === 'browser.handoff.requested' ||
+    handoffToolName === 'browser_request_help' ||
+    handoffToolName === 'browser_request_secret' ||
+    payload.waiting_human_handoff !== undefined ||
+    payload.handoff_request_id !== undefined ||
+    payload.browser_handoff !== undefined
+  if (isBrowserHandoffEvent) {
+    const cleanRoot = sanitizeBrowserHandoffFields(payload)
+    if (cleanRoot) {
+      Object.assign(extraPayload, cleanRoot)
+    }
+    const cleanNestedBh = sanitizeBrowserHandoffFields(payload.browser_handoff)
+    if (cleanNestedBh) {
+      extraPayload.browser_handoff = cleanNestedBh
+    }
+    if (payload.tool_payload && typeof payload.tool_payload === 'object' && !Array.isArray(payload.tool_payload)) {
+      const rawTp = payload.tool_payload as Record<string, unknown>
+      const cleanTp = sanitizeBrowserHandoffFields(rawTp) ?? {}
+      const cleanTpBh = sanitizeBrowserHandoffFields(rawTp.browser_handoff)
+      if (cleanTpBh) {
+        cleanTp.browser_handoff = cleanTpBh
+      }
+      if (Object.keys(cleanTp).length > 0) {
+        extraPayload.tool_payload = cleanTp
+      }
     }
   }
   if (Object.keys(extraPayload).length > 0) {
@@ -1479,19 +1718,31 @@ function parseToolPermissionRequest(
     : typeof payload.removed_lines === 'number' && Number.isFinite(payload.removed_lines)
       ? payload.removed_lines
       : undefined
-  const command = optionalText(source.command, 2000) ?? optionalText(payload.command, 2000)
-  const path = optionalText(source.path ?? source.file_path ?? source.plan_path, 512) ?? optionalText(payload.path ?? payload.file_path ?? payload.plan_path, 512)
+  const rawLaunchSpec =
+    typeof source.launch_spec === 'object' && source.launch_spec !== null && !Array.isArray(source.launch_spec)
+      ? (source.launch_spec as Record<string, unknown>)
+      : typeof payload.launch_spec === 'object' && payload.launch_spec !== null && !Array.isArray(payload.launch_spec)
+        ? (payload.launch_spec as Record<string, unknown>)
+        : null
+  const specSource = rawLaunchSpec ?? source
+  const command =
+    boundedText(source.command) ??
+    boundedText(payload.command) ??
+    boundedText(specSource.command)
+  const path =
+    boundedText(source.path ?? source.file_path ?? source.plan_path) ??
+    boundedText(payload.path ?? payload.file_path ?? payload.plan_path)
   const ruleSuggestion =
-    optionalText(source.rule_suggestion ?? source.suggested_rule, 255) ??
-    optionalText(payload.rule_suggestion ?? payload.suggested_rule, 255)
+    boundedText(source.rule_suggestion ?? source.suggested_rule) ??
+    boundedText(payload.rule_suggestion ?? payload.suggested_rule)
   const target =
-    optionalText(source.target, 2000) ??
-    optionalText(payload.target, 2000) ??
+    boundedText(source.target) ??
+    boundedText(payload.target) ??
     path ??
     command
   const reason =
-    optionalText(source.reason, 500) ??
-    optionalText(payload.reason, 500)
+    boundedText(source.reason) ??
+    boundedText(payload.reason)
   const rawState = optionalText(source.state ?? payload.state, 32)
   const state: 'pending' | 'allowed' | 'denied' =
     rawState === 'allowed' || rawState === 'denied' ? rawState : 'pending'
@@ -1499,11 +1750,93 @@ function parseToolPermissionRequest(
   const sensitive = typeof rawSensitive === 'object' && rawSensitive !== null && !Array.isArray(rawSensitive)
     ? {
         kinds: (Array.isArray((rawSensitive as Record<string, unknown>).kinds) ? (rawSensitive as Record<string, unknown>).kinds as unknown[] : [])
-          .map((item) => optionalText(item, 32)).filter((item): item is string => Boolean(item)).slice(0, 8),
+          .map((item) => boundedText(item)).filter((item): item is string => Boolean(item)).slice(0, 8),
         labels: (Array.isArray((rawSensitive as Record<string, unknown>).labels) ? (rawSensitive as Record<string, unknown>).labels as unknown[] : [])
-          .map((item) => optionalText(item, 200)).filter((item): item is string => Boolean(item)).slice(0, 8),
+          .map((item) => boundedText(item)).filter((item): item is string => Boolean(item)).slice(0, 8),
       }
     : undefined
+  const rawSpecEnv = specSource.env ?? source.env ?? payload.env
+  const parsedSpecEnv: Record<string, string> = {}
+  if (typeof rawSpecEnv === 'object' && rawSpecEnv !== null && !Array.isArray(rawSpecEnv)) {
+    for (const [k, v] of Object.entries(rawSpecEnv as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.trim()) {
+        const strVal = typeof v === 'string' ? v : String(v ?? '')
+        parsedSpecEnv[k] =
+          strVal.length <= PERMISSION_FIELD_MAX_CHARS
+            ? strVal
+            : `${strVal.slice(0, PERMISSION_FIELD_MAX_CHARS)} (truncado)`
+      }
+    }
+  }
+  const rawSpecScripts = specSource.scripts ?? source.scripts ?? payload.scripts
+  const parsedSpecScripts: Record<string, string> = {}
+  if (typeof rawSpecScripts === 'object' && rawSpecScripts !== null && !Array.isArray(rawSpecScripts)) {
+    for (const [k, v] of Object.entries(rawSpecScripts as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string') {
+        const bounded = boundedText(v)
+        if (bounded) parsedSpecScripts[k] = bounded
+      }
+    }
+  }
+  const specCwd = boundedText(specSource.cwd ?? source.cwd ?? payload.cwd)
+  const specOrigin = boundedText(specSource.source ?? source.source ?? payload.source)
+  const specOriginKind = boundedText(specSource.source_kind ?? source.source_kind ?? payload.source_kind)
+  const specUrl = boundedText(specSource.url ?? source.url ?? payload.url)
+  const specScriptBody = boundedText(specSource.script_body ?? source.script_body ?? payload.script_body)
+  const specOpaque = specSource.opaque === true || source.opaque === true || payload.opaque === true
+  const specOpaqueWarning = boundedText(
+    specSource.opaque_warning ?? source.opaque_warning ?? payload.opaque_warning,
+  )
+  const specWorkspaceTrusted =
+    specSource.workspace_trusted === true || source.workspace_trusted === true || payload.workspace_trusted === true
+  const specFingerprint = boundedText(specSource.fingerprint ?? source.fingerprint ?? payload.fingerprint)
+  const specServerName = boundedText(specSource.server_name ?? source.server_name)
+  const specCommand = boundedText(specSource.command) ?? command
+  const rawArgv = specSource.argv ?? source.argv ?? payload.argv
+  const specArgv = Array.isArray(rawArgv)
+    ? rawArgv
+        .filter((item): item is string => typeof item === 'string')
+        .slice(0, 64)
+        .map((item) =>
+          item.length <= PERMISSION_FIELD_MAX_CHARS
+            ? item
+            : `${item.slice(0, PERMISSION_FIELD_MAX_CHARS)} (truncado)`,
+        )
+    : undefined
+  const hasLaunchSpec = Boolean(
+    rawLaunchSpec ||
+      specCwd ||
+      specOrigin ||
+      specUrl ||
+      specScriptBody ||
+      Object.keys(parsedSpecScripts).length > 0 ||
+      specOpaque ||
+      specFingerprint ||
+      Object.keys(parsedSpecEnv).length > 0,
+  )
+  const launchSpec = hasLaunchSpec
+    ? {
+        ...(specServerName ? { serverName: specServerName } : {}),
+        ...(specCommand ? { command: specCommand } : {}),
+        ...(specArgv && specArgv.length > 0 ? { argv: specArgv } : {}),
+        ...(specCwd ? { cwd: specCwd } : {}),
+        ...(Object.keys(parsedSpecEnv).length > 0 ? { env: parsedSpecEnv } : {}),
+        ...(specOrigin ? { source: specOrigin } : {}),
+        ...(specOriginKind ? { sourceKind: specOriginKind } : {}),
+        ...(specUrl ? { url: specUrl } : {}),
+        ...(specScriptBody ? { scriptBody: specScriptBody } : {}),
+        ...(Object.keys(parsedSpecScripts).length > 0 ? { scripts: parsedSpecScripts } : {}),
+        ...(specOpaque ? { opaque: true } : {}),
+        ...(specOpaqueWarning ? { opaqueWarning: specOpaqueWarning } : {}),
+        ...(specWorkspaceTrusted ? { workspaceTrusted: true } : {}),
+        ...(specFingerprint ? { fingerprint: specFingerprint } : {}),
+      }
+    : undefined
+  const rawOffersStanding = source.offers_standing_rule ?? payload.offers_standing_rule
+  const offersStandingRule = typeof rawOffersStanding === 'boolean' ? rawOffersStanding : undefined
+  const rawOffersWorkspaceTrust = source.offers_workspace_trust ?? payload.offers_workspace_trust
+  const offersWorkspaceTrust =
+    typeof rawOffersWorkspaceTrust === 'boolean' ? rawOffersWorkspaceTrust : undefined
   return {
     requestId,
     turnId: optionalText(source.turn_id, 255) ?? fallbackTurnId,
@@ -1517,8 +1850,11 @@ function parseToolPermissionRequest(
     structuredPatch,
     addedLines,
     removedLines,
+    ...(offersStandingRule !== undefined ? { offersStandingRule } : {}),
+    ...(offersWorkspaceTrust !== undefined ? { offersWorkspaceTrust } : {}),
     ...(planApproval ? { planApproval } : {}),
     ...(sensitive && sensitive.labels.length > 0 ? { sensitive } : {}),
+    ...(launchSpec ? { launchSpec } : {}),
   }
 }
 
@@ -1650,6 +1986,13 @@ export function parseConversation(value: unknown): Conversation {
       typeof data.oldest_message_sequence === 'number' && Number.isFinite(data.oldest_message_sequence)
         ? data.oldest_message_sequence
         : null,
+    has_more_turns: data.has_more_turns === true,
+    oldest_turn_cursor:
+      typeof data.oldest_turn_cursor === 'string' && data.oldest_turn_cursor.trim().length > 0
+        ? data.oldest_turn_cursor.trim()
+        : typeof data.oldest_turn_cursor === 'number' && Number.isFinite(data.oldest_turn_cursor)
+          ? String(data.oldest_turn_cursor)
+          : null,
     workspace: parsedWorkspace,
     context_usage: parseContextUsage(data.context_usage),
     messages: parseConversationMessagesList(data.messages),
@@ -1735,6 +2078,14 @@ function parseSnapshotActivities(value: unknown): ConversationActivityEvent[] {
   })
 }
 
+
+const PERMISSION_FIELD_MAX_CHARS = 65_536
+
+function boundedText(value: unknown, maxChars = PERMISSION_FIELD_MAX_CHARS): string | undefined {
+  if (typeof value !== 'string' || value.trim().length === 0) return undefined
+  if (value.length <= maxChars) return value
+  return `${value.slice(0, maxChars)} (truncado)`
+}
 
 function optionalText(value: unknown, max = 255): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= max ? value : undefined

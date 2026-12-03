@@ -58,6 +58,10 @@ class McpOAuthCallbackError(McpOAuthError):
     """The browser came back with something Orin cannot turn into a sign-in; the message is user-facing."""
 
 
+class McpOAuthClientIdRequired(McpOAuthError):
+    """The authorization server does not support dynamic client registration and needs a manual client_id."""
+
+
 @dataclass(frozen=True, slots=True)
 class SignInStart:
     authorization_url: str
@@ -74,7 +78,16 @@ class McpOAuth:
         self._tokens = OAuthTokenStore(engine)
         self._http_client_factory = http_client_factory
 
-    def start(self, *, user_id: str, server_id: str, redirect_uri: str) -> SignInStart:
+    def start(
+        self,
+        *,
+        user_id: str,
+        server_id: str,
+        redirect_uri: str,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        allowed_public_origin: str | None = None,
+    ) -> SignInStart:
         row = self._records.server(user_id, server_id)
         if row is None:
             raise McpServerNotFound(f"no MCP server '{server_id}' for this user")
@@ -82,12 +95,24 @@ class McpOAuth:
             raise McpServiceError("only a remote server that asked for sign-in can start an OAuth sign-in")
         if row["state"] not in _SIGN_IN_STATES:
             raise McpServiceError("this server is not waiting for a sign-in")
+        catalog_id = str(row.get("catalog_id") or "").strip() or None
         try:
-            client = self._client_for(str(row["url"]), server_id=server_id, redirect_uri=redirect_uri)
+            client = self._client_for(
+                str(row["url"]),
+                server_id=server_id,
+                redirect_uri=redirect_uri,
+                manual_client_id=(str(client_id).strip() if client_id else None),
+                manual_client_secret=(str(client_secret).strip() if client_secret else None),
+                catalog_id=catalog_id,
+            )
         except McpOAuthError as error:
             self._records.set_server_reason(server_id, f"Não foi possível iniciar o login: {error}")
             raise
-        pending = begin_authorization(client.provider_config(), redirect_uri=redirect_uri)
+        pending = begin_authorization(
+            client.provider_config(),
+            redirect_uri=redirect_uri,
+            allowed_public_origin=allowed_public_origin,
+        )
         expires_at = self._records.add_pending(
             state=pending.state, user_id=user_id, server_id=server_id, code_verifier=pending.code_verifier,
             redirect_uri=redirect_uri, ttl=PENDING_TTL,
@@ -97,7 +122,7 @@ class McpOAuth:
         self._records.set_server_reason(server_id, "")
         return SignInStart(authorization_url=pending.authorization_url, expires_at=expires_at)
 
-    def complete(self, *, user_id: str, state: str, code: str, error: str) -> str:
+    def complete(self, *, user_id: str, state: str, code: str, error: str, iss: str = "") -> str:
         pending = self._records.take_pending(state, user_id=user_id) if state else None
         if pending is None:
             raise McpOAuthCallbackError("Este link de autorização não é válido ou já expirou. Tente conectar de novo pelo Orin.")
@@ -108,6 +133,11 @@ class McpOAuth:
         client = self._records.client(pending.server_id)
         if client is None:
             reason = "O registro do Orin neste servidor sumiu. Tente conectar de novo."
+            self._records.set_server_reason(pending.server_id, reason)
+            raise McpOAuthCallbackError(reason)
+        clean_iss = str(iss or "").strip()
+        if (clean_iss and clean_iss.rstrip("/") != client.issuer.rstrip("/")) or (client.iss_required and not clean_iss):
+            reason = "Emissor OAuth (iss) inválido ou ausente."
             self._records.set_server_reason(pending.server_id, reason)
             raise McpOAuthCallbackError(reason)
         authorization = PendingAuthorization(provider_id=pending.server_id, state=pending.state,
@@ -156,7 +186,50 @@ class McpOAuth:
         finally:
             http.close()
 
-    def _client_for(self, url: str, *, server_id: str, redirect_uri: str) -> McpOAuthClient:
+    def _client_for(
+        self,
+        url: str,
+        *,
+        server_id: str,
+        redirect_uri: str,
+        manual_client_id: str | None = None,
+        manual_client_secret: str | None = None,
+        catalog_id: str | None = None,
+    ) -> McpOAuthClient:
+        import os
+        from .catalog import find_catalog_entry
+
+        catalog_entry = find_catalog_entry(catalog_id) if catalog_id else None
+        catalog_oauth = catalog_entry.oauth if catalog_entry is not None else None
+        effective_manual_id = manual_client_id or (
+            str(os.getenv(catalog_oauth.client_id_env_var) or "").strip() if catalog_oauth is not None else None
+        ) or None
+
+        # Fixed OAuth endpoints declared in the catalog (e.g., Google Drive without well-known discovery).
+        if catalog_oauth is not None and catalog_oauth.authorize_url and catalog_oauth.token_url:
+            if not effective_manual_id:
+                raise McpOAuthClientIdRequired(
+                    f"Configure um client_id OAuth (ou a variável {catalog_oauth.client_id_env_var}) para conectar."
+                )
+            scope = " ".join(catalog_oauth.scopes) or None
+            auth_method = "client_secret_post" if manual_client_secret else "none"
+            client = McpOAuthClient(
+                server_id=server_id,
+                issuer=catalog_oauth.authorize_url.split("/o/oauth2", 1)[0],
+                authorization_endpoint=catalog_oauth.authorize_url,
+                token_endpoint=catalog_oauth.token_url,
+                revocation_endpoint=None,
+                resource=url,
+                scope=scope,
+                client_id=effective_manual_id,
+                client_secret=manual_client_secret,
+                token_endpoint_auth_method=auth_method,
+                redirect_uri=redirect_uri,
+                iss_required=False,
+            )
+            self._records.save_client(client)
+            return client
+
         http = self._http_client_factory()
         try:
             challenge = self._probe(http, url)
@@ -169,8 +242,36 @@ class McpOAuth:
                 raise McpOAuthUnsupported(str(error)) from error
             scope = challenge.scope or (" ".join(resource.scopes_supported) or None)
             existing = self._records.client(server_id)
-            if existing is not None and existing.redirect_uri == redirect_uri and existing.issuer == server.issuer:
+            if (
+                existing is not None
+                and existing.redirect_uri == redirect_uri
+                and existing.issuer == server.issuer
+                and not effective_manual_id
+                and existing.iss_required == server.authorization_response_iss_parameter_supported
+            ):
                 return existing
+            if effective_manual_id:
+                auth_method = "client_secret_post" if manual_client_secret else "none"
+                client = McpOAuthClient(
+                    server_id=server_id,
+                    issuer=server.issuer,
+                    authorization_endpoint=server.authorization_endpoint,
+                    token_endpoint=server.token_endpoint,
+                    revocation_endpoint=server.revocation_endpoint,
+                    resource=resource.resource,
+                    scope=scope,
+                    client_id=effective_manual_id,
+                    client_secret=manual_client_secret,
+                    token_endpoint_auth_method=auth_method,
+                    redirect_uri=redirect_uri,
+                    iss_required=server.authorization_response_iss_parameter_supported,
+                )
+                self._records.save_client(client)
+                return client
+            if not server.registration_endpoint:
+                raise McpOAuthClientIdRequired(
+                    "Este servidor OAuth não oferece registro dinâmico (DCR); informe um client_id manualmente."
+                )
             try:
                 registration = register_client(server, redirect_uri=redirect_uri, scope=scope, client=http)
             except OAuthRegistrationUnreachable as error:
@@ -185,6 +286,7 @@ class McpOAuth:
             resource=resource.resource, scope=scope, client_id=registration.client_id,
             client_secret=registration.client_secret, token_endpoint_auth_method=registration.token_endpoint_auth_method,
             redirect_uri=redirect_uri,
+            iss_required=server.authorization_response_iss_parameter_supported,
         )
         self._records.save_client(client)
         return client
@@ -207,6 +309,6 @@ class McpOAuth:
 
 
 __all__ = [
-    "McpOAuth", "McpOAuthCallbackError", "McpOAuthError", "McpOAuthUnreachable", "McpOAuthUnsupported",
+    "McpOAuth", "McpOAuthCallbackError", "McpOAuthClientIdRequired", "McpOAuthError", "McpOAuthUnreachable", "McpOAuthUnsupported",
     "PENDING_TTL", "SignInStart",
 ]

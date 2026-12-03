@@ -16,10 +16,12 @@ import threading
 import time
 import wave
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
-import numpy as np
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _LOGGER = logging.getLogger("agentos.live_voice.engines")
 
@@ -155,6 +157,8 @@ def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
 
 
 def pcm16_to_float32(pcm_bytes: bytes, sample_rate: int, target_rate: int = WHISPER_SAMPLE_RATE) -> np.ndarray:
+    import numpy as np
+
     aligned = pcm_bytes if len(pcm_bytes) % 2 == 0 else pcm_bytes[:-1]
     audio = np.frombuffer(aligned, dtype=np.int16).astype(np.float32) / 32768.0
     if sample_rate == target_rate or audio.size == 0:

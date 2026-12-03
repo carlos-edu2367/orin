@@ -13,6 +13,8 @@ from sqlalchemy.engine import Engine
 from .schema import model_context_observations
 
 VALID_OBSERVATION_SOURCES: frozenset[str] = frozenset({"error_raw", "estimate"})
+LEARNED_WINDOW_TTL_SECONDS: int = 14 * 86400
+LEARNED_WINDOW_MIN_CATALOG_RATIO: float = 0.60
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -86,8 +88,11 @@ class ContextObservationStore:
         user_id: str,
         provider: str,
         model_id: str,
+        *,
+        max_age_seconds: float | None = LEARNED_WINDOW_TTL_SECONDS,
+        now: datetime | None = None,
     ) -> ContextObservation | None:
-        """Return the active (non-invalidated) observation for `(user_id, provider, model_id)`."""
+        """Return the active (non-invalidated, non-expired) observation for `(user_id, provider, model_id)`."""
         t = model_context_observations
         stmt = select(t).where(
             and_(
@@ -99,7 +104,14 @@ class ContextObservationStore:
         )
         with self._engine.connect() as conn:
             row = conn.execute(stmt).mappings().first()
-        return _row_to_observation(row) if row is not None else None
+        if row is None:
+            return None
+        obs = _row_to_observation(row)
+        if max_age_seconds is not None:
+            ref_now = _as_utc(now if now is not None else self._clock()) or datetime.now(UTC)
+            if (ref_now - obs.observed_at).total_seconds() > max_age_seconds:
+                return None
+        return obs
 
     def learn(
         self,
@@ -112,9 +124,10 @@ class ContextObservationStore:
         first_message_tokens: int | None = None,
         cli_version: str | None = None,
         account_credits_on: bool | None = None,
+        catalog_window_tokens: int | None = None,
         now: datetime | None = None,
     ) -> ContextObservation:
-        """Upsert an active observation, clearing any prior `invalidated_at`."""
+        """Upsert an active observation, enforcing the 60% catalog floor (R-58) and clearing `invalidated_at`."""
         uid = str(user_id).strip()
         prov = str(provider).strip()
         mdl = str(model_id).strip()
@@ -126,6 +139,15 @@ class ContextObservationStore:
             or observed_limit_tokens <= 0
         ):
             raise ValueError("observed_limit_tokens must be a positive integer")
+        effective_observed = int(observed_limit_tokens)
+        if (
+            isinstance(catalog_window_tokens, int)
+            and not isinstance(catalog_window_tokens, bool)
+            and catalog_window_tokens > 0
+        ):
+            floor_tokens = int(catalog_window_tokens * LEARNED_WINDOW_MIN_CATALOG_RATIO)
+            if effective_observed < floor_tokens:
+                effective_observed = floor_tokens
         clean_source = str(source or "").strip().lower()
         if clean_source not in VALID_OBSERVATION_SOURCES:
             raise ValueError(
@@ -145,7 +167,7 @@ class ContextObservationStore:
         observed_at = _as_utc(now if now is not None else self._clock()) or datetime.now(UTC)
 
         values: dict[str, Any] = {
-            "observed_limit_tokens": int(observed_limit_tokens),
+            "observed_limit_tokens": effective_observed,
             "source": clean_source,
             "first_message_tokens": clean_first,
             "cli_version": clean_cli_ver,
@@ -178,7 +200,7 @@ class ContextObservationStore:
             user_id=uid,
             provider=prov,
             model_id=mdl,
-            observed_limit_tokens=int(observed_limit_tokens),
+            observed_limit_tokens=effective_observed,
             source=clean_source,
             first_message_tokens=clean_first,
             cli_version=clean_cli_ver,
@@ -253,8 +275,10 @@ class ContextObservationStore:
         user_id: str,
         *,
         include_invalidated: bool = False,
+        max_age_seconds: float | None = LEARNED_WINDOW_TTL_SECONDS,
+        now: datetime | None = None,
     ) -> list[ContextObservation]:
-        """Return observations for `user_id` (active only by default)."""
+        """Return observations for `user_id` (active and non-expired by default)."""
         t = model_context_observations
         conditions = [t.c.user_id == str(user_id).strip()]
         if not include_invalidated:
@@ -262,7 +286,14 @@ class ContextObservationStore:
         stmt = select(t).where(and_(*conditions)).order_by(t.c.provider, t.c.model_id)
         with self._engine.connect() as conn:
             rows = conn.execute(stmt).mappings().all()
-        return [_row_to_observation(r) for r in rows]
+        observations = [_row_to_observation(r) for r in rows]
+        if not include_invalidated and max_age_seconds is not None:
+            ref_now = _as_utc(now if now is not None else self._clock()) or datetime.now(UTC)
+            observations = [
+                obs for obs in observations
+                if (ref_now - obs.observed_at).total_seconds() <= max_age_seconds
+            ]
+        return observations
 
 
 __all__ = [

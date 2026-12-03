@@ -79,6 +79,8 @@ def disk_skill_to_library_skill(disk_skill: DiskSkill) -> Skill | None:
             name=name,
             version=_valid_semver(disk_skill.version),
             description=description,
+            description_pt=disk_skill.description_pt,
+            aliases=_clean_unique_strings(disk_skill.aliases),
             instructions=disk_skill.body or "",
             tags=_clean_unique_strings(disk_skill.tags),
             capabilities=_clean_unique_strings(disk_skill.capabilities),
@@ -132,6 +134,8 @@ def disk_roots_fingerprint(
 def _skill_metadata_payload(skill: Skill, *, disk_origin: str, model_invocable: bool) -> dict[str, object]:
     return {
         "tags": list(skill.tags),
+        "aliases": list(skill.aliases),
+        "description_pt": skill.description_pt,
         "capabilities": list(skill.capabilities),
         "when_to_use": list(skill.when_to_use),
         "when_not_to_use": list(skill.when_not_to_use),

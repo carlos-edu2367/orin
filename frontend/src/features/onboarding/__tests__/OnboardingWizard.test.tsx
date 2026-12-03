@@ -44,11 +44,22 @@ describe('OnboardingWizard (ref-02.png)', () => {
     vi.restoreAllMocks()
   })
 
-  it('renderiza o layout de 3 colunas conforme ref-02.png (Stepper 4 passos, Palco Central no Passo 2 por padrão e Painel Contextual com OrinMascot waving)', () => {
+  it('renderiza o layout de 3 colunas conforme ref-02.png (Stepper 4 passos, Palco Central iniciando no Passo 1 por padrão e Passo 2 via ?step=2 com Painel Contextual e OrinMascot waving)', () => {
     const { client } = createWizardClientStub()
 
-    render(
+    const { unmount } = render(
       <MemoryRouter initialEntries={['/onboarding']}>
+        <OnboardingWizard client={client} />
+      </MemoryRouter>,
+    )
+    // R-37: padrão agora é Etapa 1 ("Boas-vindas")
+    expect(
+      screen.getByRole('heading', { level: 1, name: /Bem-vindo ao Orin/i }),
+    ).toBeInTheDocument()
+    unmount()
+
+    render(
+      <MemoryRouter initialEntries={['/onboarding?step=2']}>
         <OnboardingWizard client={client} />
       </MemoryRouter>,
     )
@@ -99,7 +110,7 @@ describe('OnboardingWizard (ref-02.png)', () => {
     const configureSpy = vi.spyOn(providersApi, 'configureProvider')
 
     render(
-      <MemoryRouter initialEntries={['/onboarding']}>
+      <MemoryRouter initialEntries={['/onboarding?step=2']}>
         <OnboardingWizard client={client} />
       </MemoryRouter>,
     )
@@ -159,8 +170,7 @@ describe('OnboardingWizard (ref-02.png)', () => {
       </MemoryRouter>,
     )
 
-    // Começa no Passo 2 -> clicar em "Voltar" leva ao Passo 1 (Boas-vindas)
-    await user.click(screen.getByRole('button', { name: /Voltar/i }))
+    // Começa no Passo 1 (Boas-vindas) por padrão (R-37)
     expect(
       screen.getByRole('heading', { level: 1, name: /Bem-vindo ao Orin/i }),
     ).toBeInTheDocument()
@@ -169,12 +179,12 @@ describe('OnboardingWizard (ref-02.png)', () => {
     await user.clear(nameInput)
     await user.type(nameInput, 'Ana Clara')
 
-    // Avançar para Passo 2 ("Continuar →") salva o displayName no localStorage
+    // Avançar para Passo 2 ("Continuar →") salva o displayName no localStorage e move foco ao h1
     await user.click(screen.getByRole('button', { name: /Continuar/i }))
     expect(window.localStorage.getItem('orin.user.displayName')).toBe('Ana Clara')
-    expect(
-      screen.getByRole('heading', { level: 1, name: 'Escolha como começar' }),
-    ).toBeInTheDocument()
+    const step2Heading = screen.getByRole('heading', { level: 1, name: 'Escolha como começar' })
+    expect(step2Heading).toBeInTheDocument()
+    expect(document.activeElement).toBe(step2Heading)
 
     // Avançar para Passo 3 (Seu Friend)
     await user.click(screen.getByRole('button', { name: /Continuar/i }))
@@ -205,7 +215,7 @@ describe('OnboardingWizard (ref-02.png)', () => {
     const configureSpy = vi.spyOn(providersApi, 'configureProvider')
 
     render(
-      <MemoryRouter initialEntries={['/onboarding']}>
+      <MemoryRouter initialEntries={['/onboarding?step=2']}>
         <OnboardingWizard client={client} />
       </MemoryRouter>,
     )
@@ -246,7 +256,72 @@ describe('OnboardingWizard (ref-02.png)', () => {
     })
     render(<RouterProvider router={router} />)
     expect(
-      screen.getByRole('heading', { level: 1, name: 'Escolha como começar' }),
+      screen.getByRole('heading', { level: 1, name: /Bem-vindo ao Orin/i }),
     ).toBeInTheDocument()
+  })
+
+  it('detecta CLIs nativos na etapa 2, persiste persona do Friend via PUT /v1/friend/persona e respeita ?next= sanitizado', async () => {
+    const user = userEvent.setup()
+    const putBodies: Array<Record<string, unknown>> = []
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.includes('/v1/providers/claude-cli/status')) {
+        return jsonResponse({ installed: true, version: '1.0.0', supported: true, authenticated: true, login_command: 'claude login' })
+      }
+      if (url.includes('/v1/providers/openai-codex/status')) {
+        return jsonResponse({ installed: false, version: null, supported: true, authenticated: false, login_command: 'codex login' })
+      }
+      if (url.includes('/v1/providers/google-antigravity/status')) {
+        return jsonResponse({ installed: true, version: '0.9.0', supported: true, authenticated: false, login_command: 'agy' })
+      }
+      if (url.includes('/v1/friend/persona') && method === 'PUT') {
+        if (typeof init?.body === 'string') {
+          putBodies.push(JSON.parse(init.body) as Record<string, unknown>)
+        }
+        return jsonResponse({
+          user_id: 'u1',
+          display_name: 'Atlas',
+          user_nickname: 'Carlos',
+          traits: { warmth: 0.7, candor: 0.7, humor: 0.5, energy: 0.6, curiosity: 0.7 },
+          style_notes: ['Tom preferido: Direto'],
+          current_mood: 'focado',
+          orb_theme: 'aurora',
+        })
+      }
+      return jsonResponse({ ok: true })
+    })
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+
+    render(
+      <MemoryRouter initialEntries={['/onboarding?step=2&next=%2Fprojects%2Fp1']}>
+        <Routes>
+          <Route path="/onboarding" element={<OnboardingWizard client={client} />} />
+          <Route path="/projects/p1" element={<div data-testid="project-dest">Projeto 1</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    // Select "Já tenho uma conexão" -> probes native CLIs
+    await user.click(screen.getByRole('radio', { name: /Já tenho uma conexão/i }))
+    const claudeBtn = await screen.findByTestId('onboarding-cli-claude-cli')
+    expect(claudeBtn).toHaveTextContent(/Pronto/i)
+    await user.click(claudeBtn)
+
+    // Advance to step 3 -> customize Friend -> advance to step 4 -> finish
+    await user.click(screen.getByRole('button', { name: /Continuar/i }))
+    const friendInput = screen.getByTestId('onboarding-friend-name')
+    await user.clear(friendInput)
+    await user.type(friendInput, 'Atlas')
+    await user.click(screen.getByRole('button', { name: /Direto/i }))
+    await user.click(screen.getByRole('button', { name: /Continuar/i }))
+    await user.click(screen.getByRole('button', { name: /Começar a usar o Orin/i }))
+
+    expect(await screen.findByTestId('project-dest')).toBeInTheDocument()
+    expect(putBodies.length).toBe(1)
+    expect(putBodies[0]).toMatchObject({
+      display_name: 'Atlas',
+      style_notes: ['Tom preferido: Direto'],
+    })
   })
 })

@@ -132,6 +132,9 @@ export function AmbientField({ active = false, density = 1 }: AmbientFieldProps)
           renderer.setSize(width, height, false)
           camera.aspect = width / Math.max(height, 1)
           camera.updateProjectionMatrix()
+          if (!activeRef.current) {
+            handle?.frame(0, 0)
+          }
         },
         dispose: () => {
           geometry.dispose()
@@ -141,13 +144,16 @@ export function AmbientField({ active = false, density = 1 }: AmbientFieldProps)
           renderer.dispose()
         },
       }
-      if (pendingSize) handle.resize(...pendingSize)
+      if (pendingSize) {
+        handle.resize(...pendingSize)
+      }
+      handle.frame(0, 0)
     })
 
     return proxy
   }, [density])
 
-  useCanvasScene(canvasRef, factory, { enabled })
+  useCanvasScene(canvasRef, factory, { enabled, paused: !active })
 
   if (!enabled) return null
   return <canvas ref={canvasRef} className="ambient-field" aria-hidden="true" />

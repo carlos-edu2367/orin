@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
+from agentos import fast_json
 from agentos.api.contracts import ApplicationConflictError, ApplicationNotFoundError, ApplicationValidationError
 from agentos.conversations.agent_controls import AgentControlStore
 from agentos.api.events import CursorError
@@ -43,6 +44,7 @@ from agentos.conversations.snapshot_queries import (
     query_activity_window as _query_activity_window_impl,
     query_conversation_header as _query_conversation_header_impl,
     query_conversation_snapshot as _query_conversation_snapshot_impl,
+    query_conversation_turns_page as _query_conversation_turns_page_impl,
     query_older_activities as _query_older_activities_impl,
     query_older_messages as _query_older_messages_impl,
 )
@@ -91,32 +93,9 @@ MAX_QUEUED_INPUTS = 20
 MAX_QUEUED_REPLAY_CHARS = 16_000
 MAX_QUEUED_REPLAY_PER_TURN = 20
 
-_EXTERNAL_UNTRUSTED_TOOL_NAMES: frozenset[str] = frozenset(
-    name.lower()
-    for name in (
-        "web_fetch",
-        "fetch_url",
-        "web_search",
-        "search_web",
-        "browser_navigate",
-        "browser_open",
-        "browser_click",
-        "browser_extract",
-        "browse_page",
-        "call_mcp_tool",
-        "read_mcp_resource",
-        "read_mcp_resource_dir",
-        "inspect_mcp_server",
-        "inspect_plugin",
-        "search_plugin",
-        "run_subagent",
-        "agent",
-        "ask_agent",
-        "ask_agents",
-        "MCP",
-        "WebFetch",
-        "WebSearch",
-    )
+from agentos.permissions.taint import (
+    INTERNAL_SAFE_MCP_SERVERS as _INTERNAL_SAFE_MCP_SERVERS,
+    UNTRUSTED_EXTERNAL_TOOLS as _EXTERNAL_UNTRUSTED_TOOL_NAMES,
 )
 
 
@@ -652,6 +631,9 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
         ("conversation_agent_controls", "sender_kind", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_agent_controls", "sender_agent_id", "VARCHAR(64)"),
         ("conversation_agent_controls", "delivered_at", timestamp),
+        ("conversation_compact_boundaries", "context_window_tokens", "INTEGER"),
+        ("conversation_compact_boundaries", "max_context_tokens", "INTEGER"),
+        ("conversation_compact_boundaries", "char_cap", "INTEGER"),
     ):
         try:
             inspector = sa_inspect(engine)
@@ -703,6 +685,7 @@ _INTERACTIVE_ACTIVITY_EVENT_TYPES: frozenset[str] = frozenset({
     AgentActivityEventType.CODE_MODE_DECISION_REQUIRED.value,
     AgentActivityEventType.WORKSPACE_TRUST_REQUIRED.value,
     AgentActivityEventType.TURN_WAITING_USER.value,
+    AgentActivityEventType.BROWSER_HANDOFF_REQUESTED.value,
 })
 
 TRANSIENT_SETTLED_EVENT_TYPES: tuple[str, ...] = (
@@ -723,11 +706,19 @@ TRANSIENT_SETTLED_EVENT_TYPES: tuple[str, ...] = (
 
 
 class PostgresChatStore:
-    def __init__(self, engine: Engine, activity_store=None, command_library=None, skill_library=None) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        activity_store=None,
+        command_library=None,
+        skill_library=None,
+        on_scheduled_turn_finished=None,
+    ) -> None:
         self._engine = engine
         self.activity_store = activity_store
         self._command_library = command_library
         self._skill_library = skill_library
+        self._on_scheduled_turn_finished = on_scheduled_turn_finished
         self._sequence_lock = threading.Lock()
         self._claim_lock = threading.Lock()
         self._live_mode_turns: dict[str, bool] = {}
@@ -745,6 +736,76 @@ class PostgresChatStore:
         except Exception:
             pass
 
+    def record_permission_resolved(
+        self,
+        *,
+        conversation_id: str,
+        turn_id: str | None = None,
+        request_id: str | None = None,
+        tool_name: str = "",
+        decision: str = "",
+        channel: str = "policy",
+        actor_id: str | None = None,
+        actor_kind: str = "user",
+        rule: str | None = None,
+        layer: str = "",
+        attempt_id: str | None = None,
+        initiator_kind: str = "person",
+        reason: str | None = None,
+        user_id: str | None = None,
+        execution_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> None:
+        """Persist a durable ``tool.permission_resolved`` activity event for audit and UI replay (R-21)."""
+        from agentos.redaction import redact_value
+
+        turn_dict: dict[str, object] | None = None
+        try:
+            with self._engine.connect() as conn:
+                stmt = select(conversation_turns).where(
+                    conversation_turns.c.conversation_id == str(conversation_id)
+                )
+                if turn_id:
+                    stmt = stmt.where(conversation_turns.c.turn_id == str(turn_id))
+                stmt = stmt.order_by(conversation_turns.c.id.desc()).limit(1)
+                row = conn.execute(stmt).mappings().first()
+                if row is not None:
+                    turn_dict = dict(row)
+        except Exception:
+            turn_dict = None
+
+        if turn_dict is None:
+            resolved_turn_id = str(turn_id or f"turn:{conversation_id}")
+            turn_dict = {
+                "conversation_id": str(conversation_id),
+                "turn_id": resolved_turn_id,
+                "execution_id": str(execution_id or resolved_turn_id),
+                "user_id": str(user_id or actor_id or "local-user"),
+                "initiator_kind": str(initiator_kind or "person"),
+            }
+        effective_initiator = str(turn_dict.get("initiator_kind") or initiator_kind or "person")
+        payload = redact_value({
+            "request_id": request_id,
+            "tool_name": str(tool_name or ""),
+            "decision": str(decision or ""),
+            "channel": str(channel or "policy"),
+            "actor_id": actor_id,
+            "actor_kind": str(actor_kind or ("user" if channel in {"web", "discord"} else "system")),
+            "rule": rule,
+            "layer": str(layer or ""),
+            "attempt_id": attempt_id,
+            "initiator_kind": effective_initiator,
+            "reason": str(reason or ""),
+        })
+        summary = f"Permissão resolvida ({decision or 'decided'}) para {tool_name or 'ferramenta'}"
+        self._activity(
+            turn_dict,
+            AgentActivityEventType.TOOL_PERMISSION_RESOLVED,
+            summary,
+            payload if isinstance(payload, dict) else {},
+            agent_id=agent_id,
+        )
+
     def _activity(
         self,
         turn: dict[str, object] | None,
@@ -759,7 +820,7 @@ class PostgresChatStore:
             return
         event_type_str = str(getattr(event_type, "value", event_type) or "")
         should_bump_conv = event_type_str in _INTERACTIVE_ACTIVITY_EVENT_TYPES
-        if self.activity_store is None or event_type_str == "tool.permission_resolved":
+        if self.activity_store is None:
             if should_bump_conv and turn.get("conversation_id"):
                 self._bump_conversation_updated_at(str(turn["conversation_id"]), datetime.now(UTC))
             return
@@ -972,7 +1033,10 @@ class PostgresChatStore:
                 conversation_tool_records.c.conversation_id == cid,
                 (
                     lowered_name.in_(tuple(_EXTERNAL_UNTRUSTED_TOOL_NAMES))
-                    | (func.substr(lowered_name, 1, 5) == "mcp__")
+                    | (
+                        (func.substr(lowered_name, 1, 5) == "mcp__")
+                        & ~lowered_name.like("mcp__orin__%")
+                    )
                     | (func.substr(lowered_name, 1, 7) == "browser")
                 ),
             )
@@ -1001,7 +1065,7 @@ class PostgresChatStore:
         if kind not in turn_transcript.STEP_KINDS:
             return
         try:
-            encoded = json.dumps(payload, ensure_ascii=False, default=str)
+            encoded = fast_json.dumps_str(payload)
         except (TypeError, ValueError):
             return
         content_bytes = int(payload.get("content_bytes") or len(encoded))
@@ -1061,7 +1125,7 @@ class PostgresChatStore:
         grouped: dict[str, list[dict[str, object]]] = {}
         for row in rows:
             try:
-                payload = json.loads(str(row["payload"]))
+                payload = fast_json.loads(str(row["payload"]))
             except (TypeError, ValueError):
                 continue
             grouped.setdefault(str(row["turn_id"]), []).append({"kind": str(row["kind"]), "payload": payload})
@@ -1096,14 +1160,14 @@ class PostgresChatStore:
                 ).mappings().all()
                 for row in rows:
                     try:
-                        payload = json.loads(str(row["payload"]))
+                        payload = fast_json.loads(str(row["payload"]))
                     except (TypeError, ValueError):
                         continue
                     for call in reversed(payload.get("calls") or ()):
                         if not isinstance(call, Mapping) or call.get("name") != "write_contract":
                             continue
                         try:
-                            arguments = json.loads(str(call.get("arguments") or "{}"))
+                            arguments = fast_json.loads(str(call.get("arguments") or "{}"))
                         except (TypeError, ValueError):
                             continue
                         if not isinstance(arguments, dict) or not arguments:
@@ -1387,7 +1451,7 @@ class PostgresChatStore:
                 from agentos.agentic import cli_lease
 
                 cli_lease.renew(turn_id)
-            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
+            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, initiator_kind=("schedule" if scheduled_by_schedule_id else "person"), code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
             if code_active:
                 work_kind = detect_code_request(message)
                 autonomy_map = {
@@ -1538,6 +1602,35 @@ class PostgresChatStore:
             "conversation_id": conversation_id,
             "mode": str(row.get("mode") or "chat"),
             "permission_mode": normalized,
+        }
+
+    def set_model(
+        self,
+        conversation_id: str,
+        user_id: str,
+        provider: str,
+        model_id: str,
+    ) -> dict[str, object]:
+        clean_provider = str(provider or "").strip()
+        clean_model = str(model_id or "").strip()
+        if not clean_provider or not clean_model or len(clean_provider) > 64 or len(clean_model) > 512:
+            raise ValueError("provider and model_id are required")
+        now = datetime.now(UTC)
+        with self._engine.begin() as c:
+            result = c.execute(
+                update(conversations)
+                .where(
+                    conversations.c.conversation_id == conversation_id,
+                    conversations.c.user_id == user_id,
+                )
+                .values(provider=clean_provider, model_id=clean_model, updated_at=now)
+            )
+            if result.rowcount != 1:
+                raise ApplicationNotFoundError(conversation_id)
+        return {
+            "conversation_id": conversation_id,
+            "provider": clean_provider,
+            "model_id": clean_model,
         }
 
     def set_project(
@@ -2124,6 +2217,102 @@ class PostgresChatStore:
             limit=limit,
         )
 
+    def list_turns_page(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        before_turn_id: int | None = None,
+        limit: int = 15,
+    ) -> dict[str, object]:
+        return _query_conversation_turns_page_impl(
+            self._engine,
+            self.activity_store,
+            conversation_id,
+            user_id,
+            before_turn_id=before_turn_id,
+            limit=limit,
+        )
+
+    def list_completed_conversations_since(
+        self,
+        user_id: str,
+        since: datetime | str | None,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """Return completed conversations for ``user_id`` with turns finished since ``since`` in ascending order (R-54)."""
+        safe_limit = max(1, min(int(limit), 200))
+        since_dt: datetime | None = None
+        if isinstance(since, datetime):
+            since_dt = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+        elif isinstance(since, str) and since.strip():
+            raw = since.strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            try:
+                parsed = datetime.fromisoformat(raw)
+                since_dt = parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+            except ValueError:
+                since_dt = None
+
+        conditions = [
+            conversation_turns.c.user_id == str(user_id),
+            conversation_turns.c.state == "completed",
+        ]
+        if since_dt is not None:
+            conditions.append(
+                (conversation_turns.c.finished_at >= since_dt)
+                | (
+                    conversation_turns.c.finished_at.is_(None)
+                    & (conversation_turns.c.created_at >= since_dt)
+                )
+            )
+        with self._engine.connect() as conn:
+            turn_rows = conn.execute(
+                select(conversation_turns)
+                .where(*conditions)
+                .order_by(conversation_turns.c.finished_at.asc(), conversation_turns.c.id.asc())
+            ).mappings().all()
+
+        # Keep the latest completed turn per conversation, ordered chronologically ascending by first/latest completion.
+        by_conv: dict[str, dict[str, object]] = {}
+        conv_order: list[str] = []
+        for row in turn_rows:
+            cid = str(row["conversation_id"])
+            if cid not in by_conv:
+                conv_order.append(cid)
+            by_conv[cid] = dict(row)
+
+        results: list[dict[str, object]] = []
+        for cid in conv_order[:safe_limit]:
+            turn = by_conv[cid]
+            try:
+                history = list(self.history_for_turn(turn))
+            except Exception:
+                history = []
+            try:
+                ledger = list(self.tool_ledger(turn, limit=200))
+            except Exception:
+                ledger = []
+            try:
+                ext_taint = bool(self.has_external_tool_calls(cid))
+            except Exception:
+                ext_taint = False
+            ts = turn.get("finished_at") or turn.get("created_at")
+            results.append({
+                "conversation_id": cid,
+                "turn_id": str(turn.get("turn_id") or ""),
+                "project_id": turn.get("project_id"),
+                "provider": turn.get("provider"),
+                "model_id": turn.get("model_id"),
+                "completed_at": ts.isoformat() if isinstance(ts, datetime) else (str(ts) if ts else None),
+                "history": history,
+                "tool_ledger": ledger,
+                "had_untrusted_external_input": ext_taint,
+            })
+        return results
+
     @classmethod
     def _query_activity_window(
         cls,
@@ -2373,6 +2562,7 @@ class PostgresChatStore:
                 )
         elif state == "thinking_delta" and turn_dict.get("turn_id"):
             delta = str(_payload.get("delta") or "")
+            seg_id = str(_payload.get("segment_id") or "").strip()
             if delta:
                 for chunk in _chunks(delta, 480):
                     self._activity(
@@ -2382,6 +2572,7 @@ class PostgresChatStore:
                         {
                             "content": chunk,
                             "delta": chunk,
+                            **({"segment_id": seg_id} if seg_id else {}),
                             **({"iteration": int(_payload["iteration"])} if isinstance(_payload.get("iteration"), int) else {}),
                         },
                     )
@@ -2823,6 +3014,9 @@ class PostgresChatStore:
         post_tokens: int | None = None,
         summary: str | None = None,
         through_sequence: int | None | object = _UNSET,
+        context_window_tokens: int | None = None,
+        max_context_tokens: int | None = None,
+        char_cap: int | None = None,
     ) -> dict[str, object] | None:
         """Persist a compaction.
 
@@ -2834,6 +3028,9 @@ class PostgresChatStore:
             raise ValueError("unknown boundary kind")
         now = datetime.now(UTC)
         conversation_id = str(turn["conversation_id"])
+        win_tokens = None if context_window_tokens is None else int(context_window_tokens)
+        max_ctx_tokens = None if max_context_tokens is None else int(max_context_tokens)
+        cap_chars = None if char_cap is None else int(char_cap)
         with self._engine.begin() as c:
             through: int | None = None
             if kind == "compact" and through_sequence is not _UNSET:
@@ -2854,11 +3051,18 @@ class PostgresChatStore:
                 turn_id=str(turn.get("turn_id") or ""), kind=kind, compact_trigger=str(trigger or "auto")[:16],
                 pre_tokens=max(0, int(pre_tokens)), post_tokens=None if post_tokens is None else max(0, int(post_tokens)),
                 cumulative_dropped_tokens=cumulative, summary=(summary[:200_000] if summary else None),
-                through_sequence=through, created_at=now,
+                through_sequence=through,
+                context_window_tokens=win_tokens,
+                max_context_tokens=max_ctx_tokens,
+                char_cap=cap_chars,
+                created_at=now,
             ))
         return {
             "boundary_id": boundary_id, "kind": kind, "trigger": trigger, "pre_tokens": int(pre_tokens),
             "post_tokens": post_tokens, "cumulative_dropped_tokens": cumulative,
+            "context_window_tokens": win_tokens,
+            "max_context_tokens": max_ctx_tokens,
+            "char_cap": cap_chars,
         }
 
     def context_usage(self, conversation_id: str, user_id: str) -> dict[str, object]:
@@ -3131,7 +3335,7 @@ class PostgresChatStore:
         texts: dict[str, list[str]] = {}
         for row in rows:
             try:
-                payload = json.loads(str(row["payload"]))
+                payload = fast_json.loads(str(row["payload"]))
             except (TypeError, ValueError):
                 continue
             content = str(payload.get("content") or "").strip() if isinstance(payload, Mapping) else ""
@@ -3227,9 +3431,10 @@ class PostgresChatStore:
             "media_type": str(row["media_type"]), "kind": str(row["kind"]), "bytes": int(row["bytes"]),
         } for row in rows]
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         if not text: return
         now = datetime.now(UTC)
+        seg_id = str(segment_id or "").strip()
         with self._engine.begin() as c:
             changed = c.execute(update(conversation_messages).where(
                 conversation_messages.c.message_id == turn["assistant_message_id"],
@@ -3238,12 +3443,13 @@ class PostgresChatStore:
             if not changed.rowcount:
                 # The turn already ended (cancelled while the provider was still streaming): keep what was shown.
                 return
-            c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.delta", message_id=turn["assistant_message_id"], payload={"content": text}, created_at=now))
+            ev_payload = {"content": text, **({"segment_id": seg_id} if seg_id else {})}
+            c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.delta", message_id=turn["assistant_message_id"], payload=ev_payload, created_at=now))
         # The assistant message stays the durable content projection; the delta
         # event carries the same chunk so an attached client can render the text
         # as it arrives instead of re-fetching the whole conversation.
         for chunk in _chunks(text, 480):
-            self._activity(turn, AgentActivityEventType.ASSISTANT_DELTA, "Resposta em andamento", {"content": chunk, "message_id": str(turn["assistant_message_id"])})
+            self._activity(turn, AgentActivityEventType.ASSISTANT_DELTA, "Resposta em andamento", {"content": chunk, "message_id": str(turn["assistant_message_id"]), **({"segment_id": seg_id} if seg_id else {})})
 
     def reset_assistant_message(self, turn: dict[str, object], *, content: str = "") -> None:
         now = datetime.now(UTC)
@@ -3263,13 +3469,19 @@ class PostgresChatStore:
                     created_at=now,
                 )
             )
+        self._activity(
+            turn,
+            AgentActivityEventType.MESSAGE_RESET,
+            "Resposta redefinida",
+            {"content": content, "message_id": str(turn["assistant_message_id"])},
+        )
 
     def record(self, turn: dict[str, object], event_type: AgentActivityEventType, summary: str, payload: dict[str, object] | None = None, *, agent_id: str | None = None, parent_agent_id: str | None = None) -> None:
         """Public activity seam used by the agentic runtime and its tools."""
         self._activity(turn, event_type, summary, payload, agent_id=agent_id, parent_agent_id=parent_agent_id)
 
     @staticmethod
-    def _sanitize_saved_assistant_text(c: Connection, turn: Mapping[str, object], now: datetime) -> None:
+    def _sanitize_saved_assistant_text(c: Connection, turn: Mapping[str, object], now: datetime) -> str | None:
         """Last door before the assistant message is final: whatever the streams let through is cleaned here.
 
         The streaming filters hide a fake tool call as it arrives, but the saved text is the sum of the deltas, so
@@ -3279,31 +3491,33 @@ class PostgresChatStore:
         """
         message_id = turn.get("assistant_message_id")
         if not message_id:
-            return
+            return None
         content = c.execute(select(conversation_messages.c.content).where(conversation_messages.c.message_id == message_id)).scalar()
         if not isinstance(content, str) or not content:
-            return
+            return None
         clean = sanitize_assistant_text(content)
         if clean == content:
-            return
+            return None
         c.execute(update(conversation_messages).where(conversation_messages.c.message_id == message_id).values(content=clean, updated_at=now))
         c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="message.reset", message_id=message_id, payload={"content": clean}, created_at=now))
+        return clean
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, error_message: str | None = None, segments: Sequence[Mapping[str, object]] | None = None) -> None:
         self._live_mode_turns.pop(str(turn.get("turn_id") or ""), None)
         self._effort_boost_turns.pop(str(turn.get("turn_id") or ""), None)
         now = datetime.now(UTC)
-        # A cancelled turn is a distinct terminal state, not a failure: the UI
-        # must not offer "retry" for something the user chose to stop.
         state = "cancelled" if code == "TURN_CANCELLED" else ("waiting_user" if code == "WAITING_USER" else ("failed" if failed else "completed"))
         retryable = failed and state != "cancelled"
+        scheduled_id: str | None = str(turn.get("scheduled_by_schedule_id") or "") or None
+        effective_segments = list(segments) if segments is not None else list(turn.pop("_finalized_segments", ()) or ())
+        sanitized_clean: str | None = None
         with self._engine.begin() as c:
-            # A turn only finishes once. Without this guard a late projection
-            # error in the worker could rewrite an answered turn as failed.
-            current = c.execute(select(conversation_turns.c.state).where(conversation_turns.c.turn_id == turn["turn_id"])).scalar()
-            if str(current) in ("completed", "failed", "cancelled", "waiting_user"):
+            row = c.execute(select(conversation_turns.c.state, conversation_turns.c.scheduled_by_schedule_id).where(conversation_turns.c.turn_id == turn["turn_id"])).mappings().first()
+            if row is not None and row.get("scheduled_by_schedule_id"):
+                scheduled_id = str(row["scheduled_by_schedule_id"])
+            if str(row["state"] if row is not None else None) in ("completed", "failed", "cancelled", "waiting_user"):
                 return
-            self._sanitize_saved_assistant_text(c, turn, now)
+            sanitized_clean = self._sanitize_saved_assistant_text(c, turn, now)
             c.execute(update(conversation_dispatches).where(conversation_dispatches.c.turn_id == turn["turn_id"]).values(state=state, last_error=code, updated_at=now))
             # W7 (W6-R14): a finished turn's CLI options (which may hold --mcp-config headers or --settings env) are
             # cleared; a turn waiting for the person keeps them, it runs again.
@@ -3335,6 +3549,40 @@ class PostgresChatStore:
                     )
                 )
             c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type=f"turn.{state}", message_id=turn["assistant_message_id"], payload={"state": state, "retryable": retryable}, created_at=now))
+        if sanitized_clean is not None and turn.get("assistant_message_id"):
+            self._activity(
+                turn,
+                AgentActivityEventType.MESSAGE_RESET,
+                "Resposta sanitizada",
+                {"content": sanitized_clean, "message_id": str(turn["assistant_message_id"])},
+            )
+        if effective_segments:
+            from agentos.agentic.models import MAX_FINALIZED_SEGMENTS, MAX_SEGMENT_TEXT_CHARS
+            cleaned_segments: list[dict[str, object]] = []
+            for raw_seg in effective_segments[:MAX_FINALIZED_SEGMENTS]:
+                if not isinstance(raw_seg, Mapping):
+                    continue
+                seg_id = str(raw_seg.get("segment_id") or "").strip()
+                seg_text = str(raw_seg.get("text") or raw_seg.get("content") or "")
+                if sanitized_clean is not None or "<invoke" in seg_text:
+                    seg_text = sanitize_assistant_text(seg_text)
+                if not seg_id or not seg_text:
+                    continue
+                cleaned_segments.append({
+                    "segment_id": seg_id,
+                    "kind": str(raw_seg.get("kind") or "text"),
+                    "text": seg_text[:MAX_SEGMENT_TEXT_CHARS],
+                })
+            if cleaned_segments:
+                self._activity(
+                    turn,
+                    AgentActivityEventType.ASSISTANT_SEGMENTS_FINALIZED,
+                    "Segmentos finalizados",
+                    {
+                        "message_id": str(turn.get("assistant_message_id") or ""),
+                        "segments": cleaned_segments,
+                    },
+                )
         summaries = {"cancelled": "Execução cancelada", "failed": "Não foi possível concluir", "completed": "Resposta concluída"}
         summaries["waiting_user"] = "Aguardando sua resposta"
         self._activity(
@@ -3343,6 +3591,20 @@ class PostgresChatStore:
             summaries[state],
             {"state": state, "retryable": retryable, "error_code": code},
         )
+        cb = getattr(self, "_on_scheduled_turn_finished", None)
+        if scheduled_id and callable(cb):
+            mapped_status = "succeeded" if state == "completed" else state
+            turn_view = dict(turn)
+            turn_view.setdefault("scheduled_by_schedule_id", scheduled_id)
+            try:
+                cb(turn_view, mapped_status, code, error_message)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "on_scheduled_turn_finished callback failed for schedule=%s turn=%s",
+                    scheduled_id,
+                    turn.get("turn_id"),
+                    exc_info=True,
+                )
 
     def pause_for_reconciliation(
         self,
@@ -4218,6 +4480,17 @@ class ChatApplication:
                     "requested_at": datetime.now(UTC),
                     "input_ref": f"conversation-turn:{receipt.turn_id}:input",
                 })
+        if turn_kind not in {"compact", "shell", "pipeline"} and not str(idempotency_key or "").startswith("goal:"):
+            try:
+                from agentos.pipelines.goal import GoalController
+
+                GoalController.from_store(self.store, user_id=user_id).auto_resume_waiting_user(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    turn_id=receipt.turn_id,
+                )
+            except Exception:
+                pass
         return receipt
     def request_compaction(self, user_id: str, conversation_id: str, instructions: str, idempotency_key: str):
         """/compact [instructions]: a turn that only summarizes the conversation so far."""
@@ -4230,6 +4503,8 @@ class ChatApplication:
         return self.store.context_usage(conversation_id, user_id)
     def set_permission_mode(self, conversation_id: str, user_id: str, permission_mode: str):
         return self.store.set_permission_mode(conversation_id, user_id, permission_mode)
+    def set_model(self, conversation_id: str, user_id: str, provider: str, model_id: str):
+        return self.store.set_model(conversation_id, user_id, provider, model_id)
     def fork(self, conversation_id: str, user_id: str, *, before_message_id: str | None = None, title: str | None = None):
         return self.store.fork(conversation_id, user_id, before_message_id=before_message_id, title=title)
     def rename(self, conversation_id: str, user_id: str, title: str):
@@ -4298,6 +4573,9 @@ class ChatApplication:
 
     def has_external_tool_calls(self, conversation_id: str) -> bool:
         return self.store.has_external_tool_calls(conversation_id)
+
+    def list_completed_conversations_since(self, user_id: str, since: datetime | str | None, *, limit: int = 50) -> list[dict[str, object]]:
+        return self.store.list_completed_conversations_since(user_id, since, limit=limit)
     def ensure_friend_conversation(self, user_id: str, **kwargs):
         return self.store.ensure_friend_conversation(user_id, **kwargs)
     def list(self, user_id: str, *, mode: str | None = None):
@@ -4313,6 +4591,8 @@ class ChatApplication:
         return self.store.list_older_messages(conversation_id, user_id, before_sequence=before_sequence, limit=limit)
     def list_older_activities(self, conversation_id: str, user_id: str, *, before_id: int, limit: int = 100):
         return self.store.list_older_activities(conversation_id, user_id, before_id=before_id, limit=limit)
+    def list_turns_page(self, conversation_id: str, user_id: str, *, before_turn_id: int | None = None, limit: int = 15):
+        return self.store.list_turns_page(conversation_id, user_id, before_turn_id=before_turn_id, limit=limit)
     def events(self, conversation_id: str, user_id: str, after: int): return self.store.events(conversation_id, user_id, after)
     def cancel(self, conversation_id: str, user_id: str, *, keep_subagents: bool = False):
         """Request cancellation from the canonical Executions before the chat projection.
@@ -4417,7 +4697,7 @@ class ChatApplication:
             payload = last["payload"]
             if isinstance(payload, str):
                 try:
-                    payload = json.loads(payload)
+                    payload = fast_json.loads(payload)
                 except ValueError:
                     payload = {}
             if not isinstance(payload, Mapping) or payload.get("in_turn") is not True:
@@ -4996,6 +5276,17 @@ def _app_send_with_optional_live_mode(
                 "requested_at": datetime.now(UTC),
                 "input_ref": f"conversation-turn:{receipt.turn_id}:input",
             })
+    if turn_kind not in {"compact", "shell", "pipeline"} and not str(idempotency_key or "").startswith("goal:"):
+        try:
+            from agentos.pipelines.goal import GoalController
+
+            GoalController.from_store(self.store, user_id=user_id).auto_resume_waiting_user(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                turn_id=receipt.turn_id,
+            )
+        except Exception:
+            pass
     return receipt
 
 

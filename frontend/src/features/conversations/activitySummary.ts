@@ -1138,6 +1138,13 @@ export function groupingKey(event: ConversationActivityEvent): string {
     if (event.pluginApproval) return `approval:plugin:${event.agentId}:${event.turnId ?? ''}:${event.invocationId ?? event.eventId}`
     if (event.mcpApproval || event.questions) return `approval:user:${event.agentId}:${event.turnId ?? ''}:${event.invocationId ?? event.eventId}`
     if (
+      event.type === 'browser.handoff.requested' ||
+      event.toolName === 'browser_request_help' ||
+      event.toolName === 'browser_request_secret'
+    ) {
+      return `approval:browser-handoff:${event.agentId}:${event.turnId ?? ''}:${event.invocationId ?? event.eventId}`
+    }
+    if (
       (event.toolName === 'manage_session' ||
         event.toolName === 'control_code_session' ||
         event.payload?.action === 'send_message') &&

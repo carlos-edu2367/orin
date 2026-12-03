@@ -1,9 +1,11 @@
-"""Bounded, dependency-free Skill retrieval with attachment signals."""
+"""Bounded, multilingual Skill retrieval with attachment and optional embedder signals (R-51)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
-from typing import Callable, Collection, Iterable, Protocol
+from typing import Any, Collection, Iterable, Protocol
+import unicodedata
 
 from .models import Skill, SkillMetadata
 
@@ -21,12 +23,107 @@ _ATTACHMENT_TERMS = {
 }
 
 
+def _strip_accents(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def terms(value: str) -> set[str]:
-    return {item.lower() for item in _WORDS.findall(value or "")}
+    found: set[str] = set()
+    for item in _WORDS.findall(value or ""):
+        low = item.lower()
+        found.add(low)
+        folded = _strip_accents(low)
+        if folded and folded != low:
+            found.add(folded)
+    return found
 
 
 class SemanticScorer(Protocol):
     def __call__(self, query: str, skill: Skill) -> float: ...
+
+
+def _cosine_similarity(vec_a: Iterable[float], vec_b: Iterable[float]) -> float:
+    a = list(vec_a)
+    b = list(vec_b)
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a <= 0.0 or norm_b <= 0.0:
+        return 0.0
+    return max(0.0, dot / (norm_a * norm_b))
+
+
+class EmbedderSemanticScorer:
+    """Reuses the configured embedding port to score multilingual skill relevance (D-09).
+
+    Gracefully returns ``0.0`` when no embedder is configured or when embedding fails.
+    """
+
+    def __init__(self, embedder: Any | None, *, weight: float = 12.0) -> None:
+        self._embedder = embedder
+        self._weight = float(weight)
+        self._skill_cache: dict[tuple[str, str, str], list[float]] = {}
+        self._query_cache: dict[str, list[float]] = {}
+
+    def _embed_text(self, text: str) -> list[float] | None:
+        if self._embedder is None or not text.strip():
+            return None
+        try:
+            if hasattr(self._embedder, "embed_query"):
+                vec = self._embedder.embed_query(text)
+                return list(vec) if vec else None
+            if hasattr(self._embedder, "embed"):
+                vecs = self._embedder.embed([text])
+                if isinstance(vecs, list) and vecs:
+                    first = vecs[0]
+                    return list(first) if isinstance(first, (list, tuple)) else list(vecs)
+            if callable(self._embedder):
+                vec = self._embedder(text)
+                return list(vec) if vec else None
+        except Exception:  # noqa: BLE001 - degrade silently to lexical/BM25
+            return None
+        return None
+
+    def _skill_text(self, skill: Skill) -> str:
+        parts = [
+            skill.name,
+            skill.id,
+            skill.description,
+            skill.description_pt or "",
+            " ".join(skill.aliases),
+            " ".join(skill.tags),
+            " ".join(skill.when_to_use),
+        ]
+        return " | ".join(part for part in parts if part).strip()
+
+    def __call__(self, query: str, skill: Skill) -> float:
+        if self._embedder is None or not query.strip():
+            return 0.0
+        q_key = query.strip().lower()
+        q_vec = self._query_cache.get(q_key)
+        if q_vec is None:
+            q_vec = self._embed_text(query)
+            if q_vec is None:
+                return 0.0
+            if len(self._query_cache) > 128:
+                self._query_cache.clear()
+            self._query_cache[q_key] = q_vec
+
+        s_key = (skill.id, skill.version, skill.digest or "")
+        s_vec = self._skill_cache.get(s_key)
+        if s_vec is None:
+            s_vec = self._embed_text(self._skill_text(skill))
+            if s_vec is None:
+                return 0.0
+            if len(self._skill_cache) > 512:
+                self._skill_cache.clear()
+            self._skill_cache[s_key] = s_vec
+
+        sim = _cosine_similarity(q_vec, s_vec)
+        return round(sim * self._weight, 6) if sim > 0.1 else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,20 +222,30 @@ class SkillRetriever:
     @staticmethod
     def _lexical_score(skill: Skill, wanted: set[str], attachment_terms: set[str]) -> float:
         name = terms(skill.name) | terms(skill.id)
-        description = terms(skill.description)
-        tags = {tag.lower() for tag in skill.tags}
+        description = terms(skill.description) | terms(skill.description_pt or "")
+        aliases = terms(" ".join(skill.aliases)) | {a.lower() for a in skill.aliases}
+        tags = {tag.lower() for tag in skill.tags} | terms(" ".join(skill.tags))
         capabilities = set(skill.capabilities)
         use_cases = terms(" ".join(skill.when_to_use))
         score = (
             6 * len(wanted & name)
+            + 8 * len(wanted & aliases)
             + 3 * len(wanted & description)
             + 8 * len(wanted & tags)
             + 5 * len(wanted & capabilities)
             + 3 * len(wanted & use_cases)
         )
-        metadata_terms = name | description | tags | capabilities | use_cases
+        metadata_terms = name | aliases | description | tags | capabilities | use_cases
         score += 30 * len(attachment_terms & metadata_terms)
         return float(score)
 
 
-__all__ = ["RetrievalItem", "RetrievalQuery", "RetrievalResult", "SemanticScorer", "SkillRetriever", "terms"]
+__all__ = [
+    "EmbedderSemanticScorer",
+    "RetrievalItem",
+    "RetrievalQuery",
+    "RetrievalResult",
+    "SemanticScorer",
+    "SkillRetriever",
+    "terms",
+]

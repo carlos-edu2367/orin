@@ -799,7 +799,7 @@ class HTTPProviderStreamTransport:
         if tools:
             payload["tools"] = tools
             if tool_choice is not None:
-                payload["tool_choice"] = str(tool_choice)
+                payload["tool_choice"] = dict(tool_choice) if isinstance(tool_choice, Mapping) else str(tool_choice)
         headers = {"content-type": "application/json"}
         if self._api_key:
             headers["authorization"] = f"Bearer {self._api_key}"
@@ -878,8 +878,26 @@ class HTTPProviderStreamTransport:
             headers["authorization"] = f"Bearer {self._api_key}"
         return f"{self.base_url}/api/chat", headers, payload
 
-    def _request_for(self, messages: list, tools: list, tool_choice: object, requested: object, effort: object = None) -> tuple[str, dict[str, str], dict[str, object]]:
+    def _request_for(
+        self,
+        messages: list,
+        tools: list,
+        tool_choice: object,
+        requested: object,
+        effort: object = None,
+        *,
+        wire_map: Any = None,
+    ) -> tuple[str, dict[str, str], dict[str, object]]:
         self.last_effort_adjustment = None
+        if wire_map is None:
+            from .tool_wire_names import WireToolNameMap
+
+            wire_map = WireToolNameMap()
+        wire_map.register_from_tools_and_messages(tools, messages)
+        if isinstance(tool_choice, Mapping):
+            tool_choice = wire_map.translate_tool_choice(tool_choice)
+        messages = wire_map.translate_messages(messages)
+        tools = wire_map.translate_tools(tools)
         if self.provider == "anthropic":
             endpoint, headers, payload = self._anthropic_request(messages, tools, tool_choice, requested)
         elif self.provider == "ollama":
@@ -1022,12 +1040,16 @@ class HTTPProviderStreamTransport:
                 return
         if effective_cancel is not None and effective_cancel():
             return
+        from .tool_wire_names import WireToolNameMap
+
+        wire_map = WireToolNameMap()
         endpoint, headers, payload = self._request_for(
             list(request.get("messages") or []),
             list(request.get("tools") or []),
             request.get("tool_choice"),
             request.get("max_output_tokens"),
             request.get("effort"),
+            wire_map=wire_map,
         )
         if self.last_effort_adjustment is not None:
             notify_adj = request.get("on_effort_adjusted")
@@ -1087,6 +1109,27 @@ class HTTPProviderStreamTransport:
                         else normalize_sse(bounded_lines, provider=self.provider)
                     )
                     emitted_any = False
+                    has_wire_translations = wire_map.has_translations()
+                    pending_tool_names: dict[str, str] = {}
+                    pending_tool_items: dict[str, list[NormalizedStreamItem]] = {}
+
+                    def _flush_pending_tool(target_cid: str) -> list[NormalizedStreamItem]:
+                        buffered = pending_tool_items.pop(target_cid, [])
+                        acc = pending_tool_names.pop(target_cid, "")
+                        if not buffered:
+                            return []
+                        resolved = wire_map.to_internal(acc) if acc else None
+                        out: list[NormalizedStreamItem] = []
+                        for idx, buf_item in enumerate(buffered):
+                            out.append(replace(buf_item, tool_name=resolved if idx == 0 else None))
+                        return out
+
+                    def _flush_all_pending_tools() -> list[NormalizedStreamItem]:
+                        out: list[NormalizedStreamItem] = []
+                        for target_cid in list(pending_tool_items.keys()):
+                            out.extend(_flush_pending_tool(target_cid))
+                        return out
+
                     for item in events:
                         if _is_cancelled():
                             return
@@ -1100,7 +1143,42 @@ class HTTPProviderStreamTransport:
                             yield pending_limit
                             pending_limit = None
                         emitted_any = True
-                        yield replace(item, sequence=item.sequence + (1 if has_limit else 0))
+                        adjusted = replace(item, sequence=item.sequence + (1 if has_limit else 0))
+                        if adjusted.kind is StreamKind.TOOL_CALL and has_wire_translations:
+                            cid = adjusted.tool_call_id or ""
+                            if adjusted.tool_name:
+                                acc = pending_tool_names.get(cid, "") + adjusted.tool_name
+                                if wire_map.is_translated_prefix(acc):
+                                    pending_tool_names[cid] = acc
+                                    pending_tool_items.setdefault(cid, []).append(adjusted)
+                                    continue
+                                buffered = pending_tool_items.pop(cid, [])
+                                pending_tool_names.pop(cid, None)
+                                resolved = wire_map.to_internal(acc)
+                                if buffered:
+                                    for idx, buf_item in enumerate(buffered):
+                                        yield replace(buf_item, tool_name=resolved if idx == 0 else None)
+                                    yield replace(adjusted, tool_name=None)
+                                else:
+                                    yield replace(adjusted, tool_name=resolved)
+                                continue
+                            if cid in pending_tool_items:
+                                for flushed in _flush_pending_tool(cid):
+                                    yield flushed
+                            yield adjusted
+                            continue
+                        if pending_tool_items:
+                            for flushed in _flush_all_pending_tools():
+                                yield flushed
+                        translated_name = (
+                            wire_map.to_internal(adjusted.tool_name)
+                            if adjusted.kind is StreamKind.TOOL_CALL and adjusted.tool_name
+                            else adjusted.tool_name
+                        )
+                        yield replace(adjusted, tool_name=translated_name)
+                    if pending_tool_items and not _is_cancelled():
+                        for flushed in _flush_all_pending_tools():
+                            yield flushed
                     if pending_limit is not None and not _is_cancelled():
                         yield pending_limit
                 finally:

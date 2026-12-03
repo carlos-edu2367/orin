@@ -10,9 +10,15 @@ import {
   type McpServerSummary,
   type McpTestResult,
 } from '../../api/mcp'
+import {
+  deleteBrowserProfile,
+  getBrowserProfiles,
+  setBrowserProfileMode,
+  type BrowserProfileItem,
+} from '../../api/webBrowser'
 import { SettingsSection } from './SettingsSection'
 
-const PLAYWRIGHT_COMMAND = 'npx -y @playwright/mcp@latest --isolated'
+export const PINNED_PLAYWRIGHT_PACKAGE = '@playwright/mcp@0.0.28'
 
 function findPlaywrightServer(servers: McpServerSummary[]): McpServerSummary | null {
   return (
@@ -33,10 +39,17 @@ function stateBadgeLabel(state: McpServerSummary['state']): string {
   }
 }
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 /**
  * Browser automation is provided exclusively through the official Playwright MCP
- * server (`npx -y @playwright/mcp@latest`), avoiding duplicate internal browser
- * engines while giving agents full Playwright MCP capabilities in 1 click.
+ * server pinned to a verified version, avoiding floating package drift while
+ * giving agents full Playwright MCP capabilities in 1 click.
  */
 export function BrowserSection({ client: providedClient }: { client?: ApiClient }) {
   const [client] = useState(() => providedClient ?? createBrowserApiClient())
@@ -45,6 +58,16 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
   const [busyAction, setBusyAction] = useState<'install' | 'test' | 'toggle' | 'remove' | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<McpTestResult | null>(null)
+
+  const [playwrightPackage, setPlaywrightPackage] = useState(PINNED_PLAYWRIGHT_PACKAGE)
+  const [profileMode, setProfileMode] = useState<'isolated' | 'persistent'>('isolated')
+  const [profiles, setProfiles] = useState<BrowserProfileItem[]>([])
+  const [profilesAvailable, setProfilesAvailable] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileMessage, setProfileMessage] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+
+  const playwrightCommand = `npx -y ${playwrightPackage} ${profileMode === 'persistent' ? '--user-data-dir <perfil>' : '--isolated'}`
 
   const refresh = useCallback(async () => {
     setErrorMessage(null)
@@ -59,7 +82,6 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
   }, [client])
 
   useEffect(() => {
-    // Inline fetch: setState only happens after the awaited request, and a stale response is dropped.
     let cancelled = false
     listMcpServers(client)
       .then((list) => {
@@ -73,6 +95,23 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
+
+    getBrowserProfiles(client)
+      .then((data) => {
+        if (cancelled) return
+        if (data && typeof data === 'object' && Array.isArray(data.profiles)) {
+          setProfilesAvailable(true)
+          setProfiles(data.profiles)
+          if (data.playwright_package) {
+            setPlaywrightPackage(data.playwright_package)
+          }
+          setProfileMode(data.default_mode === 'persistent' ? 'persistent' : 'isolated')
+        }
+      })
+      .catch(() => {
+        // Host-local endpoint returns 404 in server mode; keep Playwright controls operational.
+      })
+
     return () => {
       cancelled = true
     }
@@ -92,7 +131,7 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
           slug: 'playwright',
           transport: 'stdio',
           command: 'npx',
-          args: ['-y', '@playwright/mcp@latest', '--isolated'],
+          args: ['-y', playwrightPackage, '--isolated'],
           secret_names: [],
         })
         setServer(current)
@@ -162,6 +201,44 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
     }
   }
 
+  async function handleChangeProfileMode(nextMode: 'isolated' | 'persistent') {
+    if (profileBusy) return
+    setProfileBusy(true)
+    setProfileMessage(null)
+    setErrorMessage(null)
+    try {
+      const updated = await setBrowserProfileMode(client, nextMode)
+      setProfileMode(updated.default_mode === 'persistent' ? 'persistent' : 'isolated')
+      setProfiles(updated.profiles ?? [])
+      setProfileMessage(
+        nextMode === 'persistent'
+          ? 'Modo persistente por workspace ativado.'
+          : 'Modo isolado (padrão) restaurado.',
+      )
+    } catch {
+      setErrorMessage('Não foi possível atualizar o modo de perfil do navegador.')
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  async function handleDeleteProfile(profileId: string) {
+    if (profileBusy) return
+    setProfileBusy(true)
+    setProfileMessage(null)
+    setErrorMessage(null)
+    try {
+      await deleteBrowserProfile(client, profileId)
+      setProfiles((prev) => prev.filter((item) => item.profile_id !== profileId))
+      setConfirmDeleteId(null)
+      setProfileMessage(`Perfil '${profileId}' removido.`)
+    } catch {
+      setErrorMessage(`Não foi possível remover o perfil '${profileId}'. Verifique se não está em uso.`)
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
   return (
     <SettingsSection eyebrow="SISTEMA / NAVEGADOR" title="Navegador">
       <section className="installation-status browser-engine" aria-labelledby="browser-engine-title">
@@ -184,8 +261,8 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
           Permite que o agente abra páginas reais, clique, preencha formulários, inspecione o DOM e capture screenshots pelo servidor oficial do Playwright MCP.
         </p>
 
-        <p className="browser-engine__hint">
-          Comando oficial: <code>{PLAYWRIGHT_COMMAND}</code>
+        <p className="browser-engine__hint" data-testid="playwright-command-preview">
+          Comando oficial: <code>{playwrightCommand}</code>
         </p>
 
         {errorMessage && <p role="alert">{errorMessage}</p>}
@@ -277,6 +354,96 @@ export function BrowserSection({ client: providedClient }: { client?: ApiClient 
           </div>
         )}
       </section>
+
+      {profilesAvailable && (
+        <section
+          className="installation-status browser-profiles"
+          aria-labelledby="browser-profiles-title"
+          style={{ marginTop: '1rem' }}
+        >
+          <div className="installation-status__heading">
+            <div>
+              <p className="eyebrow">PERFIS DO NAVEGADOR</p>
+              <h2 id="browser-profiles-title">Perfil do browser</h2>
+            </div>
+          </div>
+
+          <label htmlFor="browser-profile-mode-select">
+            <span>Modo padrão de sessão</span>
+            <select
+              id="browser-profile-mode-select"
+              value={profileMode}
+              disabled={profileBusy}
+              onChange={(event) =>
+                void handleChangeProfileMode(
+                  event.target.value === 'persistent' ? 'persistent' : 'isolated',
+                )
+              }
+            >
+              <option value="isolated">Isolado (padrão)</option>
+              <option value="persistent">Persistente por workspace</option>
+            </select>
+          </label>
+
+          {profileMode === 'persistent' && (
+            <p role="note" data-testid="browser-persistent-warning">
+              Aviso: o modo persistente grava cookies e sessões autenticadas em disco fora do repositório Git, isolados
+              por usuário. Apague o perfil abaixo sempre que quiser limpar as sessões salvas.
+            </p>
+          )}
+
+          {profileMessage && <p role="status">{profileMessage}</p>}
+
+          {profiles.length === 0 ? (
+            <p>Nenhum perfil persistente salvo em disco ainda.</p>
+          ) : (
+            <ul data-testid="browser-profiles-list" style={{ listStyle: 'none', padding: 0, display: 'grid', gap: '0.5rem' }}>
+              {profiles.map((item) => (
+                <li
+                  key={item.profile_id}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}
+                >
+                  <div>
+                    <code>{item.profile_id}</code> — {formatBytes(item.size_bytes)}
+                    {item.locked ? ' (em uso)' : ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    {confirmDeleteId === item.profile_id ? (
+                      <>
+                        <button
+                          type="button"
+                          className="button button--primary"
+                          disabled={profileBusy || item.locked}
+                          onClick={() => void handleDeleteProfile(item.profile_id)}
+                        >
+                          Confirmar remoção
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--ghost"
+                          disabled={profileBusy}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancelar
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button button--ghost"
+                        disabled={profileBusy || item.locked}
+                        onClick={() => setConfirmDeleteId(item.profile_id)}
+                      >
+                        Apagar perfil
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </SettingsSection>
   )
 }

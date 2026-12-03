@@ -23,10 +23,21 @@ from agentos.settings.writer import add_permission_rule
 from .models import CodeAutonomy, CodePermissionMode, normalize_permission_mode
 
 PermissionEvaluation = Literal["allow", "ask", "deny"]
-PermissionReplyDecision = Literal["allow_once", "allow_always", "deny"]
+PermissionReplyDecision = Literal["allow_once", "allow_conversation", "allow_always", "deny"]
+
+RESOLVED_REQUEST_TTL_SECONDS: float = 300.0
+
+
+class PermissionRequestScopeError(LookupError):
+    """Raised when a permission request belongs to another conversation or turn (R-21)."""
+
+
+class PermissionDecisionNotAllowedError(ValueError):
+    """Raised when a standing decision is submitted for a single-use-only permission request (R-22)."""
 
 READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file",
+    "recall_earlier_results",
     "view_file",
     "transcribe_pdf",
     "list_files",
@@ -414,6 +425,14 @@ class ToolPermissionBroker:
         mode: str | CodePermissionMode | CodeAutonomy | None = None,
         plan_mode_active: bool = False,
         extra_allow: tuple = (),
+        tool_hints: Any = None,
+        initiator_kind: str = "person",
+        conversation_grants: tuple = (),
+        conversation_id: str | None = None,
+        turn_tainted: bool = False,
+        taint_policy: str = "audit",
+        policy_tags: tuple[str, ...] = (),
+        requires_human: bool = False,
     ) -> PermissionDecision:
         effective = mode if mode is not None else permission_mode
         return self.engine().decide(
@@ -422,6 +441,14 @@ class ToolPermissionBroker:
             normalize_permission_mode(effective),
             plan_mode_active=plan_mode_active,
             extra_allow=tuple(extra_allow or ()),
+            tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
+            conversation_grants=tuple(conversation_grants or ()),
+            conversation_id=conversation_id,
+            turn_tainted=turn_tainted,
+            taint_policy=taint_policy,
+            policy_tags=tuple(policy_tags or ()),
+            requires_human=requires_human,
         )
 
     def evaluate(
@@ -432,9 +459,31 @@ class ToolPermissionBroker:
         *,
         mode: str | CodePermissionMode | CodeAutonomy | None = None,
         plan_mode_active: bool = False,
+        tool_hints: Any = None,
+        initiator_kind: str = "person",
+        conversation_grants: tuple = (),
+        conversation_id: str | None = None,
+        turn_tainted: bool = False,
+        taint_policy: str = "audit",
+        policy_tags: tuple[str, ...] = (),
+        requires_human: bool = False,
     ) -> PermissionEvaluation:
         """Evaluate ``(tool_name, arguments, permission_mode)`` -> ``'allow' | 'ask' | 'deny'``."""
-        return self.decide(tool_name, arguments, permission_mode, mode=mode, plan_mode_active=plan_mode_active).behavior  # type: ignore[return-value]
+        return self.decide(
+            tool_name,
+            arguments,
+            permission_mode,
+            mode=mode,
+            plan_mode_active=plan_mode_active,
+            tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
+            conversation_grants=conversation_grants,
+            conversation_id=conversation_id,
+            turn_tainted=turn_tainted,
+            taint_policy=taint_policy,
+            policy_tags=policy_tags,
+            requires_human=requires_human,
+        ).behavior  # type: ignore[return-value]
 
     def request_path(self, request_id: str) -> Path:
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", str(request_id).strip())
@@ -453,25 +502,136 @@ class ToolPermissionBroker:
         request_id: str | None = None,
         emit_request: Callable[[dict[str, Any]], None] | None = None,
         sensitive: Mapping[str, Any] | None = None,
+        allow_rule_suggestion: bool = True,
+        attempt_id: str | None = None,
+        initiator_kind: str | None = None,
+        requires_human: bool = False,
+        protected_path: bool = False,
+        destructive: bool = False,
+        interactive: bool = True,
+        allow_always_without_rule: bool = False,
     ) -> dict[str, Any]:
         """Persist a pending permission request in ``.orin/permissions/<request_id>.json`` and emit an event.
 
         ``sensitive`` marks a production action (deploy, publish, DB write, push): the card names what the command
         does, and an approval is for this command only, never a saved allow rule.
         """
+        from agentos.permissions.powershell import analyze_for
+        from agentos.permissions.shell import default_shell, is_standing_eligible_shell_command
+        from agentos.permissions.standing_rule import offers_standing_rule
+        from agentos.redaction import REDACTED, is_secret_key, redact_text, redact_value
+
         canonical = _canonical_tool_name(tool_name)
         args = dict(arguments or {})
         mode = normalize_permission_mode(permission_mode)
         req_id = str(request_id or f"perm_{uuid4().hex[:12]}")
-        suggested_rule = None if sensitive else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
+        shell_is_simple = True
+        if canonical in {"run_command", "powershell"}:
+            raw_cmd = str(args.get("command") or "")
+            dialect = "powershell" if canonical == "powershell" else default_shell()
+            shell_analysis = analyze_for(raw_cmd, dialect)
+            shell_is_simple = is_standing_eligible_shell_command(raw_cmd, shell_analysis)
+        suggested_rule = (
+            None
+            if (sensitive or not allow_rule_suggestion or not shell_is_simple)
+            else suggest_permission_rule(tool_name, args, workspace=self.workspace_root)
+        )
+        if suggested_rule is not None and redact_text(suggested_rule) != suggested_rule:
+            suggested_rule = None
+        standing_allowed = offers_standing_rule(
+            requires_human=bool(requires_human),
+            protected_path=bool(protected_path),
+            production=bool(sensitive),
+            destructive=bool(destructive),
+            interactive=bool(interactive),
+            suggested_rule=suggested_rule,
+            shell_is_simple=shell_is_simple,
+        )
+        if not standing_allowed:
+            suggested_rule = None
         sensitive_info: dict[str, Any] | None = None
         if sensitive:
             labels = [str(label)[:200] for label in list(sensitive.get("labels") or [])[:8]]
             sensitive_info = {"kinds": [str(kind)[:32] for kind in list(sensitive.get("kinds") or [])[:8]], "labels": labels}
         preview = _compute_preview_structured_patch(self.workspace_root, canonical, args)
 
-        command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell"} else ""
-        path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
+        raw_command_preview = str(args.get("command") or "") if canonical in {"run_command", "powershell", "preview_start"} else ""
+        raw_path_preview = _normalize_rel_path(str(args.get("path") or ""), self.workspace_root)
+        command_preview = redact_text(raw_command_preview, keep_ids=True) if raw_command_preview else ""
+        path_preview = redact_text(raw_path_preview, keep_ids=True) if raw_path_preview else ""
+        if preview is not None and "structured_patch" in preview:
+            preview = {
+                **preview,
+                "structured_patch": redact_value(preview["structured_patch"]),
+            }
+        launch_spec_payload: dict[str, Any] | None = None
+        if canonical == "preview_start" or isinstance(args.get("launch_spec"), Mapping):
+            raw_spec = args.get("launch_spec")
+            spec_map = dict(raw_spec) if isinstance(raw_spec, Mapping) else {}
+            raw_env = args.get("env") if isinstance(args.get("env"), Mapping) else spec_map.get("env")
+            env_dict = (
+                {
+                    str(k): (
+                        REDACTED
+                        if (is_secret_key(str(k)) or str(k).upper().endswith("_KEY")) and str(v) != "***"
+                        else (str(v) if str(v) == "***" else redact_text(str(v), keep_ids=True))
+                    )
+                    for k, v in raw_env.items()
+                }
+                if isinstance(raw_env, Mapping)
+                else {}
+            )
+            raw_argv = args.get("argv") if isinstance(args.get("argv"), (list, tuple)) else spec_map.get("argv")
+            argv_list = (
+                [redact_text(str(part), keep_ids=True) for part in raw_argv]
+                if isinstance(raw_argv, (list, tuple))
+                else []
+            )
+            spec_cwd = redact_text(str(args.get("cwd") or spec_map.get("cwd") or ""), keep_ids=True)
+            spec_source = redact_text(str(args.get("source") or spec_map.get("source") or ""), keep_ids=True)
+            spec_source_kind = str(args.get("source_kind") or spec_map.get("source_kind") or "")
+            spec_script_body = (
+                args.get("script_body")
+                if "script_body" in args
+                else spec_map.get("script_body")
+            )
+            spec_fingerprint = str(args.get("fingerprint") or spec_map.get("fingerprint") or "")
+            spec_server_name = redact_text(str(args.get("name") or spec_map.get("server_name") or ""), keep_ids=True)
+            spec_url = redact_text(str(args.get("url") or spec_map.get("url") or ""), keep_ids=True)
+            raw_scripts = args.get("scripts") if isinstance(args.get("scripts"), Mapping) else spec_map.get("scripts")
+            scripts_dict = (
+                {str(k): redact_text(str(v), keep_ids=True) for k, v in raw_scripts.items()}
+                if isinstance(raw_scripts, Mapping)
+                else {}
+            )
+            spec_opaque = bool(args.get("opaque") if "opaque" in args else spec_map.get("opaque", False))
+            spec_opaque_warning = (
+                args.get("opaque_warning")
+                if "opaque_warning" in args
+                else spec_map.get("opaque_warning")
+            )
+            spec_workspace_trusted = bool(
+                args.get("workspace_trusted")
+                if "workspace_trusted" in args
+                else spec_map.get("workspace_trusted", False)
+            )
+            raw_spec_command = str(spec_map.get("command") or command_preview or "")
+            launch_spec_payload = {
+                "server_name": spec_server_name,
+                "command": redact_text(raw_spec_command, keep_ids=True) if raw_spec_command else "",
+                "argv": argv_list,
+                "cwd": spec_cwd,
+                "env": env_dict,
+                "source": spec_source,
+                "source_kind": spec_source_kind,
+                "url": spec_url or None,
+                "script_body": redact_text(str(spec_script_body), keep_ids=True) if isinstance(spec_script_body, str) else None,
+                "scripts": scripts_dict,
+                "opaque": spec_opaque,
+                "opaque_warning": redact_text(str(spec_opaque_warning), keep_ids=True) if isinstance(spec_opaque_warning, str) else None,
+                "workspace_trusted": spec_workspace_trusted,
+                "fingerprint": spec_fingerprint,
+            }
 
         record: dict[str, Any] = {
             "request_id": req_id,
@@ -483,14 +643,32 @@ class ToolPermissionBroker:
             "path": path_preview,
             "suggested_rule": suggested_rule,
             "rule_suggestion": suggested_rule,
+            "offers_standing_rule": standing_allowed,
+            "offers_workspace_trust": bool(allow_always_without_rule),
             "permission_mode": mode.value,
             "turn_id": turn_id,
             "conversation_id": conversation_id,
+            "attempt_id": attempt_id,
+            "initiator_kind": initiator_kind or "person",
             "created_at": datetime.now(UTC).isoformat(),
             "resolved_at": None,
             # The call the request is for, when the caller runs in a toolset's thread (W6-R1).
             "invocation_id": current_invocation_id(),
         }
+        if launch_spec_payload is not None:
+            record["cwd"] = launch_spec_payload["cwd"]
+            record["env"] = launch_spec_payload["env"]
+            record["source"] = launch_spec_payload["source"]
+            record["source_kind"] = launch_spec_payload["source_kind"]
+            record["url"] = launch_spec_payload["url"]
+            record["script_body"] = launch_spec_payload["script_body"]
+            record["scripts"] = launch_spec_payload["scripts"]
+            record["opaque"] = launch_spec_payload["opaque"]
+            record["opaque_warning"] = launch_spec_payload["opaque_warning"]
+            record["workspace_trusted"] = launch_spec_payload["workspace_trusted"]
+            record["fingerprint"] = launch_spec_payload["fingerprint"]
+            record["argv"] = launch_spec_payload["argv"]
+            record["launch_spec"] = launch_spec_payload
         if sensitive_info is not None:
             record["sensitive"] = sensitive_info
             record["reason"] = "; ".join(sensitive_info["labels"])[:500]
@@ -500,17 +678,24 @@ class ToolPermissionBroker:
             record["removed_lines"] = preview["removed_lines"]
 
         self.permissions_dir.mkdir(parents=True, exist_ok=True)
+        self._cleanup_resolved_requests()
         path = self.request_path(req_id)
         tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        # B-05: everything written to .orin/permissions/<id>.json passes through the unified redactor.
+        disk_record = redact_value(record, keep_ids=True)
+        if isinstance(disk_record, dict):
+            for _ctrl_key in ("request_id", "conversation_id", "turn_id", "attempt_id", "invocation_id"):
+                if _ctrl_key in record:
+                    disk_record[_ctrl_key] = record[_ctrl_key]
+        tmp.write_text(json.dumps(disk_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self._atomic_replace(tmp, path)
 
         if callable(self.event_emitter):
             summary = (
                 f"Aprovação necessária: {record['reason'][:120]}"
                 if sensitive_info is not None
                 else f"Permissão necessária para executar `{command_preview[:80]}`"
-                if canonical in {"run_command", "powershell"} and command_preview
+                if canonical in {"run_command", "powershell", "preview_start"} and command_preview
                 else f"Permissão necessária para editar `{path_preview}`"
                 if path_preview
                 else f"Permissão necessária para `{canonical}`"
@@ -534,6 +719,8 @@ class ToolPermissionBroker:
                     "path": path_preview,
                     "suggested_rule": suggested_rule,
                     "rule_suggestion": suggested_rule,
+                    "offers_standing_rule": standing_allowed,
+                    "offers_workspace_trust": bool(allow_always_without_rule),
                     "permission_mode": mode.value,
                     "turn_id": turn_id,
                     "invocation_id": record["invocation_id"],
@@ -541,6 +728,25 @@ class ToolPermissionBroker:
                     "added_lines": record.get("added_lines"),
                     "removed_lines": record.get("removed_lines"),
                     **({"sensitive": sensitive_info, "reason": record["reason"]} if sensitive_info is not None else {}),
+                    **(
+                        {
+                            "cwd": launch_spec_payload["cwd"],
+                            "env": launch_spec_payload["env"],
+                            "source": launch_spec_payload["source"],
+                            "source_kind": launch_spec_payload["source_kind"],
+                            "url": launch_spec_payload["url"],
+                            "script_body": launch_spec_payload["script_body"],
+                            "scripts": launch_spec_payload["scripts"],
+                            "opaque": launch_spec_payload["opaque"],
+                            "opaque_warning": launch_spec_payload["opaque_warning"],
+                            "workspace_trusted": launch_spec_payload["workspace_trusted"],
+                            "fingerprint": launch_spec_payload["fingerprint"],
+                            "argv": launch_spec_payload["argv"],
+                            "launch_spec": launch_spec_payload,
+                        }
+                        if launch_spec_payload is not None
+                        else {}
+                    ),
                 },
             }
             if "structured_patch" in record:
@@ -570,6 +776,52 @@ class ToolPermissionBroker:
         except Exception:
             return None
 
+    def _cleanup_resolved_requests(self, *, ttl_seconds: float | None = None) -> int:
+        """Delete resolved permission request files older than ``RESOLVED_REQUEST_TTL_SECONDS``."""
+        if not self.permissions_dir.exists():
+            return 0
+        ttl = RESOLVED_REQUEST_TTL_SECONDS if ttl_seconds is None else max(0.0, float(ttl_seconds))
+        now_ts = datetime.now(UTC).timestamp()
+        removed = 0
+        for candidate in self.permissions_dir.glob("*.json"):
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                if not isinstance(loaded, Mapping) or loaded.get("status") != "resolved":
+                    continue
+                resolved_at_raw = loaded.get("resolved_at")
+                ref_ts: float | None = None
+                if isinstance(resolved_at_raw, str) and resolved_at_raw.strip():
+                    try:
+                        parsed = datetime.fromisoformat(resolved_at_raw.replace("Z", "+00:00"))
+                        ref_ts = parsed.timestamp()
+                    except ValueError:
+                        ref_ts = None
+                if ref_ts is None:
+                    ref_ts = candidate.stat().st_mtime
+                if (now_ts - ref_ts) >= ttl:
+                    candidate.unlink(missing_ok=True)
+                    removed += 1
+            except Exception:
+                continue
+        return removed
+
+    @staticmethod
+    def _atomic_replace(src: Path, dst: Path) -> None:
+        for attempt in range(8):
+            try:
+                src.replace(dst)
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+
+    def _remove_request_file(self, request_id: str) -> None:
+        try:
+            self.request_path(request_id).unlink(missing_ok=True)
+        except Exception:
+            pass
+
     def resolve_request(
         self,
         request_id: str,
@@ -577,6 +829,8 @@ class ToolPermissionBroker:
         decision: PermissionReplyDecision,
         reason: str | None = None,
         rule: str | None = None,
+        expected_conversation_id: str | None = None,
+        expected_turn_id: str | None = None,
     ) -> dict[str, Any]:
         """Record the user's decision and persist ``allow_always`` rules when requested.
 
@@ -584,8 +838,9 @@ class ToolPermissionBroker:
         become a grant. A ``rule`` argument cannot widen it, and a request without a
         suggested rule is treated as ``allow_once``.
         """
-        if decision not in {"allow_once", "allow_always", "deny"}:
+        if decision not in {"allow_once", "allow_conversation", "allow_always", "deny"}:
             raise ValueError(f"Invalid permission decision: {decision}")
+        self._cleanup_resolved_requests()
         path = self.request_path(request_id)
         if not path.exists():
             raise LookupError(f"Permission request '{request_id}' not found")
@@ -593,23 +848,50 @@ class ToolPermissionBroker:
         if not isinstance(record, dict):
             raise LookupError(f"Permission request '{request_id}' is corrupted")
 
+        exp_conv = str(expected_conversation_id or "").strip() if expected_conversation_id is not None else ""
+        actual_conv = str(record.get("conversation_id") or "").strip()
+        if not exp_conv or not actual_conv or actual_conv != exp_conv:
+            raise PermissionRequestScopeError(
+                f"Permission request '{request_id}' does not belong to conversation '{expected_conversation_id}'"
+            )
+        exp_turn = str(expected_turn_id or "").strip() if expected_turn_id is not None else ""
+        actual_turn = str(record.get("turn_id") or "").strip()
+        if not exp_turn or not actual_turn or actual_turn != exp_turn:
+            raise PermissionRequestScopeError(
+                f"Permission request '{request_id}' does not belong to turn '{expected_turn_id}'"
+            )
+
         suggested = str(record.get("suggested_rule") or "").strip()
+        offers_standing = record.get("offers_standing_rule")
+        if offers_standing is None:
+            offers_standing = bool(suggested and not record.get("sensitive"))
+        allow_trust_always = decision == "allow_always" and bool(
+            record.get("offers_workspace_trust") or record.get("allow_always_without_rule")
+        )
+        if decision in {"allow_conversation", "allow_always"} and not offers_standing and not allow_trust_always:
+            raise PermissionDecisionNotAllowedError(
+                f"Decision '{decision}' is not allowed for this request; only allow_once or deny are permitted."
+            )
         persisted_rule = None
         if decision == "allow_always" and suggested:
             self.add_allow_rule(suggested)
             persisted_rule = suggested
+        elif decision == "allow_conversation" and suggested:
+            persisted_rule = suggested
         record["status"] = "resolved"
         record["decision"] = decision
-        record["allowed"] = decision in {"allow_once", "allow_always"}
+        record["allowed"] = decision in {"allow_once", "allow_conversation", "allow_always"}
         record["rule"] = persisted_rule
         record["persisted_rule"] = persisted_rule
         if reason is not None:
-            record["reason"] = str(reason)
+            from agentos.redaction import redact_text
+
+            record["reason"] = redact_text(str(reason))
         record["resolved_at"] = datetime.now(UTC).isoformat()
 
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        self._atomic_replace(tmp, path)
         return record
 
     submit_decision = resolve_request
@@ -628,6 +910,14 @@ class ToolPermissionBroker:
         timeout_seconds: float | None = None,
         poll_interval_seconds: float | None = None,
         sensitive: Mapping[str, Any] | None = None,
+        allow_rule_suggestion: bool = True,
+        attempt_id: str | None = None,
+        initiator_kind: str | None = None,
+        requires_human: bool = False,
+        protected_path: bool = False,
+        destructive: bool = False,
+        interactive: bool = True,
+        allow_always_without_rule: bool = False,
     ) -> dict[str, Any]:
         """Create a pending request and poll until resolved, cancelled, or timed out."""
         record = self.create_permission_request(
@@ -639,49 +929,63 @@ class ToolPermissionBroker:
             request_id=request_id,
             emit_request=emit_request,
             sensitive=sensitive,
+            allow_rule_suggestion=allow_rule_suggestion,
+            attempt_id=attempt_id,
+            initiator_kind=initiator_kind,
+            requires_human=requires_human,
+            protected_path=protected_path,
+            destructive=destructive,
+            interactive=interactive,
+            allow_always_without_rule=allow_always_without_rule,
         )
         req_id = str(record["request_id"])
         check_cancelled = cancelled or self.cancelled
         poll_interval = max(0.01, float(poll_interval_seconds)) if poll_interval_seconds is not None else self.poll_interval_seconds
         deadline = time.monotonic() + (float(timeout_seconds) if timeout_seconds is not None else self.timeout_seconds)
 
-        while True:
-            if callable(check_cancelled) and check_cancelled():
-                record["status"] = "cancelled"
-                record["decision"] = "deny"
-                record["allowed"] = False
-                return record
+        try:
+            while True:
+                if callable(check_cancelled) and check_cancelled():
+                    record["status"] = "cancelled"
+                    record["decision"] = "deny"
+                    record["allowed"] = False
+                    return record
 
-            current = self.get_request(req_id)
-            if current is not None:
-                decision = current.get("decision")
-                status = current.get("status")
-                if decision in {"allow_once", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
-                    if decision == "allow_always":
-                        # The grant is the rule this request was created with, never one the reply file names.
-                        suggested = str(record.get("suggested_rule") or "").strip()
-                        if suggested:
-                            self.add_allow_rule(suggested)
-                    if status != "resolved":
-                        current["status"] = "resolved"
-                    current["allowed"] = decision in {"allow_once", "allow_always"}
-                    return current
+                current = self.get_request(req_id)
+                if current is not None:
+                    decision = current.get("decision")
+                    status = current.get("status")
+                    if decision in {"allow_once", "allow_conversation", "allow_always", "deny"} and (status == "resolved" or status == "pending"):
+                        if decision == "allow_always":
+                            # The grant is the rule this request was created with, never one the reply file names.
+                            suggested = str(record.get("suggested_rule") or "").strip()
+                            if suggested:
+                                self.add_allow_rule(suggested)
+                        if status != "resolved":
+                            current["status"] = "resolved"
+                        current["allowed"] = decision in {"allow_once", "allow_conversation", "allow_always"}
+                        return current
 
-            if time.monotonic() >= deadline:
-                record["status"] = "timed_out"
-                record["decision"] = "deny"
-                record["allowed"] = False
-                return record
+                if time.monotonic() >= deadline:
+                    record["status"] = "timed_out"
+                    record["decision"] = "deny"
+                    record["allowed"] = False
+                    return record
 
-            time.sleep(poll_interval)
+                time.sleep(poll_interval)
+        finally:
+            self._remove_request_file(req_id)
 
 
 __all__ = [
     "EXECUTION_TOOLS",
     "FILE_EDIT_TOOLS",
+    "PermissionDecisionNotAllowedError",
     "PermissionEvaluation",
     "PermissionReplyDecision",
+    "PermissionRequestScopeError",
     "READ_ONLY_TOOLS",
+    "RESOLVED_REQUEST_TTL_SECONDS",
     "ToolPermissionBroker",
     "is_plan_file_path",
     "load_workspace_permission_rules",

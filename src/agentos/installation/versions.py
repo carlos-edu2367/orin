@@ -10,16 +10,25 @@ import re
 import shutil
 import stat
 import sys
+import threading
+import time
 from typing import Any
 
 from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 from .profile import RuntimeProfile
 
 
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
 _REPOSITORY = os.environ.get("ORIN_RELEASE_REPOSITORY", "carlos-edu2367/orin")
+_LATEST_RELEASE_CACHE_TTL_SECONDS = 300.0
+_LATEST_RELEASE_CACHE_LOCK = threading.Lock()
+_LATEST_RELEASE_CACHE: dict[str, Any] = {
+    "fn": None,
+    "expires_at": 0.0,
+    "value": None,
+    "has_value": False,
+}
 
 
 def _version_key(value: str) -> tuple[int, int, int, int, str]:
@@ -52,24 +61,61 @@ def installation_root(profile: RuntimeProfile) -> Path | None:
 
 
 def _latest_release() -> dict[str, str] | None:
-    request = Request(
-        f"https://api.github.com/repos/{_REPOSITORY}/releases/latest",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "Orin-local-runtime"},
-    )
-    with urlopen(request, timeout=3.0) as response:  # noqa: S310 - fixed official GitHub endpoint
-        payload = json.load(response)
-    if not isinstance(payload, dict):
-        return None
-    tag = payload.get("tag_name")
-    version = str(tag)[1:] if isinstance(tag, str) and tag.startswith("v") else str(tag or "")
+    """Fetch the latest verified release from the Ed25519-signed release feed (R-28 / R-77).
+
+    Signature intentionally takes 0 required arguments so monkeypatches in unit
+    tests remain compatible.
+    """
+    from .updater import UpdateError, Updater
+
+    try:
+        release = Updater(versions_root=Path("."), current_version="0.0.0").check("latest")
+    except UpdateError as exc:
+        raise ValueError(exc.message) from exc
+    version = str(release.version or "").strip()
     if _VERSION.fullmatch(version) is None:
         return None
-    html_url = payload.get("html_url")
-    result = {"version": version, "url": str(html_url) if isinstance(html_url, str) else f"https://github.com/{_REPOSITORY}/releases/tag/v{version}"}
-    published_at = payload.get("published_at")
+    url = (
+        str(release.release_url).strip()
+        if isinstance(release.release_url, str) and release.release_url.strip()
+        else f"https://github.com/{_REPOSITORY}/releases/tag/v{version}"
+    )
+    result: dict[str, str] = {"version": version, "url": url}
+    published_at = getattr(release, "published_at", None)
     if isinstance(published_at, str) and published_at:
         result["published_at"] = published_at
     return result
+
+
+def clear_latest_release_cache() -> None:
+    """Clear the in-memory 5-minute TTL cache for latest release lookups."""
+    with _LATEST_RELEASE_CACHE_LOCK:
+        _LATEST_RELEASE_CACHE["fn"] = None
+        _LATEST_RELEASE_CACHE["expires_at"] = 0.0
+        _LATEST_RELEASE_CACHE["value"] = None
+        _LATEST_RELEASE_CACHE["has_value"] = False
+
+
+def _cached_latest_release(*, refresh: bool = False) -> dict[str, str] | None:
+    """Return latest release with a 300s in-memory TTL cache keyed by `_latest_release` function identity."""
+    fn = _latest_release
+    now = time.monotonic()
+    if not refresh:
+        with _LATEST_RELEASE_CACHE_LOCK:
+            if (
+                _LATEST_RELEASE_CACHE["has_value"]
+                and _LATEST_RELEASE_CACHE["fn"] is fn
+                and now < float(_LATEST_RELEASE_CACHE["expires_at"])
+            ):
+                cached = _LATEST_RELEASE_CACHE["value"]
+                return dict(cached) if isinstance(cached, dict) else None
+    latest = fn()
+    with _LATEST_RELEASE_CACHE_LOCK:
+        _LATEST_RELEASE_CACHE["fn"] = fn
+        _LATEST_RELEASE_CACHE["expires_at"] = time.monotonic() + _LATEST_RELEASE_CACHE_TTL_SECONDS
+        _LATEST_RELEASE_CACHE["value"] = dict(latest) if isinstance(latest, dict) else None
+        _LATEST_RELEASE_CACHE["has_value"] = True
+    return latest
 
 
 def _installed_versions(profile: RuntimeProfile) -> list[dict[str, Any]]:
@@ -101,10 +147,14 @@ def _installed_versions(profile: RuntimeProfile) -> list[dict[str, Any]]:
     return sorted(versions, key=lambda item: _version_key(str(item["version"])), reverse=True)
 
 
-def read_installation_status(profile: RuntimeProfile | None = None) -> dict[str, Any]:
+def read_installation_status(
+    profile: RuntimeProfile | None = None,
+    *,
+    refresh: bool = False,
+) -> dict[str, Any]:
     profile = profile or RuntimeProfile.detect()
     try:
-        latest = _latest_release()
+        latest = _cached_latest_release(refresh=refresh)
         latest_error = None
     except (OSError, URLError, TimeoutError, ValueError, json.JSONDecodeError):
         latest = None
@@ -115,10 +165,16 @@ def read_installation_status(profile: RuntimeProfile | None = None) -> dict[str,
             update_available = _version_key(latest["version"]) > _version_key(profile.version)
         except ValueError:
             update_available = False
+    installed_versions = _installed_versions(profile)
+    previous_version = next(
+        (str(item["version"]) for item in installed_versions if not item.get("is_current")),
+        None,
+    )
     return {
         "installation_kind": profile.kind,
         "current_version": profile.version,
-        "installed_versions": _installed_versions(profile),
+        "installed_versions": installed_versions,
+        "previous_version": previous_version,
         "latest_release": latest,
         "latest_release_error": latest_error,
         "update_available": update_available,
@@ -185,4 +241,10 @@ def remove_installed_version(version: str, profile: RuntimeProfile | None = None
 
 
 
-__all__ = ["read_installation_status", "remove_installed_version", "start_update"]
+__all__ = [
+    "clear_latest_release_cache",
+    "installation_root",
+    "read_installation_status",
+    "remove_installed_version",
+    "start_update",
+]

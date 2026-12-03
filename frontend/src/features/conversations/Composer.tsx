@@ -13,6 +13,7 @@ import { AttachmentChips, type ComposerAttachment } from './AttachmentChips'
 import { CommandPicker, slashItems } from './CommandPicker'
 import { applyFileMention, detectFileMention, FileMentionPicker, matchingAgents, type MentionAgent } from './FileMentionPicker'
 import { QuotaPopover, type QuotaPopoverProps } from './QuotaPopover'
+import { SteeringQueueBanner } from './SteeringQueueBanner'
 import { TodoBar } from './TodoBar'
 import {
   GitBranchIcon,
@@ -107,6 +108,10 @@ export type ComposerProps = {
   /** `/btw`: true while the ephemeral card is open above the composer (first Escape closes it without stopping the turn). */
   btwOpen?: boolean
   onDismissBtw?: () => void
+  /** R-73: explicit queue visibility and one-click interrupt + resend while a turn is running. */
+  queuedCount?: number
+  queuedPreview?: string
+  onInterruptAndResend?: () => void
   onTriggerBtw?: () => void
 }
 
@@ -142,6 +147,9 @@ export function Composer({
   quotaControl,
   btwOpen = false,
   onDismissBtw,
+  queuedCount = 0,
+  queuedPreview,
+  onInterruptAndResend,
   onTriggerBtw,
   isLiveVoiceActive = false, onToggleLiveVoice,
 }: ComposerProps) {
@@ -539,6 +547,13 @@ export function Composer({
             onDismiss={() => setMentionDismissed(true)}
           />
         )}
+        <SteeringQueueBanner
+          running={running}
+          queuedCount={queuedCount}
+          queuedPreview={queuedPreview}
+          disabled={disabled}
+          onInterruptAndResend={onInterruptAndResend ?? (onSendNow ? () => onSendNow() : undefined)}
+        />
         <textarea
           id="composer-message"
           ref={textareaRef}

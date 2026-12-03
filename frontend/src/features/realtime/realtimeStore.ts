@@ -35,6 +35,7 @@ type RealtimeStoreOptions = {
   pollDelayMs?: number
   recoveryDelayMs?: number
   maxRecoveryAttempts?: number
+  eventSourceFactory?: (url: string) => EventSource
 }
 
 type Listener = () => void
@@ -45,11 +46,15 @@ export class ExecutionRealtimeStore {
   private readonly pollDelayMs: number
   private readonly recoveryDelayMs: number
   private readonly maxRecoveryAttempts: number
+  private readonly eventSourceFactory?: (url: string) => EventSource
   private readonly listeners = new Set<Listener>()
   private snapshot = createEmptyRealtimeSnapshot()
   private active = false
   private generation = 0
   private recoveryAttempts = 0
+  private consecutiveSseErrors = 0
+  private sseDisabled = false
+  private eventSource: EventSource | null = null
   private abortController: AbortController | null = null
 
   constructor(options: RealtimeStoreOptions) {
@@ -58,6 +63,7 @@ export class ExecutionRealtimeStore {
     this.pollDelayMs = Math.max(20, options.pollDelayMs ?? 120)
     this.recoveryDelayMs = Math.max(20, options.recoveryDelayMs ?? 120)
     this.maxRecoveryAttempts = Math.max(1, Math.min(options.maxRecoveryAttempts ?? 3, 5))
+    this.eventSourceFactory = options.eventSourceFactory
   }
 
   getSnapshot = (): RealtimeSnapshot => this.snapshot
@@ -78,18 +84,33 @@ export class ExecutionRealtimeStore {
   stop(): void {
     this.active = false
     this.generation += 1
+    this.closeEventSource()
     this.abortController?.abort()
     this.abortController = null
   }
 
   resync(): void {
     if (!this.active) return
+    this.closeEventSource()
     this.abortController?.abort()
     const generation = ++this.generation
     this.abortController = new AbortController()
     this.recoveryAttempts = 0
     this.publish({ ...this.snapshot, cursor: null, connection: 'resyncing', errorMessageKey: null })
     void this.connect(generation, 'resyncing')
+  }
+
+  private closeEventSource(): void {
+    if (this.eventSource) {
+      this.eventSource.close()
+      this.eventSource = null
+    }
+  }
+
+  private canUseEventSource(): boolean {
+    if (this.sseDisabled) return false
+    if (this.client.hasCustomAuthHeader()) return false
+    return typeof this.eventSourceFactory === 'function' || typeof EventSource === 'function'
   }
 
   private async connect(generation: number, connection: RealtimeConnectionState): Promise<void> {
@@ -117,10 +138,118 @@ export class ExecutionRealtimeStore {
         connection: 'live',
         errorMessageKey: null,
       })
+      if (this.canUseEventSource()) {
+        this.listenSse(generation, binding.stream_id, binding.cursor)
+        return
+      }
       await wait(this.pollDelayMs, signal)
       await this.poll(generation, binding.stream_id)
     } catch (error) {
       await this.recover(generation, error)
+    }
+  }
+
+  private listenSse(generation: number, streamId: string, initialCursor: string): void {
+    if (!this.isCurrent(generation)) return
+    this.closeEventSource()
+    const url = this.client.resolveUrl(`/v1/events/streams/${encodeURIComponent(streamId)}`, {
+      cursor: initialCursor,
+    })
+    let es: EventSource
+    try {
+      es = this.eventSourceFactory ? this.eventSourceFactory(url) : new EventSource(url, { withCredentials: true })
+    } catch {
+      this.sseDisabled = true
+      void this.poll(generation, streamId)
+      return
+    }
+    this.eventSource = es
+
+    const applyIncoming = (raw: Event) => {
+      const msg = raw as MessageEvent
+      if (!this.isCurrent(generation)) return
+      if (typeof msg.data !== 'string' || !msg.data) return
+      try {
+        const parsed = JSON.parse(msg.data) as Record<string, unknown>
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.event_id !== 'string') return
+        const previous = this.snapshot
+        const cursor = previous.cursor ?? initialCursor
+        const projected = applyEventBatch(
+          previous,
+          [
+            {
+              event_id: parsed.event_id,
+              event_type: String(parsed.event_type ?? ''),
+              execution_id: String(parsed.execution_id ?? this.executionId),
+              sequence: Number(parsed.sequence ?? 1),
+              occurred_at: String(parsed.occurred_at ?? ''),
+              payload:
+                parsed.payload && typeof parsed.payload === 'object'
+                  ? (parsed.payload as Record<string, unknown>)
+                  : {},
+            },
+          ],
+          cursor,
+        )
+        this.recoveryAttempts = 0
+        this.consecutiveSseErrors = 0
+        this.publish({
+          ...this.snapshot,
+          ...projected,
+          connection: 'live',
+          appliedEventCount: previous.appliedEventCount + countAppliedTransitions(previous, projected),
+          errorMessageKey: null,
+        })
+      } catch (error) {
+        this.closeEventSource()
+        void this.recover(generation, error)
+      }
+    }
+
+    es.onmessage = applyIncoming
+    es.addEventListener('heartbeat', (raw: Event) => {
+      if (!this.isCurrent(generation)) return
+      this.consecutiveSseErrors = 0
+      const msg = raw as MessageEvent
+      if (typeof msg.data === 'string' && msg.data) {
+        try {
+          const parsed = JSON.parse(msg.data) as { cursor?: unknown }
+          if (typeof parsed.cursor === 'string' && parsed.cursor.length > 0) {
+            this.publish({ ...this.snapshot, cursor: parsed.cursor, connection: 'live', errorMessageKey: null })
+          }
+        } catch {
+          // ignore malformed heartbeat payload
+        }
+      }
+    })
+    for (const evType of [
+      'ExecutionQueued',
+      'ExecutionStarted',
+      'ExecutionProgressed',
+      'ExecutionWaitingForTool',
+      'ExecutionWaitingForUser',
+      'ExecutionPaused',
+      'ExecutionResumed',
+      'ExecutionFinished',
+      'ExecutionCompleted',
+      'ExecutionFailed',
+      'ExecutionCancelled',
+      'ExecutionChildSpawned',
+      'ExecutionChildFinished',
+    ]) {
+      es.addEventListener(evType, applyIncoming)
+    }
+
+    es.onerror = () => {
+      if (!this.isCurrent(generation)) return
+      this.closeEventSource()
+      this.consecutiveSseErrors += 1
+      if (this.consecutiveSseErrors >= 3) {
+        this.sseDisabled = true
+        void this.poll(generation, streamId)
+        return
+      }
+      void this.recover(generation, new TypeError('SSE connection interrupted'))
     }
   }
 

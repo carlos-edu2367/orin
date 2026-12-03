@@ -11,10 +11,6 @@ import json
 import re
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
-from jsonschema.exceptions import best_match
-
 from .args import CliUsageError
 
 MAX_STRUCTURED_RETRIES = 3
@@ -28,6 +24,9 @@ def load_schema(raw: str) -> dict[str, Any]:
         raise CliUsageError("--json-schema is not valid JSON") from error
     if not isinstance(schema, dict):
         raise CliUsageError("--json-schema must be a JSON object")
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import SchemaError
+
     try:
         Draft202012Validator.check_schema(schema)
     except SchemaError as error:
@@ -71,6 +70,9 @@ def problem(schema: dict[str, Any], text: str) -> tuple[Any, str | None]:
         value = extract_json(text)
     except ValueError as error:
         return None, str(error)
+    from jsonschema import Draft202012Validator
+    from jsonschema.exceptions import best_match
+
     error = best_match(Draft202012Validator(schema).iter_errors(value))
     if error is None:
         return value, None

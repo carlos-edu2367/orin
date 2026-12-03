@@ -455,6 +455,18 @@
   cursor: not-allowed;
 }
 
+.schedules-badge--skipped {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--orin-warning, #b45309);
+  background: var(--orin-warning-bg, rgba(245, 158, 11, 0.14));
+  border: 1px solid var(--orin-warning-border, rgba(245, 158, 11, 0.32));
+}
+
 @media (max-width: 720px) {
   .schedules-ref09 .schedules-table {
     table-layout: auto;

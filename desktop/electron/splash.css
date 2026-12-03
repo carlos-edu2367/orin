@@ -28,6 +28,7 @@ body { margin: 0; min-width: 320px; color: var(--text); background: var(--ink); 
 .shadow { width: 78%; height: 12px; margin-top: 6px; border-radius: 50%; background: radial-gradient(ellipse, rgb(0 0 0 / .65), transparent 70%); transform-origin: 50% 50%; animation: shadow var(--cycle) infinite; will-change: transform, opacity; }
 
 .wait { display: flex; margin: 26px 0 0; min-height: 22px; color: var(--muted); font-size: 14px; font-weight: 500; letter-spacing: .02em; animation: breathe 2.4s ease-in-out infinite; }
+.db-warning { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--muted); font-size: 12px; line-height: 1.45; }
 .dots { display: inline-flex; }
 .dots i { font-style: normal; animation: dot 1.4s infinite both; }
 .dots i:nth-child(2) { animation-delay: .2s; }

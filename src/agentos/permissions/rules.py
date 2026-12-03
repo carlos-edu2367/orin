@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from agentos.agentic.tools.public_names import internal_name
@@ -18,7 +18,14 @@ from .shell import ShellAnalysis, analyze_command
 
 _ASSIGNMENT_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _RULE = re.compile(r"^\s*([A-Za-z0-9_.*-]+)(?:\((.*)\))?\s*$", re.DOTALL)
+_WHEN_INITIATOR_CLAUSE = re.compile(r"\s+when\s+initiator\s*(==|!=)\s*([a-z_]+)\s*$")
+_HAS_WHEN = re.compile(r"\bwhen\b", re.IGNORECASE)
 _LEGACY = {"shell": "run_command", "bash": "run_command", "grep": "search_files", "grep_files": "search_files"}
+
+InitiatorKind = Literal["person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory"]
+VALID_INITIATOR_KINDS: frozenset[str] = frozenset({
+    "person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory",
+})
 
 EDIT_FAMILY: frozenset[str] = frozenset({"edit_file", "write_file", "notebook_edit"})
 READ_FAMILY: frozenset[str] = frozenset({"read_file", "view_file", "transcribe_pdf", "list_files", "glob_files", "search_files"})
@@ -37,6 +44,8 @@ class PermissionRule:
     source: str
     tool: str
     specifier: str | None
+    initiator_op: str | None = None
+    initiator_value: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,12 +53,39 @@ class MatchContext:
     workspace_root: Path
     home: Path
     shell: str
+    initiator_kind: InitiatorKind = "person"
+
+
+def initiator_clause_matches(rule: PermissionRule, initiator_kind: str) -> bool:
+    if rule.initiator_op is None:
+        return True
+    current = str(initiator_kind or "person").strip().lower()
+    if rule.initiator_op == "==":
+        return current == rule.initiator_value
+    if rule.initiator_op == "!=":
+        return current != rule.initiator_value
+    return False
 
 
 def parse_rule(raw: str, *, kind: str, source: str) -> PermissionRule | None:
     if not isinstance(raw, str):
         return None
-    match = _RULE.match(raw)
+    stripped = raw.strip()
+    initiator_op: str | None = None
+    initiator_value: str | None = None
+    body = stripped
+    when_match = _WHEN_INITIATOR_CLAUSE.search(stripped)
+    if when_match is not None:
+        op, val = when_match.group(1), when_match.group(2)
+        if val not in VALID_INITIATOR_KINDS:
+            return None
+        initiator_op = op
+        initiator_value = val
+        body = stripped[: when_match.start()].rstrip()
+    elif _HAS_WHEN.search(stripped):
+        # Unrecognized or malformed ``when ...`` clause fails closed.
+        return None
+    match = _RULE.match(body)
     if match is None:
         return None
     name, spec = match.group(1), match.group(2)
@@ -60,7 +96,7 @@ def parse_rule(raw: str, *, kind: str, source: str) -> PermissionRule | None:
     specifier = spec.strip() if spec is not None else None
     if specifier in {"", "*"}:
         specifier = None
-    return PermissionRule(raw.strip(), kind, source, tool, specifier)
+    return PermissionRule(stripped, kind, source, tool, specifier, initiator_op, initiator_value)
 
 
 def rule_applies_to_tool(rule: PermissionRule, internal: str) -> bool:
@@ -249,6 +285,19 @@ def _targets(internal: str, arguments: Mapping[str, Any], ctx: MatchContext) -> 
     return path_meanings(str(raw), ctx.workspace_root, home=ctx.home)
 
 
+def is_wildcard_mcp_rule(rule: PermissionRule) -> bool:
+    """True for wildcard MCP rules (``mcp__*``, ``mcp__srv__*``, or server-level ``mcp__srv``)."""
+    tool = str(rule.tool or "")
+    if tool in {"*", "mcp__*"}:
+        return True
+    if not tool.startswith("mcp__"):
+        return False
+    if tool.endswith("__*") or tool.endswith("*"):
+        return True
+    # `mcp__<server>` (only one `__`) matches every tool on that server.
+    return tool.count("__") == 1
+
+
 def rule_matches(
     rule: PermissionRule,
     internal: str,
@@ -260,6 +309,8 @@ def rule_matches(
 ) -> bool:
     """``any_meaning``: a path rule matches when any file the path can name matches — for deny and ask rules only;
     an allow rule keeps the workspace reading, so a second meaning never grants anything."""
+    if not initiator_clause_matches(rule, ctx.initiator_kind):
+        return False
     if not rule_applies_to_tool(rule, internal):
         return False
     if rule.specifier is None:

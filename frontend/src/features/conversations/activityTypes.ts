@@ -126,8 +126,11 @@ export type AgentActivityEventType =
   | 'effort.adjusted'
   | 'turn.completed'
   | 'turn.failed'
+  | 'message.reset'
+  | 'assistant.segments_finalized'
   | 'turn.cancelled'
   | 'turn.waiting_user'
+  | 'browser.handoff.requested'
   | 'assistant.delta'
   | 'assistant.completed'
   | 'agent.thought_delta'
@@ -217,6 +220,8 @@ export type ConversationActivityEvent = {
   parentAgentId?: string | null
   turnId?: string
   messageId?: string
+  segmentId?: string
+  finalizedSegments?: Array<{ segmentId: string; kind: string; text: string }>
   tool?: string
   toolName?: string
   toolKind?: string
@@ -312,7 +317,27 @@ export type ConversationActivityEvent = {
 export type ActivityEvent = ConversationActivityEvent
 export type ActivityToolCall = ConversationActivityEvent
 
-export type ToolPermissionDecision = 'allow_once' | 'allow_always' | 'deny'
+export type ToolPermissionDecision = 'allow_once' | 'allow_conversation' | 'allow_always' | 'deny'
+
+export const OPAQUE_LAUNCH_WARNING =
+  'Este comando executa scripts do repositório que o Orin não conseguiu exibir por inteiro. Só confirme se você confia neste repositório.'
+
+export type LaunchSpecPreview = {
+  serverName?: string
+  command?: string
+  argv?: string[]
+  cwd?: string
+  env?: Record<string, string>
+  source?: string
+  sourceKind?: string
+  url?: string
+  scriptBody?: string
+  scripts?: Record<string, string>
+  opaque?: boolean
+  opaqueWarning?: string
+  workspaceTrusted?: boolean
+  fingerprint?: string
+}
 
 export type ToolPermissionRequest = {
   requestId: string
@@ -330,6 +355,12 @@ export type ToolPermissionRequest = {
   planApproval?: ActivityPlanApproval
   /** A production action (deploy, publish, DB write, push): approved for this command only, never saved as a rule. */
   sensitive?: { kinds: string[]; labels: string[] }
+  /** Single-source predicate from backend: whether standing grants (allow_conversation / allow_always) are offered. */
+  offersStandingRule?: boolean
+  /** Preview workspace-trust prompt: allows permanent workspace trust (allow_always) without a PermissionEngine rule. */
+  offersWorkspaceTrust?: boolean
+  /** Full resolved launch specification for preview_start permission prompts. */
+  launchSpec?: LaunchSpecPreview
 }
 
 export type ContextUsage = {
@@ -485,7 +516,7 @@ export function stateFor(type: string, status?: string, errorCode?: string | nul
   if (type === 'turn.failed' || type === 'TURN_FAILED' || type === 'delegation.failed') {
     return errorCode === 'TURN_CANCELLED' || status === 'cancelled' ? 'cancelled' : 'failed'
   }
-  if (type === 'turn.waiting_user' || type === 'tool.permission_required') return 'waiting_user'
+  if (type === 'turn.waiting_user' || type === 'tool.permission_required' || type === 'browser.handoff.requested') return 'waiting_user'
   if (type === 'tool.requested' || type === 'tool.started' || type === 'tool.progressed') return 'waiting_tool'
   if (type === 'tool.finished') {
     if (status === 'cancelled') return 'cancelled'

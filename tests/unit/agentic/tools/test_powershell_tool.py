@@ -46,7 +46,7 @@ def test_code_mode_asks_before_running_it(tmp_path: Path) -> None:
     outcome = _toolset(tmp_path, code_mode_active=True, permission_mode="ask_permissions", non_interactive_ask="deny").invoke(
         "PowerShell", {"command": "Write-Output hi"},
     )
-    assert outcome.status == "failed" and outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.status == "failed" and outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
 
 def test_the_model_cannot_pass_a_raw_argv(tmp_path: Path) -> None:

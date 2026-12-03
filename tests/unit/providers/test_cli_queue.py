@@ -113,9 +113,11 @@ def test_on_wait_reports_position_changes_until_slot_is_granted() -> None:
 
 
 def test_limit_comes_from_the_environment() -> None:
-    assert CliSlotQueue.from_env({}).limit is None
+    from agentos.providers.cli_queue import DEFAULT_MAX_CLI_PROCESSES
+
+    assert CliSlotQueue.from_env({}).limit == DEFAULT_MAX_CLI_PROCESSES
     assert CliSlotQueue.from_env({"ORIN_CLI_MAX_PROCESSES": "5"}).limit == 5
-    assert CliSlotQueue.from_env({"ORIN_CLI_MAX_PROCESSES": "x"}).limit is None
+    assert CliSlotQueue.from_env({"ORIN_CLI_MAX_PROCESSES": "x"}).limit == DEFAULT_MAX_CLI_PROCESSES
     assert CliSlotQueue.from_env({"ORIN_CLI_MAX_PROCESSES": "0"}).limit is None
     assert CliSlotQueue.from_env({"ORIN_CLI_MAX_PROCESSES": "-2"}).limit is None
     assert CliSlotQueue.from_env({"ORIN_CLI_MIN_FREE_MEMORY_MB": "2048"}).min_free_memory_mb == 2048

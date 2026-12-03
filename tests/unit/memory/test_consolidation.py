@@ -150,3 +150,44 @@ def test_auto_memory_off_pauses_learning_and_consolidation(tmp_path: Path) -> No
     for _ in range(MIN_TURNS_BETWEEN_RUNS):
         session._after_completed_turn()
     assert runs == []
+
+
+def test_reserve_release_preserves_24h_window_and_complete_records_counts(tmp_path: Path) -> None:
+    state = ConsolidationState(tmp_path / "state.json")
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    for _ in range(MIN_TURNS_BETWEEN_RUNS):
+        state.note_completed_turn("u")
+
+    # Reserve locks in_flight without advancing last_run or resetting turns
+    assert state.reserve_run("u", now=now, lock_seconds=300) is True
+    assert state.reserve_run("u", now=now + timedelta(seconds=10), lock_seconds=300) is False
+    st_running = state.status("u", now=now + timedelta(seconds=10))
+    assert st_running["status"] == "running"
+    assert st_running["last_run"] is None
+    assert st_running["turns"] == MIN_TURNS_BETWEEN_RUNS
+
+    # Release on failure records last_error while preserving due window and turns
+    state.release_run("u", error="provider timeout", now=now + timedelta(seconds=20))
+    st_failed = state.status("u", now=now + timedelta(seconds=25))
+    assert st_failed["status"] == "failed"
+    assert st_failed["last_error"] == "provider timeout"
+    assert st_failed["last_run"] is None
+    assert st_failed["turns"] == MIN_TURNS_BETWEEN_RUNS
+    assert state.due("u", now + timedelta(seconds=30)) is True
+
+    # Next attempt succeeds -> complete_run updates last_run, resets turns and stores counts
+    assert state.reserve_run("u", now=now + timedelta(seconds=30)) is True
+    state.complete_run(
+        "u",
+        now=now + timedelta(seconds=45),
+        memories_proposed=4,
+        skills_proposed=2,
+        trigger_source="automatic",
+    )
+    st_ok = state.status("u", now=now + timedelta(seconds=50))
+    assert st_ok["status"] == "succeeded"
+    assert st_ok["last_error"] is None
+    assert st_ok["last_memories_proposed"] == 4
+    assert st_ok["last_skills_proposed"] == 2
+    assert st_ok["turns"] == 0
+    assert state.due("u", now + timedelta(hours=1)) is False

@@ -415,22 +415,43 @@ def install_shutdown_handlers() -> None:
             _LOGGER.warning("could not install the %s shutdown handler", name)
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+def run_worker_loop(
+    stop_event: threading.Event,
+    *,
+    engine: Any = None,
+    install_signals: bool = True,
+    configure_logging: bool = True,
+    poll_seconds: float = POLL_SECONDS,
+    worker_factory: Callable[..., ChatWorker] | None = None,
+) -> None:
+    """Run the durable chat worker loop until ``stop_event`` is set or a shutdown signal arrives."""
+    if configure_logging:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    worker: ChatWorker | None = None
     runner: ConcurrentTurnRunner | None = None
     try:
-        install_shutdown_handlers()
-        worker = create_chat_worker()
+        if install_signals:
+            install_shutdown_handlers()
+        factory = worker_factory or create_chat_worker
+        if engine is not None:
+            sig = inspect.signature(factory)
+            if "engine" in sig.parameters:
+                worker = factory(engine=engine)
+            else:
+                worker = factory()
+        else:
+            worker = factory()
         runner = ConcurrentTurnRunner(worker)
         next_sweep = 0.0
-        while True:
+        while not stop_event.is_set():
             try:
                 ran_turn, next_sweep = poll_once(runner, next_sweep)
                 if ran_turn:
                     continue
             except Exception:
                 _LOGGER.exception("worker tick failed")
-            time.sleep(POLL_SECONDS)
+            if stop_event.wait(poll_seconds):
+                break
     finally:
         # SessionEnd first, with its own budget: it must fit the launcher's grace period even when turns are in flight.
         try:
@@ -441,12 +462,21 @@ def main() -> None:
             _LOGGER.exception("SessionEnd hooks could not run at shutdown")
         if runner is not None:
             runner.shutdown(wait=True)
+        if worker is not None:
+            try:
+                worker.close()
+            except Exception:
+                _LOGGER.debug("could not close chat worker cleanly", exc_info=True)
         try:
             from agentos.agentic.tools._shared import cleanup_session_background_processes
 
             cleanup_session_background_processes()
         except Exception:
             _LOGGER.debug("could not cleanup session background processes", exc_info=True)
+
+
+def main() -> None:
+    run_worker_loop(threading.Event(), engine=None, install_signals=True, configure_logging=True)
 
 
 if __name__ == "__main__":

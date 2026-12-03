@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { OPAQUE_LAUNCH_WARNING } from './activityTypes'
+import type { StartConversationPreviewOptions } from '../../api/conversations'
+import { ApiError } from '../../api/errors'
 import type { StructuredPatchHunk } from './activityTypes'
+import { AnsiTerminalView } from './AnsiTerminalView'
+import { BrowserLiveView } from './BrowserLiveView'
 import { StructuredDiffView } from './WorkspaceFileCard'
 import { WorkbenchFileTree } from './WorkbenchFileTree'
 import { fileIconFor } from './workbenchTreeModel'
@@ -20,16 +25,21 @@ export type CodeWorkbenchTerminalEntry = {
   id: string
   command: string
   output?: string
+  chunks?: readonly string[]
   status?: 'running' | 'completed' | 'failed'
 }
 
-export type CodeWorkbenchTab = 'preview' | 'files' | 'terminal'
+export type CodeWorkbenchTab = 'preview' | 'files' | 'terminal' | 'browser'
 
 export type CodeWorkbenchPanelProps = {
   files: readonly CodeWorkbenchFileItem[]
   terminalEntries?: readonly CodeWorkbenchTerminalEntry[]
   activeTab?: CodeWorkbenchTab
   onTabChange?: (tab: CodeWorkbenchTab) => void
+  /** Optional allowlist of visible tabs (e.g. ['browser'] in Chat mode during a browser handoff). */
+  allowedTabs?: readonly CodeWorkbenchTab[]
+  /** Enables the Navegador tab for human browser handoff (default false; controlled by browser.humanHandoff.enabled). */
+  browserHumanHandoffEnabled?: boolean
   initialPreviewUrl?: string | null
   /** Preview server reported by the agent (PreviewStart / PreviewOpen); wins over initialPreviewUrl. */
   preview?: CodeWorkbenchPreviewState | null
@@ -46,22 +56,46 @@ export type CodeWorkbenchPanelProps = {
   onSelectFile?: (path: string | null) => void
   onClose?: () => void
   conversationId?: string
-  onStartPreview?: () => Promise<unknown> | unknown
+  onStartPreview?: (options?: StartConversationPreviewOptions) => Promise<unknown> | unknown
 }
 
-const URL_ERROR_MESSAGE = 'URL inválida. Use http:// ou https://.'
+const URL_ERROR_MESSAGE =
+  'URL inválida. Use http:// ou https://. Apenas endereços locais (localhost, 127.0.0.0/8 ou ::1) são permitidos.'
 export const AUTO_RELOAD_DEBOUNCE_MS = 600
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const lowered = hostname.toLowerCase()
+  if (!lowered) return false
+  if (lowered === 'localhost' || lowered === '::1' || lowered === '[::1]') {
+    return true
+  }
+  const ipv4Match = lowered.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!ipv4Match) return false
+  return ipv4Match.slice(1).every((octet) => {
+    const num = Number(octet)
+    return Number.isInteger(num) && num >= 0 && num <= 255 && String(num) === octet
+  })
+}
 
 export function sanitizePreviewUrl(raw: string): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (
     !trimmed ||
+    trimmed.includes('\\') ||
+    /\s/.test(trimmed) ||
     Array.from(trimmed).some((ch) => {
       const code = ch.charCodeAt(0)
       return code <= 0x1f || code === 0x7f
     })
   ) {
+    return null
+  }
+  const schemeIdx = trimmed.indexOf('://')
+  if (schemeIdx <= 0) return null
+  const afterScheme = trimmed.slice(schemeIdx + 3)
+  const authority = afterScheme.split(/[/?#]/, 1)[0] ?? ''
+  if (!authority || authority.includes('@') || authority.includes('%')) {
     return null
   }
   try {
@@ -70,6 +104,9 @@ export function sanitizePreviewUrl(raw: string): string | null {
       return null
     }
     if (!parsed.hostname || parsed.username || parsed.password) {
+      return null
+    }
+    if (!isLoopbackHostname(parsed.hostname)) {
       return null
     }
     return trimmed
@@ -178,11 +215,79 @@ function MobileIcon() {
   )
 }
 
+type PendingTrustConfirm = {
+  conversationId: string | undefined
+  serverName: string
+  command: string
+  cwd: string
+  env: Record<string, string>
+  source: string
+  sourceKind: string
+  url: string | null
+  scriptBody: string | null
+  scripts: Record<string, string>
+  opaque: boolean
+  opaqueWarning: string | null
+  fingerprint: string
+  workspaceRoot: string
+  detail: string
+}
+
+function parsePendingTrustConfirm(
+  details: Record<string, unknown>,
+  conversationId: string | undefined,
+  fallbackName?: string,
+): PendingTrustConfirm {
+  const rawEnv = details.env
+  const env: Record<string, string> = {}
+  if (rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv)) {
+    for (const [k, v] of Object.entries(rawEnv as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.trim()) {
+        env[k] = typeof v === 'string' ? v : String(v ?? '')
+      }
+    }
+  }
+  const rawScripts = details.scripts
+  const scripts: Record<string, string> = {}
+  if (rawScripts && typeof rawScripts === 'object' && !Array.isArray(rawScripts)) {
+    for (const [k, v] of Object.entries(rawScripts as Record<string, unknown>)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string' && v.trim()) {
+        scripts[k] = v
+      }
+    }
+  }
+  return {
+    conversationId,
+    serverName: typeof details.server_name === 'string' ? details.server_name : (fallbackName ?? ''),
+    command: typeof details.command === 'string' ? details.command : '',
+    cwd: typeof details.cwd === 'string' ? details.cwd : '',
+    env,
+    source: typeof details.source === 'string' ? details.source : '',
+    sourceKind: typeof details.source_kind === 'string' ? details.source_kind : '',
+    url: typeof details.url === 'string' && details.url.trim() ? details.url.trim() : null,
+    scriptBody: typeof details.script_body === 'string' && details.script_body.trim() ? details.script_body : null,
+    scripts,
+    opaque: details.opaque === true,
+    opaqueWarning:
+      typeof details.opaque_warning === 'string' && details.opaque_warning.trim()
+        ? details.opaque_warning.trim()
+        : null,
+    fingerprint: typeof details.fingerprint === 'string' ? details.fingerprint : '',
+    workspaceRoot: typeof details.workspace_root === 'string' ? details.workspace_root : '',
+    detail:
+      typeof details.detail === 'string' && details.detail.trim()
+        ? details.detail.trim()
+        : 'Esta pasta ainda não é confiável. Confirme os detalhes exatos antes de iniciar o servidor de preview.',
+  }
+}
+
 export function CodeWorkbenchPanel({
   files,
   terminalEntries = [],
   activeTab,
   onTabChange,
+  allowedTabs,
+  browserHumanHandoffEnabled = false,
   initialPreviewUrl,
   preview: previewProp = null,
   fileChangeToken = null,
@@ -197,28 +302,50 @@ export function CodeWorkbenchPanel({
   conversationId,
   onStartPreview,
 }: CodeWorkbenchPanelProps) {
-  const [manualPreview, setManualPreview] = useState<{
+  const [manualPreviewState, setManualPreviewState] = useState<{
+    conversationId: string | undefined
     state: CodeWorkbenchPreviewState
     overriddenToken: string | null
   } | null>(null)
+  const [pendingTrustConfirmState, setPendingTrustConfirmState] = useState<PendingTrustConfirm | null>(null)
+  const manualPreview = manualPreviewState?.conversationId === conversationId ? manualPreviewState : null
+  const pendingTrustConfirm =
+    pendingTrustConfirmState?.conversationId === conversationId ? pendingTrustConfirmState : null
   const preview =
     manualPreview && (previewProp?.token ?? null) === manualPreview.overriddenToken
       ? manualPreview.state
       : (previewProp ?? manualPreview?.state ?? null)
 
-  const handleStartPreview = async () => {
+  const handleStartPreview = async (options?: StartConversationPreviewOptions) => {
     const overriddenToken = previewProp?.token ?? null
     const startToken = `manual:${Date.now()}`
-    setManualPreview({ state: { status: 'starting', token: startToken }, overriddenToken })
+    setPendingTrustConfirmState(null)
+    setManualPreviewState({ conversationId, state: { status: 'starting', token: startToken }, overriddenToken })
     try {
       let payload: unknown = null
       if (onStartPreview) {
-        payload = await onStartPreview()
+        payload = await onStartPreview(options)
       } else {
         const res = await fetch(
           `/v1/conversations/${encodeURIComponent(conversationId ?? 'default')}/preview/start`,
-          { method: 'POST', credentials: 'same-origin' },
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(options ?? {}),
+          },
         )
+        if (res.status === 409) {
+          const body = (await res.json().catch(() => null)) as {
+            error?: { code?: unknown; details?: Record<string, unknown> }
+          } | null
+          if (body?.error?.code === 'WORKSPACE_TRUST_REQUIRED') {
+            const details = body.error.details ?? {}
+            setManualPreviewState(null)
+            setPendingTrustConfirmState(parsePendingTrustConfirm(details, conversationId, options?.name))
+            return
+          }
+        }
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`)
         }
@@ -236,12 +363,14 @@ export function CodeWorkbenchPanel({
         const rawStatus = typeof rawPreview.status === 'string' ? rawPreview.status : undefined
         const rawName = typeof rawPreview.name === 'string' ? rawPreview.name : undefined
         if (rawUrl) {
-          setManualPreview({
+          setManualPreviewState({
+            conversationId,
             state: { status: 'running', url: rawUrl, name: rawName, token: `${startToken}:ok` },
             overriddenToken,
           })
         } else if (rawStatus === 'exited' || rawStatus === 'stopped' || rawStatus === 'failed') {
-          setManualPreview({
+          setManualPreviewState({
+            conversationId,
             state: {
               status: 'failed',
               name: rawName,
@@ -253,8 +382,28 @@ export function CodeWorkbenchPanel({
         }
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_TRUST_REQUIRED') {
+        const details = err.details as Record<string, unknown>
+        const parsedConfirm = parsePendingTrustConfirm(details, conversationId, options?.name)
+        if (!parsedConfirm.fingerprint && !parsedConfirm.command) {
+          setManualPreviewState({
+            conversationId,
+            state: {
+              status: 'failed',
+              error: 'A confirmação do servidor de preview não pôde ser exibida por completo. Tente iniciar novamente.',
+              token: `${startToken}:err`,
+            },
+            overriddenToken,
+          })
+          return
+        }
+        setManualPreviewState(null)
+        setPendingTrustConfirmState(parsedConfirm)
+        return
+      }
       const message = err instanceof Error ? err.message : 'Falha ao iniciar o servidor.'
-      setManualPreview({
+      setManualPreviewState({
+        conversationId,
         state: { status: 'failed', error: message, token: `${startToken}:err` },
         overriddenToken,
       })
@@ -308,7 +457,20 @@ export function CodeWorkbenchPanel({
   const autoReload = autoReloadOverride ?? !hmrDetected
   const showFrame = Boolean(frameUrl) && !previewStarting && !previewFailed
 
-  const currentTab: CodeWorkbenchTab = activeTab ?? internalTab
+  const visibleTabs = useMemo<readonly CodeWorkbenchTab[]>(() => {
+    if (allowedTabs && allowedTabs.length > 0) {
+      return browserHumanHandoffEnabled
+        ? allowedTabs
+        : allowedTabs.filter((tab) => tab !== 'browser')
+    }
+    return browserHumanHandoffEnabled
+      ? ['preview', 'files', 'terminal', 'browser']
+      : ['preview', 'files', 'terminal']
+  }, [allowedTabs, browserHumanHandoffEnabled])
+  const requestedTab: CodeWorkbenchTab = activeTab ?? internalTab
+  const currentTab: CodeWorkbenchTab = visibleTabs.includes(requestedTab)
+    ? requestedTab
+    : (visibleTabs[0] ?? 'browser')
 
   const updateUserUrl = (patch: Partial<Omit<UserUrlState, 'token'>>) => {
     setUserUrl((current) => {
@@ -450,6 +612,7 @@ export function CodeWorkbenchPanel({
         data-testid="code-workbench-tabs"
         className="code-workbench__tabs"
       >
+        {visibleTabs.includes('preview') && (
         <button
           type="button"
           role="tab"
@@ -463,6 +626,8 @@ export function CodeWorkbenchPanel({
             <span className={previewStarting ? 'code-workbench__tab-dot is-starting' : 'code-workbench__tab-dot is-live'} aria-hidden="true" />
           )}
         </button>
+        )}
+        {visibleTabs.includes('files') && (
         <button
           type="button"
           role="tab"
@@ -474,6 +639,8 @@ export function CodeWorkbenchPanel({
           <span>Arquivos</span>
           {changedCount > 0 && <span className="code-workbench__tab-count">{changedCount}</span>}
         </button>
+        )}
+        {visibleTabs.includes('terminal') && (
         <button
           type="button"
           role="tab"
@@ -485,6 +652,19 @@ export function CodeWorkbenchPanel({
           <span>Terminal</span>
           {terminalRunning && <span className="code-workbench__tab-dot is-starting" aria-hidden="true" />}
         </button>
+        )}
+        {visibleTabs.includes('browser') && (
+        <button
+          type="button"
+          role="tab"
+          data-testid="workbench-tab-browser"
+          aria-selected={currentTab === 'browser'}
+          className={tabClass('browser')}
+          onClick={() => handleTabSelect('browser')}
+        >
+          <span>Navegador</span>
+        </button>
+        )}
         {onClose && (
           <button
             type="button"
@@ -600,7 +780,115 @@ export function CodeWorkbenchPanel({
               data-auto-reload={autoReload ? 'on' : 'off'}
               className={viewport === 'mobile' ? 'code-workbench__stage is-mobile' : 'code-workbench__stage is-desktop'}
             >
-              {previewStarting ? (
+              {pendingTrustConfirm ? (
+                <div
+                  className="code-workbench__preview-state is-trust-confirm"
+                  data-testid="workbench-preview-trust-confirm"
+                  role="alertdialog"
+                  aria-label="Confirmar execução de preview em pasta não confiável"
+                >
+                  <strong>
+                    Confirmar comando de prévia
+                    {pendingTrustConfirm.serverName ? ` · ${pendingTrustConfirm.serverName}` : ''}
+                  </strong>
+                  <span>{pendingTrustConfirm.detail}</span>
+                  {pendingTrustConfirm.source && (
+                    <span className="code-workbench__trust-meta">Origem: {pendingTrustConfirm.source}</span>
+                  )}
+                  {pendingTrustConfirm.cwd && (
+                    <span className="code-workbench__trust-meta" data-testid="workbench-preview-trust-cwd">
+                      Diretório: <code>{pendingTrustConfirm.cwd}</code>
+                    </span>
+                  )}
+                  {pendingTrustConfirm.url && (
+                    <span className="code-workbench__trust-meta" data-testid="workbench-preview-trust-url">
+                      URL: <code>{pendingTrustConfirm.url}</code>
+                    </span>
+                  )}
+                  {pendingTrustConfirm.opaque && (
+                    <div
+                      className="code-workbench__trust-opaque"
+                      role="alert"
+                      data-testid="workbench-preview-trust-opaque"
+                    >
+                      {pendingTrustConfirm.opaqueWarning || OPAQUE_LAUNCH_WARNING}
+                    </div>
+                  )}
+                  <pre className="code-workbench__trust-command">
+                    <code data-testid="workbench-preview-trust-command">{pendingTrustConfirm.command}</code>
+                  </pre>
+                  {Object.keys(pendingTrustConfirm.scripts).length > 0 ? (
+                    <div className="code-workbench__trust-section">
+                      <span className="code-workbench__trust-meta">Scripts do repositório:</span>
+                      <pre className="code-workbench__trust-command">
+                        <code data-testid="workbench-preview-trust-script">
+                          {Object.entries(pendingTrustConfirm.scripts)
+                            .map(([name, body]) => `${name}: ${body}`)
+                            .join('\n')}
+                        </code>
+                      </pre>
+                    </div>
+                  ) : pendingTrustConfirm.scriptBody ? (
+                    <div className="code-workbench__trust-section">
+                      <span className="code-workbench__trust-meta">Script resolvido:</span>
+                      <pre className="code-workbench__trust-command">
+                        <code data-testid="workbench-preview-trust-script">{pendingTrustConfirm.scriptBody}</code>
+                      </pre>
+                    </div>
+                  ) : null}
+                  {Object.keys(pendingTrustConfirm.env).length > 0 && (
+                    <div className="code-workbench__trust-section">
+                      <span className="code-workbench__trust-meta">Variáveis de ambiente extras:</span>
+                      <pre className="code-workbench__trust-command">
+                        <code data-testid="workbench-preview-trust-env">
+                          {Object.entries(pendingTrustConfirm.env)
+                            .map(([k, v]) => `${k}=${v}`)
+                            .join('\n')}
+                        </code>
+                      </pre>
+                    </div>
+                  )}
+                  <div className="code-workbench__trust-actions">
+                    <button
+                      type="button"
+                      className="code-workbench__retry-btn"
+                      data-testid="workbench-preview-trust-once"
+                      onClick={() => {
+                        void handleStartPreview({
+                          name: pendingTrustConfirm.serverName || undefined,
+                          confirm_untrusted: true,
+                          confirm_fingerprint: pendingTrustConfirm.fingerprint,
+                        })
+                      }}
+                    >
+                      Executar desta vez
+                    </button>
+                    <button
+                      type="button"
+                      className="code-workbench__retry-btn is-primary"
+                      data-testid="workbench-preview-trust-always"
+                      onClick={() => {
+                        void handleStartPreview({
+                          name: pendingTrustConfirm.serverName || undefined,
+                          confirm_untrusted: true,
+                          confirm_fingerprint: pendingTrustConfirm.fingerprint,
+                          trust_workspace: true,
+                        })
+                      }}
+                    >
+                      Confiar neste workspace (permanente)
+                    </button>
+                    <button
+                      type="button"
+                      className="code-workbench__retry-btn is-cancel"
+                      data-testid="workbench-preview-trust-cancel"
+                      onClick={() => setPendingTrustConfirmState(null)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : previewStarting ? (
                 <div className="code-workbench__preview-state is-starting" data-testid="workbench-preview-starting" role="status">
                   <span className="code-workbench__spinner" aria-hidden="true" />
                   <strong>Iniciando servidor de prévia{preview?.name ? ` · ${preview.name}` : ''}…</strong>
@@ -747,13 +1035,23 @@ export function CodeWorkbenchPanel({
                         {statusLabelForTerminal(entry.status)}
                       </span>
                     </header>
-                    {entry.output && (
-                      <pre className="code-workbench__terminal-output">{entry.output}</pre>
+                    {(entry.output || (entry.chunks && entry.chunks.length > 0)) && (
+                      <AnsiTerminalView
+                        output={entry.output}
+                        chunks={entry.chunks}
+                        testId={`workbench-terminal-ansi-${entry.id}`}
+                      />
                     )}
                   </article>
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {currentTab === 'browser' && (
+          <div data-testid="workbench-browser-view" className="h-full min-h-64">
+            <BrowserLiveView conversationId={conversationId} />
           </div>
         )}
       </div>

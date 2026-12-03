@@ -634,13 +634,20 @@ def test_interactive_permissions_enabled_and_permission_broker_emits_both_rule_k
         while not emitted_events:
             pass
         req_id = str(emitted_events[0][2]["permission_request_id"])
-        broker.resolve_request(req_id, decision="allow_once")
+        broker.resolve_request(
+            req_id,
+            decision="allow_once",
+            expected_conversation_id="conv-v076",
+            expected_turn_id="turn-v076",
+        )
 
     approver = threading.Thread(target=_approve_shortly, daemon=True)
     approver.start()
     result = broker.request_and_wait(
         tool_name="run_command",
         arguments={"command": "git status"},
+        conversation_id="conv-v076",
+        turn_id="turn-v076",
         timeout_seconds=2.0,
     )
     approver.join(timeout=2.0)

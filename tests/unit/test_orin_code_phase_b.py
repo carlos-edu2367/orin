@@ -103,12 +103,18 @@ def test_permission_broker_ipc_and_allow_always_persistence(tmp_path: Path) -> N
         req_id = str(events[0]["request_id"])
         # Simulate API gateway process resolving the request via a fresh broker on the same workspace
         api_broker = ToolPermissionBroker(workspace)
-        api_broker.submit_decision(req_id, decision="allow_always")
+        api_broker.submit_decision(
+            req_id,
+            decision="allow_always",
+            expected_conversation_id="conv-phase-b",
+            expected_turn_id="turn-1",
+        )
 
     worker = threading.Thread(target=resolve_shortly, daemon=True)
     worker.start()
 
     decision = broker.request_and_wait(
+        conversation_id="conv-phase-b",
         turn_id="turn-1",
         tool_name="run_command",
         arguments={"command": "npm test"},
@@ -131,7 +137,13 @@ def test_agent_toolset_interactive_permission_denial_and_approval(tmp_path: Path
 
     # 1. Denied permission returns ToolOutcome with CODE_PERMISSION_DENIED
     def deny_immediately(req: dict[str, object]) -> None:
-        broker.submit_decision(str(req["request_id"]), decision="deny", reason="User rejected")
+        broker.submit_decision(
+            str(req["request_id"]),
+            decision="deny",
+            reason="User rejected",
+            expected_conversation_id=str(req.get("conversation_id") or ""),
+            expected_turn_id=str(req.get("turn_id") or ""),
+        )
 
     toolset = AgentToolset(
         workspace,
@@ -140,17 +152,23 @@ def test_agent_toolset_interactive_permission_denial_and_approval(tmp_path: Path
         permission_broker=broker,
         interactive_permissions=True,
         on_permission_request=deny_immediately,
+        conversation_id="conv-toolset-perm",
         turn_id="turn-perm-1",
     )
     denied = toolset.invoke("write_file", {"path": "hello.txt", "content": "world"})
     assert denied.status == "failed"
-    assert denied.error_code == "CODE_PERMISSION_DENIED"
+    assert denied.error_code == "PERMISSION_DECLINED_BY_PERSON"
     assert not (workspace.root / "hello.txt").exists()
 
     # 2. Approved permission executes tool and includes pre-computed structured_patch preview
     def allow_immediately(req: dict[str, object]) -> None:
         assert req["structured_patch"]
-        broker.submit_decision(str(req["request_id"]), decision="allow_once")
+        broker.submit_decision(
+            str(req["request_id"]),
+            decision="allow_once",
+            expected_conversation_id=str(req.get("conversation_id") or ""),
+            expected_turn_id=str(req.get("turn_id") or ""),
+        )
 
     toolset_allow = AgentToolset(
         workspace,
@@ -159,6 +177,7 @@ def test_agent_toolset_interactive_permission_denial_and_approval(tmp_path: Path
         permission_broker=broker,
         interactive_permissions=True,
         on_permission_request=allow_immediately,
+        conversation_id="conv-toolset-perm",
         turn_id="turn-perm-2",
     )
     outcome = toolset_allow.invoke("write_file", {"path": "hello.txt", "content": "world\n"})
@@ -222,12 +241,12 @@ def test_enter_and_exit_plan_mode_blocks_mutations_except_plan_files(tmp_path: P
     # Writing regular code file is blocked in Plan Mode
     blocked_write = toolset.invoke("write_file", {"path": "src/feature.py", "content": "x = 1\n"})
     assert blocked_write.status == "failed"
-    assert blocked_write.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_write.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # Running shell command is blocked in Plan Mode
     blocked_cmd = toolset.invoke("run_command", {"command": "echo test"})
     assert blocked_cmd.status == "failed"
-    assert blocked_cmd.error_code == "CODE_PLAN_MODE_READONLY"
+    assert blocked_cmd.error_code == "PERMISSION_PLAN_MODE_READONLY"
 
     # Writing to .orin/plans/*.md is allowed in Plan Mode
     plan_write = toolset.invoke(
@@ -363,7 +382,12 @@ def test_gateway_tool_permission_rewind_and_four_mode_settings_endpoints(tmp_pat
     # 2. Test /v1/conversations/{id}/turns/{turn_id}/tool-permission
     workspace = ConversationWorkspace(workspace_root, "conv-api")
     broker = ToolPermissionBroker(workspace)
-    req = broker.create_request(turn_id="turn-api-1", tool_name="run_command", arguments={"command": "pytest"})
+    req = broker.create_request(
+        conversation_id="conv-api",
+        turn_id="turn-api-1",
+        tool_name="run_command",
+        arguments={"command": "pytest"},
+    )
 
     perm_resp = client.post(
         "/v1/conversations/conv-api/turns/turn-api-1/tool-permission",

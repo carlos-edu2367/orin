@@ -38,4 +38,6 @@ data/run/
 data/plugins/
 data/retrieval/
 .cache/
-packaging/vendor/ripgrep/
+packaging/vendor/ripgrep/rg
+packaging/vendor/ripgrep/rg.exe
+packaging/vendor/ripgrep/.version

@@ -133,7 +133,7 @@ def build_provider_transport(
     transport_factory_cls = http_transport_cls or HTTPProviderStreamTransport
     keys = adapter_factory(
         engine,
-        cipher=ProviderSecretCipher.from_environment(required=cipher_required),
+        cipher=ProviderSecretCipher.from_environment(required=True if cipher_required is None else bool(cipher_required)),
     )
     first_key = keys.next_available_key(user_id, resolved_provider)
     base_url = resolve_provider_base_url(

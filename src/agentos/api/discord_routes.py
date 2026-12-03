@@ -60,9 +60,7 @@ def _discord_store_for(services: Any) -> PostgresDiscordStore:
     engine = engine_from_services(services)
     if engine is None:
         raise RuntimeError("discord_store service is unavailable")
-    cipher = ProviderSecretCipher.from_environment(
-        required=not bool(os.getenv("AGENTOS_TEST_POSTGRES_DSN"))
-    )
+    cipher = ProviderSecretCipher.from_environment(required=True)
     created = PostgresDiscordStore(engine, cipher)
     services.discord_store = created
     return created

@@ -27,6 +27,10 @@ class SkillValidationError(ValueError):
     """Raised before publishing a Skill that cannot be used by the runtime."""
 
 
+class SkillMutationRejected(SkillValidationError):
+    """Raised when a mutation targets a built-in, plugin, or disk-installed Skill (R-53)."""
+
+
 def validate_skill_definition(skill: Skill, registry: SkillRegistry, *, available_tools: Collection[str] = SKILL_RUNTIME_TOOLS) -> None:
     """Reject a Skill unless its runtime prerequisites are valid."""
     missing_tools = sorted(set(skill.required_tools) - set(available_tools))
@@ -159,6 +163,25 @@ class SkillLibraryService:
         ]
         return self.get({"user_id": user_id, "skill_id": skill_id})
 
+    def delete_custom_skill(self, user_id: str, skill_id: str) -> None:
+        """Delete all custom versions of a user-owned skill; refuse built-in or disk skills (R-53)."""
+        clean_id = str(skill_id or "").strip()
+        if not clean_id:
+            raise SkillNotFound("skill was not found")
+        user_list = self._custom.get(user_id, [])
+        matches = [item for item in user_list if item.id == clean_id]
+        custom_matches = [
+            item for item in matches
+            if item.source is SkillSource.CUSTOM and item.package_path is None
+        ]
+        if not custom_matches:
+            if matches or any(item.id == clean_id for item in self._builtins):
+                raise SkillMutationRejected(
+                    f"Skill '{clean_id}' não pode ser removida porque é built-in ou instalada em disco."
+                )
+            raise SkillNotFound(f"skill '{clean_id}' was not found for user")
+        self._custom[user_id] = [item for item in user_list if item.id != clean_id]
+
     @staticmethod
     def _custom_skill(command: Mapping[str, object], *, skill_id: str) -> Skill:
         dependencies = command.get("dependencies") or {}
@@ -213,4 +236,10 @@ class SkillLibraryService:
         return f"{major}.{minor}.{patch + 1}"
 
 
-__all__ = ["SKILL_RUNTIME_TOOLS", "SkillLibraryService", "SkillValidationError", "validate_skill_definition"]
+__all__ = [
+    "SKILL_RUNTIME_TOOLS",
+    "SkillLibraryService",
+    "SkillMutationRejected",
+    "SkillValidationError",
+    "validate_skill_definition",
+]

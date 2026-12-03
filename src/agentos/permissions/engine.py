@@ -4,20 +4,32 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from agentos.agentic.tools._shared import ToolPolicyHints
 from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
 from agentos.settings import EffectiveSettings
 
 from .paths import PROTECTED_FILE_NAMES, glob_to_regex, is_protected_path, workspace_path
 from .powershell import analyze_for
 from .rules import (
-    EDIT_FAMILY, SHELL_TOOLS, MatchContext, PermissionRule, command_allowed, parse_rule, rule_applies_to_tool, rule_matches,
+    EDIT_FAMILY,
+    SHELL_TOOLS,
+    InitiatorKind,
+    MatchContext,
+    PermissionRule,
+    VALID_INITIATOR_KINDS,
+    command_allowed,
+    initiator_clause_matches,
+    parse_rule,
+    rule_applies_to_tool,
+    rule_matches,
 )
-from .shell import default_shell
+from .shell import default_shell, is_standing_eligible_shell_command
+from .taint import TAINT_SENSITIVE_TAGS
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +37,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "read_file", "view_file", "transcribe_pdf", "list_files", "search_files", "search_code", "glob_files",
     "project_map", "todo_write", "task_create", "task_update", "task_get", "task_list", "task_claim",
     "enter_plan_mode", "exit_plan_mode", "write_contract", "report_verification", "resolve_findings",
-    "search_skills", "list_skills", "read_skill_resource", "recall", "check_subagent", "read_process_output",
+    "search_skills", "list_skills", "read_skill_resource", "recall", "recall_earlier_results", "check_subagent", "read_process_output",
     "preview_logs", "preview_open", "search_mcp_tools", "inspect_mcp_server", "list_mcp_servers", "list_mcp_catalog",
     "list_plugins", "search_plugin", "list_projects", "read_project_conversation", "cron_list",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",
@@ -88,6 +100,9 @@ class PermissionDecision:
     # True when only a person may approve (an explicit ask rule or a protected
     # path): without an interactive approver such a call is denied, never run.
     requires_human: bool = False
+    layer: str = ""
+    taint_hardened: bool = False
+    taint_audit_note: str | None = None
 
 
 def _rules(settings: EffectiveSettings, kind: str) -> list[PermissionRule]:
@@ -127,11 +142,19 @@ class PermissionEngine:
     # -- helpers -----------------------------------------------------------
 
     def _first(
-        self, rules: list[PermissionRule], internal: str, args: Mapping[str, Any], analysis, *, any_meaning: bool = False,
+        self,
+        rules: list[PermissionRule],
+        internal: str,
+        args: Mapping[str, Any],
+        analysis,
+        *,
+        any_meaning: bool = False,
+        ctx: MatchContext | None = None,
     ) -> PermissionRule | None:
+        eff_ctx = ctx or self.ctx
         for rule in rules:
             try:
-                if rule_matches(rule, internal, args, self.ctx, analysis=analysis, any_meaning=any_meaning):
+                if rule_matches(rule, internal, args, eff_ctx, analysis=analysis, any_meaning=any_meaning):
                     return rule
             except Exception:  # noqa: BLE001 - a malformed rule never grants or breaks
                 logger.debug("permission rule %s failed to evaluate", rule.raw, exc_info=True)
@@ -272,16 +295,29 @@ class PermissionEngine:
                     return False
         return True
 
-    def _bash_allowed(
-        self, analysis, args: Mapping[str, Any], internal: str = "run_command", dialect: str | None = None,
-        extra: tuple[PermissionRule, ...] = (),
+    def _match_bash_rules(
+        self,
+        rules: Sequence[PermissionRule],
+        analysis,
+        internal: str = "run_command",
+        dialect: str | None = None,
+        *,
+        initiator_kind: str = "person",
+        allow_unconditional: bool = True,
     ) -> PermissionRule | None:
         shell = dialect or self.ctx.shell
-        bash_rules = [rule for rule in (*self._allow, *extra) if rule.tool in {internal, "*"}]
-        unconditional = next((rule for rule in bash_rules if rule.specifier is None), None)
-        if unconditional is not None:
-            return unconditional
-        if analysis.complex or not analysis.subcommands:
+        bash_rules = [
+            rule
+            for rule in rules
+            if rule.tool in {internal, "*"} and initiator_clause_matches(rule, initiator_kind)
+        ]
+        if allow_unconditional:
+            unconditional = next((rule for rule in bash_rules if rule.specifier is None), None)
+            if unconditional is not None:
+                return unconditional
+        else:
+            bash_rules = [rule for rule in bash_rules if rule.specifier is not None and rule.tool == internal]
+        if analysis is None or analysis.complex or not analysis.subcommands:
             return None
         matched: PermissionRule | None = None
         for sub in analysis.subcommands:
@@ -291,7 +327,122 @@ class PermissionEngine:
             matched = matched or rule
         return matched
 
+    def _bash_allowed(
+        self, analysis, args: Mapping[str, Any], internal: str = "run_command", dialect: str | None = None,
+        extra: tuple[PermissionRule, ...] = (),
+        initiator_kind: str = "person",
+    ) -> PermissionRule | None:
+        return self._match_bash_rules(
+            (*self._allow, *extra),
+            analysis,
+            internal,
+            dialect,
+            initiator_kind=initiator_kind,
+            allow_unconditional=True,
+        )
+
+    def _match_conversation_grant(
+        self,
+        conversation_grants: Sequence[Any],
+        *,
+        conversation_id: str | None,
+        internal: str,
+        args: Mapping[str, Any],
+        analysis: Any,
+        dialect: str,
+        eff_ctx: MatchContext,
+        eff_initiator: InitiatorKind,
+    ) -> Any | None:
+        from agentos.persistence.postgres.conversation_grants import (
+            normalize_mcp_server,
+            normalize_workspace_root,
+        )
+
+        if not conversation_grants:
+            return None
+        if internal in SHELL_TOOLS and not is_standing_eligible_shell_command(str(args.get("command") or ""), analysis):
+            return None
+        norm_ws = normalize_workspace_root(self.workspace_root)
+        norm_mcp = normalize_mcp_server(internal)
+        for grant in conversation_grants:
+            if getattr(grant, "revoked_at", None) is not None:
+                continue
+            if conversation_id is not None and getattr(grant, "conversation_id", None) != str(conversation_id):
+                continue
+            if (getattr(grant, "workspace_root", None) or "") != norm_ws:
+                continue
+            if (getattr(grant, "mcp_server", None) or "") != norm_mcp:
+                continue
+            parsed = parse_rule(str(getattr(grant, "rule_text", "") or ""), kind="allow", source="allow_conversation")
+            if parsed is None or parsed.tool == "*":
+                continue
+            if internal in SHELL_TOOLS:
+                if self._match_bash_rules(
+                    (parsed,),
+                    analysis,
+                    internal,
+                    dialect,
+                    initiator_kind=eff_initiator,
+                    allow_unconditional=False,
+                ) is not None:
+                    return grant
+                continue
+            if parsed.tool in EDIT_FAMILY and parsed.specifier is None:
+                continue
+            if rule_matches(parsed, internal, args, eff_ctx, analysis=analysis, any_meaning=False):
+                return grant
+        return None
+
     # -- pipeline ----------------------------------------------------------
+
+    def _apply_taint_policy(
+        self,
+        decision: PermissionDecision,
+        *,
+        internal: str,
+        resolved: CodePermissionMode,
+        turn_tainted: bool,
+        taint_policy: str,
+        policy_tags: tuple[str, ...],
+    ) -> PermissionDecision:
+        clean_policy = str(taint_policy or "audit").strip().lower()
+        if decision.behavior != "allow" or not turn_tainted or clean_policy == "off":
+            return decision
+        sensitive = (
+            bool(set(policy_tags) & TAINT_SENSITIVE_TAGS)
+            or internal in SHELL_TOOLS
+            or internal in EDIT_FAMILY
+            or internal in {"fetch_url", "web_search"}
+            or internal.startswith("mcp__")
+        )
+        if not sensitive:
+            return decision
+        # Only explicit operator/user/CLI allow rules exempt a tainted turn (never project/local/skill/bypass).
+        if decision.source in {"user", "managed", "cli"}:
+            return decision
+        if clean_policy == "audit":
+            return replace(decision, taint_audit_note="tainted_turn_would_ask")
+        if clean_policy == "enforce":
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    "tainted turn requires human confirmation and dontAsk denies prompts",
+                    decision.rule,
+                    decision.source,
+                    requires_human=True,
+                    layer="taint",
+                    taint_hardened=True,
+                )
+            return PermissionDecision(
+                "ask",
+                "tainted turn requires human confirmation",
+                decision.rule,
+                decision.source,
+                requires_human=True,
+                layer="taint",
+                taint_hardened=True,
+            )
+        return decision
 
     def decide(
         self,
@@ -301,37 +452,124 @@ class PermissionEngine:
         *,
         plan_mode_active: bool = False,
         extra_allow: tuple[PermissionRule, ...] = (),
+        tool_hints: ToolPolicyHints | None = None,
+        initiator_kind: InitiatorKind | str = "person",
+        conversation_grants: Sequence[Any] = (),
+        conversation_id: str | None = None,
+        turn_tainted: bool = False,
+        taint_policy: str = "audit",
+        policy_tags: tuple[str, ...] = (),
+        requires_human: bool = False,
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
         allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
-        args = dict(arguments or {})
         resolved = normalize_permission_mode(mode)
+        decision = self._decide_core(
+            internal,
+            arguments,
+            resolved,
+            plan_mode_active=plan_mode_active,
+            extra_allow=extra_allow,
+            tool_hints=tool_hints,
+            initiator_kind=initiator_kind,
+            conversation_grants=conversation_grants,
+            conversation_id=conversation_id,
+            requires_human=requires_human,
+        )
+        return self._apply_taint_policy(
+            decision,
+            internal=internal,
+            resolved=resolved,
+            turn_tainted=bool(turn_tainted),
+            taint_policy=taint_policy,
+            policy_tags=tuple(policy_tags or ()),
+        )
+
+    def _decide_core(
+        self,
+        internal: str,
+        arguments: Mapping[str, Any] | None,
+        resolved: CodePermissionMode,
+        *,
+        plan_mode_active: bool = False,
+        extra_allow: tuple[PermissionRule, ...] = (),
+        tool_hints: ToolPolicyHints | None = None,
+        initiator_kind: InitiatorKind | str = "person",
+        conversation_grants: Sequence[Any] = (),
+        conversation_id: str | None = None,
+        requires_human: bool = False,
+    ) -> PermissionDecision:
+        args = dict(arguments or {})
+        clean_initiator = str(initiator_kind or "person").strip().lower()
+        eff_initiator: InitiatorKind = clean_initiator if clean_initiator in VALID_INITIATOR_KINDS else "person"  # type: ignore[assignment]
+        eff_ctx = MatchContext(self.ctx.workspace_root, self.ctx.home, self.ctx.shell, initiator_kind=eff_initiator)
         dialect = "powershell" if internal == "powershell" else self.ctx.shell
         analysis = analyze_for(str(args.get("command") or ""), dialect) if internal in SHELL_TOOLS else None
+        trusted_ro_mcp = bool(
+            tool_hints is not None
+            and tool_hints.read_only
+            and tool_hints.mcp_trusted
+            and not tool_hints.destructive
+        )
 
-        denied = self._first(self._deny, internal, args, analysis, any_meaning=True)
+        denied = self._first(self._deny, internal, args, analysis, any_meaning=True, ctx=eff_ctx)
         if denied is not None:
-            return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source)
+            return PermissionDecision("deny", f"denied by rule {denied.raw}", denied.raw, denied.source, layer="deny")
 
         if plan_mode_active or resolved is CodePermissionMode.PLAN_MODE:
-            if internal in READ_ONLY_TOOLS or internal in PLAN_MODE_NO_PROMPT_TOOLS:
-                return PermissionDecision("allow", "read-only tool in plan mode")
+            if internal in READ_ONLY_TOOLS or internal in PLAN_MODE_NO_PROMPT_TOOLS or trusted_ro_mcp:
+                return PermissionDecision("allow", "read-only tool in plan mode", layer="plan")
             if internal in {"run_subagent", "ask_agent"}:
                 kind = str(args.get("subagent_type") or args.get("name") or "").strip().lower()
                 if kind in _PLAN_SUBAGENTS:
-                    return PermissionDecision("allow", "read-only subagent in plan mode")
+                    return PermissionDecision("allow", "read-only subagent in plan mode", layer="plan")
             if internal in EDIT_FAMILY and self._is_plan_file(args):
-                return PermissionDecision("allow", "plan file")
-            return PermissionDecision("deny", "plan mode is read-only")
+                return PermissionDecision("allow", "plan file", layer="plan")
+            return PermissionDecision("deny", "plan mode is read-only", layer="plan")
 
-        asked = self._first(self._ask, internal, args, analysis, any_meaning=True)
+        if tool_hints is not None and tool_hints.destructive:
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    "Destructive MCP tool denied in dont_ask mode",
+                    source="destructive_hint",
+                    layer="destructive_hint",
+                )
+            return PermissionDecision(
+                "ask",
+                "Destructive MCP tool requires explicit human approval",
+                source="destructive_hint",
+                requires_human=True,
+                layer="destructive_hint",
+            )
+
+        if requires_human:
+            if resolved is CodePermissionMode.DONT_ASK:
+                return PermissionDecision(
+                    "deny",
+                    f"Tool '{internal}' requires human approval and dontAsk denies prompts",
+                    source="requires_human",
+                    layer="requires_human",
+                )
+            return PermissionDecision(
+                "ask",
+                f"Tool '{internal}' always requires explicit human confirmation",
+                source="requires_human",
+                requires_human=True,
+                layer="requires_human",
+            )
+
+        asked = self._first(self._ask, internal, args, analysis, any_meaning=True, ctx=eff_ctx)
         if asked is not None:
             if resolved is CodePermissionMode.DONT_ASK:
-                return PermissionDecision("deny", f"rule {asked.raw} requires a prompt and dontAsk denies prompts", asked.raw, asked.source)
-            return PermissionDecision("ask", f"rule {asked.raw} requires confirmation", asked.raw, asked.source, requires_human=True)
+                return PermissionDecision("deny", f"rule {asked.raw} requires a prompt and dontAsk denies prompts", asked.raw, asked.source, layer="ask")
+            return PermissionDecision("ask", f"rule {asked.raw} requires confirmation", asked.raw, asked.source, requires_human=True, layer="ask")
         # A deny or ask rule for this tool must hold even for a command the analysis cannot read: a person decides (W4-R4).
-        if analysis is not None and analysis.complex and any(rule_applies_to_tool(rule, internal) for rule in (*self._deny, *self._ask)):
-            return PermissionDecision("ask", "a deny rule applies and the command is too complex to check", requires_human=True)
+        if analysis is not None and analysis.complex and any(
+            rule_applies_to_tool(rule, internal) and initiator_clause_matches(rule, eff_initiator)
+            for rule in (*self._deny, *self._ask)
+        ):
+            return PermissionDecision("ask", "a deny rule applies and the command is too complex to check", requires_human=True, layer="ask")
 
         protected = False
         if internal in EDIT_FAMILY:
@@ -341,48 +579,77 @@ class PermissionEngine:
             protected = self._mentions_protected(analysis)
         if protected:
             if resolved is CodePermissionMode.FULL_AUTONOMY:
-                return PermissionDecision("allow", "protected path, bypass mode")
+                return PermissionDecision("allow", "protected path, bypass mode", layer="protected_path")
             if resolved is CodePermissionMode.DONT_ASK:
-                return PermissionDecision("deny", "protected path and dontAsk denies prompts")
-            return PermissionDecision("ask", "protected configuration path", requires_human=True)
+                return PermissionDecision("deny", "protected path and dontAsk denies prompts", layer="protected_path")
+            return PermissionDecision("ask", "protected configuration path", requires_human=True, layer="protected_path")
+
+        if conversation_grants:
+            matched_grant = self._match_conversation_grant(
+                conversation_grants,
+                conversation_id=conversation_id,
+                internal=internal,
+                args=args,
+                analysis=analysis,
+                dialect=dialect,
+                eff_ctx=eff_ctx,
+                eff_initiator=eff_initiator,
+            )
+            if matched_grant is not None:
+                return PermissionDecision(
+                    "allow",
+                    "Allowed for this conversation",
+                    rule=matched_grant.rule_text,
+                    source="allow_conversation",
+                    layer="allow_conversation",
+                )
 
         if internal in SHELL_TOOLS and analysis is not None:
-            allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow))
+            allowed = self._bash_allowed(analysis, args, internal, dialect, tuple(extra_allow), initiator_kind=eff_initiator)
         else:
-            allowed = self._first([*self._allow, *extra_allow], internal, args, analysis)
+            allowed = self._first([*self._allow, *extra_allow], internal, args, analysis, ctx=eff_ctx)
         if allowed is not None:
-            return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source)
+            return PermissionDecision("allow", f"allowed by rule {allowed.raw}", allowed.raw, allowed.source, layer="allow")
 
-        if internal in READ_ONLY_TOOLS or internal in DELEGATION_TOOLS:
-            return PermissionDecision("allow", "read-only or delegation tool")
+        if internal in READ_ONLY_TOOLS or internal in DELEGATION_TOOLS or trusted_ro_mcp:
+            return PermissionDecision("allow", "read-only or delegation tool", layer="read_only")
         if internal in NO_PROMPT_TOOLS:
-            return PermissionDecision("allow", "a tool that never prompts")
+            return PermissionDecision("allow", "a tool that never prompts", layer="read_only")
         if internal in EDIT_FAMILY and self._is_plan_file(args):
-            return PermissionDecision("allow", "plan file")
+            return PermissionDecision("allow", "plan file", layer="plan")
 
         if resolved is CodePermissionMode.FULL_AUTONOMY:
-            return PermissionDecision("allow", "bypass mode")
+            return PermissionDecision("allow", "bypass mode", layer="full_autonomy")
         if resolved is CodePermissionMode.ACCEPT_EDITS:
             if internal in EDIT_FAMILY:
                 target = self._target(args)
                 if target is not None and self._inside(target):
-                    return PermissionDecision("allow", "acceptEdits: edit inside the workspace")
+                    return PermissionDecision("allow", "acceptEdits: edit inside the workspace", layer="accept_edits")
             if internal == "run_command" and analysis is not None and self._safe_file_command(analysis):
-                return PermissionDecision("allow", "acceptEdits: file command inside the workspace")
+                return PermissionDecision("allow", "acceptEdits: file command inside the workspace", layer="accept_edits")
             if internal == "git_commit":
-                return PermissionDecision("allow", "acceptEdits: local commit")
-            return PermissionDecision("ask", "acceptEdits asks for this tool")
+                return PermissionDecision("allow", "acceptEdits: local commit", layer="accept_edits")
+            return PermissionDecision("ask", "acceptEdits asks for this tool", layer="accept_edits")
         if resolved is CodePermissionMode.AUTO:
             if self.classifier is None:
-                return PermissionDecision("ask", "auto mode classifier unavailable")
+                return PermissionDecision("ask", "auto mode classifier unavailable", layer="auto_mode")
             try:
                 verdict = self.classifier(internal, args)
             except Exception:  # noqa: BLE001 - classifier failure means a person decides
                 logger.warning("auto mode classifier failed", exc_info=True)
-                return PermissionDecision("ask", "auto mode classifier failed")
+                return PermissionDecision("ask", "auto mode classifier failed", layer="auto_mode")
             if isinstance(verdict, PermissionDecision) and verdict.behavior in {"allow", "ask", "deny"}:
+                if not verdict.layer:
+                    return PermissionDecision(
+                        verdict.behavior,
+                        verdict.reason,
+                        verdict.rule,
+                        verdict.source or "auto_mode",
+                        requires_human=verdict.requires_human,
+                        layer="auto_mode",
+                    )
                 return verdict
-            return PermissionDecision("ask", "auto mode classifier returned no decision")
+            return PermissionDecision("ask", "auto mode classifier returned no decision", layer="auto_mode")
         if resolved is CodePermissionMode.DONT_ASK:
-            return PermissionDecision("deny", "dontAsk denies anything that would prompt")
-        return PermissionDecision("ask", "default mode asks before side effects")
+            return PermissionDecision("deny", "dontAsk denies anything that would prompt", layer="dont_ask")
+        return PermissionDecision("ask", "default mode asks before side effects", layer="default_ask")

@@ -48,6 +48,23 @@ class StartupSnapshot:
     shutdown_file: str
     restart_command: list[str]
     services: dict[str, StartupService]
+    db_warning: str | None = None
+
+
+def _detect_db_warning(paths: OrinPaths) -> str | None:
+    try:
+        from agentos.persistence.db_maintenance import get_db_size_status
+
+        info = get_db_size_status(paths.data / "orin.db")
+        if info.get("alert"):
+            total_mb = round(int(info.get("total_bytes") or 0) / (1024 * 1024), 1)
+            return (
+                f"O banco local está usando {total_mb} MB. "
+                "Recomendamos compactar em Configurações → Sobre ou rodar 'orin db compact'."
+            )
+    except Exception:
+        return None
+    return None
 
 
 class DesktopStatusWriter:
@@ -67,6 +84,7 @@ class DesktopStatusWriter:
             shutdown_file=str(paths.stop_request),
             restart_command=list(restart_command),
             services={service: StartupService() for service in SERVICE_ORDER},
+            db_warning=_detect_db_warning(paths),
         )
         self._write()
 

@@ -164,7 +164,8 @@ def make(tmp_path: Path, **kwargs: Any) -> AgentToolset:
 
 def test_a_blocked_command_says_nothing_ran_what_was_blocked_and_how_to_approve(tmp_path: Path, no_process: list[Any]) -> None:
     outcome = make(tmp_path).invoke("run_command", {"command": "git status && supabase functions deploy sync"})
-    assert outcome.error_code == "CODE_DEPLOY_CONFIRMATION_REQUIRED"
+    assert outcome.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert outcome.payload.get("production_kind") == "deploy"
     assert "Nada foi executado" in outcome.content
     assert "supabase functions deploy" in outcome.content
     assert "AskUserQuestion" in outcome.content
@@ -173,7 +174,7 @@ def test_a_blocked_command_says_nothing_ran_what_was_blocked_and_how_to_approve(
 
 def test_read_only_commands_with_production_words_run(tmp_path: Path, no_process: list[Any]) -> None:
     outcome = make(tmp_path).invoke("run_command", {"command": 'git status; grep -n "push\\|deploy" deploy.yml'})
-    assert outcome.error_code not in {"CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED"}
+    assert outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
     assert no_process, "the command should have been started"
 
 
@@ -181,7 +182,7 @@ def test_an_in_turn_answer_approves_the_deploy(tmp_path: Path, no_process: list[
     toolset = make(tmp_path)
     toolset.note_user_answer('{"questions": [{"question": "Posso fazer o deploy?"}]}', ANSWER)
     outcome = toolset.invoke("run_command", {"command": "supabase functions deploy sync"})
-    assert outcome.error_code != "CODE_DEPLOY_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
     assert no_process
 
 
@@ -189,13 +190,15 @@ def test_the_turns_dialogue_approves_the_deploy(tmp_path: Path, no_process: list
     toolset = make(tmp_path)
     toolset._approval_dialogue = lambda: dialogue_pairs([{"role": "user", "content": ANSWER}])
     outcome = toolset.invoke("run_command", {"command": "supabase functions deploy sync"})
-    assert outcome.error_code != "CODE_DEPLOY_CONFIRMATION_REQUIRED", outcome.content
+    assert outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
 
 
 def test_full_autonomy_permits_push_but_not_a_deploy(tmp_path: Path, no_process: list[Any]) -> None:
     toolset = make(tmp_path, permission_mode="bypassPermissions")
-    assert toolset.invoke("run_command", {"command": "git push origin main"}).error_code != "CODE_PUSH_CONFIRMATION_REQUIRED"
-    assert toolset.invoke("run_command", {"command": "vercel --prod"}).error_code == "CODE_DEPLOY_CONFIRMATION_REQUIRED"
+    assert toolset.invoke("run_command", {"command": "git push origin main"}).error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    deploy_out = toolset.invoke("run_command", {"command": "vercel --prod"})
+    assert deploy_out.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert deploy_out.payload.get("production_kind") == "deploy"
 
 
 @pytest.mark.parametrize(("decision", "runs"), [("allow_once", True), ("deny", False)])
@@ -216,7 +219,7 @@ def test_the_approval_card_decides(tmp_path: Path, no_process: list[Any], decisi
     toolset._interactive_permissions = True
     outcome = toolset.invoke("run_command", {"command": "npm publish"})
     assert broker.requests and broker.requests[0]["sensitive"]["kinds"] == ["publish"]
-    assert (outcome.error_code != "CODE_DEPLOY_CONFIRMATION_REQUIRED") is runs
+    assert (outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED") is runs
     if not runs:
         assert "Nada foi executado" in outcome.content
     # Approved once, the same command does not ask again in this turn.
@@ -229,20 +232,39 @@ def test_refusals_that_wait_on_a_person_never_end_the_turn_as_repeated_failures(
     from agentos.agentic.native_turn import refusal_message
     from agentos.agentic.runtime import POLICY_REFUSAL_CODES
 
-    assert {"CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED", "CODE_PERMISSION_DENIED"} <= POLICY_REFUSAL_CODES
+    assert {
+        "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED",
+        "PERMISSION_DENIED_BY_RULE",
+        "PERMISSION_DECLINED_BY_PERSON",
+        "PERMISSION_DENIED_NON_INTERACTIVE",
+    } <= POLICY_REFUSAL_CODES
     message = refusal_message("REPEATED_TOOL_FAILURE")
     assert "failed 3 times" in message and "next message" in message
 
 
 def test_a_sensitive_permission_request_never_becomes_a_rule(tmp_path: Path) -> None:
-    from agentos.code_mode.permissions import ToolPermissionBroker
+    from agentos.code_mode.permissions import PermissionDecisionNotAllowedError, ToolPermissionBroker
 
     broker = ToolPermissionBroker(ConversationWorkspace.at_root(tmp_path))
     record = broker.create_permission_request(
         tool_name="run_command", arguments={"command": "vercel --prod"},
+        conversation_id="conv-prod", turn_id="turn-prod",
         sensitive={"kinds": ["deploy"], "labels": ["Deploy em produção (vercel)"]},
     )
     assert record["suggested_rule"] is None
+    assert record["offers_standing_rule"] is False
     assert record["sensitive"]["labels"] == ["Deploy em produção (vercel)"]
-    resolved = broker.resolve_request(record["request_id"], decision="allow_always")
+    with pytest.raises(PermissionDecisionNotAllowedError):
+        broker.resolve_request(
+            record["request_id"],
+            decision="allow_always",
+            expected_conversation_id="conv-prod",
+            expected_turn_id="turn-prod",
+        )
+    resolved = broker.resolve_request(
+        record["request_id"],
+        decision="allow_once",
+        expected_conversation_id="conv-prod",
+        expected_turn_id="turn-prod",
+    )
     assert resolved["persisted_rule"] is None

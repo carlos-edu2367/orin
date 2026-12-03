@@ -13,7 +13,7 @@ from sqlalchemy import insert
 from agentos.conversations.chat import PostgresChatStore
 from agentos.installation import reset_cached_paths
 from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
-from agentos.persistence.postgres.schema import agent_memories, provider_configurations, provider_model_catalog
+from agentos.persistence.postgres.schema import agent_memories, provider_configurations, provider_model_catalog, tool_activity_events
 from agentos.projects.store import PostgresProjectStore
 from agentos.scheduler.scheduled_chats import ScheduledChatInput, ScheduledChatService
 
@@ -26,22 +26,27 @@ SECRET = "SEGREDO-A"
 # data must be intact afterwards. LISTING routes must not mention A's data.
 # The other classes hold no other profile's data by construction.
 OWNED = {
+    ("GET", "/v1/settings/permissions/explanations/{event_id}"),
     ("DELETE", "/v1/uploads/{upload_id}"),
     ("GET", "/v1/projects/{project_id}"), ("PATCH", "/v1/projects/{project_id}"),
     ("PUT", "/v1/projects/{project_id}/workspace"), ("DELETE", "/v1/projects/{project_id}/workspace"),
     ("POST", "/v1/projects/{project_id}/archive"), ("POST", "/v1/projects/{project_id}/conversations"),
     ("GET", "/v1/projects/{project_id}/memories"), ("DELETE", "/v1/projects/{project_id}/memories/{memory_id}"),
     ("PATCH", "/v1/schedules/{schedule_id}"), ("DELETE", "/v1/schedules/{schedule_id}"),
+    ("GET", "/v1/schedules/{schedule_id}/runs"), ("POST", "/v1/schedules/{schedule_id}/run-now"),
     ("DELETE", "/v1/memories/{memory_id}"), ("PATCH", "/v1/memories/{memory_id}"),
     ("GET", "/v1/memory/{memory_id}/history"),
     ("POST", "/v1/memory/{memory_id}/approve"),
     ("POST", "/v1/memory/{memory_id}/reject"),
     ("POST", "/v1/memory/{memory_id}/resolve-conflict"),
     ("POST", "/v1/memory/{memory_id}/restore"),
+    ("POST", "/v1/memory/{memory_id}/pause"),
+    ("POST", "/v1/memory/{memory_id}/resume"),
     ("DELETE", "/v1/friend/memories/{memory_id}"),
     ("GET", "/v1/conversations/{conversation_id}"), ("DELETE", "/v1/conversations/{conversation_id}"),
     ("GET", "/v1/conversations/{conversation_id}/messages"),
     ("GET", "/v1/conversations/{conversation_id}/activities"),
+    ("GET", "/v1/conversations/{conversation_id}/turns"),
     ("PATCH", "/v1/conversations/{conversation_id}/permission-mode"),
     ("PATCH", "/v1/conversations/{conversation_id}/project"),
     ("POST", "/v1/conversations/{conversation_id}/workspace/inspect"),
@@ -72,6 +77,8 @@ OWNED = {
     ("GET", "/v1/conversations/{conversation_id}/context"), ("POST", "/v1/conversations/{conversation_id}/compact"),
     ("GET", "/v1/conversations/{conversation_id}/workspace-trust"), ("POST", "/v1/conversations/{conversation_id}/workspace-trust"),
     ("POST", "/v1/conversations/{conversation_id}/turns/{turn_id}/tool-permission"),
+    ("GET", "/v1/conversations/{conversation_id}/permission-grants"),
+    ("DELETE", "/v1/conversations/{conversation_id}/permission-grants/{grant_id}"),
     ("POST", "/v1/conversations/{conversation_id}/turns/{turn_id}/cli-lease"),
     ("GET", "/v1/conversations/{conversation_id}/transcript/{entry_id}"),
     ("POST", "/v1/conversations/{conversation_id}/host-requests/{request_id}"),
@@ -82,6 +89,12 @@ OWNED = {
     ("POST", "/v1/conversations/{conversation_id}/shell"),
     ("POST", "/v1/conversations/{conversation_id}/btw"),
     ("POST", "/v1/conversations/{conversation_id}/preview/start"),
+    ("GET", "/v1/conversations/{conversation_id}/browser/control"),
+    ("POST", "/v1/conversations/{conversation_id}/browser/control/request"),
+    ("POST", "/v1/conversations/{conversation_id}/browser/control/take"),
+    ("POST", "/v1/conversations/{conversation_id}/browser/control/release"),
+    ("POST", "/v1/conversations/{conversation_id}/browser/control/cancel"),
+    ("POST", "/v1/conversations/{conversation_id}/browser/control/secret"),
     ("PUT", "/v1/custom-agents/{name}"), ("DELETE", "/v1/custom-agents/{name}"),
     ("PATCH", "/v1/scene/characters/{character_id}"), ("DELETE", "/v1/scene/characters/{character_id}"),
     ("GET", "/v1/scene/characters/{character_id}/{pose}.png"),
@@ -123,6 +136,7 @@ LISTING = {
     ("GET", "/v1/runtime/quality"), ("GET", "/v1/files"), ("GET", "/v1/custom-agents"),
     ("GET", "/v1/scene/characters"),
     ("GET", "/v1/pipelines"), ("GET", "/v1/pipeline-runs"),
+    ("GET", "/v1/activity"), ("GET", "/v1/activity/export.csv"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -150,7 +164,16 @@ SCOPED = {
     ("GET", "/v1/agents/{agent_id}/skills"), ("PUT", "/v1/agents/{agent_id}/skills"),
     ("DELETE", "/v1/context/windows/{provider}/{model_id:path}"),
     ("GET", "/v1/quota/stream"),
+    ("GET", "/v1/events/global"),
     ("POST", "/v1/memory/lint"),
+    ("GET", "/v1/memory/lint/latest"),
+    ("POST", "/v1/memory/consolidate"),
+    ("GET", "/v1/memory/consolidate/status"),
+    ("GET", "/v1/onboarding/status"),
+    ("GET", "/v1/schedules/health"),
+    ("GET", "/v1/settings/web-search"),
+    ("PUT", "/v1/settings/web-search"),
+    ("DELETE", "/v1/settings/web-search/key"),
     ("POST", "/v1/pipelines/validate"),  # stateless: checks the YAML text it receives
 }
 CREATE = {
@@ -168,8 +191,10 @@ INSTANCE = {
     # Local voice engines (and Chatterbox reference clips) are installed once per machine.
     ("GET", "/v1/live-voice/engines/{engine}/install"), ("POST", "/v1/live-voice/engines/{engine}/install"),
     ("POST", "/v1/live-voice/engines/chatterbox/voices"), ("DELETE", "/v1/live-voice/engines/chatterbox/voices/{clip_id}"),
-    ("DELETE", "/v1/installation/versions/{version}"), ("POST", "/v1/installation/update"),
+    ("DELETE", "/v1/installation/versions/{version}"), ("POST", "/v1/installation/rollback"),
+    ("GET", "/v1/installation/db/status"), ("POST", "/v1/installation/db/compact"),
     ("GET", "/v1/installation/update/status"), ("POST", "/v1/installation/update/prepare"),
+    ("POST", "/v1/installation/diagnostics"),
     ("GET", "/v1/installation/autostart"), ("PUT", "/v1/installation/autostart"),
     ("POST", "/v1/providers/omniroute/test"), ("POST", "/v1/providers/omniroute/install"), ("GET", "/v1/providers/omniroute/install"),
     ("GET", "/v1/providers/omniroute/runtime"), ("PUT", "/v1/providers/omniroute/runtime"), ("POST", "/v1/providers/omniroute/runtime/actions"),
@@ -179,6 +204,7 @@ INSTANCE = {
     ("GET", "/v1/mcp/oauth/callback"),
     # W7: host settings files (local profile only; a shared server answers 404 to every one of them).
     ("GET", "/v1/settings/effective"), ("PUT", "/v1/settings/permissions"),
+    ("POST", "/v1/settings/permissions/what-if"), ("POST", "/v1/settings/permissions/backtest"),
     ("GET", "/v1/settings/orchestration"), ("PUT", "/v1/settings/orchestration"),
     ("GET", "/v1/settings/hooks"), ("PUT", "/v1/settings/hooks"),
     ("GET", "/v1/settings/agents"), ("PUT", "/v1/settings/agents/{name}"), ("DELETE", "/v1/settings/agents/{name}"),
@@ -186,6 +212,9 @@ INSTANCE = {
     ("GET", "/v1/settings/keybindings"), ("PUT", "/v1/settings/keybindings"),
     ("GET", "/v1/settings/trusted-folders"), ("POST", "/v1/settings/trusted-folders/revoke"),
     ("GET", "/v1/settings/mcp"), ("PUT", "/v1/settings/mcp/approval"),
+    ("GET", "/v1/settings/browser/profiles"),
+    ("PUT", "/v1/settings/browser/profiles/mode"),
+    ("DELETE", "/v1/settings/browser/profiles/{profile_id}"),
 }
 AUTH = {("GET", "/v1/auth/me"), ("POST", "/v1/auth/setup"), ("POST", "/v1/auth/login"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password")}
 ADMIN = {("GET", "/v1/admin/users"), ("POST", "/v1/admin/users"), ("PATCH", "/v1/admin/users/{user_id}"), ("POST", "/v1/admin/users/{user_id}/reset-password")}
@@ -220,6 +249,33 @@ def _seed(world, a):
     conversation = chat.create(user_id=a.user_id, message=f"{SECRET} conversa", provider="openrouter", model_id="model-1", idempotency_key="seed-a")
     with engine.begin() as connection:
         connection.execute(insert(agent_memories).values(memory_id="mem_a", user_id=a.user_id, fact=f"{SECRET} memória", tags=[], created_at=now, updated_at=now))
+        connection.execute(insert(tool_activity_events).values(
+            event_id="tae_seed_a",
+            event_type="tool.attempt_decided",
+            user_id=a.user_id,
+            workspace_id=None,
+            agent_id="main",
+            execution_id="exec_seed_a",
+            correlation_id="corr_seed_a",
+            invocation_id="inv_seed_a",
+            conversation_id=conversation.conversation_id,
+            turn_id="turn_seed_a",
+            attempt_id="att_seed_a",
+            initiator_kind="person",
+            event={
+                "event_type": "tool.attempt_decided",
+                "occurred_at": now.isoformat(),
+                "payload": {
+                    "tool_name": "run_command",
+                    "decision": "deny",
+                    "layer": "deny",
+                    "rule": "Bash(rm *)",
+                    "reason": f"{SECRET} regra",
+                    "initiator_kind": "person",
+                },
+            },
+            created_at=now,
+        ))
         connection.execute(insert(provider_model_catalog).values(
             user_id=a.user_id, provider="openrouter", model_id="model-1", display_name="Model",
             capabilities=[], input_modalities=[], output_modalities=[], refreshed_at=now, created_at=now, updated_at=now,
@@ -280,10 +336,11 @@ def _seed(world, a):
         "name": "agente-a",
         "character_id": character.json()["character"]["id"],
         "pose": "idle",
+        "event_id": "tae_seed_a",
     }
 
 
-SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose"}
+SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id"}
 
 
 def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:

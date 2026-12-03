@@ -7,6 +7,7 @@ from agentos.agentic.tools.files.read import SPECS as _files_read
 from agentos.agentic.tools.files.write import SPECS as _files_write
 from agentos.agentic.tools.files.edit import SPECS as _files_edit
 from agentos.agentic.tools.files.notebook import SPECS as _files_notebook
+from agentos.agentic.tools.files_delivery import SPECS as _files_delivery
 from agentos.agentic.tools.search.glob import SPECS as _search_glob
 from agentos.agentic.tools.search.grep import SPECS as _search_grep
 from agentos.agentic.tools.planning.plan_mode import SPECS as _planning_plan_mode
@@ -26,6 +27,7 @@ from agentos.agentic.tools.shell.tasks import SPECS as _shell_tasks
 from agentos.agentic.tools.git.worktree import SPECS as _git_worktree
 from agentos.agentic.tools.orin.preview import SPECS as _orin_preview
 from agentos.agentic.tools.orin.memory import SPECS as _orin_memory
+from agentos.agentic.tools.orin.recall_results import SPECS as _orin_recall_results
 from agentos.agentic.tools.agents.agent import SPECS as _agents_agent
 from agentos.agentic.tools.agents.team import SPECS as _agents_team
 from agentos.agentic.tools.orin.skills_admin import SPECS as _orin_skills_admin
@@ -39,6 +41,7 @@ from agentos.agentic.tools.scheduling.cron import SPECS as _scheduling_cron
 from agentos.agentic.tools.scheduling.wakeup import SPECS as _scheduling_wakeup
 from agentos.agentic.tools.scheduling.monitor import SPECS as _scheduling_monitor
 from agentos.agentic.tools.interaction.notify import SPECS as _interaction_notify
+from agentos.agentic.tools.browser_control import SPECS as _browser_control
 from agentos.agentic.tools.spec import ToolRegistry
 
 
@@ -49,6 +52,7 @@ def default_registry() -> ToolRegistry:
         *_files_write,
         *_files_edit,
         *_files_notebook,
+        *_files_delivery,
         *_search_glob,
         *_search_grep,
         *_planning_plan_mode,
@@ -68,6 +72,7 @@ def default_registry() -> ToolRegistry:
         *_git_worktree,
         *_orin_preview,
         *_orin_memory,
+        *_orin_recall_results,
         *_agents_agent,
         *_agents_team,
         *_orin_skills_admin,
@@ -81,4 +86,5 @@ def default_registry() -> ToolRegistry:
         *_scheduling_wakeup,
         *_scheduling_monitor,
         *_interaction_notify,
+        *_browser_control,
     ))

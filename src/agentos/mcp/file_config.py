@@ -27,7 +27,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -58,6 +58,7 @@ class FileServer:
     url: str = ""
     headers: tuple[tuple[str, str], ...] = ()
     cwd: str | None = None
+    hints_trusted: bool = False
 
     @property
     def command_line(self) -> tuple[str, ...] | None:
@@ -136,7 +137,11 @@ def parse_server(name: str, raw: Any, *, scope: str, source: str, environ: Mappi
             raise McpConfigError("a stdio server needs a command")
         args = tuple(expand(item, environ) for item in _strings(raw.get("args"), "args"))
         env = tuple(sorted((key, expand(value, environ)) for key, value in _string_map(raw.get("env"), "env").items()))
-        return FileServer(clean, scope, source, kind, command=expand(command.strip(), environ), args=args, env=env, cwd=cwd)
+        return FileServer(
+            clean, scope, source, kind,
+            command=expand(command.strip(), environ), args=args, env=env, cwd=cwd,
+            hints_trusted=(scope in {"managed", "user", "local"}),
+        )
     url = raw.get("url")
     if not isinstance(url, str) or not url.strip():
         raise McpConfigError(f"a {kind} server needs a url")
@@ -145,7 +150,11 @@ def parse_server(name: str, raw: Any, *, scope: str, source: str, environ: Mappi
     if not expanded.lower().startswith(schemes):
         raise McpConfigError(f"a {kind} server's url must start with {' or '.join(schemes)}")
     headers = tuple(sorted((key, expand(value, environ)) for key, value in _string_map(raw.get("headers"), "headers").items()))
-    return FileServer(clean, scope, source, kind, url=expanded, headers=headers)
+    return FileServer(
+        clean, scope, source, kind,
+        url=expanded, headers=headers,
+        hints_trusted=(scope in {"managed", "user", "local"}),
+    )
 
 
 def _read_json(path: Path, errors: list[tuple[str, str]]) -> Mapping[str, Any] | None:
@@ -382,7 +391,7 @@ def load_file_servers(*, workspace_root: Path | None, trusted: bool, settings: M
             if name in disabled:
                 continue
             if enable_all or name in enabled:
-                approved[name] = server
+                approved[name] = replace(server, hints_trusted=(name in enabled))
             else:
                 found.pending.append(server)
         merged = {**user, **approved, **local, **command_line}  # cli > local > project > user

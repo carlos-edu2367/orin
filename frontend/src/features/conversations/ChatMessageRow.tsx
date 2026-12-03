@@ -82,6 +82,10 @@ export type ChatMessageRowProps = {
   onAskAgentToResolveMerge?: (prompt: string, details: MergeResolveDetails) => void | Promise<void>
   friendDeliveries?: Record<string, FriendDeliveryItem>
   onOpenTargetConversation?: (conversationId: string) => void
+  onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
+  onOpenBrowserTab?: () => void
+  browserHumanHandoffEnabled?: boolean
+  isScheduled?: boolean
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -130,21 +134,30 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onAskAgentToResolveMerge,
   friendDeliveries,
   onOpenTargetConversation,
+  onRetryMcpTool,
+  onOpenBrowserTab,
+  browserHumanHandoffEnabled = false,
+  isScheduled = false,
 }: ChatMessageRowProps) {
   let bodyContent: ReactNode
   if (timeline) {
     const timelineTextSegments = timeline.filter(
       (seg): seg is { id: string; kind: 'text'; content: string } => seg.kind === 'text',
     )
+    const hasSegmentedTimeline = timelineTextSegments.some((seg) => seg.id.startsWith('text:text:'))
     const combinedTimelineText = timelineTextSegments.map((seg) => seg.content).join('')
     const trimmedContent = item.content?.trim() ?? ''
     const trimmedTimelineText = combinedTimelineText.trim()
+    // R-34: for segmented timelines (stable segment_id), never run substring reconciliation.
+    // For legacy timelines without segment_id, preserve fallback when final text rolled out.
     const missingFinalContent =
       item.role === 'assistant' &&
       (item.status === 'completed' || isTurnFinished) &&
       trimmedContent.length > 0 &&
-      trimmedTimelineText !== trimmedContent &&
-      !combinedTimelineText.includes(trimmedContent)
+      (timelineTextSegments.length === 0 ||
+        (!hasSegmentedTimeline &&
+          trimmedTimelineText !== trimmedContent &&
+          !combinedTimelineText.includes(trimmedContent)))
         ? combinedTimelineText.length > 0 && item.content.startsWith(combinedTimelineText)
           ? item.content.slice(combinedTimelineText.length).trim()
           : trimmedContent
@@ -186,6 +199,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           onAskAgentToResolveMerge={onAskAgentToResolveMerge}
           friendDeliveries={friendDeliveries}
           onOpenTargetConversation={onOpenTargetConversation}
+          onRetryMcpTool={onRetryMcpTool}
+          onOpenBrowserTab={onOpenBrowserTab}
+          browserHumanHandoffEnabled={browserHumanHandoffEnabled}
         />
         {missingFinalContent.length > 0 && (
           <MarkdownMessage
@@ -245,6 +261,14 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           {userInitial}
         </span>
       )}
+      {isScheduled && item.role === 'user' && (
+        <span
+          className="chat-message-row__scheduled-badge inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+          data-testid="scheduled-turn-badge"
+        >
+          Execução agendada
+        </span>
+      )}
       {isEarliestPartialTurn && (
         <div className="flex justify-start pb-2">
           <button
@@ -294,10 +318,13 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     </>
   )
 
+  const isSettled = isTurnFinished && item.status !== 'streaming'
+  const rowClassName = `bubble bubble--${item.role}${isSettled ? ' bubble--settled' : ''}`
+
   if (!animateEntrance) {
     return (
       <article
-        className={`bubble bubble--${item.role}`}
+        className={rowClassName}
         data-sticky-user-id={item.role === 'user' ? item.message_id : undefined}
       >
         {inner}
@@ -307,7 +334,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
 
   return (
     <motion.article
-      className={`bubble bubble--${item.role}`}
+      className={rowClassName}
       data-sticky-user-id={item.role === 'user' ? item.message_id : undefined}
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}

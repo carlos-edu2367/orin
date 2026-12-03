@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections import deque
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -9,6 +11,7 @@ import secrets
 import os
 import sys
 import threading
+import time
 from typing import Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -80,79 +83,23 @@ from agentos.discord import DiscordBridgeService, PostgresDiscordStore
 from agentos.agentic.settings import AgentRuntimeSettingsStore
 from agentos.filesystem.models import FilesystemOperationContext, WorkspacePath
 from agentos.uploads.staging import UploadStaging
+from agentos.bootstrap.settings import ProductionSettings, activity_cursor_fallback
 from agentos.persistence.sqlite import create_local_engine
-
-
-class ProductionSettings(AgentOSSettings):
-    """Flat, explicit deployment configuration; secrets remain redacted."""
-
-    # This is the production specialization of AgentOSSettings. Flat aliases
-    # are required for deployment tooling while the base model preserves the
-    # typed local-secret and provider-catalog validation from RFC 604.
-    model_config = SettingsConfigDict(env_prefix="", extra="ignore")
-
-    DATABASE_URL: str
-    AGENTOS_ENV: str = "development"
-    LOCALHOST_TRUST_ENABLED: bool = False
-    WEB_DIST_DIR: str | None = None
-    AGENTOS_ACTIVITY_CURSOR_SECRET: SecretStr | None = None
-    ORIN_MODE: RuntimeMode = RuntimeMode.LOCAL
-    ORIN_PUBLIC_URL: str | None = None
-    ORIN_TRUSTED_PROXIES: str = ""
-    OPENROUTER_ENABLED: bool = False
-    OPENROUTER_API_KEY: SecretStr | None = None
-    OPENROUTER_MODEL: str | None = None
-    ANTHROPIC_ENABLED: bool = False
-    ANTHROPIC_API_KEY: SecretStr | None = None
-    ANTHROPIC_MODEL: str | None = None
-    OPENAI_ENABLED: bool = False
-    OPENAI_API_KEY: SecretStr | None = None
-    OPENAI_MODEL: str | None = None
-    NVIDIA_ENABLED: bool = False
-    NVIDIA_API_KEY: SecretStr | None = None
-    NVIDIA_MODEL: str | None = None
-
-    @property
-    def public_origin(self) -> str | None:
-        if not self.ORIN_PUBLIC_URL:
-            return None
-        parsed = urlsplit(self.ORIN_PUBLIC_URL.strip())
-        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
-
-    @model_validator(mode="after")
-    def _validate_enabled_providers(self) -> "ProductionSettings":
-        if self.LOCALHOST_TRUST_ENABLED and self.AGENTOS_ENV.strip().lower() not in {"development", "local"}:
-            raise ValueError("LOCALHOST_TRUST_ENABLED is allowed only when AGENTOS_ENV is development or local")
-        if self.LOCALHOST_TRUST_ENABLED and not self.WEB_DIST_DIR:
-            raise ValueError("LOCALHOST_TRUST_ENABLED requires WEB_DIST_DIR with the built frontend")
-        if self.ORIN_MODE is RuntimeMode.SERVER:
-            self._validate_server()
-        for name in ("OPENROUTER", "ANTHROPIC", "OPENAI"):
-            if getattr(self, f"{name}_ENABLED") and getattr(self, f"{name}_API_KEY") is None:
-                raise ValueError(f"enabled {name} provider requires API key")
-        return self
-
-    def _validate_server(self) -> None:
-        if self.LOCALHOST_TRUST_ENABLED:
-            raise ValueError("ORIN_MODE=server never trusts loopback; unset LOCALHOST_TRUST_ENABLED")
-        if not self.WEB_DIST_DIR:
-            raise ValueError("ORIN_MODE=server requires WEB_DIST_DIR with the built frontend")
-        if not (os.getenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", "").strip() or os.getenv("APP_MASTER_KEY", "").strip()):
-            raise ValueError("ORIN_MODE=server requires AGENTOS_PROVIDER_ENCRYPTION_KEY")
-        parsed = urlsplit((self.ORIN_PUBLIC_URL or "").strip())
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname:
-            raise ValueError("ORIN_MODE=server requires ORIN_PUBLIC_URL as an absolute https:// URL")
-        if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-            raise ValueError("ORIN_PUBLIC_URL must use https:// unless it points at loopback for development")
 
 
 @dataclass(frozen=True, slots=True)
 class DependencyProbe:
     postgres: Callable[[], bool]
     redis: Callable[[], bool] | None = None
+    extra_checks: tuple[Callable[[], bool], ...] = ()
 
     @classmethod
-    def from_engine(cls, engine: Engine) -> "DependencyProbe":
+    def from_engine(
+        cls,
+        engine: Engine,
+        *,
+        extra_checks: tuple[Callable[[], bool], ...] = (),
+    ) -> "DependencyProbe":
         def database_ready() -> bool:
             try:
                 from sqlalchemy import text
@@ -163,10 +110,15 @@ class DependencyProbe:
             except Exception:
                 return False
 
-        return cls(database_ready)
+        return cls(database_ready, extra_checks=tuple(extra_checks))
 
     @classmethod
-    def from_settings(cls, settings: ProductionSettings) -> "DependencyProbe":
+    def from_settings(
+        cls,
+        settings: ProductionSettings,
+        *,
+        extra_checks: tuple[Callable[[], bool], ...] = (),
+    ) -> "DependencyProbe":
         shared_engine: Engine | None = None
         lock = threading.Lock()
 
@@ -194,11 +146,16 @@ class DependencyProbe:
                         pass
                 return False
 
-        return cls(database_ready)
+        return cls(database_ready, extra_checks=tuple(extra_checks))
 
     def ready(self) -> bool:
         try:
-            return bool(self.postgres())
+            if not bool(self.postgres()):
+                return False
+            for check in self.extra_checks:
+                if not bool(check()):
+                    return False
+            return True
         except Exception:
             return False
 
@@ -292,16 +249,6 @@ def compose_agentic_tool_runtime(*, workspace_root: str | Path | None = None, en
     if engine is not None:
         runtime = ToolRuntimeService(registry=__import__("agentos.tool_runtime.registry", fromlist=["InMemoryToolRegistry"]).InMemoryToolRegistry(), resource_manager=resource_manager, sink=PostgresToolActivitySink(engine), state_store=PostgresToolInvocationStore(engine))
     return resource_manager, ProductionToolRuntime(resource_manager=resource_manager, runtime=runtime, tool_bindings=bindings)
-
-
-def activity_cursor_fallback(engine: Engine) -> str:
-    """A stable cursor key for installations that configured no explicit secret.
-
-    The worker derives the same value from the same database URL, which is what
-    lets a cursor minted by one process be read by the other.
-    """
-    from hashlib import sha256
-    return sha256(f"agentos-activity-cursor|{engine.url.render_as_string(hide_password=False)}".encode()).hexdigest()
 
 
 def unavailable_production_services() -> ApiServices:
@@ -437,6 +384,67 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
     )
 
 
+class _EventLoopLagMonitor:
+    """Periodic lightweight monitor measuring asyncio event-loop scheduling lag (Onda 2 / R-30)."""
+
+    def __init__(self, *, interval_seconds: float = 1.0, window_seconds: float = 60.0) -> None:
+        self._interval = max(0.05, float(interval_seconds))
+        self._window = max(self._interval, float(window_seconds))
+        self._task: asyncio.Task[None] | None = None
+        self._samples: deque[tuple[float, float]] = deque()
+        self.last_loop_lag_ms: float = 0.0
+        self.max_loop_lag_ms_60s: float = 0.0
+        self.last_tick_at: float | None = None
+
+    def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self.last_tick_at = time.perf_counter()
+        self._task = asyncio.create_task(self._run(), name="orin-event-loop-lag-monitor")
+
+    async def stop(self) -> None:
+        task = self._task
+        self._task = None
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    def record_sample(self, lag_ms: float, *, now: float | None = None) -> None:
+        ts = time.perf_counter() if now is None else float(now)
+        clamped = max(0.0, float(lag_ms))
+        self.last_loop_lag_ms = clamped
+        self.last_tick_at = ts
+        self._samples.append((ts, clamped))
+        cutoff = ts - self._window
+        while self._samples and self._samples[0][0] < cutoff:
+            self._samples.popleft()
+        self.max_loop_lag_ms_60s = max((v for _, v in self._samples), default=clamped)
+
+    async def _run(self) -> None:
+        expected = time.perf_counter() + self._interval
+        while True:
+            await asyncio.sleep(self._interval)
+            now = time.perf_counter()
+            lag_ms = max(0.0, (now - expected) * 1000.0)
+            self.record_sample(lag_ms, now=now)
+            expected = now + self._interval
+
+    def snapshot(self) -> tuple[bool, dict[str, object]]:
+        now = time.perf_counter()
+        stale = self.last_tick_at is not None and (now - self.last_tick_at) > 5.0
+        overloaded = self.last_loop_lag_ms > 2000.0
+        ok = not stale and not overloaded
+        return ok, {
+            "status": "ok" if ok else "degraded",
+            "loop_lag_ms": round(self.last_loop_lag_ms, 2),
+            "max_loop_lag_ms_60s": round(self.max_loop_lag_ms_60s, 2),
+        }
+
+
 def create_production_app(settings: ProductionSettings, *, services: ApiServices | None = None, probe: DependencyProbe | None = None) -> FastAPI:
     """Create production HTTP surface with real ports supplied by composition.
 
@@ -452,10 +460,21 @@ def create_production_app(settings: ProductionSettings, *, services: ApiServices
         raise ValueError("production composition cannot use in-memory security or event adapters")
     app = create_app(services or unavailable_production_services())
     dependency_probe = probe or DependencyProbe.from_settings(settings)
+    lag_monitor = _EventLoopLagMonitor()
+    app.state.event_loop_lag_monitor = lag_monitor
+
+    @app.on_event("startup")
+    async def _start_event_loop_lag_monitor() -> None:
+        lag_monitor.start()
+
+    @app.on_event("shutdown")
+    async def _stop_event_loop_lag_monitor() -> None:
+        await lag_monitor.stop()
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> JSONResponse:
-        return JSONResponse({"status": "ok"})
+        ok, payload = lag_monitor.snapshot()
+        return JSONResponse(payload, status_code=200 if ok else 503)
 
     @app.get("/readyz", include_in_schema=False)
     async def readyz() -> JSONResponse:

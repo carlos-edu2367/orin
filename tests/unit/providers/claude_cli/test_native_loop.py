@@ -715,7 +715,8 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
 
     assert ClaudeCliAdapter.capabilities.idle_timeout_seconds == 180
     assert ClaudeCliAdapter.capabilities.max_tool_call_seconds is None
-    assert AntigravityCliAdapter.capabilities.idle_timeout_seconds == 600
+    assert AntigravityCliAdapter.capabilities.idle_timeout_seconds == 300
+    assert AntigravityCliAdapter.capabilities.idle_extension_seconds == 100
     assert AntigravityCliAdapter.capabilities.max_tool_call_seconds == 180
     assert CodexCliAdapter.capabilities.idle_timeout_seconds == 300
     assert CodexCliAdapter.capabilities.max_tool_call_seconds is None
@@ -728,7 +729,7 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
     handle = provider.start_native_turn(
         _make_request(tmp_path, deadline_offset=3600.0)
     )
-    # Give the handle an adapter with antigravity capabilities (idle_timeout_seconds=600)
+    # Give the handle an adapter with antigravity capabilities (idle_timeout_seconds=300)
     handle._adapter = SimpleNamespace(  # type: ignore[assignment]
         name="antigravity",
         capabilities= replace(
@@ -736,10 +737,10 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
             forbidden_item_kinds=frozenset(),
         ),
     )
-    assert handle._effective_idle_timeout_seconds() == 600.0
+    assert handle._effective_idle_timeout_seconds() == 300.0
 
     t0 = 1000.0
-    scripted_offsets = [180.0, 599.0, 600.0, 899.0, 900.0]
+    scripted_offsets = [180.0, 299.0, 300.0, 399.0, 400.0]
     step_idx = [0]
     alive_at_180: list[bool] = []
     waiting_at_180: list[list[tuple[int, bool]]] = []
@@ -764,9 +765,9 @@ def test_antigravity_idle_timeout_not_killed_at_180_extends_once_then_kills(
             handle.run_until_result(sink)
         assert alive_at_180 == [True]
         assert waiting_at_180 == [[]]
-        assert sink.waiting_models == [(600, True)]
+        assert sink.waiting_models == [(300, True)]
         assert exc_info.value.end_reason == "idle_timeout"
-        assert "900s" in str(exc_info.value)
+        assert "400s" in str(exc_info.value)
     finally:
         handle.close()
 

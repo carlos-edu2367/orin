@@ -9,9 +9,19 @@ on:
         description: Semantic version to publish, without v
         required: true
         type: string
+      skip_ci_gate:
+        description: Ignorar gate de CI verde (apenas emergência, exige motivo)
+        required: false
+        default: false
+        type: boolean
+      skip_ci_gate_reason:
+        description: Motivo obrigatório (>= 10 caracteres) quando skip_ci_gate=true
+        required: false
+        default: ''
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   resolve-version:
@@ -19,7 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - id: resolve
         shell: bash
         run: |
@@ -47,24 +57,63 @@ jobs:
               exit 1
             fi
           done
+          notes_file="docs/releases/${version}.md"
+          if [ ! -s "$notes_file" ]; then
+            echo "Release notes file $notes_file is missing or empty." >&2
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  build-windows:
+  ci-gate:
     needs: resolve-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SKIP_CI_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate || 'false' }}
+      SKIP_CI_GATE_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate_reason || '' }}
+    steps:
+      - name: Verify green ci.yml on tagged commit (or explicit emergency override)
+        shell: bash
+        run: |
+          if [ "$SKIP_CI_GATE" = "true" ]; then
+            trimmed_reason="$(printf '%s' "$SKIP_CI_GATE_REASON" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            reason_len="${#trimmed_reason}"
+            if [ "$reason_len" -lt 10 ]; then
+              echo "skip_ci_gate=true requires skip_ci_gate_reason with at least 10 non-whitespace characters." >&2
+              exit 1
+            fi
+            echo "WARNING: CI gate bypassed via workflow_dispatch (D-03): $trimmed_reason"
+            exit 0
+          fi
+          sha="${GITHUB_SHA}"
+          conclusion="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')"
+          if [ "${conclusion:-0}" -lt 1 ]; then
+            echo "No completed successful ci.yml run found for commit ${sha}." >&2
+            exit 1
+          fi
+          echo "CI gate passed for ${sha}."
+
+  build-windows:
+    needs: [resolve-version, ci-gate]
     runs-on: windows-latest
     env:
       ORIN_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v6.1.0
         with:
           enable-cache: true
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -73,17 +122,49 @@ jobs:
             desktop/package-lock.json
       - name: Create isolated Python runtime
         run: uv sync --frozen --all-groups
+      - name: Prepare optional Windows Authenticode certificate
+        shell: pwsh
+        env:
+          ORIN_CODESIGN_PFX_BASE64: ${{ secrets.ORIN_CODESIGN_PFX_BASE64 }}
+        run: |
+          if (-not [string]::IsNullOrWhiteSpace($env:ORIN_CODESIGN_PFX_BASE64)) {
+            $certPath = Join-Path $env:RUNNER_TEMP 'orin-codesign.pfx'
+            [System.IO.File]::WriteAllBytes($certPath, [System.Convert]::FromBase64String($env:ORIN_CODESIGN_PFX_BASE64))
+            Add-Content -Path $env:GITHUB_ENV -Value "ORIN_CODESIGN_PFX=$certPath"
+            Write-Host "Prepared temporary Authenticode certificate at $certPath"
+          } else {
+            Write-Warning 'ORIN_CODESIGN_PFX_BASE64 is not configured; Windows binaries will remain unsigned (D-01).'
+          }
       - name: Build packaged Windows release
         shell: pwsh
-        run: .\scripts\build-windows.ps1 -SkipTests
+        env:
+          ORIN_CODESIGN_PASSWORD: ${{ secrets.ORIN_CODESIGN_PASSWORD }}
+        run: .\scripts\build-windows.ps1
+      - name: Smoke-test frozen Windows bundle
+        shell: pwsh
+        run: uv run python scripts/smoke_bundle.py --runtime-dir dist\runtime
+      - name: Verify bundled ripgrep
+        shell: pwsh
+        run: |
+          $rg = Get-ChildItem -LiteralPath dist\runtime -Recurse -File -Filter 'rg.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+          if (-not $rg) { throw 'Packaged Windows runtime is missing bin\rg.exe.' }
+          & $rg.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled rg.exe failed --version check.' }
       - name: Build the graphical installer
         shell: pwsh
         env:
-          ORIN_CODESIGN_PFX: ${{ secrets.ORIN_CODESIGN_PFX_PATH }}
           ORIN_CODESIGN_PASSWORD: ${{ secrets.ORIN_CODESIGN_PASSWORD }}
         run: .\scripts\build-setup.ps1
+      - name: Clean up temporary Authenticode certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:ORIN_CODESIGN_PFX -and (Test-Path -LiteralPath $env:ORIN_CODESIGN_PFX)) {
+            Remove-Item -LiteralPath $env:ORIN_CODESIGN_PFX -Force
+          }
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-release
           path: |
@@ -94,21 +175,21 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    needs: resolve-version
+    needs: [resolve-version, ci-gate]
     runs-on: ubuntu-latest
     env:
       ORIN_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v6.1.0
         with:
           enable-cache: true
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -119,14 +200,24 @@ jobs:
         run: uv sync --frozen --all-groups
       - name: Build packaged Linux release
         run: |
-          chmod +x scripts/build-linux.sh scripts/package-release.sh
-          SKIP_TESTS=1 scripts/build-linux.sh "$ORIN_RELEASE_VERSION"
+          chmod +x scripts/build-linux.sh scripts/package-release.sh scripts/fetch-ripgrep.sh
+          scripts/build-linux.sh "$ORIN_RELEASE_VERSION"
+      - name: Smoke-test frozen Linux bundle
+        run: uv run python scripts/smoke_bundle.py --runtime-dir dist/runtime
+      - name: Verify bundled ripgrep
+        run: |
+          rg_bin="$(find dist/runtime -type f -path '*/bin/rg' -print -quit)"
+          if [ -z "$rg_bin" ] || [ ! -x "$rg_bin" ]; then
+            echo "Packaged Linux runtime is missing executable bin/rg." >&2
+            exit 1
+          fi
+          "$rg_bin" --version
       - name: Build the installer program
         run: |
           chmod +x scripts/build-setup.sh
           scripts/build-setup.sh
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-release
           path: |
@@ -135,28 +226,37 @@ jobs:
             dist/OrinSetup-linux-x64
           if-no-files-found: error
       - name: Upload install.sh
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-installer
           path: install.sh
 
   publish:
-    needs: [resolve-version, build-windows, build-linux]
+    needs: [resolve-version, ci-gate, build-windows, build-linux]
     runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       ORIN_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+      ORIN_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.ORIN_RELEASE_ED25519_PRIVATE_KEY }}
+      SKIP_CI_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate || 'false' }}
+      SKIP_CI_GATE_REASON: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate_reason || '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v6.1.0
+        with:
+          enable-cache: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-release
           path: dist/windows
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-release
           path: dist/linux
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-installer
           path: dist/linux
@@ -164,20 +264,28 @@ jobs:
         run: |
           version="$ORIN_RELEASE_VERSION"
           release_url="https://github.com/${{ github.repository }}/releases/tag/v$version"
-          # archive_name is the one source of truth for the tar.gz's filename
-          # (set by package-release.sh); reading it here instead of
-          # reconstructing the pattern keeps the naming convention defined
-          # in exactly one place.
           python3 -c "
           import json
+          win = json.load(open('dist/windows/release.json'))
+          win['archive_sig_url'] = win['archive_url'] + '.sig'
+          json.dump(win, open('dist/windows/release-final.json', 'w'))
           fragment_in = json.load(open('dist/linux/linux-release.json'))
+          linux_url = 'https://github.com/${{ github.repository }}/releases/download/v$version/' + fragment_in['archive_name']
           fragment = {
-              'archive_url': 'https://github.com/${{ github.repository }}/releases/download/v$version/' + fragment_in['archive_name'],
+              'archive_url': linux_url,
               'archive_sha256': fragment_in['archive_sha256'],
+              'archive_sig_url': linux_url + '.sig',
           }
           json.dump(fragment, open('dist/linux-release-final.json', 'w'))
           "
-          python3 scripts/merge_release_manifest.py dist/windows/release.json dist/linux-release-final.json "$release_url" > dist/release.json
+          python3 scripts/merge_release_manifest.py dist/windows/release-final.json dist/linux-release-final.json "$release_url" > dist/release.json
+      - name: Sign and verify release artifacts with Ed25519
+        run: |
+          PYTHONPATH=src uv run --with cryptography python scripts/sign_release.py \
+            --manifest dist/release.json \
+            --archive "dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip" \
+            --archive "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz" \
+            --verify
       - name: Verify the merged manifest
         run: |
           python3 -c "
@@ -190,15 +298,30 @@ jobs:
           assert linux_hash == manifest['platforms']['linux-x64']['archive_sha256'], 'linux hash mismatch'
           print('manifest OK')
           "
+      - name: Assemble release notes
+        run: |
+          cp "docs/releases/${ORIN_RELEASE_VERSION}.md" dist/release-notes.md
+          if [ "$SKIP_CI_GATE" = "true" ]; then
+            {
+              echo ""
+              echo "---"
+              echo "## Auditoria de Exceção do Gate de CI (D-03)"
+              echo "- Gate de CI ignorado explicitamente via workflow_dispatch."
+              echo "- Motivo registrado: ${SKIP_CI_GATE_REASON}"
+            } >> dist/release-notes.md
+          fi
       - name: Publish GitHub release assets
         run: |
           tag="v$ORIN_RELEASE_VERSION"
           gh release create "$tag" \
             "dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip" \
+            "dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip.sig" \
             "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz" \
+            "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz.sig" \
             dist/release.json \
+            dist/release.json.sig \
             dist/windows/install.ps1 \
             dist/windows/OrinSetup.exe \
             dist/linux/install.sh \
             dist/linux/OrinSetup-linux-x64 \
-            --title "Orin $ORIN_RELEASE_VERSION" --generate-notes
+            --title "Orin $ORIN_RELEASE_VERSION" --notes-file dist/release-notes.md

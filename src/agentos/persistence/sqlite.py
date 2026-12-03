@@ -7,6 +7,8 @@ from pathlib import Path
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 
+from agentos import fast_json
+
 
 def sqlite_url(path: Path) -> str:
     """Return an absolute SQLite URL without relying on the current directory."""
@@ -25,7 +27,9 @@ def create_local_engine(database_url: str) -> Engine:
     engine = create_engine(
         database_url,
         future=True,
-        pool_pre_ping=True,
+        pool_pre_ping=False,
+        json_serializer=fast_json.dumps_str,
+        json_deserializer=fast_json.loads,
         connect_args={"check_same_thread": False, "timeout": 30},
         **pool_kwargs,
     )

@@ -60,6 +60,7 @@ from uuid import uuid4
 from sqlalchemy import insert, select
 from sqlalchemy.engine import Engine
 
+from agentos import fast_json
 from agentos.api.events import ClientEvent, CursorError, StreamBinding
 from agentos.api.security import AuthenticatedPrincipal
 
@@ -98,6 +99,59 @@ class PostgresClientEventStream:
     def delivery_permitted(self, principal: AuthenticatedPrincipal, stream_id: str, epoch: int) -> bool:
         binding = self._load_binding(stream_id)
         return bool(binding and binding.user_id == principal.user_id and binding.credential_ref == principal.credential_ref and binding.epoch == epoch)
+
+    def resolve_sse_cursor(
+        self,
+        principal: AuthenticatedPrincipal,
+        stream_id: str,
+        raw_cursor: str | None,
+        epoch: int,
+    ) -> str:
+        """Resolve an optional SSE cursor or ``Last-Event-ID`` into a signed stream cursor (B-14)."""
+        binding = self._load_binding(stream_id)
+        if binding is None or binding.user_id != principal.user_id or binding.credential_ref != principal.credential_ref:
+            raise PermissionError("stream is not available")
+        if binding.epoch != epoch:
+            raise PermissionError("stream authorization has been revoked")
+        clean = str(raw_cursor or "").strip()
+        if not clean or clean == "0":
+            return self._cursor(principal, binding, {source: 0 for source in _SOURCES})
+        if clean.startswith("c."):
+            self._parse_cursor(principal, binding, clean)
+            return clean
+        # Reconnect sent a raw event_id (legacy EventSource id): locate its position if present.
+        positions = {source: 0 for source in _SOURCES}
+        with self._engine.connect() as connection:
+            outbox_id = connection.execute(
+                select(persistence_outbox.c.id).where(
+                    persistence_outbox.c.event_id == clean,
+                    persistence_outbox.c.user_id == principal.user_id,
+                    persistence_outbox.c.execution_id.in_(binding.execution_ids),
+                )
+            ).scalar_one_or_none()
+            if outbox_id is not None:
+                positions["outbox"] = int(outbox_id)
+            else:
+                ma_id = connection.execute(
+                    select(multi_agent_events.c.id).where(
+                        multi_agent_events.c.event_id == clean,
+                        multi_agent_events.c.user_id == principal.user_id,
+                        multi_agent_events.c.execution_id.in_(binding.execution_ids),
+                    )
+                ).scalar_one_or_none()
+                if ma_id is not None:
+                    positions["multi_agent"] = int(ma_id)
+                else:
+                    tool_id = connection.execute(
+                        select(tool_activity_events.c.id).where(
+                            tool_activity_events.c.event_id == clean,
+                            tool_activity_events.c.user_id == principal.user_id,
+                            tool_activity_events.c.execution_id.in_(binding.execution_ids),
+                        )
+                    ).scalar_one_or_none()
+                    if tool_id is not None:
+                        positions["tool_activity"] = int(tool_id)
+        return self._cursor(principal, binding, positions)
 
     def read(self, principal: AuthenticatedPrincipal, stream_id: str, cursor: str, epoch: int, maximum_events: int = 100) -> tuple[list[ClientEvent], str]:
         binding = self._load_binding(stream_id)
@@ -210,7 +264,7 @@ class PostgresClientEventStream:
             expected = hmac.new(self._signing_key, encoded.encode(), hashlib.sha256).hexdigest()
             if prefix != "c" or not hmac.compare_digest(expected, signature):
                 raise CursorError("cursor is invalid")
-            payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+            payload = fast_json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
             positions = payload["p"]
             if (
                 payload["u"] != principal.user_id

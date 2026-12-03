@@ -18,6 +18,8 @@ cd "$ROOT"
 npm ci --prefix frontend
 npm run build --prefix frontend
 
+bash "$ROOT/scripts/fetch-ripgrep.sh"
+
 "$PYTHON" -m PyInstaller packaging/orin.spec --noconfirm --clean
 
 frozen_runtime="$ROOT/dist/runtime"
@@ -29,6 +31,10 @@ if ! find "$frozen_runtime" -type d -path '*playwright/driver' | grep -q .; then
 fi
 if find "$frozen_runtime" -type f -name chrome -path '*chrome-linux*' | grep -q .; then
   echo "Frozen runtime unexpectedly bundles Chromium; it must stay an optional download." >&2
+  exit 1
+fi
+if ! find "$frozen_runtime" -type f -path '*/bin/rg' | grep -q .; then
+  echo "Frozen runtime was built without bundled ripgrep (bin/rg)." >&2
   exit 1
 fi
 

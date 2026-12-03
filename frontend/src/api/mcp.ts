@@ -27,6 +27,7 @@ export type McpServerSummary = {
   url: string | null
   secret_names: string[]
   catalog_id: string | null
+  tool_allowlist: string[] | null
   state: McpServerState
   state_reason: string
   protocol_version: string
@@ -141,12 +142,13 @@ function parseServerList(value: unknown): McpServerSummary[] {
   return value.map(parseServer)
 }
 
-function parseServer(value: unknown): McpServerSummary {
+export function parseServer(value: unknown): McpServerSummary {
   const data = record(value)
   return {
     server_id: text(data.server_id), slug: text(data.slug), display_name: text(data.display_name),
     transport: mcpTransport(data.transport), command: nullableText(data.command), args: textArray(data.args),
     url: nullableText(data.url), secret_names: textArray(data.secret_names), catalog_id: nullableText(data.catalog_id),
+    tool_allowlist: nullableTextArray(data.tool_allowlist),
     state: mcpServerState(data.state), state_reason: text(data.state_reason ?? ''), protocol_version: text(data.protocol_version ?? ''),
     tool_count: number(data.tool_count), auth_kind: mcpAuthKind(data.auth_kind ?? 'none'),
   }
@@ -183,6 +185,10 @@ function text(value: unknown): string {
 
 function nullableText(value: unknown): string | null {
   return value === null || value === undefined ? null : text(value)
+}
+
+function nullableTextArray(value: unknown): string[] | null {
+  return value === null || value === undefined ? null : textArray(value)
 }
 
 function textArray(value: unknown): string[] {

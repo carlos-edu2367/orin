@@ -8,7 +8,6 @@ results must not depend on what the machine happens to have installed. Whenever 
 """
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -16,6 +15,8 @@ import threading
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+from agentos import fast_json
 
 RIPGREP_TIMEOUT_SECONDS = 30
 MAX_RIPGREP_EVENTS = 20_000
@@ -70,7 +71,7 @@ def run_ripgrep(arguments: Iterable[str], *, cwd: Path) -> list[dict[str, Any]] 
                 process.kill()
                 break
             try:
-                event = json.loads(raw)
+                event = fast_json.loads(raw)
             except ValueError:
                 continue
             if isinstance(event, dict) and event.get("type") in {"match", "context"}:

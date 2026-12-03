@@ -29,7 +29,9 @@ from agentos.memory.conflict import (
     _is_short_slot_replacement,
     compute_jaccard,
 )
+from agentos.memory.conflict_adjudicator import ConflictAdjudicator
 from agentos.memory.hybrid_index import MemoryHybridIndex
+from agentos.memory.injection_patterns import _PROMPT_INJECTION_RE
 from agentos.memory.models_write import (
     MemoryWriteCandidate,
     MemoryWriteContext,
@@ -60,10 +62,6 @@ VALID_SCOPE_TYPES = frozenset({"user", "project", "friend", "agent"})
 MAX_FACT_CHARS = 4_000
 _NEAR_DUPLICATE_OVERLAP = 0.88
 
-_PROMPT_INJECTION_RE = re.compile(
-    r"(?ix)(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|policy|prompts|rules)|"
-    r"<\s*/?\s*system\s*>|system\s+prompt|developer\s+message)"
-)
 _NEGATION_RE = re.compile(
     r"\b(?:"
     r"não|nao|nunca|jamais|evite|evitar|proibido|proibida|sem|"
@@ -154,6 +152,7 @@ class PostgresAgentMemoryStore:
         index_path: Path | str | None = None,
         embedder: EmbeddingPort | None = None,
         hybrid_index: MemoryHybridIndex | None = None,
+        conflict_adjudicator: ConflictAdjudicator | None = None,
     ) -> None:
         self._engine = engine
         self._user_id = user_id
@@ -169,10 +168,14 @@ class PostgresAgentMemoryStore:
             else (str(agent_key).strip() if agent_key and str(agent_key).strip() else None)
         )
         self._settings_provider: Callable[[], Any] | None = settings_provider
+        self._conflict_adjudicator: ConflictAdjudicator | None = conflict_adjudicator
         self._write_policy: WritePolicy = (
             write_policy
             if write_policy is not None
-            else default_write_policy(settings_provider=self._resolve_settings)
+            else default_write_policy(
+                settings_provider=self._resolve_settings,
+                adjudicator=self._conflict_adjudicator,
+            )
         )
         self._lifecycle = MemoryLifecycle(engine)
         self._friend_turn_seq = 0
@@ -371,7 +374,7 @@ class PostgresAgentMemoryStore:
         )
         decision = self._write_policy.decide(candidate, policy_context)
         if quarantine_enabled is False and decision.action == "quarantine":
-            decision = ConflictResolver().decide(candidate, policy_context)
+            decision = ConflictResolver(adjudicator=self._conflict_adjudicator).decide(candidate, policy_context)
 
         scope_predicate = (
             agent_memories.c.project_id == effective_project_id
@@ -1576,6 +1579,70 @@ class PostgresAgentMemoryStore:
             check_scope=True,
             conversation_id=self._conversation_id,
         )
+
+    def pause_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+        """Pause an active memory so it is excluded from recall without erasing its text."""
+        now = datetime.now(UTC)
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                select(agent_memories).where(
+                    agent_memories.c.memory_id == memory_id,
+                    agent_memories.c.user_id == self._user_id,
+                )
+            ).mappings().first()
+            if row is None or str(row.get("status") or "active") != "active":
+                return False
+            conn.execute(
+                update(agent_memories)
+                .where(
+                    agent_memories.c.memory_id == memory_id,
+                    agent_memories.c.user_id == self._user_id,
+                )
+                .values(status="paused", updated_at=now)
+            )
+            self._lifecycle.record_event(
+                conn,
+                user_id=self._user_id,
+                memory_id=memory_id,
+                event="paused",
+                old_text=str(row.get("fact") or ""),
+                new_text=str(row.get("fact") or ""),
+                actor=actor,
+                conversation_id=self._conversation_id,
+            )
+        return True
+
+    def resume_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+        """Resume a paused memory back to active status."""
+        now = datetime.now(UTC)
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                select(agent_memories).where(
+                    agent_memories.c.memory_id == memory_id,
+                    agent_memories.c.user_id == self._user_id,
+                )
+            ).mappings().first()
+            if row is None or str(row.get("status") or "") != "paused":
+                return False
+            conn.execute(
+                update(agent_memories)
+                .where(
+                    agent_memories.c.memory_id == memory_id,
+                    agent_memories.c.user_id == self._user_id,
+                )
+                .values(status="active", updated_at=now)
+            )
+            self._lifecycle.record_event(
+                conn,
+                user_id=self._user_id,
+                memory_id=memory_id,
+                event="resumed",
+                old_text=str(row.get("fact") or ""),
+                new_text=str(row.get("fact") or ""),
+                actor=actor,
+                conversation_id=self._conversation_id,
+            )
+        return True
 
     def close(self) -> None:
         self._hybrid_index.close()

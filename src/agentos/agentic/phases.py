@@ -65,9 +65,12 @@ _PROJECT_TOOLS = (
     "list_projects", "create_project_from_session", "move_session_to_project", "read_project_conversation", "search_conversations",
     "list_models", "manage_session",
 )
+# Browser human handoff tools are published dynamically by AgenticTurnRuntime._tool_schemas()
+# only in ORIENT/EXECUTE when both ``_browser_handoff_store`` and an active browser MCP server
+# are present (R4-B01), keeping static PHASE_TOOLS free of browser* tools and <= 39.
 PHASE_TOOLS: Mapping[Phase, tuple[str, ...]] = {
     Phase.ORIENT: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "remember"),
-    Phase.PLAN: (*_ALWAYS, *_SKILL_TOOLS, "search_mcp_tools", "inspect_mcp_server", "propose_code_session", "manage_session", "list_models", "list_projects", "read_project_conversation", "search_conversations", "recall", "list_files", "read_file", "todo_write"),
+    Phase.PLAN: (*_ALWAYS, *_SKILL_TOOLS, "search_mcp_tools", "inspect_mcp_server", "propose_code_session", "manage_session", "list_models", "list_projects", "read_project_conversation", "search_conversations", "recall", "recall_earlier_results", "list_files", "read_file", "todo_write"),
     Phase.EXECUTE: (*_ALWAYS, *_READ_TOOLS, *_WRITE_TOOLS, *_SKILL_TOOLS, *_EXTENSION_TOOLS, *_PROJECT_TOOLS, "propose_code_session", "recall", "remember"),
     # Verification may look and may run a check; it may not change anything.
     # ``verify_project``/``verify_frontend`` mutate nothing themselves but can
@@ -77,7 +80,7 @@ PHASE_TOOLS: Mapping[Phase, tuple[str, ...]] = {
     Phase.VERIFY: (
         "read_file", "view_file", "list_files", "search_files",
         "run_command", "read_process_output", "verify_project",
-        "report_verification", "todo_write",
+        "report_verification", "todo_write", "recall_earlier_results",
     ),
     Phase.RESPOND: (),
 }

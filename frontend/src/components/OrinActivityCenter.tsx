@@ -11,9 +11,28 @@ import {
   updateConversationPermissionMode,
   type Conversation,
 } from '../api/conversations'
+import {
+  buildActivityExportCsvUrl,
+  explainActivityEvent,
+  listGlobalActivity,
+  type GlobalActivityItem,
+  type PermissionExplanation,
+} from '../api/activity'
+import {
+  getLatestInstructionLint,
+  type LatestInstructionLintReport,
+} from '../api/memory'
 import { approveMcpServer } from '../api/mcp'
 import { approvePlugin } from '../api/plugins'
 import { listProjectSidebar, type ProjectSidebarItem } from '../api/projects'
+import {
+  OPAQUE_LAUNCH_WARNING,
+  type LaunchSpecPreview,
+} from '../features/conversations/activityTypes'
+import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
+import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
+import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
+import { createGlobalEventsClient } from '../features/realtime/globalEventsClient'
 import { OrinMascot } from './OrinMascot'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
@@ -60,6 +79,7 @@ interface PendingToolPermissionApproval {
   command: string | null
   reason: string | null
   suggestedRule: string | null
+  launchSpec?: LaunchSpecPreview
   summary: string
 }
 
@@ -122,6 +142,16 @@ type PendingApprovalItem =
   | PendingPluginApproval
   | PendingMcpApproval
   | PendingInteractionApproval
+
+interface ScheduleAlertItem {
+  id: string
+  conversationId: string
+  projectId: string | null
+  scheduleId: string
+  notifyKind: string
+  title: string
+  message: string
+}
 
 interface UnreadSessionUpdate {
   conversationId: string
@@ -217,6 +247,96 @@ async function fetchConversationWithRawActivities(
   return { snapshot, rawActivities }
 }
 
+interface ActivityCenterAuditRow extends AuditAttemptRow {
+  conversationId: string
+  conversationTitle: string
+  projectId: string | null
+}
+
+function extractAuditRowsFromConversation(
+  rawActivities: Array<Record<string, unknown>>,
+  conversationId: string,
+  conversationTitle: string,
+  projectId: string | null,
+): ActivityCenterAuditRow[] {
+  const rows: ActivityCenterAuditRow[] = []
+  for (let i = 0; i < rawActivities.length; i += 1) {
+    const rawEvent = rawActivities[i]
+    const eventType = typeof rawEvent.event_type === 'string' ? rawEvent.event_type : ''
+    const payload =
+      rawEvent.payload && typeof rawEvent.payload === 'object'
+        ? (rawEvent.payload as Record<string, unknown>)
+        : null
+    if (!payload) continue
+
+    const attemptId =
+      typeof payload.attempt_id === 'string' && payload.attempt_id.trim()
+        ? payload.attempt_id.trim()
+        : null
+    if (
+      eventType !== 'tool.permission_resolved' &&
+      eventType !== 'tool.attempt_decided' &&
+      eventType !== 'tool.attempt_finished' &&
+      !(attemptId && (eventType === 'tool.started' || eventType === 'tool.finished'))
+    ) {
+      continue
+    }
+
+    const eventId =
+      typeof rawEvent.event_id === 'string' && rawEvent.event_id.trim()
+        ? rawEvent.event_id.trim()
+        : `${conversationId}:audit:${i}`
+    const toolName =
+      typeof payload.tool_name === 'string' && payload.tool_name.trim()
+        ? payload.tool_name.trim()
+        : typeof payload.tool === 'string'
+          ? payload.tool
+          : 'ferramenta'
+    const decision = typeof payload.decision === 'string' ? payload.decision : null
+    const channel = typeof payload.channel === 'string' ? payload.channel : null
+    const layer = typeof payload.layer === 'string' ? payload.layer : null
+    const initiatorKind = typeof payload.initiator_kind === 'string' ? payload.initiator_kind : null
+    const summary =
+      typeof rawEvent.summary === 'string' && rawEvent.summary.trim()
+        ? rawEvent.summary.trim()
+        : `${toolName} (${decision ?? eventType})`
+    const timestamp = typeof rawEvent.created_at === 'string' ? rawEvent.created_at : null
+
+    const isDecision =
+      eventType === 'tool.permission_resolved' ||
+      eventType === 'tool.attempt_decided' ||
+      eventType === 'tool.started'
+    const status =
+      typeof payload.outcome === 'string' && payload.outcome.trim()
+        ? payload.outcome.trim()
+        : typeof payload.status === 'string' && payload.status.trim()
+          ? payload.status.trim()
+          : eventType === 'tool.finished'
+            ? 'succeeded'
+            : decision === 'deny'
+              ? 'refused'
+              : 'allowed'
+
+    rows.push({
+      id: eventId,
+      attemptId,
+      phase: isDecision ? 'decision' : 'outcome',
+      status,
+      toolName,
+      initiatorKind,
+      channel,
+      decision,
+      layer,
+      summary,
+      timestamp,
+      conversationId,
+      conversationTitle,
+      projectId,
+    })
+  }
+  return oneRowPerAttempt(rows)
+}
+
 function extractPendingApprovalsFromConversation(
   snapshot: Conversation,
   rawActivities: Array<Record<string, unknown>>,
@@ -307,9 +427,10 @@ function extractPendingApprovalsFromConversation(
           turnId: perm.turnId || event.turnId || fallbackTurnId,
           requestId: perm.requestId,
           toolName: perm.toolName,
-          command: perm.command ?? null,
+          command: perm.command ?? perm.launchSpec?.command ?? null,
           reason: perm.reason ?? null,
           suggestedRule: perm.ruleSuggestion ?? null,
+          launchSpec: perm.launchSpec,
           summary: event.summary || `Permissão para ${perm.toolName}`,
         })
       }
@@ -417,8 +538,49 @@ export function OrinActivityCenter({
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
   const [unreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
+  const [auditRows, setAuditRows] = useState<ActivityCenterAuditRow[]>([])
+  const [scheduleAlerts, setScheduleAlerts] = useState<ScheduleAlertItem[]>([])
+  const seenScheduleAlertIdsRef = useRef<Set<string>>(new Set())
   const [inFlightKeys, setInFlightKeys] = useState<Record<string, boolean>>({})
   const [actionError, setActionError] = useState<string | null>(null)
+  const [globalActivity, setGlobalActivity] = useState<GlobalActivityItem[]>([])
+  const [globalFilterTool, setGlobalFilterTool] = useState('')
+  const [globalFilterDecision, setGlobalFilterDecision] = useState('')
+  const [globalFilterInitiator, setGlobalFilterInitiator] = useState('')
+  const [globalLoading, setGlobalLoading] = useState(false)
+  const [selectedExplanation, setSelectedExplanation] = useState<PermissionExplanation | null>(null)
+  const [explanationLoading, setExplanationLoading] = useState(false)
+  const [explanationError, setExplanationError] = useState<string | null>(null)
+  const [latestLintReport, setLatestLintReport] = useState<LatestInstructionLintReport | null>(null)
+  const seenLintReportIdRef = useRef<number | null>(null)
+  const coalescedNoticesRef = useRef<SystemNotice[]>([])
+  const coalesceTimerRef = useRef<number | null>(null)
+  const approvalsCountRef = useRef<number>(0)
+
+  const enqueueCoalescedSystemNotice = useCallback((notice: SystemNotice) => {
+    if (approvalsCountRef.current > 0 || hasPendingApprovalOnActiveScreen()) {
+      return
+    }
+    coalescedNoticesRef.current.push(notice)
+    if (coalesceTimerRef.current !== null) return
+    coalesceTimerRef.current = window.setTimeout(() => {
+      coalesceTimerRef.current = null
+      const batch = coalescedNoticesRef.current.splice(0, coalescedNoticesRef.current.length)
+      if (batch.length === 0) return
+      if (approvalsCountRef.current > 0 || hasPendingApprovalOnActiveScreen()) return
+      if (batch.length === 1) {
+        notifySystem(batch[0])
+        return
+      }
+      const first = batch[0]
+      notifySystem({
+        ...first,
+        title: `Orin · ${batch.length} alertas`,
+        body: batch.map((n) => n.title).slice(0, 3).join(' • '),
+        tag: 'orin:activity:coalesced',
+      })
+    }, 1500)
+  }, [])
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const mountedRef = useRef<boolean>(true)
@@ -662,6 +824,8 @@ export function OrinActivityCenter({
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
 
     const nextApprovals: PendingApprovalItem[] = []
+    const nextAuditRows: ActivityCenterAuditRow[] = []
+    const nextScheduleAlerts: ScheduleAlertItem[] = []
     const conversationsWithPendingApprovals = new Set<string>()
 
     for (const detail of detailResults) {
@@ -675,6 +839,47 @@ export function OrinActivityCenter({
       if (extracted.length > 0) {
         conversationsWithPendingApprovals.add(detail.entry.conversationId)
         nextApprovals.push(...extracted)
+      }
+      const extractedAudit = extractAuditRowsFromConversation(
+        detail.rawActivities,
+        detail.entry.conversationId,
+        detail.snapshot.title || detail.entry.title || 'Conversa sem título',
+        detail.entry.projectId,
+      )
+      if (extractedAudit.length > 0) {
+        nextAuditRows.push(...extractedAudit)
+      }
+      for (const raw of detail.rawActivities) {
+        if (raw.event_type !== 'notification.pushed') continue
+        const payload =
+          raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+            ? (raw.payload as Record<string, unknown>)
+            : null
+        const notifyKind = typeof payload?.notify_kind === 'string' ? payload.notify_kind : ''
+        const scheduleId = typeof payload?.schedule_id === 'string' ? payload.schedule_id : ''
+        if (!scheduleId || (notifyKind !== 'first_failure' && notifyKind !== 'auto_paused')) continue
+        const alertId = typeof raw.event_id === 'string' && raw.event_id ? raw.event_id : `${scheduleId}:${notifyKind}`
+        const title =
+          typeof payload?.title === 'string' && payload.title
+            ? payload.title
+            : notifyKind === 'auto_paused'
+              ? 'Agenda pausada automaticamente'
+              : 'Falha na execução de agenda'
+        const message =
+          typeof payload?.message === 'string' && payload.message
+            ? payload.message
+            : typeof raw.summary === 'string'
+              ? raw.summary
+              : title
+        nextScheduleAlerts.push({
+          id: alertId,
+          conversationId: detail.entry.conversationId,
+          projectId: detail.entry.projectId,
+          scheduleId,
+          notifyKind,
+          title,
+          message,
+        })
       }
     }
 
@@ -712,15 +917,45 @@ export function OrinActivityCenter({
 
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
     setApprovals(nextApprovals)
+    approvalsCountRef.current = nextApprovals.length
     setUnreadUpdates(nextUnread)
-  }, [apiClient, activeConversationId])
+    setAuditRows(oneRowPerAttempt(nextAuditRows).slice(-20))
+    setScheduleAlerts(nextScheduleAlerts.slice(-10))
+    const windowUnfocused =
+      typeof document !== 'undefined' &&
+      (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()))
+    const hasPendingApproval = nextApprovals.length > 0 || hasPendingApprovalOnActiveScreen()
+    for (const alert of nextScheduleAlerts) {
+      if (seenScheduleAlertIdsRef.current.has(alert.id)) continue
+      seenScheduleAlertIdsRef.current.add(alert.id)
+      if (windowUnfocused && !hasPendingApproval) {
+        enqueueCoalescedSystemNotice({
+          title: alert.title,
+          body: alert.message,
+          conversationId: alert.conversationId,
+          projectId: alert.projectId,
+          tag: `orin:schedule:${alert.scheduleId}:${alert.notifyKind}`,
+          kind: 'attention',
+        })
+      }
+    }
+  }, [apiClient, activeConversationId, enqueueCoalescedSystemNotice])
 
   useEffect(() => {
     mountedRef.current = true
     void refreshActivityCenter()
-    const intervalId = window.setInterval(() => {
-      void refreshActivityCenter()
-    }, POLL_INTERVAL_MS)
+    const globalEvents = createGlobalEventsClient({
+      client: apiClient,
+      pollIntervalMs: POLL_INTERVAL_MS,
+      onEvent: () => {
+        if (!mountedRef.current) return
+        void refreshActivityCenter()
+      },
+      onPollTick: () => {
+        if (!mountedRef.current) return
+        void refreshActivityCenter()
+      },
+    })
 
     const handleRefreshEvent = () => {
       if (suppressSelfRefreshEventRef.current) return
@@ -733,14 +968,19 @@ export function OrinActivityCenter({
 
     return () => {
       mountedRef.current = false
+      globalEvents.stop()
+      if (coalesceTimerRef.current !== null) {
+        window.clearTimeout(coalesceTimerRef.current)
+        coalesceTimerRef.current = null
+      }
+      coalescedNoticesRef.current = []
       abortControllerRef.current?.abort()
       abortControllerRef.current = null
-      window.clearInterval(intervalId)
       window.removeEventListener('orin:conversations-updated', handleRefreshEvent)
       window.removeEventListener('orin:projects-updated', handleRefreshEvent)
       window.removeEventListener('orin:activity-center-refresh', handleRefreshEvent)
     }
-  }, [refreshActivityCenter])
+  }, [apiClient, refreshActivityCenter])
 
   useEffect(() => {
     if (!open) return
@@ -898,6 +1138,89 @@ export function OrinActivityCenter({
     })
   }
 
+  useEffect(() => {
+    if (!open) return
+    let active = true
+    void getLatestInstructionLint(apiClient)
+      .then((report) => {
+        if (!active) return
+        if (report && report.contradiction_count > 0) {
+          setLatestLintReport(report)
+          if (seenLintReportIdRef.current !== report.id) {
+            seenLintReportIdRef.current = report.id
+            enqueueCoalescedSystemNotice({
+              title: 'Orin · Contradições de memória detectadas',
+              body: `${report.contradiction_count} contradição(ões) encontrada(s) nas instruções do workspace.`,
+            })
+          }
+        } else {
+          setLatestLintReport(null)
+        }
+      })
+      .catch(() => {
+        // Optional endpoint in isolated unit tests
+      })
+    return () => {
+      active = false
+    }
+  }, [apiClient, open, enqueueCoalescedSystemNotice])
+
+  const loadGlobalActivity = useCallback(async () => {
+    setGlobalLoading(true)
+    try {
+      const page = await listGlobalActivity(apiClient, {
+        tool_name: globalFilterTool.trim() || undefined,
+        decision: globalFilterDecision || undefined,
+        initiator_kind: globalFilterInitiator || undefined,
+        limit: 50,
+      })
+      if (mountedRef.current) {
+        setGlobalActivity(page.items)
+      }
+    } catch {
+      // Optional global endpoint may not be mocked in isolated unit tests
+    } finally {
+      if (mountedRef.current) {
+        setGlobalLoading(false)
+      }
+    }
+  }, [apiClient, globalFilterDecision, globalFilterInitiator, globalFilterTool])
+
+  const handleExplainEvent = useCallback(
+    async (eventId: string) => {
+      setExplanationError(null)
+      setExplanationLoading(true)
+      try {
+        const exp = await explainActivityEvent(apiClient, eventId)
+        if (mountedRef.current) {
+          setSelectedExplanation(exp)
+        }
+      } catch (caught) {
+        if (mountedRef.current) {
+          setExplanationError(
+            caught instanceof Error ? caught.message : 'Não foi possível explicar esta decisão.',
+          )
+        }
+      } finally {
+        if (mountedRef.current) {
+          setExplanationLoading(false)
+        }
+      }
+    },
+    [apiClient],
+  )
+
+  const handleExportCsv = useCallback(() => {
+    const url = buildActivityExportCsvUrl({
+      tool_name: globalFilterTool.trim() || undefined,
+      decision: globalFilterDecision || undefined,
+      initiator_kind: globalFilterInitiator || undefined,
+    })
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }, [globalFilterDecision, globalFilterInitiator, globalFilterTool])
+
   const classes = ['orin-activity-center', className].filter(Boolean).join(' ')
 
   return (
@@ -961,7 +1284,33 @@ export function OrinActivityCenter({
             </p>
           )}
 
-          {totalCount === 0 ? (
+          {latestLintReport && latestLintReport.contradiction_count > 0 && (
+            <div
+              className="orin-activity-center__card"
+              data-testid="orin-activity-center-lint-alert"
+              role="status"
+            >
+              <div className="orin-activity-center__card-head">
+                <strong>Contradições detectadas ({latestLintReport.contradiction_count})</strong>
+                <button
+                  type="button"
+                  className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                  onClick={() => {
+                    setOpen(false)
+                    navigate('/memory')
+                  }}
+                >
+                  Revisar memórias
+                </button>
+              </div>
+              <p className="orin-activity-center__summary">
+                O linter periódico encontrou {latestLintReport.contradiction_count} contradição(ões)
+                entre memórias e instruções do workspace.
+              </p>
+            </div>
+          )}
+
+          {totalCount === 0 && auditRows.length === 0 && scheduleAlerts.length === 0 ? (
             <div className="orin-activity-center__empty" data-testid="orin-activity-center-empty">
               <p className="orin-activity-center__empty-text">
                 Nenhuma aprovação pendente ou novidade no momento.
@@ -1011,8 +1360,66 @@ export function OrinActivityCenter({
 
                           {item.kind === 'toolPermission' && (
                             <>
-                              {item.command && (
-                                <code className="orin-activity-center__code">{item.command}</code>
+                              {(item.command || item.launchSpec?.command) && (
+                                <code className="orin-activity-center__code">
+                                  {item.command || item.launchSpec?.command}
+                                </code>
+                              )}
+                              {item.launchSpec && (
+                                <div
+                                  className="orin-activity-center__launch-spec"
+                                  data-testid={`activity-center-launch-spec-${item.requestId}`}
+                                >
+                                  {item.launchSpec.source && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>Origem:</span> <code>{item.launchSpec.source}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.cwd && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>Diretório:</span> <code>{item.launchSpec.cwd}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.url && (
+                                    <div className="orin-activity-center__spec-row">
+                                      <span>URL:</span> <code>{item.launchSpec.url}</code>
+                                    </div>
+                                  )}
+                                  {item.launchSpec.opaque && (
+                                    <div
+                                      className="orin-activity-center__opaque-warning"
+                                      role="alert"
+                                      data-testid={`activity-center-opaque-${item.requestId}`}
+                                    >
+                                      {item.launchSpec.opaqueWarning || OPAQUE_LAUNCH_WARNING}
+                                    </div>
+                                  )}
+                                  {item.launchSpec.scripts && Object.keys(item.launchSpec.scripts).length > 0 ? (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Scripts do repositório:</span>
+                                      <code className="orin-activity-center__code">
+                                        {Object.entries(item.launchSpec.scripts)
+                                          .map(([name, body]) => `${name}: ${body}`)
+                                          .join('\n')}
+                                      </code>
+                                    </div>
+                                  ) : item.launchSpec.scriptBody ? (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Script resolvido:</span>
+                                      <code className="orin-activity-center__code">{item.launchSpec.scriptBody}</code>
+                                    </div>
+                                  ) : null}
+                                  {item.launchSpec.env && Object.keys(item.launchSpec.env).length > 0 && (
+                                    <div className="orin-activity-center__spec-block">
+                                      <span>Variáveis de ambiente extras:</span>
+                                      <code className="orin-activity-center__code">
+                                        {Object.entries(item.launchSpec.env)
+                                          .map(([k, v]) => `${k}=${v}`)
+                                          .join('\n')}
+                                      </code>
+                                    </div>
+                                  )}
+                                </div>
                               )}
                               {item.reason && (
                                 <p className="orin-activity-center__card-reason">{item.reason}</p>
@@ -1027,6 +1434,11 @@ export function OrinActivityCenter({
                                 >
                                   Permitir
                                 </button>
+                                {!(
+                                  (item.toolName.toLowerCase() === 'preview_start' || Boolean(item.launchSpec)) &&
+                                  item.launchSpec?.workspaceTrusted === true &&
+                                  !item.suggestedRule
+                                ) && (
                                 <button
                                   type="button"
                                   className="orin-activity-center__btn orin-activity-center__btn--secondary"
@@ -1034,8 +1446,12 @@ export function OrinActivityCenter({
                                   disabled={busy}
                                   onClick={() => handleResolveToolPermission(item, 'allow_always')}
                                 >
-                                  Sempre permitir
+                                  {item.toolName.toLowerCase() === 'preview_start' ||
+                                  (Boolean(item.launchSpec) && !item.suggestedRule)
+                                    ? 'Confiar neste workspace (permanente)'
+                                    : 'Sempre permitir'}
                                 </button>
+                                )}
                                 <button
                                   type="button"
                                   className="orin-activity-center__btn orin-activity-center__btn--danger"
@@ -1202,6 +1618,172 @@ export function OrinActivityCenter({
                       </li>
                     ))}
                   </ul>
+                </div>
+              )}
+              {scheduleAlerts.length > 0 && (
+                <div
+                  className="orin-activity-center__section"
+                  data-testid="orin-activity-center-schedule-alerts"
+                >
+                  <h3 className="orin-activity-center__section-title">
+                    Alertas de agendas ({scheduleAlerts.length})
+                  </h3>
+                  <ul className="orin-activity-center__list">
+                    {scheduleAlerts.map((alert) => (
+                      <li key={alert.id} className="orin-activity-center__card">
+                        <button
+                          type="button"
+                          className="orin-activity-center__update-row"
+                          data-testid={`activity-center-schedule-alert-${alert.scheduleId}`}
+                          onClick={() =>
+                            navigateToConversation(alert.conversationId, alert.projectId)
+                          }
+                        >
+                          <span className="orin-activity-center__update-title">{alert.title}</span>
+                          <span className="orin-activity-center__update-meta">{alert.message}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {auditRows.length > 0 && (
+                <div
+                  className="orin-activity-center__section"
+                  data-testid="orin-activity-center-audit"
+                >
+                  <div className="orin-activity-center__card-head">
+                    <h3 className="orin-activity-center__section-title">
+                      Decisões recentes ({auditRows.length})
+                    </h3>
+                    <button
+                      type="button"
+                      className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                      data-testid="activity-export-csv-btn"
+                      onClick={handleExportCsv}
+                    >
+                      Exportar CSV
+                    </button>
+                  </div>
+                  <div className="orin-activity-center__actions" data-testid="activity-global-filters">
+                    <input
+                      type="text"
+                      placeholder="Filtrar ferramenta"
+                      value={globalFilterTool}
+                      onChange={(e) => setGlobalFilterTool(e.target.value)}
+                      data-testid="activity-filter-tool"
+                    />
+                    <select
+                      aria-label="Filtrar decisão"
+                      value={globalFilterDecision}
+                      onChange={(e) => setGlobalFilterDecision(e.target.value)}
+                      data-testid="activity-filter-decision"
+                    >
+                      <option value="">Todas decisões</option>
+                      <option value="allow">Permitidas</option>
+                      <option value="ask">Perguntadas</option>
+                      <option value="deny">Negadas</option>
+                    </select>
+                    <select
+                      aria-label="Filtrar origem"
+                      value={globalFilterInitiator}
+                      onChange={(e) => setGlobalFilterInitiator(e.target.value)}
+                      data-testid="activity-filter-initiator"
+                    >
+                      <option value="">Todas origens</option>
+                      <option value="person">Pessoa</option>
+                      <option value="schedule">Agenda</option>
+                      <option value="subagent">Subagente</option>
+                      <option value="channel">Canal</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                      data-testid="activity-filter-apply"
+                      disabled={globalLoading}
+                      onClick={() => void loadGlobalActivity()}
+                    >
+                      {globalLoading ? 'Buscando...' : 'Filtrar'}
+                    </button>
+                  </div>
+                  <ul className="orin-activity-center__list">
+                    {(globalActivity.length > 0
+                      ? globalActivity.map((item) => ({
+                          id: item.event_id,
+                          toolName: item.tool_name,
+                          initiatorKind: item.initiator_kind,
+                          channel: item.channel,
+                          decision: item.decision,
+                          status: item.outcome,
+                          summary: item.summary,
+                        }))
+                      : auditRows
+                    ).map((row) => (
+                      <li key={row.id} className="orin-activity-center__card">
+                        <div className="orin-activity-center__card-head">
+                          <span className="orin-activity-center__kind-pill">
+                            {row.toolName ?? 'ferramenta'}
+                          </span>
+                          <span className="orin-activity-center__update-meta">
+                            {[row.initiatorKind, row.channel, row.decision ?? row.status]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                          <button
+                            type="button"
+                            className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                            data-testid={`activity-why-${row.id}`}
+                            onClick={() => void handleExplainEvent(row.id)}
+                          >
+                            Por quê?
+                          </button>
+                        </div>
+                        {row.summary && (
+                          <p className="orin-activity-center__summary">{row.summary}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {explanationLoading && (
+                    <p className="orin-activity-center__summary">Carregando explicação...</p>
+                  )}
+                  {explanationError && (
+                    <p className="orin-activity-center__error" role="alert">
+                      {explanationError}
+                    </p>
+                  )}
+                  {selectedExplanation && (
+                    <aside
+                      className="orin-activity-center__card"
+                      data-testid="activity-explanation-drawer"
+                      aria-label="Explicação da decisão"
+                    >
+                      <div className="orin-activity-center__card-head">
+                        <strong>{selectedExplanation.person_label}</strong>
+                        <button
+                          type="button"
+                          className="orin-activity-center__btn orin-activity-center__btn--secondary"
+                          onClick={() => setSelectedExplanation(null)}
+                        >
+                          Fechar
+                        </button>
+                      </div>
+                      <p className="orin-activity-center__summary">
+                        Camada: {selectedExplanation.layer || '—'}
+                        {selectedExplanation.matched_rule
+                          ? ` · Regra: ${selectedExplanation.matched_rule}`
+                          : ''}
+                        {selectedExplanation.initiator_kind
+                          ? ` · Origem: ${selectedExplanation.initiator_kind}`
+                          : ''}
+                      </p>
+                      {selectedExplanation.reason && (
+                        <p className="orin-activity-center__summary">
+                          {selectedExplanation.reason}
+                        </p>
+                      )}
+                    </aside>
+                  )}
                 </div>
               )}
             </div>

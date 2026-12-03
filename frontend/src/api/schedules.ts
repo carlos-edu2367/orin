@@ -30,10 +30,57 @@ export type ScheduledChat = {
   byAgent: boolean
   timezone?: string
   ends_at?: string | null
+  misfire_grace_seconds?: number | null
+  last_occurrence_state?: string | null
+  last_reason_code?: string | null
+  consecutive_failures?: number
+  last_run_at?: string | null
+  last_status?: string | null
+  last_error?: string | null
+  last_turn_id?: string | null
+  auto_paused_reason?: string | null
+  enabled_at?: string | null
+  is_running?: boolean
+  goal_run_id?: string | null
+  auto_pause_on_goal_complete?: boolean
   created_at?: string | null
   updated_at?: string | null
   paused?: boolean
   projectLabel?: string
+}
+
+export type ScheduleHealthResponse = {
+  healthy: boolean
+  detail: string
+  components: string[]
+  maximum_age_seconds: number
+}
+
+export type ScheduleRun = {
+  occurrence_id: string
+  status: string
+  trigger_source: string
+  scheduled_at: string | null
+  started_at: string | null
+  finished_at: string | null
+  duration_ms: number | null
+  turn_id: string | null
+  conversation_id: string | null
+  reason_code: string | null
+  error_message: string | null
+}
+
+export type ScheduleRunsResponse = {
+  runs: ScheduleRun[]
+  next_cursor: string | null
+}
+
+export type RunScheduleNowResponse = {
+  accepted: boolean
+  deduplicated: boolean
+  occurrence_id: string
+  turn_id: string | null
+  conversation_id: string | null
 }
 
 export type ScheduleItem = ScheduledChat
@@ -46,6 +93,7 @@ export type UpdateScheduledChatInput = {
   recurrence?: ScheduleRecurrence
   project_id?: string | null
   state?: 'ACTIVE' | 'PAUSED'
+  misfire_grace_seconds?: number | null
 }
 
 const WEEKDAY_CRON_LABELS: Record<string, string> = {
@@ -174,21 +222,34 @@ export function createScheduledChat(
     timezone: string
     recurrence: ScheduleRecurrence
     project_id: string | null
+    misfire_grace_seconds?: number | null
+    goal_run_id?: string | null
+    auto_pause_on_goal_complete?: boolean
+    goal_link_consent?: boolean
   },
   intent = client.createMutationIntent(),
-): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence'>> {
+): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence' | 'misfire_grace_seconds' | 'goal_run_id' | 'auto_pause_on_goal_complete'>> {
+  const body: Record<string, unknown> = {
+    message: input.message,
+    selection: { provider: input.provider, model_id: input.model_id },
+    timezone: input.timezone,
+    recurrence: input.recurrence,
+    project_id: input.project_id,
+  }
+  if (input.misfire_grace_seconds !== undefined) {
+    body.misfire_grace_seconds = input.misfire_grace_seconds
+  }
+  if (input.goal_run_id) {
+    body.goal_run_id = input.goal_run_id
+    body.auto_pause_on_goal_complete = input.auto_pause_on_goal_complete ?? true
+    body.goal_link_consent = Boolean(input.goal_link_consent)
+  }
   return client.request({
     path: '/v1/schedules',
     method: 'POST',
     expectedStatus: 201,
     intent,
-    body: {
-      message: input.message,
-      selection: { provider: input.provider, model_id: input.model_id },
-      timezone: input.timezone,
-      recurrence: input.recurrence,
-      project_id: input.project_id,
-    },
+    body,
     parse: schedule,
   })
 }
@@ -200,6 +261,24 @@ export function listScheduledChats(client: ApiClient): Promise<{ items: Schedule
       const data = record(value)
       if (!Array.isArray(data.items)) throw invalidResponseError()
       return { items: data.items.map(schedule) }
+    },
+  })
+}
+
+export function getSchedulesHealth(client: ApiClient): Promise<ScheduleHealthResponse> {
+  return client.request({
+    path: '/v1/schedules/health',
+    parse: (value) => {
+      const data = record(value)
+      if (typeof data.healthy !== 'boolean') throw invalidResponseError()
+      return {
+        healthy: data.healthy,
+        detail: typeof data.detail === 'string' ? data.detail : '',
+        components: Array.isArray(data.components)
+          ? data.components.filter((c): c is string => typeof c === 'string')
+          : [],
+        maximum_age_seconds: typeof data.maximum_age_seconds === 'number' ? data.maximum_age_seconds : 30,
+      }
     },
   })
 }
@@ -219,6 +298,7 @@ export function updateScheduledChat(
   if (input.recurrence !== undefined) body.recurrence = input.recurrence
   if (input.project_id !== undefined) body.project_id = input.project_id
   if (input.state !== undefined) body.state = input.state
+  if (input.misfire_grace_seconds !== undefined) body.misfire_grace_seconds = input.misfire_grace_seconds
 
   return client.request({
     path: `/v1/schedules/${encodeURIComponent(scheduleId)}`,
@@ -259,6 +339,66 @@ export function deleteScheduledChat(
   })
 }
 
+export function listScheduleRuns(
+  client: ApiClient,
+  scheduleId: string,
+  options: { limit?: number; cursor?: string | null } = {},
+): Promise<ScheduleRunsResponse> {
+  return client.request({
+    path: `/v1/schedules/${encodeURIComponent(scheduleId)}/runs`,
+    query: {
+      limit: options.limit ?? 30,
+      cursor: options.cursor ?? undefined,
+    },
+    parse: (value) => {
+      const data = record(value)
+      if (!Array.isArray(data.runs)) throw invalidResponseError()
+      return {
+        runs: data.runs.map((item) => {
+          const row = record(item)
+          return {
+            occurrence_id: text(row.occurrence_id),
+            status: text(row.status),
+            trigger_source: typeof row.trigger_source === 'string' ? row.trigger_source : 'schedule',
+            scheduled_at: nullable(row.scheduled_at),
+            started_at: nullable(row.started_at),
+            finished_at: nullable(row.finished_at),
+            duration_ms: typeof row.duration_ms === 'number' ? row.duration_ms : null,
+            turn_id: nullable(row.turn_id),
+            conversation_id: nullable(row.conversation_id),
+            reason_code: nullable(row.reason_code),
+            error_message: nullable(row.error_message),
+          }
+        }),
+        next_cursor: nullable(data.next_cursor),
+      }
+    },
+  })
+}
+
+export function runScheduleNow(
+  client: ApiClient,
+  scheduleId: string,
+  intent = client.createMutationIntent(),
+): Promise<RunScheduleNowResponse> {
+  return client.request({
+    path: `/v1/schedules/${encodeURIComponent(scheduleId)}/run-now`,
+    method: 'POST',
+    expectedStatus: 202,
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        accepted: Boolean(data.accepted),
+        deduplicated: Boolean(data.deduplicated),
+        occurrence_id: text(data.occurrence_id),
+        turn_id: nullable(data.turn_id),
+        conversation_id: nullable(data.conversation_id),
+      }
+    },
+  })
+}
+
 function schedule(value: unknown): ScheduledChat {
   const data = record(value)
   return {
@@ -281,6 +421,20 @@ function schedule(value: unknown): ScheduledChat {
     byAgent: typeof data.source === 'string' && data.source !== 'user',
     timezone: typeof data.timezone === 'string' && data.timezone ? data.timezone : 'America/Sao_Paulo',
     ends_at: nullable(data.ends_at),
+    misfire_grace_seconds: typeof data.misfire_grace_seconds === 'number' ? data.misfire_grace_seconds : null,
+    last_occurrence_state: nullable(data.last_occurrence_state),
+    last_reason_code: nullable(data.last_reason_code),
+    consecutive_failures: typeof data.consecutive_failures === 'number' ? data.consecutive_failures : 0,
+    last_run_at: nullable(data.last_run_at),
+    last_status: nullable(data.last_status),
+    last_error: nullable(data.last_error),
+    last_turn_id: nullable(data.last_turn_id),
+    auto_paused_reason: nullable(data.auto_paused_reason),
+    enabled_at: nullable(data.enabled_at),
+    is_running: Boolean(data.is_running),
+    goal_run_id: nullable(data.goal_run_id),
+    auto_pause_on_goal_complete:
+      typeof data.auto_pause_on_goal_complete === 'boolean' ? data.auto_pause_on_goal_complete : true,
     created_at: nullable(data.created_at),
     updated_at: nullable(data.updated_at),
   }

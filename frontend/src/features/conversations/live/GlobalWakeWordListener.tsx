@@ -9,6 +9,7 @@ import {
   type LiveVoiceCapabilities,
 } from '../../../api/liveVoice'
 import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
+import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
 import { EnergyVad, LIVE_FRAME_MS, MicCapture } from './liveAudio'
 import {
   loadLiveVoicePrefs,
@@ -159,6 +160,15 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
       window.removeEventListener('orin:simulate-wake-word', onSimulatedWake)
     }
   }, [companionName, triggerWakeIntoFriendLive])
+
+  // Keep Electron background throttling disabled only while wake-word or live voice is active (R-47 / DT-03).
+  useEffect(() => {
+    const active = Boolean(prefs.wakeWordEnabled || stageOpen)
+    setVoiceKeepAwake('global-wake-word', active)
+    return () => {
+      setVoiceKeepAwake('global-wake-word', false)
+    }
+  }, [prefs.wakeWordEnabled, stageOpen])
 
   // Background standby microphone + VAD loop (paused whenever LiveVoiceStage is open or wakeWordEnabled is false).
   useEffect(() => {

@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 import sqlite3
 
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine, make_url
 
@@ -66,6 +64,9 @@ def backup_before_migration(bind: Engine | Connection | str, tag: str = "pre-006
 
 def upgrade(bind: Engine | Connection | str, revision: str = "head") -> None:
     """Apply migrations explicitly; no adapter or Runtime path calls this."""
+    from alembic import command
+    from alembic.config import Config
+
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_PATH))
     if isinstance(bind, Engine):
@@ -82,6 +83,9 @@ def upgrade(bind: Engine | Connection | str, revision: str = "head") -> None:
 
 def downgrade(bind: Engine | Connection | str, revision: str = "base") -> None:
     """Revert migrations explicitly as an administrative operation."""
+    from alembic import command
+    from alembic.config import Config
+
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_PATH))
     if isinstance(bind, Engine):

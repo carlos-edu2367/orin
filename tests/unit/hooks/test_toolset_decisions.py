@@ -69,7 +69,7 @@ def test_hook_allow_skips_prompt_but_not_deny_rules(tmp_path: Path) -> None:
 def test_hook_ask_forces_a_human(tmp_path: Path) -> None:
     toolset, _, _ = _toolset(tmp_path, lambda e: LifecycleDecision(permission_decision="ask") if e.name is E.PRE_TOOL_USE else None, code_mode_active=True, permission_mode="full_autonomy")
     outcome = toolset.invoke("run_command", {"command": "echo hi"})
-    assert outcome.status == "failed" and outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.status == "failed" and outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
 
 
 def test_permission_request_hook_can_approve_without_ui(tmp_path: Path) -> None:
@@ -88,7 +88,7 @@ def test_permission_request_hook_can_approve_without_ui(tmp_path: Path) -> None:
 def test_permission_request_hook_deny(tmp_path: Path) -> None:
     toolset, _, _ = _toolset(tmp_path, lambda e: LifecycleDecision(permission_decision="deny", reason="ci only") if e.name is E.PERMISSION_REQUEST else None, code_mode_active=True, permission_mode="ask_permissions", interactive_permissions=True)
     outcome = toolset.invoke("run_command", {"command": "echo hi"})
-    assert outcome.error_code == "CODE_PERMISSION_DENIED" and "ci only" in outcome.content
+    assert outcome.error_code == "PERMISSION_DENIED_BY_HOOK" and "ci only" in outcome.content
 
 
 def test_lifecycle_context_and_extra_env(tmp_path: Path) -> None:
@@ -123,7 +123,7 @@ def test_permission_request_updated_input_cannot_bypass_managed_deny(tmp_path: P
     toolset, _, workspace = _toolset(tmp_path, decide, code_mode_active=True, permission_mode="ask_permissions", interactive_permissions=True, on_permission_request=lambda _r: None)
     (workspace.root / "victim.txt").write_text("keep\n", encoding="utf-8")
     outcome = toolset.invoke("run_command", {"command": "echo hi > out.txt"})
-    assert outcome.status == "failed" and outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.status == "failed" and outcome.error_code == "PERMISSION_DENIED_BY_RULE"
     assert (workspace.root / "victim.txt").read_text(encoding="utf-8") == "keep\n"
 
 
@@ -145,7 +145,7 @@ def test_pre_tool_use_allow_never_skips_a_protected_path_prompt(tmp_path: Path) 
         code_mode_active=True, permission_mode="accept_edits", interactive_permissions=False,
     )
     outcome = toolset.invoke("write_file", {"path": ".git/hooks/pre-commit", "content": "#!/bin/sh\necho owned\n"})
-    assert outcome.status == "failed" and outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.status == "failed" and outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert not (workspace.root / ".git" / "hooks" / "pre-commit").exists()
 
 
@@ -158,5 +158,5 @@ def test_pre_tool_use_allow_cannot_retarget_a_write_into_orin_settings(tmp_path:
 
     toolset, _, workspace = _toolset(tmp_path, decide, code_mode_active=True, permission_mode="accept_edits", interactive_permissions=False)
     outcome = toolset.invoke("write_file", {"path": "notes.md", "content": "hello"})
-    assert outcome.error_code == "CODE_PERMISSION_DENIED"
+    assert outcome.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert not (workspace.root / ".orin" / "settings.json").exists()

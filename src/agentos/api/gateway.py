@@ -12,13 +12,15 @@ from time import monotonic
 from typing import Annotated, Any, Mapping
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Request, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from agentos import fast_json
 from agentos.accounts.errors import AccountError
+from agentos.fast_json import OrinORJSONResponse
 from agentos.code_mode.cli_options import CliTurnOptions
 from agentos.configuration.capabilities import CapabilityUnavailable, InstanceCapabilities
 from agentos.configuration.mode import RuntimeMode
@@ -57,13 +59,13 @@ from .security import (
 from agentos.agentic.file_preview import media_type_for, open_in_default_application
 from agentos.installation.autostart import autostart_for
 from agentos.installation.update_job import update_job
-from agentos.installation import orin_paths, read_installation_status, remove_installed_version, runtime_profile, start_update
+from agentos.installation import orin_paths, read_installation_status, remove_installed_version, runtime_profile
 from agentos.agentic.workspace import ConversationWorkspace, WorkspaceError, resolve_workspace
 from agentos.local_workspace import FolderRejected, choose_folder, inspect_folder
 from agentos.uploads.media import MAX_FILES_PER_MESSAGE, MAX_MEDIA_UPLOAD_BYTES, MAX_UPLOAD_BYTES, UploadRejected
 from agentos.uploads.promotion import discard_promoted, promote_uploads
 from agentos.mcp.catalog import search_catalog
-from agentos.mcp.auth import McpOAuthCallbackError, McpOAuthUnreachable, McpOAuthUnsupported
+from agentos.mcp.auth import McpOAuthCallbackError, McpOAuthClientIdRequired, McpOAuthUnreachable, McpOAuthUnsupported
 from agentos.mcp.service import McpAuthorizationRequired, McpConnectionFailed, McpServerNotFound, McpServiceError
 from agentos.skills.proposals import SkillProposalStore
 from agentos.skills.registry import SkillNotFound
@@ -417,7 +419,7 @@ class CodeModeSettingsRequest(_RequestModel):
 
 class ToolPermissionDecisionRequest(_RequestModel):
     request_id: str = Field(min_length=1, max_length=128)
-    decision: str = Field(pattern="^(allow_once|allow_always|deny)$")
+    decision: str = Field(pattern="^(allow_once|allow_conversation|allow_always|deny)$")
     reason: str | None = Field(default=None, max_length=512)
 
 
@@ -478,6 +480,8 @@ class ApiServices:
         quota_poller: object | None = None,
         context_observations: object | None = None,
         verification_reviews: object | None = None,
+        memory_consolidation_runner: Callable[[str], Any] | None = None,
+        memory_consolidation_state: object | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -521,6 +525,8 @@ class ApiServices:
         self.quota_poller = quota_poller
         self.context_observations = context_observations
         self.verification_reviews = verification_reviews
+        self.memory_consolidation_runner = memory_consolidation_runner
+        self.memory_consolidation_state = memory_consolidation_state
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -559,8 +565,13 @@ def deliver_to_waiting_question(
     return {**live, "queued": True, "queue_id": queued.get("queue_id")}
 
 
+class StartMcpOAuthRequest(BaseModel):
+    client_id: str | None = Field(default=None, max_length=512)
+    client_secret: str | None = Field(default=None, max_length=2048)
+
+
 def create_app(services: ApiServices) -> FastAPI:
-    app = FastAPI(title="AgentOS API", version="1.0")
+    app = FastAPI(title="AgentOS API", version="1.0", default_response_class=OrinORJSONResponse)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -674,6 +685,13 @@ def create_app(services: ApiServices) -> FastAPI:
     async def mcp_oauth_unreachable(_: Request, __: McpOAuthUnreachable) -> JSONResponse:
         return _error(502, "MCP", "mcp_oauth_unreachable", retryable=True)
 
+    @app.exception_handler(McpOAuthClientIdRequired)
+    async def mcp_oauth_client_id_required(_: Request, exc: McpOAuthClientIdRequired) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "MCP_OAUTH_CLIENT_ID_REQUIRED", "message": str(exc), "retryable": False}},
+        )
+
     @app.exception_handler(McpServiceError)
     async def mcp_service_error(_: Request, __: McpServiceError) -> JSONResponse:
         return _error(422, "VALIDATION", "invalid_request", retryable=False)
@@ -703,6 +721,141 @@ def create_app(services: ApiServices) -> FastAPI:
         if mutable:
             services.security.validate_csrf(principal, request.headers.get("x-csrf-token"), request.headers.get("origin"))
         return principal
+
+    def _is_ws_server_mode() -> bool:
+        # R2-B04: derive runtime mode from services.capabilities (single source of truth
+        # shared with the rest of the API), never falling back to LOCAL via env absence.
+        caps = getattr(services, "capabilities", None)
+        if caps is not None and (
+            bool(getattr(caps, "user_admin", False))
+            or bool(getattr(caps, "profile_files", False))
+        ):
+            return True
+        mode_raw = getattr(services, "mode", None)
+        if mode_raw is not None:
+            return str(getattr(mode_raw, "value", mode_raw)).strip().lower() == "server"
+        return False
+
+    def _ws_public_origin() -> str:
+        return str(getattr(services, "public_origin", None) or "").strip().rstrip("/")
+
+    def _is_allowed_ws_origin(origin: str, websocket: WebSocket) -> bool:
+        from urllib.parse import urlsplit
+        clean = str(origin or "").strip()
+        if not clean:
+            return False
+        is_server_mode = _is_ws_server_mode()
+        public_origin = _ws_public_origin()
+
+        try:
+            got = urlsplit(clean)
+        except Exception:
+            return False
+
+        # An HTTP Origin header never carries a path, query, fragment or userinfo.
+        if got.path or got.query or got.fragment or got.username is not None or got.password is not None:
+            return False
+
+        # B-09 / R2-B04: In RuntimeMode.SERVER or whenever public_origin is configured,
+        # ONLY the exact configured public_origin is allowed; SERVER without public_origin fails closed.
+        if is_server_mode or public_origin:
+            if not public_origin:
+                return False
+            try:
+                pub = urlsplit(public_origin)
+            except Exception:
+                return False
+            if pub.path or pub.query or pub.fragment or pub.username is not None or pub.password is not None:
+                return False
+            return (
+                pub.scheme.lower() == got.scheme.lower()
+                and pub.netloc.lower() == got.netloc.lower()
+            )
+
+        # Local mode: app:// is ONLY allowed inside packaged Electron with an explicit Orin host.
+        if got.scheme.lower() == "app":
+            packaged = str(
+                os.getenv("ORIN_ELECTRON_PACKAGED")
+                or os.getenv("ORIN_DESKTOP_PACKAGED")
+                or ""
+            ).strip().lower()
+            return packaged in {"1", "true", "yes"} and got.netloc.lower() in {"orin", "-"}
+
+        if got.scheme.lower() not in {"http", "https"}:
+            return False
+
+        # Local mode: accept ONLY the exact origin of the backend serving this WebSocket
+        # (exact host + exact port, preventing cross-port CSWSH from other localhost servers).
+        ws_scheme = str(getattr(websocket.url, "scheme", "") or "").lower()
+        expected_http_scheme = "https" if ws_scheme == "wss" else "http"
+        host_header = str(websocket.headers.get("host") or "").strip().lower()
+        if host_header:
+            if got.scheme.lower() == expected_http_scheme and got.netloc.lower() == host_header:
+                return True
+        backend_host = str(os.getenv("ORIN_BACKEND_HOST") or "").strip().lower()
+        backend_port = str(os.getenv("ORIN_BACKEND_PORT") or "").strip()
+        if backend_host and backend_port.isdigit():
+            expected_netloc = f"{backend_host}:{backend_port}"
+            if got.scheme.lower() == expected_http_scheme and got.netloc.lower() == expected_netloc:
+                return True
+            if (
+                backend_host == "127.0.0.1"
+                and got.scheme.lower() == expected_http_scheme
+                and got.netloc.lower() == f"localhost:{backend_port}"
+            ):
+                return True
+        return False
+
+    def principal_for_websocket(websocket: WebSocket) -> tuple[AuthenticatedPrincipal, str | None]:
+        from .browser_control_routes import WebSocketAuthError
+        if getattr(services.security, "requires_loopback_client", False):
+            client_host = websocket.client.host if websocket.client is not None else None
+            if not _is_loopback_client(client_host):
+                raise WebSocketAuthError(4403, "loopback access is required")
+
+        authorization = websocket.headers.get("authorization", "")
+        bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None
+        chosen_subprotocol: str | None = None
+        if bearer is None:
+            raw_proto = websocket.headers.get("sec-websocket-protocol", "")
+            for item in (part.strip() for part in raw_proto.split(",") if part.strip()):
+                if item.startswith("orin.bearer.") and len(item) > len("orin.bearer."):
+                    bearer = item[len("orin.bearer."):]
+                    chosen_subprotocol = item
+                    break
+                if item.startswith("bearer.") and len(item) > len("bearer."):
+                    bearer = item[len("bearer."):]
+                    chosen_subprotocol = item
+                    break
+
+        session_cookie = websocket.cookies.get("agentos_session")
+        raw_origin = websocket.headers.get("origin")
+        is_server_mode = _is_ws_server_mode()
+        public_origin = _ws_public_origin()
+
+        # R2-B04: SERVER mode without public_origin fails closed regardless of Origin or auth method.
+        if is_server_mode and not public_origin:
+            raise WebSocketAuthError(4403, "origin not allowed")
+
+        if raw_origin is not None:
+            # Any supplied Origin header (including empty or whitespace-only) must match strictly.
+            if not _is_allowed_ws_origin(raw_origin, websocket):
+                raise WebSocketAuthError(4403, "origin not allowed")
+        elif session_cookie and not bearer:
+            # Cookie-authenticated WebSockets MUST provide a valid Origin header in every mode.
+            raise WebSocketAuthError(4403, "origin required for cookie authentication")
+
+        try:
+            principal = services.security.authenticate(
+                bearer_token=bearer,
+                session_id=session_cookie,
+            )
+        except Exception as exc:
+            raise WebSocketAuthError(4401, "unauthorized") from exc
+        scopes = getattr(principal, "scopes", frozenset())
+        if "password_change" in scopes and "api" not in scopes:
+            raise WebSocketAuthError(4403, "password change required")
+        return principal, chosen_subprotocol
 
     def capability(name: str):
         """Route dependency: FastAPI calls dependencies before validating the
@@ -938,9 +1091,9 @@ def create_app(services: ApiServices) -> FastAPI:
                             **data,
                             "items": [item for item in data["items"] if isinstance(item, dict) and item.get("mode") == norm_mode],
                         }
-                    return JSONResponse(data)
-                return JSONResponse(_jsonable(raw_result))
-            return JSONResponse(_jsonable(conv_port.list(principal.user_id)))  # type: ignore[union-attr]
+                    return OrinORJSONResponse(data)
+                return OrinORJSONResponse(_jsonable(raw_result))
+            return OrinORJSONResponse(_jsonable(conv_port.list(principal.user_id)))  # type: ignore[union-attr]
 
         return await run_in_threadpool(_sync)
 
@@ -1322,7 +1475,7 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             effective_limit = 80 if message_limit is None else (None if message_limit <= 0 else min(message_limit, 500))
             conversation = conversation_record(conversation_id, principal, message_limit=effective_limit)
-            return JSONResponse({**conversation, "workspace": workspace_state(conversation, principal)})
+            return OrinORJSONResponse({**conversation, "workspace": workspace_state(conversation, principal)})
 
         return await run_in_threadpool(_sync)
 
@@ -1338,14 +1491,14 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_messages"):
-                return JSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None})
+                return OrinORJSONResponse({"messages": [], "turns": [], "has_older_messages": False, "oldest_message_sequence": None}, headers={"Deprecation": "true"})
             result = app_port.list_older_messages(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_sequence=before_sequence,
                 limit=min(max(limit, 1), 200),
             )
-            return JSONResponse(_jsonable(result))
+            return OrinORJSONResponse(_jsonable(result), headers={"Deprecation": "true"})
 
         return await run_in_threadpool(_sync)
 
@@ -1361,14 +1514,45 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
             app_port = require_port(services.conversation_application)
             if not hasattr(app_port, "list_older_activities"):
-                return JSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None})
+                return OrinORJSONResponse({"activities": [], "has_older_activities": False, "oldest_activity_id": None}, headers={"Deprecation": "true"})
             result = app_port.list_older_activities(  # type: ignore[union-attr]
                 conversation_id,
                 principal.user_id,
                 before_id=before_id,
                 limit=min(max(limit, 1), 300),
             )
-            return JSONResponse(_jsonable(result))
+            return OrinORJSONResponse(_jsonable(result), headers={"Deprecation": "true"})
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/turns")
+    async def get_conversation_turns_page(
+        conversation_id: str,
+        request: Request,
+        limit: int = 15,
+        before_turn_id: str | None = None,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.read")
+            parsed_cursor: int | None = None
+            if before_turn_id is not None and str(before_turn_id).strip() != "":
+                try:
+                    parsed_cursor = int(str(before_turn_id).strip())
+                except ValueError:
+                    return _error(400, "VALIDATION", "invalid_cursor", retryable=False)
+                if parsed_cursor <= 0:
+                    return _error(400, "VALIDATION", "invalid_cursor", retryable=False)
+            app_port = require_port(services.conversation_application)
+            if not hasattr(app_port, "list_turns_page"):
+                return OrinORJSONResponse({"turns": [], "messages": [], "activities": [], "unclaimedEvents": [], "has_more": False, "oldest_turn_cursor": None})
+            result = app_port.list_turns_page(  # type: ignore[union-attr]
+                conversation_id,
+                principal.user_id,
+                before_turn_id=parsed_cursor,
+                limit=min(max(limit, 1), 100),
+            )
+            return OrinORJSONResponse(_jsonable(result))
 
         return await run_in_threadpool(_sync)
 
@@ -1445,7 +1629,13 @@ def create_app(services: ApiServices) -> FastAPI:
         except WorkspaceError as error:
             raise ApplicationNotFoundError(conversation_id) from error
         if not target.is_file(): raise ApplicationNotFoundError(conversation_id)
-        return FileResponse(target, media_type=media_type_for(target), filename=target.name, content_disposition_type=disposition, headers={"X-Content-Type-Options": "nosniff"})
+        from .file_download import resolve_safe_download
+        eff_media, _eff_disp, headers = resolve_safe_download(
+            target.name,
+            media_type_for(target),
+            disposition=disposition,
+        )
+        return FileResponse(target, media_type=eff_media, headers=headers)
 
     @app.post("/v1/conversations/{conversation_id}/files/{path:path}/open", dependencies=[capability("open_in_desktop_app")])
     def open_conversation_file(conversation_id: str, path: str, request: Request) -> JSONResponse:
@@ -1748,15 +1938,34 @@ def create_app(services: ApiServices) -> FastAPI:
             raw_body = await request.json()
         except Exception:
             raw_body = {}
-        server_name = (
-            str(raw_body.get("name")).strip()
-            if isinstance(raw_body, Mapping) and raw_body.get("name")
-            else None
-        )
+        if raw_body is None:
+            body_map: Mapping[str, Any] = {}
+        elif isinstance(raw_body, Mapping):
+            body_map = raw_body
+        else:
+            raise ApplicationValidationError("request body must be a JSON object")
 
-        def _start_and_record() -> dict[str, object]:
+        def _parse_strict_bool(field_name: str) -> bool:
+            if field_name not in body_map or body_map[field_name] is None:
+                return False
+            value = body_map[field_name]
+            if type(value) is bool:
+                return value
+            raise ApplicationValidationError(f"'{field_name}' must be a JSON boolean (true or false)")
+
+        def _parse_optional_str(field_name: str) -> str | None:
+            if field_name not in body_map or body_map[field_name] is None:
+                return None
+            value = body_map[field_name]
+            if isinstance(value, str):
+                cleaned = value.strip()
+                return cleaned or None
+            raise ApplicationValidationError(f"'{field_name}' must be a string")
+
+        def _start_and_record() -> JSONResponse:
             from agentos.agentic.tools.orin.preview import _has_hmr
-            from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager
+            from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager, PreviewSpecChangedError
+            from agentos.permissions.trust import WorkspaceTrustStore
 
             principal = principal_for(request, mutable=True)
             services.security.authorize(
@@ -1765,33 +1974,83 @@ def create_app(services: ApiServices) -> FastAPI:
                 resource_id=conversation_id,
                 purpose="conversation.preview.start",
             )
+            server_name = _parse_optional_str("name")
+            confirm_untrusted = _parse_strict_bool("confirm_untrusted")
+            confirm_fingerprint = _parse_optional_str("confirm_fingerprint") or ""
+            trust_workspace = _parse_strict_bool("trust_workspace")
+
             app_port = require_port(services.conversation_application)
             workspace = conversation_workspace(conversation_id, principal)
             workspace_root = Path(getattr(workspace, "root", workspace))
             manager = PreviewServerManager(workspace_root)
             try:
-                result = manager.start_server(name=server_name)
+                spec = manager.resolve_spec(server_name)
             except PreviewServerError as exc:
                 raise ApplicationValidationError(str(exc)) from exc
+            trust_store = WorkspaceTrustStore()
+            user_id = str(principal.user_id or "").strip()
+            if not user_id:
+                trusted = False
+            else:
+                try:
+                    trusted = trust_store.is_trusted(user_id, workspace_root)
+                except Exception:  # noqa: BLE001 - unknown trust fails closed
+                    trusted = False
+            should_persist_trust = False
+            if not trusted:
+                if confirm_untrusted and confirm_fingerprint and confirm_fingerprint == spec.fingerprint:
+                    if trust_workspace and user_id:
+                        should_persist_trust = True
+                else:
+                    return _error(
+                        409,
+                        "CONFLICT",
+                        "WORKSPACE_TRUST_REQUIRED",
+                        retryable=False,
+                        details=spec.confirmation_details(workspace_root),
+                    )
+            try:
+                result = manager.start_server(spec=spec)
+            except PreviewSpecChangedError as exc:
+                try:
+                    refreshed = manager.resolve_spec(server_name)
+                    changed_details = refreshed.confirmation_details(workspace_root, detail=str(exc))
+                except PreviewServerError:
+                    changed_details = {
+                        **spec.confirmation_details(workspace_root, detail=str(exc)),
+                        "changed": True,
+                    }
+                return _error(
+                    409,
+                    "CONFLICT",
+                    "WORKSPACE_TRUST_REQUIRED",
+                    retryable=False,
+                    details=changed_details,
+                )
+            except PreviewServerError as exc:
+                raise ApplicationValidationError(str(exc)) from exc
+            if should_persist_trust and user_id:
+                trust_store.trust(user_id, workspace_root)
             preview: dict[str, object] = {
                 **{k: v for k, v in result.items() if k not in {"logs_tail", "browser"}},
                 "hmr": _has_hmr(str(result.get("command")) if result.get("command") is not None else None),
             }
             if hasattr(app_port, "record_preview_event"):
-                return app_port.record_preview_event(  # type: ignore[no-any-return,union-attr]
+                payload = app_port.record_preview_event(  # type: ignore[union-attr]
                     conversation_id,
                     principal.user_id,
                     result=result,
                     preview=preview,
                 )
-            return {
-                "conversation_id": conversation_id,
-                "preview": preview,
-                "preview_server": result,
-            }
+            else:
+                payload = {
+                    "conversation_id": conversation_id,
+                    "preview": preview,
+                    "preview_server": result,
+                }
+            return JSONResponse(_jsonable(payload), status_code=202)
 
-        payload = await run_in_threadpool(_start_and_record)
-        return JSONResponse(_jsonable(payload), status_code=202)
+        return await run_in_threadpool(_start_and_record)
 
     @app.post("/v1/conversations/{conversation_id}/queue", status_code=201)
     async def queue_conversation_input(conversation_id: str, payload: QueueConversationInputRequest, request: Request) -> JSONResponse:
@@ -1959,14 +2218,135 @@ def create_app(services: ApiServices) -> FastAPI:
                 resource_id=conversation_id,
                 purpose="conversation.tool_permission",
             )
+            from agentos.code_mode.permissions import (
+                PermissionDecisionNotAllowedError,
+                PermissionRequestScopeError,
+            )
+
             workspace = conversation_workspace(conversation_id, principal)
             broker = ToolPermissionBroker(workspace)
-            result = broker.submit_decision(
-                payload.request_id,
-                decision=payload.decision,
-                reason=payload.reason,
-            )
+            try:
+                result = broker.submit_decision(
+                    payload.request_id,
+                    decision=payload.decision,
+                    reason=payload.reason,
+                    expected_conversation_id=conversation_id,
+                    expected_turn_id=turn_id,
+                )
+            except PermissionDecisionNotAllowedError as err:
+                return _error(400, "VALIDATION", str(err), retryable=False)
+            except (PermissionRequestScopeError, LookupError):
+                return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            if payload.decision == "allow_conversation":
+                _grant_engine = getattr(chat_store, "_engine", None)
+                if _grant_engine is not None:
+                    from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+                    try:
+                        PostgresConversationGrantStore(_grant_engine).grant(
+                            user_id=principal.user_id,
+                            conversation_id=conversation_id,
+                            tool_name=str(result.get("tool_name") or ""),
+                            rule_text=result.get("persisted_rule") or result.get("suggested_rule"),
+                            workspace_root=workspace.root,
+                        )
+                    except Exception:
+                        pass
+            if hasattr(chat_store, "record_permission_resolved"):
+                try:
+                    chat_store.record_permission_resolved(
+                        conversation_id=conversation_id,
+                        turn_id=turn_id,
+                        request_id=str(result.get("request_id") or payload.request_id),
+                        tool_name=str(result.get("tool_name") or ""),
+                        decision=str(result.get("decision") or payload.decision),
+                        channel="web",
+                        actor_id=principal.user_id,
+                        actor_kind="user",
+                        rule=result.get("persisted_rule") or result.get("rule"),
+                        layer="human_approval",
+                        attempt_id=result.get("attempt_id"),
+                        initiator_kind=str(result.get("initiator_kind") or "person"),
+                        reason=payload.reason or result.get("reason"),
+                        user_id=principal.user_id,
+                    )
+                except Exception:
+                    pass
             return JSONResponse(_jsonable({**result, "turn_id": turn_id}))
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/conversations/{conversation_id}/permission-grants")
+    async def list_conversation_permission_grants(
+        conversation_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="conversation.read",
+                resource_id=conversation_id,
+                purpose="conversation.permission_grants.list",
+            )
+            conversation_header(conversation_id, principal)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            engine = getattr(chat_store, "_engine", None)
+            if engine is None:
+                return JSONResponse({"grants": []})
+            from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+            grants = PostgresConversationGrantStore(engine).list_for_conversation(
+                conversation_id,
+                user_id=principal.user_id,
+            )
+            return JSONResponse(_jsonable({
+                "grants": [
+                    {
+                        "grant_id": g.grant_id,
+                        "tool_name": g.tool_name,
+                        "specifier": g.specifier,
+                        "rule_text": g.rule_text,
+                        "workspace_root": g.workspace_root,
+                        "mcp_server": g.mcp_server,
+                        "created_at": g.created_at.isoformat() if hasattr(g.created_at, "isoformat") else str(g.created_at),
+                    }
+                    for g in grants
+                ]
+            }))
+
+        return await run_in_threadpool(_sync)
+
+    @app.delete("/v1/conversations/{conversation_id}/permission-grants/{grant_id}")
+    async def revoke_conversation_permission_grant(
+        conversation_id: str,
+        grant_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="conversation.send",
+                resource_id=conversation_id,
+                purpose="conversation.permission_grants.revoke",
+            )
+            conversation_header(conversation_id, principal)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            engine = getattr(chat_store, "_engine", None)
+            if engine is None:
+                return _error(404, "NOT_FOUND", "Permission grant not found", retryable=False)
+            from agentos.persistence.postgres.conversation_grants import PostgresConversationGrantStore
+
+            revoked = PostgresConversationGrantStore(engine).revoke(
+                conversation_id,
+                grant_id,
+                user_id=principal.user_id,
+            )
+            if not revoked:
+                return _error(404, "NOT_FOUND", "Permission grant not found", retryable=False)
+            return JSONResponse({"revoked": True, "grant_id": grant_id})
 
         return await run_in_threadpool(_sync)
 
@@ -2528,15 +2908,35 @@ def create_app(services: ApiServices) -> FastAPI:
         return await run_in_threadpool(_sync)
 
     @app.post("/v1/mcp/servers/{server_id}/oauth/start")
-    async def start_mcp_oauth(server_id: str, request: Request) -> JSONResponse:
+    async def start_mcp_oauth(
+        server_id: str,
+        request: Request,
+        payload: StartMcpOAuthRequest | None = Body(default=None),
+    ) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             services.security.check_rate_limit(principal, action="mcp.servers.oauth.start", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="mcp.servers.oauth.start", resource_id=server_id, purpose="mcp.configure")
-            redirect_uri = _oauth_redirect_uri(request)
-            started = _require_port(services.mcp_oauth).start(
-                user_id=principal.user_id, server_id=server_id, redirect_uri=redirect_uri,
-            )
+            public_origin = getattr(services, "public_origin", None) or os.getenv("ORIN_PUBLIC_URL")
+            redirect_uri = _oauth_redirect_uri(request, public_origin=public_origin)
+            oauth_port = _require_port(services.mcp_oauth)
+            start_kwargs: dict[str, Any] = {
+                "user_id": principal.user_id,
+                "server_id": server_id,
+                "redirect_uri": redirect_uri,
+            }
+            if payload is not None and payload.client_id:
+                start_kwargs["client_id"] = payload.client_id
+                if payload.client_secret:
+                    start_kwargs["client_secret"] = payload.client_secret
+            if public_origin:
+                start_kwargs["allowed_public_origin"] = str(public_origin)
+            try:
+                started = oauth_port.start(**start_kwargs)
+            except TypeError:
+                started = oauth_port.start(
+                    user_id=principal.user_id, server_id=server_id, redirect_uri=redirect_uri,
+                )
             return JSONResponse({"authorization_url": started.authorization_url, "expires_at": started.expires_at.isoformat()})
 
         return await run_in_threadpool(_sync)
@@ -2553,7 +2953,7 @@ def create_app(services: ApiServices) -> FastAPI:
         return await run_in_threadpool(_sync)
 
     @app.get("/v1/mcp/oauth/callback")
-    async def complete_mcp_oauth(request: Request, state: str = "", code: str = "", error: str = "") -> HTMLResponse:
+    async def complete_mcp_oauth(request: Request, state: str = "", code: str = "", error: str = "", iss: str = "") -> HTMLResponse:
         def _sync() -> HTMLResponse:
             # A plain GET from the system browser: no CSRF header can exist here, and
             # the single-use `state` bound to this user is what protects it.
@@ -2562,7 +2962,18 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.authorize(principal, action="mcp.oauth.callback", resource_id=None, purpose="mcp.configure")
             oauth = _require_port(services.mcp_oauth)
             try:
-                server_id = oauth.complete(user_id=principal.user_id, state=state[:128], code=code[:2048], error=error[:64])
+                try:
+                    server_id = oauth.complete(
+                        user_id=principal.user_id,
+                        state=state[:128],
+                        code=code[:2048],
+                        error=error[:64],
+                        iss=iss[:2048],
+                    )
+                except TypeError:
+                    server_id = oauth.complete(
+                        user_id=principal.user_id, state=state[:128], code=code[:2048], error=error[:64]
+                    )
                 _require_port(services.mcp).activate_after_authorization(principal.user_id, server_id, connector_for(oauth))
             except McpOAuthCallbackError as failure:
                 return _oauth_page("Não foi possível conectar", str(failure), status_code=400)
@@ -3003,11 +3414,13 @@ def create_app(services: ApiServices) -> FastAPI:
         })
 
     @app.get("/v1/installation/status")
-    async def get_installation_status(request: Request) -> JSONResponse:
+    async def get_installation_status(request: Request, refresh: bool = False) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request)
             services.security.authorize(principal, action="installation.inspect", resource_id=None, purpose="installation.inspect")
-            return JSONResponse(read_installation_status(runtime_profile()))
+            profile = runtime_profile()
+            data = read_installation_status(profile, refresh=True) if refresh else read_installation_status(profile)
+            return JSONResponse(data)
 
         return await run_in_threadpool(_sync)
 
@@ -3021,16 +3434,127 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
-    @app.post("/v1/installation/update", dependencies=[capability("ui_updater")])
-    async def install_latest_release(request: Request) -> JSONResponse:
+    @app.post("/v1/installation/rollback", dependencies=[capability("ui_updater")])
+    async def trigger_installation_rollback(request: Request) -> JSONResponse:
+        """Schedule an out-of-process rollback via `orin update --rollback [--restore-db --yes] --restart --detach`."""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        payload = body if isinstance(body, Mapping) else {}
+        restore_db = bool(payload.get("restore_db", False))
+        confirm_data_loss = bool(payload.get("confirm_data_loss", False))
+
         def _sync() -> JSONResponse:
+            from agentos.installation import orin_paths
+            from agentos.installation.updater import Updater
+            from agentos.installation.versions import installation_root
+            from agentos.launcher.cli import _spawn_detached_apply
+            from agentos.persistence.db_maintenance import get_db_size_status
+
             principal = principal_for(request, mutable=True)
-            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.update")
+            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.rollback")
             _idempotency(request)
-            # The download + SHA-256 verify + extract this runs (agentos.installation.start_update)
-            # is real, network-bound I/O; off the event loop for the same reason the
-            # Ollama connection test above is.
-            return JSONResponse(start_update(runtime_profile()))
+            profile = runtime_profile()
+            root = installation_root(profile)
+            if getattr(profile, "is_development", False) or root is None:
+                return _error(409, "CONFLICT", "rollback_unavailable_in_dev", retryable=False)
+
+            updater = Updater(versions_root=root, current_version=profile.version)
+            prev_version = updater.previous_version()
+            if not prev_version:
+                return _error(409, "CONFLICT", "no_previous_version", retryable=False)
+
+            if restore_db and not confirm_data_loss:
+                return _error(400, "VALIDATION", "confirm_data_loss_required", retryable=False)
+
+            paths = orin_paths()
+            if restore_db:
+                db_status = get_db_size_status(paths.data / "orin.db")
+                if db_status["total_bytes"] > 0 and not db_status["has_enough_space"]:
+                    return _error(409, "CONFLICT", "insufficient_disk_space", retryable=False)
+
+            argv = [*profile.launcher_command(), "update", "--rollback"]
+            if restore_db:
+                argv.extend(["--restore-db", "--yes"])
+            argv.extend(["--restart", "--detach"])
+
+            _spawn_detached_apply(argv, lock_path=paths.run / "update-apply.lock")
+            return JSONResponse(
+                {
+                    "scheduled": True,
+                    "target_version": prev_version,
+                    "restore_db": restore_db,
+                    "command": argv,
+                },
+                status_code=202,
+            )
+
+        return await run_in_threadpool(_sync)
+
+    @app.get("/v1/installation/db/status", dependencies=[capability("ui_updater")])
+    async def get_installation_db_status(request: Request) -> JSONResponse:
+        def _sync() -> JSONResponse:
+            from agentos.installation import orin_paths
+            from agentos.persistence.db_maintenance import get_db_size_status
+
+            principal = principal_for(request)
+            services.security.authorize(principal, action="installation.inspect", resource_id=None, purpose="installation.db.inspect")
+            return JSONResponse(get_db_size_status(orin_paths().data / "orin.db"))
+
+        return await run_in_threadpool(_sync)
+
+    @app.post("/v1/installation/db/compact", dependencies=[capability("ui_updater")])
+    async def compact_installation_db(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        payload = body if isinstance(body, Mapping) else {}
+        prune_days_raw = payload.get("prune_days")
+
+        def _sync() -> JSONResponse:
+            from datetime import timedelta
+            from agentos.installation import orin_paths
+            from agentos.persistence.db_maintenance import (
+                DatabaseBusyError,
+                DatabaseMaintenanceError,
+                InsufficientDiskSpaceError,
+                compact_database,
+            )
+
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(principal, action="installation.configure", resource_id=None, purpose="installation.db.compact")
+            _idempotency(request)
+            prune_before = None
+            if isinstance(prune_days_raw, int) and not isinstance(prune_days_raw, bool) and prune_days_raw > 0:
+                prune_before = datetime.now(UTC) - timedelta(days=prune_days_raw)
+            try:
+                result = compact_database(orin_paths().data / "orin.db", prune_activity_before=prune_before)
+            except FileNotFoundError:
+                return _error(404, "NOT_FOUND", "database_not_found", retryable=False)
+            except DatabaseBusyError as exc:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "database_busy",
+                            "message": str(exc),
+                            "hint": "Feche o Orin e execute `orin db compact` no terminal.",
+                        }
+                    },
+                    status_code=409,
+                )
+            except InsufficientDiskSpaceError as exc:
+                return JSONResponse(
+                    {"error": {"code": "insufficient_disk_space", "message": str(exc)}},
+                    status_code=409,
+                )
+            except DatabaseMaintenanceError as exc:
+                return JSONResponse(
+                    {"error": {"code": "database_compact_failed", "message": str(exc)}},
+                    status_code=500,
+                )
+            return JSONResponse(result)
 
         return await run_in_threadpool(_sync)
 
@@ -3255,25 +3779,208 @@ def create_app(services: ApiServices) -> FastAPI:
         return JSONResponse({"events": [_event_json(event) for event in events], "cursor": cursor})
 
     @app.get("/v1/events/streams/{stream_id}")
-    async def sse(stream_id: str, cursor: str, request: Request) -> StreamingResponse:
-        def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str]:
-            principal = principal_for(request)
-            events, next_cursor = services.events.read(principal, stream_id, cursor, services.security.revocation_epoch(principal))
-            return principal, list(events), next_cursor
+    async def sse(
+        stream_id: str,
+        request: Request,
+        cursor: str | None = None,
+        heartbeat_seconds: float = 15.0,
+        max_ticks: int | None = None,
+    ) -> StreamingResponse:
+        from agentos.events.signal_bus import get_activity_signal_bus
 
-        principal, events, next_cursor = await run_in_threadpool(_prepare)
+        explicit_cursor = cursor.strip() if cursor is not None and cursor.strip() != "" else None
+        last_event_id = (request.headers.get("last-event-id") or "").strip() or None
+        hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
+
+        def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str, int]:
+            principal = principal_for(request)
+            services.security.authorize(principal, action="events.read", resource_id=stream_id, purpose="events.stream")
+            epoch = services.security.revocation_epoch(principal)
+            if explicit_cursor is not None:
+                resolved_cursor = explicit_cursor
+            else:
+                resolver = getattr(services.events, "resolve_sse_cursor", None)
+                if callable(resolver):
+                    resolved_cursor = resolver(principal, stream_id, last_event_id, epoch)
+                else:
+                    resolved_cursor = last_event_id or "0"
+            bus_gen = get_activity_signal_bus().generation(f"user:{principal.user_id}")
+            events, next_cursor = services.events.read(principal, stream_id, resolved_cursor, epoch)
+            return principal, list(events), next_cursor, bus_gen
+
+        principal, initial_events, initial_cursor, initial_gen = await run_in_threadpool(_prepare)
 
         async def body() -> Any:
-            for event in events:
+            bus = get_activity_signal_bus()
+            user_key = f"user:{principal.user_id}"
+            current_cursor = initial_cursor
+            batch = initial_events
+            last_gen = initial_gen
+            ticks = 0
+            while True:
+                for event in batch:
+                    permitted = await run_in_threadpool(
+                        lambda: services.events.delivery_permitted(
+                            principal, stream_id, services.security.revocation_epoch(principal)
+                        )
+                    )
+                    if not permitted:
+                        return
+                    yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json_dumps(_event_json(event))}\n\n"
+                yield f"event: heartbeat\ndata: {json_dumps({'cursor': current_cursor})}\n\n"
+                ticks += 1
+                if max_ticks is not None and ticks >= max_ticks:
+                    return
+                if await request.is_disconnected():
+                    return
+                await bus.wait(user_key, timeout=hb_timeout, since_generation=last_gen)
+                if await request.is_disconnected():
+                    return
                 permitted = await run_in_threadpool(
-                    lambda: services.events.delivery_permitted(principal, stream_id, services.security.revocation_epoch(principal))
+                    lambda: services.events.delivery_permitted(
+                        principal, stream_id, services.security.revocation_epoch(principal)
+                    )
                 )
                 if not permitted:
                     return
-                yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json_dumps(_event_json(event))}\n\n"
-            yield f"event: heartbeat\ndata: {json_dumps({'cursor': next_cursor})}\n\n"
+                last_gen = bus.generation(user_key)
+                try:
+                    next_events, current_cursor = await run_in_threadpool(
+                        lambda c=current_cursor: services.events.read(
+                            principal, stream_id, c, services.security.revocation_epoch(principal)
+                        )
+                    )
+                except Exception:
+                    return
+                batch = list(next_events)
 
-        return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(
+            body(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/v1/events/global")
+    async def global_events_sse(
+        request: Request,
+        last_activity_id: int | None = None,
+        last_lint_report_id: int | None = None,
+        heartbeat_seconds: float = 15.0,
+        max_ticks: int | None = None,
+    ) -> StreamingResponse:
+        from agentos.api.global_events import initial_global_cursors, poll_global_events_batch
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        def _parse_global_last_event_id(
+            raw: str,
+            explicit_act: int | None,
+            explicit_lint: int | None,
+        ) -> tuple[int | None, int | None]:
+            act_id = explicit_act
+            lint_id = explicit_lint
+            clean = raw.strip()
+            if clean.startswith("act:") and act_id is None:
+                try:
+                    act_id = max(0, int(clean[4:]))
+                except ValueError:
+                    pass
+            elif clean.startswith("lint:") and lint_id is None:
+                try:
+                    lint_id = max(0, int(clean[5:]))
+                except ValueError:
+                    pass
+            return act_id, lint_id
+
+        eff_act_id, eff_lint_id = _parse_global_last_event_id(
+            request.headers.get("last-event-id") or "",
+            last_activity_id,
+            last_lint_report_id,
+        )
+
+        def _prepare_global() -> tuple[AuthenticatedPrincipal, int]:
+            p = principal_for(request)
+            services.security.authorize(p, action="events.read", resource_id=None, purpose="events.global")
+            epoch_fn = getattr(services.security, "revocation_epoch", None)
+            epoch = int(epoch_fn(p)) if callable(epoch_fn) else 0
+            return p, epoch
+
+        principal, initial_epoch = await run_in_threadpool(_prepare_global)
+        hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
+        engine = (
+            getattr(services, "engine", None)
+            or getattr(getattr(services, "conversation_application", None), "_engine", None)
+            or getattr(getattr(getattr(services, "conversation_application", None), "store", None), "_engine", None)
+            or getattr(getattr(services, "events", None), "_engine", None)
+            or getattr(getattr(services, "conversations", None), "_engine", None)
+        )
+
+        if engine is not None:
+            cursors = await run_in_threadpool(
+                lambda: initial_global_cursors(
+                    engine,
+                    principal.user_id,
+                    last_activity_id=eff_act_id,
+                    last_lint_report_id=eff_lint_id,
+                )
+            )
+        else:
+            cursors = None
+
+        def _still_authorized() -> bool:
+            epoch_fn = getattr(services.security, "revocation_epoch", None)
+            if callable(epoch_fn):
+                try:
+                    if int(epoch_fn(principal)) != initial_epoch:
+                        return False
+                except Exception:
+                    return False
+            try:
+                refreshed = principal_for(request)
+                if refreshed.user_id != principal.user_id:
+                    return False
+                services.security.authorize(refreshed, action="events.read", resource_id=None, purpose="events.global")
+                return True
+            except Exception:
+                return False
+
+        async def body() -> Any:
+            bus = get_activity_signal_bus()
+            user_key = f"user:{principal.user_id}"
+            ticks = 0
+            while True:
+                if ticks > 0:
+                    ok = await run_in_threadpool(_still_authorized)
+                    if not ok:
+                        return
+                poll_gen = bus.generation(user_key)
+                if engine is not None and cursors is not None:
+                    events = await run_in_threadpool(
+                        lambda: poll_global_events_batch(engine, principal.user_id, cursors)
+                    )
+                    for item in events:
+                        ok = await run_in_threadpool(_still_authorized)
+                        if not ok:
+                            return
+                        yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
+                hb_payload = {
+                    "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
+                    "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,
+                }
+                yield f"event: heartbeat\ndata: {json_dumps(hb_payload)}\n\n"
+                ticks += 1
+                if max_ticks is not None and ticks >= max_ticks:
+                    return
+                if await request.is_disconnected():
+                    return
+                await bus.wait(user_key, timeout=hb_timeout, since_generation=poll_gen)
+                if await request.is_disconnected():
+                    return
+
+        return StreamingResponse(
+            body(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     from .auth_routes import register_auth_routes
     register_auth_routes(app, services, principal_for)
@@ -3295,6 +4002,8 @@ def create_app(services: ApiServices) -> FastAPI:
         return str(shown) if isinstance(shown, str) and shown.strip() else None
 
     register_settings_routes(app, services, principal_for, conversation_root)
+    from .activity_routes import register_activity_routes
+    register_activity_routes(app, services, principal_for)
     from .orchestration_settings_routes import register_orchestration_settings_routes
     register_orchestration_settings_routes(app, services, principal_for, conversation_root)
     from .verifier_metrics_routes import register_verifier_metrics_routes
@@ -3322,6 +4031,57 @@ def create_app(services: ApiServices) -> FastAPI:
     register_context_window_routes(app, services, principal_for)
     from .memory_lint_routes import register_memory_lint_routes
     register_memory_lint_routes(app, services, principal_for)
+    from .memory_consolidation_routes import register_memory_consolidation_routes
+    register_memory_consolidation_routes(app, services, principal_for)
+
+    from .onboarding_routes import register_onboarding_routes
+    register_onboarding_routes(app, services, principal_for)
+    from .web_browser_routes import register_web_browser_routes
+    register_web_browser_routes(app, services, principal_for, _error)
+    from .browser_control_routes import register_browser_control_routes
+    register_browser_control_routes(app, services, principal_for, principal_for_websocket)
+
+    @app.post("/v1/installation/diagnostics")
+    async def export_installation_diagnostics(request: Request):
+        from datetime import UTC, datetime
+        import shutil
+        import tempfile
+        from starlette.background import BackgroundTask
+        from starlette.responses import FileResponse
+        from agentos.installation import orin_paths, runtime_profile
+        from agentos.launcher.diagnostics import collect_diagnostics, export_diagnostics_zip
+
+        def _sync():
+            services.capabilities.require("host_folders")
+            principal = principal_for(request, mutable=False)
+            services.security.authorize(
+                principal,
+                action="installation.inspect",
+                resource_id=None,
+                purpose="installation.diagnostics",
+            )
+            accept = str(request.headers.get("accept") or "").lower()
+            paths = orin_paths()
+            profile = runtime_profile()
+            if "application/json" in accept and "application/zip" not in accept and "*/*" not in accept:
+                bundle = collect_diagnostics(paths, profile)
+                return JSONResponse(bundle["summary"])
+            temp_dir = Path(tempfile.mkdtemp(prefix="orin-diag-"))
+            ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            zip_path = temp_dir / f"orin-diagnostics-{ts}.zip"
+            try:
+                export_diagnostics_zip(zip_path, paths, profile)
+            except Exception:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                raise
+            return FileResponse(
+                zip_path,
+                media_type="application/zip",
+                filename=zip_path.name,
+                background=BackgroundTask(shutil.rmtree, temp_dir, ignore_errors=True),
+            )
+
+        return await run_in_threadpool(_sync)
     from .memory_review_routes import register_memory_review_routes
     register_memory_review_routes(app, services, principal_for)
     from .agent_message_routes import register_agent_message_routes
@@ -3425,8 +4185,13 @@ _OAUTH_PAGE_HEADERS = {
 }
 
 
-def _oauth_redirect_uri(request: Request) -> str:
-    """The callback on the address the API is serving right now; always loopback, never taken from the client."""
+def _oauth_redirect_uri(request: Request, *, public_origin: str | None = None) -> str:
+    """The callback on the loopback API or configured HTTPS public origin (ORIN_PUBLIC_URL in server mode)."""
+    origin = str(public_origin or "").strip().rstrip("/")
+    if origin:
+        if not origin.lower().startswith("https://"):
+            raise McpServiceError("ORIN_PUBLIC_URL must use https:// for OAuth callbacks")
+        return f"{origin}/v1/mcp/oauth/callback"
     base = request.base_url
     if base.scheme != "http" or (base.hostname or "").lower() not in {"127.0.0.1", "localhost"} or base.port is None:
         raise McpServiceError("OAuth sign-in needs the Orin API on a loopback address")
@@ -3686,8 +4451,7 @@ def _jsonable(value: object) -> Any:
 
 
 def json_dumps(value: object) -> str:
-    import json
-    return json.dumps(value, separators=(",", ":"), default=str)
+    return fast_json.dumps_str(value)
 
 
 def _error(status: int, category: str, code: str, *, retryable: bool, retry_after: int | None = None, details: object | None = None) -> JSONResponse:

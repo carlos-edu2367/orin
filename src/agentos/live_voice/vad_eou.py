@@ -5,7 +5,12 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import numpy as np
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+else:
+    from ._lazy_numpy import np
 
 PTBR_HOLD_MARKERS_MULTIWORD: tuple[str, ...] = (
     "ou seja",

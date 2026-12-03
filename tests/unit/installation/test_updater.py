@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from agentos.installation import updater as engine
+from agentos.installation.signing import archive_signing_payload, generate_keypair, sign_bytes
 from agentos.installation.updater import UpdateError, Updater
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake runtimes are POSIX shell scripts")
@@ -46,14 +47,25 @@ class Server:
 
     def __init__(self, version: str, archive: bytes, *, sha: str | None = None, platforms: bool = True, notes: str | None = None) -> None:
         self.archive = archive
-        url = f"{BASE}/download/v{version}/Orin-{version}-linux-x64.tar.gz"
-        entry = {"archive_url": url, "archive_sha256": sha or hashlib.sha256(archive).hexdigest()}
-        manifest = {"version": version, "archive_url": url, "archive_sha256": entry["archive_sha256"], "release_url": f"{BASE}/tag/v{version}"}
+        self.private_key, self.public_key = generate_keypair("test-key")
+        archive_name = f"Orin-{version}-linux-x64.tar.gz"
+        url = f"{BASE}/download/v{version}/{archive_name}"
+        digest = sha or hashlib.sha256(archive).hexdigest()
+        entry = {"archive_url": url, "archive_sha256": digest, "archive_sig_url": f"{url}.sig"}
+        manifest = {"version": version, "archive_url": url, "archive_sha256": digest, "archive_sig_url": f"{url}.sig", "release_url": f"{BASE}/tag/v{version}"}
         if platforms:
             manifest["platforms"] = {"linux-x64": entry}
         if notes:
             manifest["notes"] = notes
-        self.files = {f"{BASE}/latest/download/release.json": json.dumps(manifest).encode(), url: archive}
+        manifest_bytes = json.dumps(manifest).encode()
+        manifest_sig = sign_bytes(manifest_bytes, self.private_key, key_id=self.public_key.key_id).encode("ascii")
+        archive_sig = sign_bytes(archive_signing_payload(archive_name, digest), self.private_key, key_id=self.public_key.key_id).encode("ascii")
+        self.files = {
+            f"{BASE}/latest/download/release.json": manifest_bytes,
+            f"{BASE}/latest/download/release.json.sig": manifest_sig,
+            url: archive,
+            f"{url}.sig": archive_sig,
+        }
         self.calls: list[str] = []
         self.failures: list[Exception] = []
 
@@ -83,6 +95,7 @@ def _installed(tmp_path: Path, version: str = "0.4.0") -> Path:
 
 
 def _updater(root: Path, server: Server, events: list, version: str = "0.4.0", **kwargs) -> Updater:
+    kwargs.setdefault("signing_keys", (server.public_key,))
     return Updater(versions_root=root, current_version=version, emit=events.append, base_url=BASE, platform="linux-x64", opener=server, sleep=lambda _: None, **kwargs)
 
 

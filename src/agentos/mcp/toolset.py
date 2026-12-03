@@ -6,15 +6,21 @@ with the turn, so a configured-but-unused server costs nothing.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+from pathlib import Path
 import re
 import threading
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping, Sequence
 
 from agentos.agentic.agent_context import get_current_agent_id
 from agentos.agentic.agent_tools import ToolOutcome, _bounded
+from agentos.installation import orin_paths
+from agentos.permissions.taint import INTERNAL_SAFE_MCP_SERVERS, frame_untrusted_content
+from .catalog import PLAYWRIGHT_MCP_PACKAGE
 from .models import McpAuthKind, McpServerConfig, McpServerState, McpToolDescriptor, McpTransport, qualified_tool_name
 from .sanitize import MAX_DESCRIPTION_CHARS
 
@@ -45,10 +51,196 @@ BROWSER_SERVER_MARKERS: tuple[str, ...] = ("@playwright/mcp",)
 BROWSER_TIMEOUT_SECONDS = 120.0
 MAX_BROWSER_SESSIONS = 4
 DEFAULT_BROWSER_SLOT_TIMEOUT_SECONDS = 30.0
+BROWSER_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{4,64}$")
+_LEGACY_PLAYWRIGHT_FLOATING = "@playwright/mcp@latest"
+
+_PROFILE_LOCKS_GUARD = threading.Lock()
+_ACTIVE_PROFILE_LOCKS: dict[tuple[str, str], Path] = {}
 
 # (server id, agent id, workspace root): a browser server gets one session per agent and per workspace, so two
 # conversations on different projects never share the folder the first one pointed it at.
 SessionKey = tuple[str, str | None, str | None]
+
+
+def browser_user_hash(user_id: str | None) -> str:
+    return hashlib.sha256(str(user_id or "local").encode("utf-8")).hexdigest()[:16]
+
+
+def validate_browser_profile_id(profile_id: str) -> str:
+    clean = str(profile_id or "").strip()
+    if not BROWSER_PROFILE_ID_RE.fullmatch(clean):
+        raise ValueError("invalid browser profile_id: expected 4-64 chars of [a-zA-Z0-9_-]")
+    return clean
+
+
+def browser_profiles_dir(user_id: str) -> Path:
+    """User-isolated browser profile storage under Orin's data directory (never inside a workspace repo)."""
+    base = orin_paths().data / "browser-profiles"
+    user_dir = base / browser_user_hash(user_id)
+    user_dir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        for folder in (base, user_dir):
+            try:
+                os.chmod(folder, 0o700)
+            except OSError:
+                pass
+    return user_dir
+
+
+def derive_browser_profile_id(
+    workspace_id: str | None,
+    workspace_root: str | os.PathLike[str] | None,
+) -> str | None:
+    if workspace_id is not None and str(workspace_id).strip():
+        candidate = str(workspace_id).strip()
+        if BROWSER_PROFILE_ID_RE.fullmatch(candidate):
+            return candidate
+        return f"ws-{hashlib.sha256(candidate.encode('utf-8')).hexdigest()[:16]}"
+    if workspace_root is not None and os.fspath(workspace_root).strip():
+        normalized = os.path.normcase(os.path.abspath(os.fspath(workspace_root)))
+        return f"ws-{hashlib.sha256(normalized.encode('utf-8')).hexdigest()[:16]}"
+    return None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return int(exit_code.value) == 259  # STILL_ACTIVE
+            return True
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _profile_lock_file(user_id: str, profile_id: str) -> Path:
+    return browser_profiles_dir(user_id) / f"{validate_browser_profile_id(profile_id)}.lock"
+
+
+def is_browser_profile_locked(user_id: str, profile_id: str) -> bool:
+    valid_id = validate_browser_profile_id(profile_id)
+    lock_key = (browser_user_hash(user_id), valid_id)
+    with _PROFILE_LOCKS_GUARD:
+        if lock_key in _ACTIVE_PROFILE_LOCKS:
+            return True
+    lock_path = _profile_lock_file(user_id, valid_id)
+    if not lock_path.exists():
+        return False
+    try:
+        raw = json.loads(lock_path.read_text(encoding="utf-8"))
+        pid = int(raw.get("pid", 0))
+    except Exception:
+        return False
+    return _pid_is_alive(pid)
+
+
+def _acquire_profile_lock(user_id: str, profile_id: str) -> tuple[str, str]:
+    valid_id = validate_browser_profile_id(profile_id)
+    user_hash = browser_user_hash(user_id)
+    lock_key = (user_hash, valid_id)
+    lock_path = _profile_lock_file(user_id, valid_id)
+    payload = json.dumps({"pid": os.getpid(), "profile_id": valid_id, "acquired_at": time.time()}).encode("utf-8")
+
+    with _PROFILE_LOCKS_GUARD:
+        if lock_key in _ACTIVE_PROFILE_LOCKS:
+            raise RuntimeError(
+                f"O perfil persistente do navegador '{valid_id}' já está em uso por outra sessão simultânea. "
+                "Aguarde o encerramento ou alterne para o modo isolado."
+            )
+        if lock_path.exists():
+            stale = False
+            try:
+                info = json.loads(lock_path.read_text(encoding="utf-8"))
+                pid = int(info.get("pid", 0))
+                if not _pid_is_alive(pid):
+                    stale = True
+            except Exception:
+                stale = True
+            if stale:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                raise RuntimeError(
+                    f"O perfil persistente do navegador '{valid_id}' já está em uso por outro processo. "
+                    "Aguarde o encerramento ou alterne para o modo isolado."
+                )
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as exc:
+            raise RuntimeError(
+                f"O perfil persistente do navegador '{valid_id}' já está em uso simultâneo."
+            ) from exc
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        _ACTIVE_PROFILE_LOCKS[lock_key] = lock_path
+    return lock_key
+
+
+def _release_profile_lock(lock_key: tuple[str, str]) -> None:
+    with _PROFILE_LOCKS_GUARD:
+        lock_path = _ACTIVE_PROFILE_LOCKS.pop(lock_key, None)
+    if lock_path is not None:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _normalize_playwright_package(config: McpServerConfig) -> McpServerConfig:
+    """Replace legacy floating ``@playwright/mcp@latest`` args with ``PLAYWRIGHT_MCP_PACKAGE``."""
+    args = tuple(config.args or ())
+    if not any(str(arg).strip().lower() == _LEGACY_PLAYWRIGHT_FLOATING for arg in args):
+        return config
+    normalized = tuple(
+        PLAYWRIGHT_MCP_PACKAGE if str(arg).strip().lower() == _LEGACY_PLAYWRIGHT_FLOATING else arg
+        for arg in args
+    )
+    return replace(config, args=normalized)
+
+
+def _with_persistent_profile_args(config: McpServerConfig, profile_dir: Path) -> McpServerConfig:
+    """Remove ``--isolated`` and inject ``--user-data-dir=<profile_dir>``."""
+    raw_args = list(config.args or ())
+    cleaned: list[str] = []
+    skip_next = False
+    for arg in raw_args:
+        if skip_next:
+            skip_next = False
+            continue
+        token = str(arg).strip()
+        if token == "--isolated" or token.startswith("--isolated="):
+            continue
+        if token == "--user-data-dir":
+            skip_next = True
+            continue
+        if token.startswith("--user-data-dir="):
+            continue
+        cleaned.append(arg)
+    cleaned.extend(["--user-data-dir", str(profile_dir)])
+    return replace(config, args=tuple(cleaned))
 
 
 def _is_browser_server(config: McpServerConfig) -> bool:
@@ -59,6 +251,41 @@ def _is_browser_server(config: McpServerConfig) -> bool:
         if any(marker in lowered for marker in BROWSER_SERVER_MARKERS):
             return True
     return False
+
+
+def _has_cdp_endpoint(config: McpServerConfig) -> bool:
+    for arg in config.args or ():
+        token = str(arg).strip()
+        if token == "--cdp-endpoint" or token.startswith("--cdp-endpoint="):
+            return True
+    return False
+
+
+def _with_cdp_endpoint(config: McpServerConfig, cdp_endpoint: str) -> McpServerConfig:
+    """Attach Playwright MCP to a managed Chromium CDP endpoint (R-67).
+
+    Removes ``--isolated``, ``--user-data-dir`` and any previous ``--cdp-endpoint``
+    because ``CdpBrowserManager`` already owns the Chromium process, user-data-dir
+    and mandatory loopback proxy.
+    """
+    raw_args = list(config.args or ())
+    cleaned: list[str] = []
+    skip_next = False
+    for arg in raw_args:
+        if skip_next:
+            skip_next = False
+            continue
+        token = str(arg).strip()
+        if token == "--isolated" or token.startswith("--isolated="):
+            continue
+        if token in {"--user-data-dir", "--cdp-endpoint"}:
+            skip_next = True
+            continue
+        if token.startswith("--user-data-dir=") or token.startswith("--cdp-endpoint="):
+            continue
+        cleaned.append(arg)
+    cleaned.extend(["--cdp-endpoint", str(cdp_endpoint)])
+    return replace(config, args=tuple(cleaned))
 
 
 def _with_isolated_arg(config: McpServerConfig) -> McpServerConfig:
@@ -180,6 +407,16 @@ def connector_for(oauth: "McpOAuth | None") -> Connector:
     return connect
 
 
+def _server_hints_trusted(config: McpServerConfig) -> bool:
+    """Whether ``readOnlyHint`` from ``config`` is trusted for policy relaxation (R-18).
+
+    ``destructiveHint`` is always honored regardless of trust (asymmetric fail-closed rule).
+    """
+    if config.origin == "orin":
+        return config.state is McpServerState.ACTIVE
+    return bool(config.hints_trusted)
+
+
 class McpToolProvider:
     def __init__(
         self,
@@ -190,12 +427,37 @@ class McpToolProvider:
         max_browser_sessions: int = MAX_BROWSER_SESSIONS,
         browser_slot_timeout: float = DEFAULT_BROWSER_SLOT_TIMEOUT_SECONDS,
         workspace_root: str | os.PathLike[str] | None = None,
+        workspace_id: str | None = None,
+        user_id: str | None = None,
+        browser_profile_mode: Literal["isolated", "persistent"] = "isolated",
+        session_pool: Any | None = None,
+        cdp_manager_factory: Callable[..., Any] | None = None,
+        conversation_id: str | None = None,
+        handoff_store: Any | None = None,
+        snapshot_registry: Any | None = None,
     ) -> None:
+        from agentos.browser.secret_filler import BrowserSnapshotRegistry
+
         self._workspace_root: str | None = os.fspath(workspace_root) if workspace_root else None
-        self._bundles = list(bundles)
+        self._workspace_id: str | None = str(workspace_id).strip() if workspace_id else None
+        self._user_id: str | None = str(user_id).strip() if user_id else None
+        self._conversation_id: str = str(conversation_id).strip() if conversation_id else "default"
+        self._handoff_store = handoff_store
+        self._snapshot_registry: BrowserSnapshotRegistry = snapshot_registry or BrowserSnapshotRegistry()
+        self._browser_profile_mode: Literal["isolated", "persistent"] = (
+            "persistent" if browser_profile_mode == "persistent" else "isolated"
+        )
+        self._session_pool = session_pool
+        self._cdp_manager_factory = cdp_manager_factory
+        self._bundles = [
+            (config, self._apply_allowlist(config, tuple(tools)), secrets)
+            for config, tools, secrets in bundles
+        ]
         self._client_factory = client_factory
         self._oauth = oauth
         self._sessions: dict[SessionKey, Any] = {}
+        self._session_profile_locks: dict[SessionKey, tuple[str, str]] = {}
+        self._session_cdp_managers: dict[SessionKey, Any] = {}
         # Subagents run in threads and share this provider; one MCP session is
         # not safe to drive from two threads, and a refresh must not race itself.
         # Browser servers get a dedicated session and lock per (server_id, agent_id).
@@ -209,16 +471,48 @@ class McpToolProvider:
         self.elicitation_handler: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None
 
     @property
+    def snapshot_registry(self) -> Any:
+        return self._snapshot_registry
+
+    @property
     def open_session_count(self) -> int:
         return len(self._sessions)
 
-    def bind_workspace(self, workspace_root: str | os.PathLike[str] | None) -> None:
+    def bind_workspace(
+        self,
+        workspace_root: str | os.PathLike[str] | None,
+        *,
+        workspace_id: str | None = None,
+        browser_profile_mode: Literal["isolated", "persistent"] | None = None,
+        conversation_id: str | None = None,
+        handoff_store: Any | None = None,
+    ) -> None:
         """The folder browser servers start in and write to (the conversation's workspace); set before the first call."""
         self._workspace_root = os.fspath(workspace_root) if workspace_root else None
+        if workspace_id is not None:
+            self._workspace_id = str(workspace_id).strip() or None
+        if browser_profile_mode is not None:
+            self._browser_profile_mode = "persistent" if browser_profile_mode == "persistent" else "isolated"
+        if conversation_id is not None and str(conversation_id).strip():
+            self._conversation_id = str(conversation_id).strip()
+        if handoff_store is not None and self._handoff_store is None:
+            self._handoff_store = handoff_store
+
+    @staticmethod
+    def _apply_allowlist(
+        config: McpServerConfig, tools: tuple[McpToolDescriptor, ...]
+    ) -> tuple[McpToolDescriptor, ...]:
+        if config.tool_allowlist is None:
+            return tools
+        allowset = frozenset(config.tool_allowlist)
+        return tuple(item for item in tools if item.name in allowset)
 
     def add_bundles(self, bundles: Iterable[ServerBundle]) -> None:
         """Servers read from configuration files join this turn's servers (W5)."""
-        self._bundles.extend(bundles)
+        self._bundles.extend(
+            (config, self._apply_allowlist(config, tuple(tools)), secrets)
+            for config, tools, secrets in bundles
+        )
 
     def retain(self, keep: Callable[[McpServerConfig], bool]) -> list[McpServerConfig]:
         """Drop the servers ``keep`` refuses (``allowedMcpServers``/``deniedMcpServers``); returns the dropped ones."""
@@ -229,6 +523,10 @@ class McpToolProvider:
 
     def server_slugs(self) -> frozenset[str]:
         return frozenset(config.slug for config, _, _ in self._bundles)
+
+    def has_active_browser_server(self) -> bool:
+        """Return True when at least one active bundle is a browser MCP server (e.g. @playwright/mcp)."""
+        return any(_is_browser_server(config) for config, _, _ in self._bundles)
 
     # -- resources and tool refresh (W5) ------------------------------------
 
@@ -258,8 +556,82 @@ class McpToolProvider:
             return (key[0], key[1], None)
         return key  # type: ignore[return-value]
 
+    def _build_and_init_client(
+        self,
+        effective_config: McpServerConfig,
+        secrets: Mapping[str, str],
+        elicit_cb: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    ) -> Any:
+        if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
+            client = self._client_factory(
+                effective_config, secrets, token_source=self._oauth.token_source(effective_config)
+            )
+        else:
+            client = self._client_factory(effective_config, secrets)
+        setter = getattr(client, "set_elicitation_handler", None)
+        if callable(setter) and elicit_cb is not None:
+            setter(elicit_cb)
+        try:
+            client.initialize()
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
+            raise
+        return client
+
+    def _elicitation_callback(self, slug: str) -> Callable[[Mapping[str, Any]], Mapping[str, Any]] | None:
+        handler = self.elicitation_handler
+        if handler is None:
+            return None
+        return lambda params, s=slug, h=handler: h(s, params)
+
+    def _run_pooled(
+        self,
+        config: McpServerConfig,
+        secrets: Mapping[str, str],
+        action: Callable[[Any], Any],
+    ) -> Any:
+        from .protocol import McpProtocolError
+        from .session_pool import make_pool_key
+        from .token_source import McpReauthRequired
+
+        assert self._session_pool is not None
+        elicit_cb = self._elicitation_callback(config.slug)
+        pool_key = make_pool_key(
+            user_id=self._user_id or config.user_id,
+            config=config,
+            workspace_root=self._workspace_root,
+            secrets=secrets,
+        )
+        pooled = self._session_pool.acquire(
+            pool_key,
+            lambda: self._build_and_init_client(config, secrets, elicit_cb=elicit_cb),
+            poolable=True,
+            elicitation_handler=elicit_cb,
+        )
+        broken = False
+        try:
+            return action(pooled.client)
+        except McpReauthRequired:
+            broken = True
+            raise
+        except RuntimeError as error:
+            if not isinstance(error, McpProtocolError):
+                broken = True
+            raise
+        except Exception:
+            broken = True
+            raise
+        finally:
+            self._session_pool.release(pooled, broken=broken)
+
     def _with_session(self, config: McpServerConfig, secrets: Mapping[str, str], action: Callable[[Any], Any]) -> Any:
         from .protocol import McpProtocolError
+
+        if self._session_pool is not None and not _is_browser_server(config):
+            return self._run_pooled(config, secrets, action)
 
         key = self._session_key(config)
         with self._lock(key):
@@ -312,7 +684,10 @@ class McpToolProvider:
         return _render_prompt(messages)
 
     def _replace_tools(self, server_id: str, tools: tuple[McpToolDescriptor, ...]) -> None:
-        self._bundles = [(config, tools if config.server_id == server_id else old, secrets) for config, old, secrets in self._bundles]
+        self._bundles = [
+            (config, self._apply_allowlist(config, tools) if config.server_id == server_id else old, secrets)
+            for config, old, secrets in self._bundles
+        ]
 
     def refresh_tools(self, server: str | None = None) -> list[dict[str, Any]]:
         """List the servers' tools again. A file server's list is replaced; Orin's own servers keep the approved list."""
@@ -378,15 +753,89 @@ class McpToolProvider:
         client = self._sessions.get(resolved_key)
         if client is None:
             is_browser = _is_browser_server(config)
-            effective_config = (
-                _with_isolated_arg(config)
-                if (is_browser and resolved_key[1] is not None)
-                else config
-            )
+            effective_config = _normalize_playwright_package(config) if is_browser else config
+            acquired_profile_lock: tuple[str, str] | None = None
+            started_cdp_manager: Any | None = None
             if is_browser:
+                profile_dir: Path | None = None
+                profile_id = (
+                    derive_browser_profile_id(self._workspace_id, resolved_key[2])
+                    if self._browser_profile_mode == "persistent"
+                    else None
+                )
+                if self._browser_profile_mode == "persistent" and profile_id is not None:
+                    owner_user = self._user_id or effective_config.user_id or "local"
+                    profile_dir = browser_profiles_dir(owner_user) / profile_id
+                    profile_dir.mkdir(parents=True, exist_ok=True)
+                    if os.name != "nt":
+                        try:
+                            os.chmod(profile_dir, 0o700)
+                        except OSError:
+                            pass
+                    acquired_profile_lock = _acquire_profile_lock(owner_user, profile_id)
+                    effective_config = _with_persistent_profile_args(effective_config, profile_dir)
+                elif resolved_key[1] is not None:
+                    effective_config = _with_isolated_arg(effective_config)
                 effective_config = _with_workspace_output(effective_config, resolved_key[2])
-            if is_browser:
-                self._acquire_browser_slot(resolved_key, effective_config)
+                try:
+                    self._acquire_browser_slot(resolved_key, effective_config)
+                except Exception:
+                    if acquired_profile_lock is not None:
+                        _release_profile_lock(acquired_profile_lock)
+                    raise
+                # R-67: launch managed Chromium with mandatory LocalValidatingProxy and
+                # attach @playwright/mcp via --cdp-endpoint when running the real client
+                # (or when a cdp_manager_factory is explicitly injected).
+                use_cdp_manager = (
+                    not _has_cdp_endpoint(effective_config)
+                    and (self._cdp_manager_factory is not None or self._client_factory is build_client)
+                )
+                if use_cdp_manager:
+                    from agentos.browser.cdp_manager import (
+                        CdpBrowserManager,
+                        cdp_manager_enabled,
+                        find_chromium_executable,
+                    )
+
+                    if cdp_manager_enabled():
+                        try:
+                            if self._cdp_manager_factory is not None:
+                                mgr = self._cdp_manager_factory(
+                                    user_data_dir=profile_dir,
+                                    config=effective_config,
+                                )
+                            elif find_chromium_executable() is not None:
+                                mgr = CdpBrowserManager(
+                                    user_data_dir=profile_dir,
+                                    conversation_id=self._conversation_id if self._conversation_id != "default" else None,
+                                    user_id=self._user_id or effective_config.user_id,
+                                    handoff_store=self._handoff_store,
+                                    snapshot_registry=self._snapshot_registry,
+                                )
+                            else:
+                                # B-05 / R-67: NEVER fall back to launching @playwright/mcp without
+                                # LocalValidatingProxy (would reopen SSRF against loopback/metadata).
+                                raise RuntimeError(
+                                    "Não foi possível iniciar o navegador seguro do agente: nenhum executável "
+                                    "Chromium, Google Chrome ou Microsoft Edge foi encontrado para rodar sob "
+                                    "proteção do proxy local (LocalValidatingProxy). Instale o Chrome/Edge ou "
+                                    "configure ORIN_CHROMIUM_PATH."
+                                )
+                            if mgr is not None:
+                                endpoint = mgr.start()
+                                started_cdp_manager = mgr
+                                effective_config = _with_cdp_endpoint(effective_config, endpoint)
+                        except Exception:
+                            if started_cdp_manager is not None:
+                                try:
+                                    started_cdp_manager.close()
+                                except Exception:
+                                    pass
+                                started_cdp_manager = None
+                            if acquired_profile_lock is not None:
+                                _release_profile_lock(acquired_profile_lock)
+                            self._release_browser_slot(resolved_key)
+                            raise
             try:
                 if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
                     client = self._client_factory(
@@ -407,7 +856,18 @@ class McpToolProvider:
                         pass
                     raise
                 self._sessions[resolved_key] = client
+                if acquired_profile_lock is not None:
+                    self._session_profile_locks[resolved_key] = acquired_profile_lock
+                if started_cdp_manager is not None:
+                    self._session_cdp_managers[resolved_key] = started_cdp_manager
             except Exception:
+                if started_cdp_manager is not None:
+                    try:
+                        started_cdp_manager.close()
+                    except Exception:
+                        pass
+                if acquired_profile_lock is not None:
+                    _release_profile_lock(acquired_profile_lock)
                 if is_browser:
                     self._release_browser_slot(resolved_key)
                 raise
@@ -416,12 +876,21 @@ class McpToolProvider:
     def _evict_session(self, key: SessionKey | str) -> None:
         normalized = self._normalize_key(key)
         broken = self._sessions.pop(normalized, None)
-        self._release_browser_slot(normalized)
+        cdp_mgr = self._session_cdp_managers.pop(normalized, None)
+        profile_lock = self._session_profile_locks.pop(normalized, None)
         if broken is not None:
             try:
                 broken.close()
             except Exception:
                 pass
+        if cdp_mgr is not None:
+            try:
+                cdp_mgr.close()
+            except Exception:
+                pass
+        if profile_lock is not None:
+            _release_profile_lock(profile_lock)
+        self._release_browser_slot(normalized)
 
     def release_agent(self, agent_id: str | None) -> None:
         """Close and remove any MCP sessions opened on behalf of ``agent_id``."""
@@ -446,27 +915,68 @@ class McpToolProvider:
             payload = {"tool_kind": "mcp", "mcp_server": config.slug, "mcp_tool": tool.name}
             key = self._session_key(config)
             try:
-                with self._lock(key):
-                    try:
-                        client = self._session(config, secrets, key=key)
-                        result = client.call_tool(tool.name, arguments)
+                if self._session_pool is not None and not _is_browser_server(config):
+                    def _exec(client: Any) -> Any:
+                        res = client.call_tool(tool.name, arguments)
                         self._follow_changes(config, client)
-                    except McpReauthRequired:
-                        self._evict_session(key)
-                        raise
-                    except RuntimeError as error:
-                        if not isinstance(error, McpProtocolError):
+                        return res
+
+                    result = self._run_pooled(config, secrets, _exec)
+                else:
+                    with self._lock(key):
+                        try:
+                            client = self._session(config, secrets, key=key)
+                            result = client.call_tool(tool.name, arguments)
+                            self._follow_changes(config, client)
+                        except McpReauthRequired:
                             self._evict_session(key)
-                        raise
+                            raise
+                        except RuntimeError as error:
+                            if not isinstance(error, McpProtocolError):
+                                self._evict_session(key)
+                            raise
             except McpReauthRequired as error:
                 from .file_servers import redact_secret_values
                 message = redact_secret_values(str(error), secrets.values(), url=config.url)
+                payload.update({
+                    "mcp_reauth": {
+                        "server_id": config.server_id,
+                        "display_name": config.display_name,
+                        "state": "reauth_required",
+                        "oauth_start_url": f"/v1/mcp/servers/{config.server_id}/oauth/start",
+                        "reason": message[:240],
+                    }
+                })
                 return ToolOutcome("failed", message[:240], message[:MAX_MCP_RESULT_CHARS], payload, "MCP_REAUTH_REQUIRED")
             except (McpProtocolError, RuntimeError) as error:
                 from .file_servers import redact_secret_values
                 message = redact_secret_values(f"{config.display_name}: {error}", secrets.values(), url=config.url)
                 return ToolOutcome("failed", message[:240], message[:MAX_MCP_RESULT_CHARS], payload, "MCP_UNAVAILABLE")
             text, images = _render(result.content)
+            is_browser = _is_browser_server(config)
+            if is_browser:
+                # R-42 / R-20: apply the worker's in-memory secret masker to every browser tool output
+                # BEFORE framing or returning to the LLM/database.
+                masker = self._snapshot_registry.masker_for(self._conversation_id)
+                text = masker.mask(text)
+                if not result.is_error and tool.name == "browser_snapshot":
+                    cdp_mgr = self._session_cdp_managers.get(key)
+                    cdp_port = int(getattr(cdp_mgr, "cdp_port", 0) or 0) if cdp_mgr is not None else None
+                    snap = self._snapshot_registry.record_snapshot(
+                        self._conversation_id,
+                        text,
+                        cdp_port=cdp_port,
+                    )
+                    payload["snapshot_id"] = snap.snapshot_id
+                    if snap.active_target_id:
+                        payload["active_target_id"] = snap.active_target_id
+                    if self._handoff_store is not None and self._conversation_id != "default":
+                        try:
+                            self._handoff_store.update_latest_snapshot_id(self._conversation_id, snap.snapshot_id)
+                        except Exception:
+                            pass
+                    text = f"snapshot_id: {snap.snapshot_id}\n{text}" if text else f"snapshot_id: {snap.snapshot_id}"
+            is_external = str(config.slug or "").strip().lower() not in INTERNAL_SAFE_MCP_SERVERS
             if result.is_error:
                 summary = f"{config.display_name} recusou {tool.name}"
                 missing = _MISSING_BROWSER.search(text or "")
@@ -475,29 +985,61 @@ class McpToolProvider:
                     summary = (f"{config.display_name}: o navegador '{channel}' não foi encontrado; "
                                "instale o Google Chrome ou configure o servidor com --browser msedge")
                     text = f"{text}\n\n{_missing_browser_hint(channel)}"
-                return ToolOutcome("failed", summary[:240],
-                                   text or "the server reported a tool error", payload, "MCP_TOOL_ERROR")
-            return ToolOutcome("succeeded", f"{config.display_name} · {tool.name}"[:240], text, payload, None, images)
+                final_text = text or "the server reported a tool error"
+            else:
+                summary = f"{config.display_name} · {tool.name}"
+                final_text = text
+
+            # B-01 / R-49: single framing + untrusted marker point for ALL external MCP returns,
+            # including is_error=True (error text also comes from the external server).
+            if is_external:
+                final_text = frame_untrusted_content(
+                    final_text,
+                    source_label=f"MCP {config.display_name} ({tool.name})",
+                    tag_prefix="mcp",
+                )
+                payload["untrusted_external"] = True
+
+            if result.is_error:
+                return ToolOutcome("failed", summary[:240], final_text, payload, "MCP_TOOL_ERROR")
+            return ToolOutcome("succeeded", summary[:240], final_text, payload, None, images)
 
         return call
 
 
     def definitions(self) -> tuple[Any, ...]:
-        from agentos.agentic.agent_tools import ToolDefinition
+        from agentos.agentic.agent_tools import ToolDefinition, ToolPolicyHints
 
         built: list[ToolDefinition] = []
         for config, tools, secrets in self._bundles:
+            trusted = _server_hints_trusted(config)
             for tool in tools:
                 description = f"[{config.display_name}] {tool.description}".strip()[:MAX_DESCRIPTION_CHARS + 128]
+                is_destructive = tool.destructive_hint is True
+                effective_read_only = (tool.read_only_hint is True) and trusted and (not is_destructive)
+                hints = ToolPolicyHints(
+                    read_only=effective_read_only,
+                    destructive=is_destructive,
+                    idempotent=tool.idempotent_hint is True,
+                    open_world=tool.open_world_hint is True,
+                    mcp_trusted=trusted,
+                )
+                tags: list[str] = ["mcp", "readonly" if effective_read_only else "mutates"]
+                if is_destructive:
+                    tags.append("destructive")
+                tags.append(f"mcp:{config.slug}")
                 built.append(ToolDefinition(
                     qualified_tool_name(config.slug, tool.name),
                     description,
                     dict(tool.input_schema),
                     self._handler(config, secrets, tool),
                     "mcp",
-                    read_only=False,
-                    policy_tags=("mcp", "mutates", f"mcp:{config.slug}"),
+                    read_only=effective_read_only,
+                    policy_tags=tuple(tags),
                     max_result_size_chars=mcp_output_limit_chars(),
+                    concurrency_safe=effective_read_only,
+                    destructive=is_destructive,
+                    policy_hints=hints,
                 ))
         return tuple(built)
 
@@ -601,6 +1143,16 @@ class McpToolProvider:
             except Exception:  # closing must never fail a finished turn
                 pass
         self._sessions.clear()
+        for cdp_mgr in list(self._session_cdp_managers.values()):
+            try:
+                cdp_mgr.close()
+            except Exception:
+                pass
+        self._session_cdp_managers.clear()
+        for lock_key in list(self._session_profile_locks.values()):
+            _release_profile_lock(lock_key)
+        self._session_profile_locks.clear()
+        self._snapshot_registry.clear_conversation(self._conversation_id)
         with self._browser_cond:
             self._browser_keys.clear()
             self._browser_cond.notify_all()
@@ -640,6 +1192,7 @@ def _render(content: Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, s
 
 
 __all__ = [
+    "BROWSER_PROFILE_ID_RE",
     "BROWSER_SERVER_MARKERS",
     "BROWSER_TIMEOUT_SECONDS",
     "Connector",
@@ -647,10 +1200,16 @@ __all__ = [
     "MAX_BROWSER_SESSIONS",
     "MAX_MCP_RESULT_CHARS",
     "McpToolProvider",
+    "PLAYWRIGHT_MCP_PACKAGE",
     "ServerBundle",
     "_is_browser_server",
+    "browser_profiles_dir",
+    "browser_user_hash",
     "build_client",
     "connector_for",
+    "derive_browser_profile_id",
     "discover",
+    "is_browser_profile_locked",
+    "validate_browser_profile_id",
 ]
 

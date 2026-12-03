@@ -47,11 +47,7 @@ from agentos.agentic.tools.public_names import (
 )
 
 
-_SENSITIVE_NAME = r"(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|authorization|cookie|credential)"
-_PRIVATE_KEY_BLOCK = re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", re.IGNORECASE | re.DOTALL)
-_AUTHORIZATION_VALUE = re.compile(rf"(?i)(\bauthorization\b\s*[:=]\s*)(?:bearer\s+)?[^\r\n,.;!?]+")
-_SENSITIVE_ASSIGNMENT = re.compile(rf"(?i)([\"']?\b{_SENSITIVE_NAME}\b[\"']?\s*[:=]\s*)[^\r\n,.;!?]+")
-_JWT_VALUE = re.compile(r"(?<![A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,})(?![A-Za-z0-9_-])")
+from agentos.redaction import redact_text as _redact_text
 
 
 def _netloc(parsed) -> str:
@@ -70,10 +66,7 @@ def _safe_display_url(value: str) -> str:
 
 
 def sanitize_page_text(value: str) -> str:
-    value = _PRIVATE_KEY_BLOCK.sub("[REDACTED PRIVATE KEY]", value)
-    value = _AUTHORIZATION_VALUE.sub(r"\1[REDACTED]", value)
-    value = _SENSITIVE_ASSIGNMENT.sub(r"\1[REDACTED]", value)
-    return _JWT_VALUE.sub("[REDACTED TOKEN]", value)
+    return _redact_text(value)
 
 
 # Global read order: a later read always has a larger number, across toolsets sharing one read state.
@@ -104,6 +97,8 @@ MAX_TOOL_RESULT_CHARS = 12_000
 # A file over this size is not hashed by the external-change check: a moved (mtime, size) stamp counts as a change.
 EXTERNAL_CHANGE_HASH_LIMIT_BYTES = 8 * 1024 * 1024
 
+from agentos.permissions.outcomes import ALL_PERMISSION_OUTCOME_CODES, PERMISSION_REFUSAL_OUTCOME_CODES
+
 # Error codes that mean the call was refused by policy rather than failing.
 PERMISSION_DENIAL_CODES = frozenset({
     "CODE_PERMISSION_DENIED",
@@ -112,13 +107,13 @@ PERMISSION_DENIAL_CODES = frozenset({
     "CODE_PLAN_APPROVAL_REQUIRED",
     "CODE_DEPLOY_CONFIRMATION_REQUIRED",
     "CODE_PUSH_CONFIRMATION_REQUIRED",
-})
+}) | PERMISSION_REFUSAL_OUTCOME_CODES
 # Failures whose whole text Orin wrote (no file content, no command output): safe to rewrite tool ids.
 _ORIN_AUTHORED_CODES = frozenset({
     "FILE_NOT_READ", "STALE_FILE_READ", "INVALID_ARGUMENTS", "UNKNOWN_TOOL", "CODE_PERMISSION_DENIED",
     "CODE_PLAN_MODE_READONLY", "CODE_PLAN_APPROVAL_REQUIRED", "READ_ONLY_SUBAGENT", "HOOK_DENIED",
     "CODE_DEPLOY_CONFIRMATION_REQUIRED", "CODE_PUSH_CONFIRMATION_REQUIRED",
-})
+}) | ALL_PERMISSION_OUTCOME_CODES
 DEFAULT_COMMAND_TIMEOUT_SECONDS = 120
 # How often a running command asks whether the person stopped the turn; the check reads the database.
 CANCEL_CHECK_SECONDS = 0.5
@@ -442,6 +437,17 @@ def coerce_tool_arguments(tool_name: str, arguments: Mapping[str, Any]) -> tuple
 
 
 @dataclass(frozen=True, slots=True)
+class ToolPolicyHints:
+    """Protocol/policy hints carried from tool discovery into PermissionEngine (R-18)."""
+
+    read_only: bool = False
+    destructive: bool = False
+    idempotent: bool = False
+    open_world: bool = False
+    mcp_trusted: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class ToolDefinition:
     name: str
     description: str
@@ -465,6 +471,9 @@ class ToolDefinition:
     concurrency_safe: bool = False
     input_model: Any = None
     output_model: Any = None
+    destructive: bool = False
+    policy_hints: ToolPolicyHints | None = None
+    requires_human: bool = False
 
     def schema(self) -> dict[str, Any]:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": dict(self.parameters)}}

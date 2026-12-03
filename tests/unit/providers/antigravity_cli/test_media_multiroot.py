@@ -120,7 +120,8 @@ def test_wiring_claude_gets_native_read_file_for_images_with_one_allow_per_root(
     assert gate["allowed_root"] == str(ws.resolve())
     assert gate["unrestricted"] is False
     assert set(gate["allowed_extensions"]) == set(ALLOWED_IMAGE_EXTENSIONS)
-    assert len(wiring.files) == 5
+    assert len([f for f in wiring.files if ".agents" in f.parts]) == 5
+    assert (tmp_path / "run" / ".agy_home" / "mcp_config.json") in wiring.files
 
 
 def test_wiring_text_only_and_image_model_keep_native_read_file_denied(tmp_path: Path) -> None:
@@ -131,7 +132,8 @@ def test_wiring_text_only_and_image_model_keep_native_read_file_denied(tmp_path:
         wiring = wire_antigravity_tool_server(
             FakeToolServerHandle(), run, model=model, workspace_root=ws
         )
-        assert len(wiring.files) == 3
+        assert len([f for f in wiring.files if ".agents" in f.parts]) == 3
+        assert (run / ".agy_home" / "mcp_config.json") in wiring.files
         settings = json.loads((run / ".agents" / "orin_settings.json").read_text(encoding="utf-8"))
         assert settings["permissions"]["allow"] == ["mcp(orin/*)"]
         assert "read_file(*)" in settings["permissions"]["deny"]

@@ -55,13 +55,34 @@ class McpToolDescriptor:
     name: str
     description: str
     input_schema: Mapping[str, Any]
+    read_only_hint: bool | None = None
+    destructive_hint: bool | None = None
+    idempotent_hint: bool | None = None
+    open_world_hint: bool | None = None
+
+    @property
+    def annotations_dict(self) -> dict[str, bool]:
+        out: dict[str, bool] = {}
+        if self.read_only_hint is not None:
+            out["readOnlyHint"] = self.read_only_hint
+        if self.destructive_hint is not None:
+            out["destructiveHint"] = self.destructive_hint
+        if self.idempotent_hint is not None:
+            out["idempotentHint"] = self.idempotent_hint
+        if self.open_world_hint is not None:
+            out["openWorldHint"] = self.open_world_hint
+        return out
 
 
 def tools_digest(tools: tuple[McpToolDescriptor, ...]) -> str:
-    payload = sorted(
-        (item.name, item.description, json.dumps(item.input_schema, sort_keys=True))
-        for item in tools
-    )
+    entries = []
+    for item in tools:
+        ann = item.annotations_dict
+        if ann:
+            entries.append((item.name, item.description, json.dumps(item.input_schema, sort_keys=True), json.dumps(ann, sort_keys=True)))
+        else:
+            entries.append((item.name, item.description, json.dumps(item.input_schema, sort_keys=True)))
+    payload = sorted(entries)
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -88,6 +109,8 @@ class McpServerConfig:
     # project) — and, for a file's stdio server, the folder it starts in.
     origin: str = "orin"
     cwd: str | None = None
+    # R-18: whether readOnlyHint from this server is trusted for policy relaxation (managed/user/local/explicitly enabled).
+    hints_trusted: bool = False
 
     def __post_init__(self) -> None:
         if self.transport is McpTransport.STDIO and not self.command:

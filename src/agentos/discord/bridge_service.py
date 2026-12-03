@@ -45,6 +45,14 @@ from agentos.uploads.staging import UploadStaging
 import inspect
 import mimetypes
 
+from agentos.channels.adapter import ChannelDecisionCard, ChannelProgressUpdate
+from agentos.channels.routing import ChannelConversationRouter
+from .adapter import DiscordChannelAdapter
+from .slash_commands import (
+    SLASH_COMMAND_DEFINITIONS,
+    handle_slash_command,
+    slash_commands_schema_hash,
+)
 from .audio_transcriber import (
     DiscordAudioTranscriber,
     DiscordAudioTranscriptionError,
@@ -295,6 +303,7 @@ class SessionWatchCoordinator:
         self._tick_lock = asyncio.Lock()
         self._tick_count = 0
         self._activity_seq_cursors: dict[str, int] = {}
+        self._seen_conversation_timestamps: dict[str, tuple[Any, str | None]] = {}
         self._patch_backoff_until: dict[str, float] = {}
         self._patch_failures: dict[str, int] = {}
         self._prompt_backoff_until: dict[str, float] = {}
@@ -544,7 +553,11 @@ class SessionWatchCoordinator:
                     with engine.connect() as conn:
                         rows = (
                             conn.execute(
-                                select(conversations.c.conversation_id)
+                                select(
+                                    conversations.c.conversation_id,
+                                    conversations.c.state,
+                                    conversations.c.updated_at,
+                                )
                                 .where(
                                     conversations.c.user_id == uid,
                                     conversations.c.mode == "code",
@@ -553,10 +566,17 @@ class SessionWatchCoordinator:
                                 .order_by(conversations.c.updated_at.desc())
                                 .limit(20)
                             )
-                            .scalars()
                             .all()
                         )
-                        candidate_cids = [str(cid) for cid in rows if cid]
+                        for raw_cid, raw_state, raw_updated_at in rows:
+                            cid = str(raw_cid or "")
+                            if not cid or cid in watched_cids:
+                                continue
+                            stamp = (raw_updated_at, str(raw_state or ""))
+                            if self._seen_conversation_timestamps.get(cid) == stamp:
+                                continue
+                            self._seen_conversation_timestamps[cid] = stamp
+                            candidate_cids.append(cid)
                 except Exception:
                     candidate_cids = []
             else:
@@ -666,15 +686,18 @@ class SessionWatchCoordinator:
 
         # 1. Live Progress Card creation or debounced PATCH (skipped for unsolicited `code_auto` unless card already exists)
         if rest_client is not None and channel_id and (not is_auto_watch or progress_msg_id):
+            adapter = self._bridge._channel_adapter_for(rest_client)
             embed = build_live_progress_embed(snapshot)
             if is_terminal:
                 if progress_msg_id:
                     try:
-                        await rest_client.edit_message(
+                        await adapter.upsert_progress(
                             channel_id,
-                            progress_msg_id,
-                            embeds=[embed],
-                            components=build_progress_components(None, active=False),
+                            ChannelProgressUpdate(
+                                message_id=progress_msg_id,
+                                embed=embed,
+                                components=build_progress_components(None, active=False),
+                            ),
                         )
                         watch_updates["last_digest_hash"] = digest_hash
                         watch_updates["last_patched_at"] = now
@@ -687,13 +710,16 @@ class SessionWatchCoordinator:
                         )
                 elif not target_turn_missing:
                     try:
-                        sent = await rest_client.send_message(
+                        created_id = await adapter.upsert_progress(
                             channel_id,
-                            embeds=[embed],
-                            components=[],
+                            ChannelProgressUpdate(
+                                message_id=None,
+                                embed=embed,
+                                components=[],
+                            ),
                         )
-                        if sent.get("id"):
-                            progress_msg_id = str(sent["id"])
+                        if created_id:
+                            progress_msg_id = created_id
                             watch_updates["discord_progress_message_id"] = progress_msg_id
                             watch_updates["last_digest_hash"] = digest_hash
                             watch_updates["last_patched_at"] = now
@@ -725,15 +751,18 @@ class SessionWatchCoordinator:
                     components = build_progress_components(stop_binding_id, active=True)
                     if will_send:
                         try:
-                            sent = await rest_client.send_message(
+                            created_id = await adapter.upsert_progress(
                                 channel_id,
-                                embeds=[embed],
-                                components=components,
+                                ChannelProgressUpdate(
+                                    message_id=None,
+                                    embed=embed,
+                                    components=components,
+                                ),
                             )
                             self._patch_backoff_until.pop(watch.watch_id, None)
                             self._patch_failures.pop(watch.watch_id, None)
-                            if sent.get("id"):
-                                progress_msg_id = str(sent["id"])
+                            if created_id:
+                                progress_msg_id = created_id
                                 watch_updates["discord_progress_message_id"] = progress_msg_id
                                 watch_updates["last_digest_hash"] = digest_hash
                                 watch_updates["last_patched_at"] = now
@@ -749,11 +778,13 @@ class SessionWatchCoordinator:
                             _LOGGER.warning("Could not create progress card for watch %s", watch.watch_id, exc_info=True)
                     elif will_edit and progress_msg_id:
                         try:
-                            await rest_client.edit_message(
+                            await adapter.upsert_progress(
                                 channel_id,
-                                progress_msg_id,
-                                embeds=[embed],
-                                components=components,
+                                ChannelProgressUpdate(
+                                    message_id=progress_msg_id,
+                                    embed=embed,
+                                    components=components,
+                                ),
                             )
                             self._patch_backoff_until.pop(watch.watch_id, None)
                             self._patch_failures.pop(watch.watch_id, None)
@@ -903,6 +934,11 @@ class DiscordBridgeService:
         self._runners: dict[str, _UserDiscordRunner] = {}
         self._disconnected_statuses: dict[str, DiscordRuntimeStatus] = {}
         self._friend_locks: dict[str, asyncio.Lock] = {}
+        self._registered_command_hashes: set[tuple[str, str, str]] = set()
+        self.channel_router = ChannelConversationRouter(
+            discord_store=self.discord_store,
+            chat_store=self.chat_store,
+        )
         self._lifecycle_lock = asyncio.Lock()
         self._started = False
         self._user_stopped_watches: set[str] = set()
@@ -925,6 +961,9 @@ class DiscordBridgeService:
     def _get_rest_client(self, user_id: str) -> DiscordRestClient | None:
         runner = self._runners.get(user_id)
         return runner.rest_client if runner is not None else None
+
+    def _channel_adapter_for(self, rest_client: DiscordRestClient) -> DiscordChannelAdapter:
+        return DiscordChannelAdapter(rest_client)
 
     def _managed_root_for(self, user_id: str) -> Path:
         if self._workspace_root is not None:
@@ -1188,6 +1227,18 @@ class DiscordBridgeService:
         runner = self._runners.get(user_id)
         if runner is not None and updated_cfg is not None:
             runner.config = updated_cfg
+        if app_id and runner is not None and hasattr(runner.rest_client, "register_application_commands"):
+            schema_hash = slash_commands_schema_hash(SLASH_COMMAND_DEFINITIONS)
+            reg_key = (app_id, "", schema_hash)
+            if reg_key not in self._registered_command_hashes:
+                try:
+                    await runner.rest_client.register_application_commands(
+                        app_id,
+                        SLASH_COMMAND_DEFINITIONS,
+                    )
+                    self._registered_command_hashes.add(reg_key)
+                except Exception:
+                    _LOGGER.warning("Could not register Discord slash commands for app_id=%s", app_id, exc_info=True)
 
     # ------------------------------------------------------------------
     # Inbound MESSAGE_CREATE -> Orin Friend
@@ -1224,14 +1275,26 @@ class DiscordBridgeService:
             )
             return None
 
-        # 3. Validate DM (guild_id is None) or allowed channel
+        # 3. Validate DM (guild_id is None) or allowed channel (or thread under allowed channel)
         channel_id = str(data.get("channel_id") or "").strip()
         if not channel_id:
             return None
         guild_id = data.get("guild_id")
         is_dm = guild_id is None or str(guild_id).strip() == ""
-        if not is_dm and channel_id not in config.allowed_channel_ids:
+        thread_obj = data.get("thread") if isinstance(data.get("thread"), Mapping) else {}
+        channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
+        parent_channel_id = str(
+            data.get("parent_id")
+            or channel_obj.get("parent_id")
+            or thread_obj.get("parent_id")
+            or ""
+        ).strip()
+        if not is_dm and channel_id not in config.allowed_channel_ids and (
+            not parent_channel_id or parent_channel_id not in config.allowed_channel_ids
+        ):
             return None
+        route_channel_id = parent_channel_id or channel_id
+        route_thread_id = channel_id if parent_channel_id else ""
 
         # 4. Update default_notify_channel_id if changed
         if channel_id != config.default_notify_channel_id:
@@ -1265,8 +1328,16 @@ class DiscordBridgeService:
         if not raw_content and not attachments_list:
             return None
 
-        # 5. Serialize turns and attachment staging on the Orin Friend conversation with per-user lock
-        friend_lock = self._friend_lock_for(user_id)
+        # 5. Resolve routed conversation (DM -> Friend; channel/thread -> persisted route) and lock per conversation
+        routed_conv = await asyncio.to_thread(
+            self._resolve_channel_conversation,
+            user_id=user_id,
+            channel_id=route_channel_id,
+            thread_id=route_thread_id,
+            is_dm=is_dm,
+        )
+        routed_cid = str(routed_conv["conversation_id"])
+        friend_lock = self.channel_router.lock_for(routed_cid)
         async with friend_lock:
             staged_upload_ids: list[str] = []
             non_audio_staged_count = 0
@@ -1330,7 +1401,7 @@ class DiscordBridgeService:
                         raise DiscordAttachmentError(
                             f"O arquivo `{filename}` excede o orçamento total de anexos por mensagem ({total_limit} bytes)."
                         )
-                    file_bytes = await rest_client.download_attachment(att_url, max_bytes=remaining_budget)
+                    file_bytes = await self._channel_adapter_for(rest_client).fetch_audio(att_url, max_bytes=remaining_budget)
                     total_downloaded_bytes += len(file_bytes)
 
                     classified_kind: str | None = None
@@ -1402,10 +1473,12 @@ class DiscordBridgeService:
                 audio_errors=audio_errors,
             )
 
-            friend_conv = await asyncio.to_thread(self._ensure_friend_conversation_with_model, user_id)
+            friend_conv = routed_conv
             friend_cid = str(friend_conv["conversation_id"])
-            provider = str(friend_conv["provider"])
-            model_id = str(friend_conv["model_id"])
+            provider = str(friend_conv.get("provider") or "")
+            model_id = str(friend_conv.get("model_id") or "")
+            if not provider or not model_id:
+                provider, model_id = await asyncio.to_thread(self._resolve_configured_friend_model, user_id)
 
             # Wait if there is already a turn running/queued on the PC for Orin Friend
             await self._wait_for_active_friend_turns(
@@ -1582,6 +1655,48 @@ class DiscordBridgeService:
 
         composed = "\n\n".join(p for p in parts if p.strip()).strip()
         return composed or DEFAULT_ATTACHMENT_ONLY_PROMPT
+
+    def _resolve_channel_conversation(
+        self,
+        *,
+        user_id: str,
+        channel_id: str,
+        thread_id: str = "",
+        is_dm: bool = True,
+    ) -> dict[str, Any]:
+        def _create_channel_conv(uid: str, ch: str, th: str) -> dict[str, Any]:
+            provider, model_id = self._resolve_configured_friend_model(uid)
+            title = f"Discord #{ch}" + (f" ({th})" if th else "")
+            if hasattr(self.chat_store, "create_conversation"):
+                created = self.chat_store.create_conversation(
+                    user_id=uid,
+                    title=title,
+                    provider=provider,
+                    model_id=model_id,
+                    mode="chat",
+                )
+                return dict(created)
+            receipt = self.chat_store.create(
+                user_id=uid,
+                message=f"Conversa iniciada para {title}",
+                provider=provider,
+                model_id=model_id,
+                idempotency_key=f"discord:channel:init:{uid}:{ch}:{th}:{uuid4().hex}",
+                code_mode="chat",
+            )
+            conv = dict(self.chat_store.get(receipt.conversation_id, uid))
+            conv.setdefault("provider", provider)
+            conv.setdefault("model_id", model_id)
+            return conv
+
+        return self.channel_router.resolve_conversation(
+            user_id=user_id,
+            channel_id=channel_id,
+            thread_id=thread_id,
+            is_dm=is_dm,
+            ensure_friend_fn=self._ensure_friend_conversation_with_model,
+            create_channel_conversation_fn=_create_channel_conv,
+        )
 
     def _ensure_friend_conversation_with_model(self, user_id: str) -> dict[str, Any]:
         """Ensure the singleton Orin Friend conversation and verify its `(provider, model_id)` is configured."""
@@ -2013,31 +2128,28 @@ class DiscordBridgeService:
         if outgoing_files and attached_tokens:
             cleaned_text = strip_attached_workspace_links(cleaned_text, attached_tokens)
 
-        chunks = split_discord_markdown(cleaned_text)
-
         turn_state = str(target_turn.get("state") or conversation_snapshot.get("state") or "").strip().lower()
-        if not chunks and not outgoing_files:
+        delivery_text = cleaned_text
+        if not split_discord_markdown(delivery_text) and not outgoing_files:
             if turn_state in {"failed", "error"}:
                 err_code = str(target_turn.get("error") or target_turn.get("error_code") or "falha na execução").strip()
-                chunks = [f"⚠️ Não foi possível concluir o turno do Orin Friend ({err_code})."]
+                delivery_text = f"⚠️ Não foi possível concluir o turno do Orin Friend ({err_code})."
             elif turn_state != "waiting_user":
-                chunks = ["✅ Concluído."]
+                delivery_text = "✅ Concluído."
 
-        for idx, chunk in enumerate(chunks):
-            is_first = idx == 0
-            is_last = idx == len(chunks) - 1
-            await rest_client.send_message(
+        adapter = self._channel_adapter_for(rest_client)
+        if delivery_text.strip():
+            await adapter.send_text(
                 channel_id,
-                content=chunk,
-                files=outgoing_files if is_last and outgoing_files else None,
-                reply_to_message_id=reply_to_message_id if is_first else None,
+                delivery_text,
+                reply_to_message_id=reply_to_message_id,
+                attachments=outgoing_files,
             )
-
-        if not chunks and outgoing_files:
-            await rest_client.send_message(
+        elif outgoing_files:
+            await adapter.send_attachments(
                 channel_id,
-                content="",
-                files=outgoing_files,
+                outgoing_files,
+                caption="",
                 reply_to_message_id=reply_to_message_id,
             )
 
@@ -2424,6 +2536,41 @@ class DiscordBridgeService:
             except Exception:
                 _LOGGER.debug("Could not send unauthorized interaction ACK", exc_info=True)
             return {"status": "unauthorized"}
+
+        guild_id = data.get("guild_id")
+        is_dm_interaction = guild_id is None or str(guild_id).strip() == ""
+        # B-15: fail-closed on guild channels when allowed_channel_ids is empty (DM-only bot),
+        # matching handle_message_create exactly.
+        if not is_dm_interaction:
+            inter_channel_id = str(data.get("channel_id") or "").strip()
+            inter_channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
+            inter_parent_id = str(inter_channel_obj.get("parent_id") or "").strip()
+            if (
+                not config.allowed_channel_ids
+                or (
+                    inter_channel_id not in config.allowed_channel_ids
+                    and (not inter_parent_id or inter_parent_id not in config.allowed_channel_ids)
+                )
+            ):
+                try:
+                    await rest_client.ack_interaction(
+                        interaction_id,
+                        interaction_token,
+                        response_type=4,
+                        data={"content": "Canal não autorizado.", "flags": 64},
+                    )
+                except Exception:
+                    _LOGGER.debug("Could not send unauthorized channel interaction ACK", exc_info=True)
+                return {"status": "unauthorized_channel"}
+
+        if int(data.get("type") or 0) == 2:
+            return await handle_slash_command(
+                self,
+                user_id=user_id,
+                data=data,
+                config=config,
+                rest_client=rest_client,
+            )
 
         interaction_data = data.get("data") if isinstance(data.get("data"), Mapping) else {}
         component_type = int(interaction_data.get("component_type") or 2)
@@ -2853,30 +3000,85 @@ class DiscordBridgeService:
         decision: str,
         workspace_root_hint: str | None = None,
     ) -> dict[str, Any]:
-        eff_decision = decision if decision in {"allow_once", "allow_always", "deny"} else "deny"
+        from agentos.code_mode.permissions import PermissionDecisionNotAllowedError
+
+        eff_decision = decision if decision in {"allow_once", "allow_conversation", "allow_always", "deny"} else "deny"
         conv = self.chat_store.get(conversation_id, user_id)
         candidate_roots = self._candidate_workspace_roots(user_id, conversation_id, conv, workspace_root_hint)
 
+        resolved: dict[str, Any] | None = None
         # Find the request file across candidate roots
-        for root in candidate_roots:
-            broker = ToolPermissionBroker(root)
-            if request_id:
-                req = broker.get_request(request_id)
-                if req is not None:
-                    return broker.resolve_request(request_id, decision=eff_decision)  # type: ignore[arg-type]
-            else:
-                pending = self._scan_pending_permissions_in_root(root, conversation_id)
-                if pending:
-                    target_id = str(pending[-1].get("request_id") or "")
-                    if target_id:
-                        return broker.resolve_request(target_id, decision=eff_decision)  # type: ignore[arg-type]
+        try:
+            for root in candidate_roots:
+                broker = ToolPermissionBroker(root)
+                if request_id:
+                    req = broker.get_request(request_id)
+                    if req is not None:
+                        req_turn_id = str(req.get("turn_id") or "").strip()
+                        resolved = broker.resolve_request(
+                            request_id,
+                            decision=eff_decision,  # type: ignore[arg-type]
+                            expected_conversation_id=conversation_id,
+                            expected_turn_id=req_turn_id,
+                        )
+                        break
+                else:
+                    pending = self._scan_pending_permissions_in_root(root, conversation_id)
+                    if pending:
+                        target_id = str(pending[-1].get("request_id") or "")
+                        target_turn_id = str(pending[-1].get("turn_id") or "").strip()
+                        if target_id:
+                            resolved = broker.resolve_request(
+                                target_id,
+                                decision=eff_decision,  # type: ignore[arg-type]
+                                expected_conversation_id=conversation_id,
+                                expected_turn_id=target_turn_id,
+                            )
+                            break
 
-        # Fallback: if request_id was given and the first candidate root exists, try resolving directly
-        if candidate_roots and request_id:
-            broker = ToolPermissionBroker(candidate_roots[0])
-            return broker.resolve_request(request_id, decision=eff_decision)  # type: ignore[arg-type]
+            # Fallback: if request_id was given and the first candidate root exists, try resolving directly
+            if resolved is None and candidate_roots and request_id:
+                broker = ToolPermissionBroker(candidate_roots[0])
+                req = broker.get_request(request_id) or {}
+                resolved = broker.resolve_request(
+                    request_id,
+                    decision=eff_decision,  # type: ignore[arg-type]
+                    expected_conversation_id=conversation_id,
+                    expected_turn_id=str(req.get("turn_id") or "").strip(),
+                )
+        except PermissionDecisionNotAllowedError:
+            return {
+                "status": "rejected",
+                "decision": eff_decision,
+                "allowed": False,
+                "error_code": "STANDING_RULE_NOT_ALLOWED",
+                "message": "Esta ação aceita apenas permitir uma vez (allow_once) ou negar (deny).",
+            }
 
-        raise LookupError(f"Permission request '{request_id}' not found for conversation '{conversation_id}'")
+        if resolved is None:
+            raise LookupError(f"Permission request '{request_id}' not found for conversation '{conversation_id}'")
+
+        if hasattr(self.chat_store, "record_permission_resolved"):
+            try:
+                self.chat_store.record_permission_resolved(
+                    conversation_id=conversation_id,
+                    turn_id=str(resolved.get("turn_id") or "") or None,
+                    request_id=str(resolved.get("request_id") or request_id),
+                    tool_name=str(resolved.get("tool_name") or ""),
+                    decision=str(resolved.get("decision") or eff_decision),
+                    channel="discord",
+                    actor_id=user_id,
+                    actor_kind="user",
+                    rule=resolved.get("persisted_rule") or resolved.get("rule"),
+                    layer="human_approval",
+                    attempt_id=resolved.get("attempt_id"),
+                    initiator_kind=str(resolved.get("initiator_kind") or "person"),
+                    reason=resolved.get("reason"),
+                    user_id=user_id,
+                )
+            except Exception:
+                pass
+        return resolved
 
     def _submit_plan_decision(
         self,
@@ -3213,6 +3415,35 @@ class DiscordBridgeService:
                     found.append({**data, "request_id": req_id, "_workspace_root": str(root)})
         return found
 
+    def _load_lightweight_session_state(
+        self,
+        user_id: str,
+        conversation_id: str,
+    ) -> dict[str, Any] | None:
+        """Load conversation header + interactive state without calling full ``chat_store.get()`` (R-27)."""
+        engine = getattr(self.chat_store, "_engine", None)
+        get_header = getattr(self.chat_store, "get_header", None)
+        if engine is None or not callable(get_header):
+            return None
+        from agentos.conversations.snapshot_queries import query_pending_interactive_state
+
+        header = get_header(conversation_id, user_id)
+        if not isinstance(header, Mapping):
+            return None
+        interactive = query_pending_interactive_state(engine, conversation_id, user_id)
+        last_msg = interactive.get("last_assistant_message")
+        pending_q = interactive.get("pending_queue_contents") or ()
+        return {
+            **header,
+            "turns": interactive.get("turns") or (),
+            "messages": [last_msg] if isinstance(last_msg, Mapping) else [],
+            "activities": interactive.get("activities") or (),
+            "_lightweight_loaded": True,
+            "_has_pending_answer_in_queue": any(
+                str(item or "").lstrip().startswith(AGENT_ANSWERS_HEADER) for item in pending_q
+            ),
+        }
+
     def _inspect_conversation_by_id(
         self,
         user_id: str,
@@ -3221,7 +3452,11 @@ class DiscordBridgeService:
         conv: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if conv is None:
-            conv = self.chat_store.get(conversation_id, user_id)
+            light = self._load_lightweight_session_state(user_id, conversation_id)
+            if light is not None:
+                conv = light
+            else:
+                conv = self.chat_store.get(conversation_id, user_id)
         if not isinstance(conv, Mapping):
             return {}
         watch_stub = FriendSessionWatch(
@@ -3254,7 +3489,8 @@ class DiscordBridgeService:
     ) -> dict[str, Any] | None:
         if conv is None:
             try:
-                conv = self.chat_store.get(watch.target_conversation_id, watch.user_id)
+                light = self._load_lightweight_session_state(watch.user_id, watch.target_conversation_id)
+                conv = light if light is not None else self.chat_store.get(watch.target_conversation_id, watch.user_id)
             except ApplicationNotFoundError:
                 return {"missing_conversation": True}
             except Exception:
@@ -3292,9 +3528,12 @@ class DiscordBridgeService:
         conv_state = str(conv.get("state") or turn_state).strip().lower()
 
         activities: list[dict[str, Any]] = []
-        has_pending_answer_in_queue = False
+        has_pending_answer_in_queue = bool(conv.get("_has_pending_answer_in_queue", False))
         engine = getattr(self.chat_store, "_engine", None)
-        if engine is not None:
+        if conv.get("_lightweight_loaded"):
+            if isinstance(conv.get("activities"), Sequence):
+                activities = [dict(a) for a in conv.get("activities") if isinstance(a, Mapping)]
+        elif engine is not None:
             try:
                 with engine.connect() as conn:
                     rows = (
@@ -3865,19 +4104,20 @@ class DiscordBridgeService:
             "conversation_id": target_conversation_id,
         }
         embed, components = build_decision_card(prompt_data, bindings)
+        adapter = self._channel_adapter_for(rest_client)
         try:
-            sent = await rest_client.send_message(
-                channel_id,
-                embeds=[embed],
-                components=components,
+            msg_id = (
+                await adapter.publish_decision_card(
+                    channel_id,
+                    ChannelDecisionCard(embed=embed, components=components),
+                )
+                or ""
             )
         except Exception:
             _LOGGER.warning("Could not send decision card to Discord channel %s", channel_id, exc_info=True)
             if raise_on_error:
                 raise
             return None
-
-        msg_id = str(sent.get("id") or "").strip()
         if msg_id and bindings:
             await asyncio.to_thread(
                 self.discord_store.attach_binding_message,

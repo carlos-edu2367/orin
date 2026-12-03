@@ -376,7 +376,14 @@ def test_http_transport_dispatches_bridge_to_claude_cli_provider(
 
 
 def test_cli_slots_respects_env_limit_or_unlimited() -> None:
-    unlimited = CliSlots.from_env({})
+    from agentos.providers.cli_queue import DEFAULT_MAX_CLI_PROCESSES
+
+    default_slots = CliSlots.from_env({})
+    assert default_slots.limit == DEFAULT_MAX_CLI_PROCESSES
+    assert default_slots.acquire() is True
+    default_slots.release()
+
+    unlimited = CliSlots.from_env({"ORIN_CLI_MAX_PROCESSES": "0"})
     assert unlimited.limit is None
     assert unlimited.acquire() is True
     unlimited.release()

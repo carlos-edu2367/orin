@@ -92,6 +92,8 @@ class DiskSkill:
     digest: str = ""
     version: str | None = None
     tags: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    description_pt: str | None = None
     capabilities: tuple[str, ...] = ()
     when_to_use: tuple[str, ...] = ()
     when_not_to_use: tuple[str, ...] = ()
@@ -138,19 +140,21 @@ def _score_disk_skill(skill: DiskSkill, wanted: set[str], raw_query: str) -> flo
         return 0.0
     name_terms = _terms(skill.name.replace("-", " ").replace(":", " ").replace("_", " "))
     name_terms.add(skill.name.lower())
-    desc_terms = _terms(skill.description)
+    desc_terms = _terms(skill.description) | _terms(skill.description_pt or "")
+    alias_terms = _terms(" ".join(skill.aliases)) | {a.lower() for a in skill.aliases}
     tag_terms = {tag.lower() for tag in skill.tags}
     cap_terms = {cap.lower() for cap in skill.capabilities}
     use_terms = _terms(" ".join(skill.when_to_use))
     score = (
         6.0 * len(wanted & name_terms)
+        + 8.0 * len(wanted & alias_terms)
         + 8.0 * len(wanted & tag_terms)
         + 5.0 * len(wanted & cap_terms)
         + 4.0 * len(wanted & use_terms)
         + 3.0 * len(wanted & desc_terms)
     )
     query_lower = raw_query.lower()
-    if skill.name.lower() in query_lower:
+    if skill.name.lower() in query_lower or any(alias.lower() in query_lower for alias in skill.aliases if alias):
         score += 12.0
     return score
 
@@ -332,6 +336,8 @@ def parse_disk_skill(path: Path, *, name: str, origin: str, kind: str) -> DiskSk
         digest=hashlib.sha256(data).hexdigest(),
         version=version,
         tags=_string_list(meta.get("tags")),
+        aliases=_string_list(meta.get("aliases")),
+        description_pt=_optional(meta.get("description_pt") or meta.get("description-pt"), MAX_DESCRIPTION_CHARS),
         capabilities=_string_list(meta.get("capabilities")),
         when_to_use=_string_list(meta.get("when_to_use") or meta.get("when-to-use")),
         when_not_to_use=_string_list(meta.get("when_not_to_use") or meta.get("when-not-to-use")),

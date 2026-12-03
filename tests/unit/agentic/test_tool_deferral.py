@@ -4,7 +4,7 @@ import pytest
 
 from agentos.agentic.agent_tools import AgentToolset, ConversationWorkspace, ToolOutcome
 from agentos.agentic.runtime import AgenticTurnRuntime
-from agentos.agentic.tool_deferral import ALWAYS_LOADED_CODE_TOOLS
+from agentos.agentic.tool_deferral import ALWAYS_LOADED_CODE_TOOLS, DEFERRED_TOOLS
 
 
 def _names(runtime: AgenticTurnRuntime) -> set[str]:
@@ -68,3 +68,26 @@ def test_env_off_publishes_the_whole_code_mode_set(
 def test_deferral_can_be_turned_off_per_call(toolset: AgentToolset, runtime: AgenticTurnRuntime) -> None:
     names = {s["function"]["name"] for s in runtime._tool_schemas({"code_mode": "code"}, allow_deferral=False)}
     assert "fetch_url" in names
+
+
+def test_memory_and_skill_core_tools_are_always_loaded_and_management_tools_stay_deferred(tmp_path) -> None:
+    assert {"remember", "recall", "use_skill", "search_skills"} <= ALWAYS_LOADED_CODE_TOOLS
+    assert {"create_skill", "edit_skill", "list_skills", "read_skill_resource"} <= DEFERRED_TOOLS
+    assert not ({"remember", "recall", "use_skill", "search_skills"} & DEFERRED_TOOLS)
+
+    ts = AgentToolset(
+        ConversationWorkspace(tmp_path, "c-mem-skills"),
+        code_mode_active=True,
+        run_subagent=lambda **_: ToolOutcome("succeeded", "ok", "ok", {}),
+        check_subagent=lambda **_: ToolOutcome("succeeded", "ok", "ok", {}),
+        retrieval=object(),
+        memory=object(),
+        skills=object(),
+        skill_library=object(),
+        skill_user_id="user-1",
+    )
+    rt = AgenticTurnRuntime(store=object(), provider=object(), toolset=ts)
+    published = _names(rt)
+    assert {"remember", "recall", "use_skill", "search_skills"} <= published
+    assert {"create_skill", "edit_skill", "list_skills", "read_skill_resource"} <= ts.deferred_tool_names
+    assert not ({"remember", "recall", "use_skill", "search_skills"} & ts.deferred_tool_names)

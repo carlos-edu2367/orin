@@ -79,6 +79,12 @@ def test_anthropic_api_turn_keeps_tool_deferral_in_code_prompt(tmp_path: Path) -
     assert session.toolset._allow_deferral is True
     assert len(session.toolset.deferred_tool_names) > 0
     assert "Other tools load on demand:" in session._system_prompt
+    deferred_line = next(
+        line for line in session._system_prompt.splitlines() if "Other tools load on demand:" in line
+    )
+    for eager_name in ("remember", "recall", "use_skill", "search_skills"):
+        assert eager_name not in session.toolset.deferred_tool_names
+        assert eager_name not in deferred_line
 
 
 def test_subagent_receives_allow_deferral_for_its_own_provider(tmp_path: Path) -> None:

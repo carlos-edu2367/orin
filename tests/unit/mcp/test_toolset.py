@@ -58,8 +58,10 @@ def test_invoking_a_definition_calls_the_remote_tool_with_its_bare_name():
     outcome = provider.definitions()[0].handler(q="roadmap")
     assert client.calls == [("search", {"q": "roadmap"})]
     assert outcome.status == "succeeded"
-    assert outcome.content == "ok"
+    assert "<mcp-" in outcome.content
+    assert "\nok\n</mcp-" in outcome.content
     assert outcome.payload["mcp_server"] == "notion"
+    assert outcome.payload["untrusted_external"] is True
 
 
 def test_a_server_side_tool_error_becomes_a_failed_outcome():
@@ -193,6 +195,12 @@ def test_a_lost_sign_in_becomes_a_reauth_outcome():
     assert outcome.status == "failed"
     assert outcome.error_code == "MCP_REAUTH_REQUIRED"
     assert "Reconecte" in outcome.content
+    reauth = outcome.payload.get("mcp_reauth")
+    assert isinstance(reauth, dict)
+    assert reauth["server_id"] == "s1"
+    assert reauth["display_name"] == "Auryly"
+    assert reauth["state"] == "reauth_required"
+    assert reauth["oauth_start_url"] == "/v1/mcp/servers/s1/oauth/start"
 
 
 def test_calls_to_one_server_never_overlap():
@@ -238,8 +246,9 @@ def test_large_mcp_result_is_not_truncated_at_12k_chars():
     large_json = '{"steps": "' + ("x" * 45_000) + '"}'
     client.result = McpCallResult(content=({"type": "text", "text": large_json},), is_error=False)
     outcome = _provider(client).definitions()[0].handler(q="funnel")
-    assert len(outcome.content) == len(large_json)
-    assert outcome.content.endswith('"}')
+    assert large_json in outcome.content
+    assert len(outcome.content) >= len(large_json)
+    assert outcome.payload["untrusted_external"] is True
 
 
 def test_failed_initialize_closes_the_unregistered_client():
@@ -324,7 +333,9 @@ def test_provider_exposes_server_summaries_and_inspection():
     assert hits[0].qualified_name == "mcp__notion__create_page"
 
 
-def _browser_config(*, args: tuple[str, ...] = ("-y", "@playwright/mcp@latest")) -> McpServerConfig:
+def _browser_config(*, args: tuple[str, ...] | None = None) -> McpServerConfig:
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     return McpServerConfig(
         server_id="pw-1",
         user_id="u1",
@@ -332,7 +343,7 @@ def _browser_config(*, args: tuple[str, ...] = ("-y", "@playwright/mcp@latest"))
         display_name="Playwright",
         transport=McpTransport.STDIO,
         command="npx",
-        args=args,
+        args=args if args is not None else ("-y", PLAYWRIGHT_MCP_PACKAGE),
         state=McpServerState.ACTIVE,
     )
 
@@ -383,12 +394,14 @@ def test_browser_server_opens_distinct_sessions_for_main_and_subagents_with_isol
     sub1_agent, sub1_cfg, sub1_client = created_configs[1]
     sub2_agent, sub2_cfg, sub2_client = created_configs[2]
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     assert main_agent is None
-    assert main_cfg.args == ("-y", "@playwright/mcp@latest")
+    assert main_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE)
     assert sub1_agent == "agent:sub-1"
-    assert sub1_cfg.args == ("-y", "@playwright/mcp@latest", "--isolated")
+    assert sub1_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")
     assert sub2_agent == "agent:sub-2"
-    assert sub2_cfg.args == ("-y", "@playwright/mcp@latest", "--isolated")
+    assert sub2_cfg.args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")
     assert len({id(main_client), id(sub1_client), id(sub2_client)}) == 3
     assert len(sub1_client.calls) == 2
 
@@ -402,9 +415,11 @@ def test_subagent_browser_session_does_not_duplicate_isolated_flag():
         seen_args.append(config.args)
         return FakeClient()
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     tools = (McpToolDescriptor(name="browser_snapshot", description="Snapshot", input_schema={"type": "object"}),)
     provider = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--isolated")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")), tools, {})],
         client_factory=factory,
     )
     handler = provider.definitions()[0].handler
@@ -412,7 +427,7 @@ def test_subagent_browser_session_does_not_duplicate_isolated_flag():
     with bind_agent_id("agent:sub-1"):
         assert handler().status == "succeeded"
 
-    assert seen_args == [("-y", "@playwright/mcp@latest", "--isolated")]
+    assert seen_args == [("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")]
 
 
 def test_parallel_subagent_browser_calls_do_not_block_each_other():
@@ -710,8 +725,10 @@ def test_browser_server_starts_in_the_workspace_and_writes_its_files_under_it(tm
     tools = (McpToolDescriptor(name="browser_take_screenshot", description="Shot", input_schema={"type": "object"}),)
     workspace = tmp_path / "project"
     workspace.mkdir()
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     provider = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--isolated")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated")), tools, {})],
         client_factory=factory,
         workspace_root=workspace,
     )
@@ -751,17 +768,21 @@ def test_browser_session_is_keyed_by_the_workspace_and_a_server_that_names_its_o
     assert provider.open_session_count == 2
     assert [config.cwd for config in seen] == [str(first), str(second)]
 
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     custom: list[McpServerConfig] = []
     pinned = McpToolProvider(
-        [(_browser_config(args=("-y", "@playwright/mcp@latest", "--output-dir", "/own/out")), tools, {})],
+        [(_browser_config(args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--output-dir", "/own/out")), tools, {})],
         client_factory=lambda config, secrets: (custom.append(config), FakeClient())[1],
         workspace_root=first,
     )
     assert pinned.definitions()[0].handler().status == "succeeded"
-    assert custom[0].args == ("-y", "@playwright/mcp@latest", "--output-dir", "/own/out")
+    assert custom[0].args == ("-y", PLAYWRIGHT_MCP_PACKAGE, "--output-dir", "/own/out")
 
 
 def test_without_a_workspace_and_for_other_servers_the_config_is_unchanged(tmp_path):
+    from agentos.mcp.toolset import PLAYWRIGHT_MCP_PACKAGE
+
     seen: list[McpServerConfig] = []
 
     def factory(config: McpServerConfig, secrets):
@@ -771,7 +792,7 @@ def test_without_a_workspace_and_for_other_servers_the_config_is_unchanged(tmp_p
     tools = (McpToolDescriptor(name="browser_snapshot", description="Snap", input_schema={"type": "object"}),)
     plain = McpToolProvider([(_browser_config(), tools, {})], client_factory=factory)
     assert plain.definitions()[0].handler().status == "succeeded"
-    assert seen[0].cwd is None and seen[0].args == ("-y", "@playwright/mcp@latest")
+    assert seen[0].cwd is None and seen[0].args == ("-y", PLAYWRIGHT_MCP_PACKAGE)
 
     other_tools = (McpToolDescriptor(name="read", description="Read", input_schema={"type": "object"}),)
     other = McpToolProvider(

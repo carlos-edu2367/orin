@@ -105,3 +105,27 @@ def test_bash_ask_rules_also_ask_for_powershell(tmp_path: Path) -> None:
 def test_bash_allow_rules_still_do_not_cross_over(tmp_path: Path) -> None:
     engine = _engine(tmp_path, {"allow": ["Bash(git status:*)"]})
     assert engine.decide("powershell", {"command": "git status"}, "ask_permissions").behavior == "ask"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status 'a\u2019 ; echo PWNED ; echo \u2018b'",
+        'git status "a\u201d ; echo PWNED ; echo \u201cb"',
+        "git status 'a\u201a ; echo PWNED ; echo \u201bb'",
+        'git status "a\u201e ; echo PWNED ; echo \u201cb"',
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -c whoami",
+    ],
+)
+def test_typographic_quotes_inside_strings_and_windows_nested_shell_are_complex(command: str) -> None:
+    analysis = analyze_powershell(command)
+    assert analysis.complex is True
+
+
+def test_trailing_control_operators_are_not_single_simple_command() -> None:
+    from agentos.permissions.shell import is_single_simple_command
+
+    for cmd in ("git status ;", "git status |"):
+        analysis = analyze_powershell(cmd)
+        assert analysis.has_control_operator is True
+        assert is_single_simple_command(analysis) is False

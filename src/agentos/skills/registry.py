@@ -100,7 +100,14 @@ class SkillRegistry:
         if not candidates:
             suffix = f"@{version}" if version else ""
             raise SkillNotFound(f"skill '{skill_id}{suffix}' was not found")
-        candidates.sort(key=lambda item: (_SCOPE_ORDER[item.scope], self._version_key(item.version)), reverse=True)
+        candidates.sort(
+            key=lambda item: (
+                1 if (item.package_path is not None and item.source.value == "imported") else 0,
+                _SCOPE_ORDER[item.scope],
+                self._version_key(item.version),
+            ),
+            reverse=True,
+        )
         return candidates[0]
 
     def metadata(self, skill_id: str, *, version: str | None = None, scope: SkillScope | None = None, available_tools: Collection[str] = ()) -> SkillMetadata:

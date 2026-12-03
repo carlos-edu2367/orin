@@ -5,7 +5,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from .models import _APPROVAL_RAW_KEYS, _TEXT_DELTA_RAW_KEYS, sanitize_public_mapping, sanitize_summary
+from .models import (
+    MAX_FINALIZED_SEGMENTS,
+    MAX_SEGMENT_TEXT_CHARS,
+    _APPROVAL_RAW_KEYS,
+    _TEXT_DELTA_RAW_KEYS,
+    sanitize_public_mapping,
+    sanitize_summary,
+)
 
 
 MAX_ACTIVITY_SUMMARY = 512
@@ -26,6 +33,7 @@ class AgentActivityEventType(StrEnum):
     TOOL_STARTED = "tool.started"
     TOOL_PROGRESSED = "tool.progressed"
     TOOL_FINISHED = "tool.finished"
+    TOOLS_PRUNED_TO_CAP = "tools.pruned_to_cap"
     ARTIFACT_CREATED = "artifact.created"
     FILESYSTEM_READ = "filesystem.read"
     FILESYSTEM_WRITE = "filesystem.write"
@@ -35,6 +43,7 @@ class AgentActivityEventType(StrEnum):
     BROWSER_STARTED = "browser.started"
     BROWSER_NAVIGATED = "browser.navigated"
     BROWSER_ARTIFACT = "browser.artifact"
+    BROWSER_HANDOFF_REQUESTED = "browser.handoff.requested"
     AGENT_CREATED = "agent.created"
     MEMORY_LEARNED = "memory.learned"
     MEMORY_CONFLICT = "memory.conflict"
@@ -55,6 +64,8 @@ class AgentActivityEventType(StrEnum):
     TURN_WAITING_USER = "turn.waiting_user"
     TURN_COMPLETED = "turn.completed"
     TURN_FAILED = "turn.failed"
+    MESSAGE_RESET = "message.reset"
+    ASSISTANT_SEGMENTS_FINALIZED = "assistant.segments_finalized"
     CODE_MODE_ACTIVATED = "code_mode.activated"
     CODE_MODE_STAGE_CHANGED = "code_mode.stage_changed"
     CODE_MODE_PLAN_READY = "code_mode.plan_ready"
@@ -67,6 +78,7 @@ class AgentActivityEventType(StrEnum):
     WORKSPACE_TRUST_REQUIRED = "workspace.trust_required"
     CODE_MODE_BLOCKED = "code_mode.blocked"
     TOOL_PERMISSION_REQUIRED = "tool.permission_required"
+    TOOL_PERMISSION_RESOLVED = "tool.permission_resolved"
     PLUGIN_HOOK_EXECUTED = "plugin.hook_executed"
     NOTIFICATION_PUSHED = "notification.pushed"
     # W6: a question for the SDK host behind `orin code` (its body is in the turn's CLI transcript).
@@ -118,7 +130,16 @@ class ActivityVisibility(StrEnum):
 
 
 _APPROVAL_EVENT_TYPES = frozenset({AgentActivityEventType.CODE_MODE_DECISION_REQUIRED, AgentActivityEventType.TOOL_PERMISSION_REQUIRED})
-_TEXT_DELTA_EVENT_TYPES = frozenset({AgentActivityEventType.ASSISTANT_DELTA, AgentActivityEventType.AGENT_THOUGHT_DELTA})
+_FINALIZED_TEXT_EVENT_TYPES = frozenset({
+    AgentActivityEventType.MESSAGE_RESET,
+    AgentActivityEventType.ASSISTANT_SEGMENTS_FINALIZED,
+})
+_TEXT_DELTA_EVENT_TYPES = frozenset({
+    AgentActivityEventType.ASSISTANT_DELTA,
+    AgentActivityEventType.AGENT_THOUGHT_DELTA,
+    AgentActivityEventType.MESSAGE_RESET,
+    AgentActivityEventType.ASSISTANT_SEGMENTS_FINALIZED,
+})
 _SPEAK_EVENT_TYPES = frozenset({
     AgentActivityEventType.SPEAK_BLOCK_STARTED,
     AgentActivityEventType.SPEAK_DELTA,
@@ -195,7 +216,19 @@ class AgentActivityEvent:
             raw_keys = _SPEAK_RAW_KEYS
         else:
             raw_keys = frozenset()
-        object.__setattr__(self, "payload", sanitize_public_mapping(self.payload, raw_keys=raw_keys))
+        if event_type in _FINALIZED_TEXT_EVENT_TYPES:
+            object.__setattr__(
+                self,
+                "payload",
+                sanitize_public_mapping(
+                    self.payload,
+                    raw_keys=raw_keys,
+                    item_limit=MAX_FINALIZED_SEGMENTS * 8,
+                    text_limit=MAX_SEGMENT_TEXT_CHARS,
+                ),
+            )
+        else:
+            object.__setattr__(self, "payload", sanitize_public_mapping(self.payload, raw_keys=raw_keys))
 
     def __repr__(self) -> str:
         return (

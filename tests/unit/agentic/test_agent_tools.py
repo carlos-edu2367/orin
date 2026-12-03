@@ -171,15 +171,21 @@ def test_code_mode_keeps_push_and_production_publish_behind_the_right_boundaries
     workspace = ConversationWorkspace(tmp_path, "chat_code_publish")
     guarded = AgentToolset(workspace, code_mode_active=True)
 
-    assert guarded.invoke("run_command", {"command": "git push origin main"}).error_code == "CODE_PUSH_CONFIRMATION_REQUIRED"
-    assert guarded.invoke("run_command", {"command": "npm run deploy"}).error_code == "CODE_DEPLOY_CONFIRMATION_REQUIRED"
+    push_res = guarded.invoke("run_command", {"command": "git push origin main"})
+    assert push_res.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert push_res.payload.get("production_kind") == "push"
+    deploy_res = guarded.invoke("run_command", {"command": "npm run deploy"})
+    assert deploy_res.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert deploy_res.payload.get("production_kind") == "deploy"
 
     autonomous = AgentToolset(workspace, code_mode_active=True, code_mode_permits_push=True)
-    assert autonomous.invoke("run_command", {"command": "git push --dry-run"}).error_code != "CODE_PUSH_CONFIRMATION_REQUIRED"
-    assert autonomous.invoke("run_command", {"command": "gh pr create --fill"}).error_code == "CODE_PUSH_CONFIRMATION_REQUIRED"
+    assert autonomous.invoke("run_command", {"command": "git push --dry-run"}).error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    pr_res = autonomous.invoke("run_command", {"command": "gh pr create --fill"})
+    assert pr_res.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert pr_res.payload.get("production_kind") == "push"
 
     full_autonomy = AgentToolset(workspace, code_mode_active=True, code_mode_permits_push=True, code_mode_permits_pr=True)
-    assert full_autonomy.invoke("run_command", {"command": "gh pr create --fill"}).error_code != "CODE_PUSH_CONFIRMATION_REQUIRED"
+    assert full_autonomy.invoke("run_command", {"command": "gh pr create --fill"}).error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
 
 
 def test_web_search_is_absent_without_a_configured_client(toolset: AgentToolset) -> None:
@@ -391,7 +397,8 @@ def test_web_search_redactor_failures_use_a_fixed_safe_error(tmp_path) -> None:
     assert outcome.status == "failed"
     assert outcome.content == "The search provider returned an invalid response."
     assert outcome.summary == "The search provider returned an invalid response."
-    assert outcome.payload == {"tool_kind": "web"}
+    assert outcome.payload.get("tool_kind") == "web"
+    assert set(outcome.payload.keys()) <= {"tool_kind", "attempt_id", "initiator_kind"}
     assert secret not in outcome.content
     assert secret not in outcome.summary
     assert secret not in repr(outcome.payload)

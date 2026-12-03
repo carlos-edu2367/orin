@@ -7,7 +7,10 @@ acquired the durable turn.
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
+import inspect
 import logging
+import os
 import threading
 import time
 from collections.abc import Mapping
@@ -18,7 +21,7 @@ from typing import Callable
 from sqlalchemy import select, update
 
 from agentos.api.contracts import ApplicationConflictError
-from agentos.bootstrap.production import ProductionSettings, activity_cursor_fallback
+from agentos.bootstrap.settings import ProductionSettings, activity_cursor_fallback
 from agentos.agentic.provider_stream import HTTPProviderStreamTransport
 from agentos.agentic.provider_key_fallback import MultiKeyProviderStreamTransport
 from agentos.persistence.postgres.provider_api_keys import PostgresProviderApiKeyAdapter
@@ -55,7 +58,7 @@ from agentos.agentic.session import (
     resolve_child_model_id,
     resolve_effective_workspace_id,
 )
-from agentos.agentic.web_search import search_client_from_environment
+from agentos.agentic.web_search import create_search_client_for_user, search_client_from_environment
 from agentos.retrieval.factory import build_embedder
 from agentos.retrieval.registry import RetrievalRegistry
 from agentos.accounts.store import UserStore
@@ -71,12 +74,14 @@ from agentos.local_workspace import PostgresLocalWorkspaceStore
 from agentos.mcp.auth import McpOAuth
 from agentos.projects.store import PostgresProjectStore
 from agentos.mcp.service import McpServerService
+from agentos.mcp.session_pool import McpSessionPool
 from agentos.mcp.toolset import McpToolProvider
 from agentos.plugins.hook_engine import HookEngine
 from agentos.plugins.fetcher import PluginFetcher
 from agentos.plugins.service import PluginService
 from agentos.profile_files.binding import relative_display
 from agentos.memory.friend_persona import FriendPersonaStore
+from agentos.memory.conflict_adjudicator import ConflictAdjudicator
 from agentos.persistence.postgres.agent_memory import PostgresAgentMemoryStore
 from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
 from agentos.persistence.postgres.conversation_agents import ConversationAgentStore
@@ -114,6 +119,7 @@ from agentos.persistence.postgres.schema import (
     conversation_dispatches,
     conversation_turns,
     media_model_selections,
+    pipeline_runs,
     provider_configurations,
     provider_model_catalog,
     provider_model_favorites,
@@ -143,6 +149,31 @@ from agentos.persistence.sqlite import create_local_engine
 
 
 _LOGGER = logging.getLogger("agentos.workers.chat")
+
+
+@lru_cache(maxsize=256)
+def _cached_callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    try:
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if kwarg in sig.parameters:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
+def _callable_accepts_kwarg(fn: object, kwarg: str) -> bool:
+    target = getattr(fn, "__func__", fn)
+    try:
+        return _cached_callable_accepts_kwarg(target, kwarg)
+    except TypeError:
+        try:
+            sig = inspect.signature(target)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return False
+        return kwarg in sig.parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
 
 CONTEXT_WINDOW_RESERVE_FRACTION = 0.10
 # A million-token window does not need to reserve a hundred thousand tokens.
@@ -191,9 +222,12 @@ class _RuntimeStore:
     def attachments_for_turn(self, turn: dict[str, object]):
         return self._store.attachments_for_turn(turn)
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         self._worker._refresh_heartbeat_if_due()
-        self._store.delta(turn, text)
+        if segment_id is not None and _callable_accepts_kwarg(self._store.delta, "segment_id"):
+            self._store.delta(turn, text, segment_id=segment_id)
+        else:
+            self._store.delta(turn, text)
 
     def reset_assistant_message(self, turn: dict[str, object], *, content: str = "") -> None:
         resetter = getattr(self._store, "reset_assistant_message", None)
@@ -206,15 +240,28 @@ class _RuntimeStore:
             else:
                 resetter(turn)
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(
+        self,
+        turn: dict[str, object],
+        *,
+        failed: bool = False,
+        code: str | None = None,
+        error_message: str | None = None,
+        segments: Sequence[Mapping[str, object]] | None = None,
+    ) -> None:
+        if segments:
+            turn["_finalized_segments"] = list(segments)
         if not self._worker._kernel_manages(turn):
-            self._store.finish(turn, failed=failed, code=code)
+            self._worker._finish_store(turn, failed=failed, code=code, error_message=error_message, segments=segments)
 
     def exclude_from_context(self, turn: dict[str, object]) -> None:
         # Not gated on kernel management: the erasure must happen on every path that blocked the prompt.
         excluder = getattr(self._store, "exclude_from_context", None)
         if callable(excluder):
             excluder(turn)
+
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        self._worker._refresh_heartbeat_if_due()
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
         self._worker._refresh_heartbeat_if_due()
@@ -313,6 +360,12 @@ class _RuntimeStore:
     def has_external_tool_calls(self, conversation_id: str) -> bool:
         checker = getattr(self._store, "has_external_tool_calls", None)
         return bool(checker(conversation_id)) if callable(checker) else False
+
+    def list_completed_conversations_since(self, user_id: str, since: Any, *, limit: int = 50):
+        lister = getattr(self._store, "list_completed_conversations_since", None)
+        if not callable(lister):
+            return []
+        return lister(user_id, since, limit=limit)
 
 
 class _ConversationContextManager:
@@ -455,8 +508,18 @@ class ChatWorker:
         retrieval_registry: RetrievalRegistry | None = None,
         capabilities: InstanceCapabilities | None = None,
         quota_service: object | None = None,
+        mcp_pool: McpSessionPool | None = None,
     ) -> None:
         self.store, self._executions, self._queries = store, ExecutionApplicationAdapter(store._engine), ExecutionQueryAdapter(store._engine)
+        if (
+            isinstance(store, PostgresChatStore)
+            and getattr(store, "activity_store", None) is None
+            and getattr(getattr(store, "_engine", None), "url", None) is not None
+        ):
+            store.activity_store = PostgresAgenticActivityStore(
+                store._engine,
+                activity_cursor_fallback(store._engine),
+            )
         self._journal = PostgresExecutionJournal(store._engine)
         self._reconciliation_turns: set[str] = set()
         self._kernel_turns: set[str] = set()
@@ -481,6 +544,181 @@ class ChatWorker:
         self._state_lock = threading.Lock()
         self._last_heartbeat_mono: float | None = None
         self._read_states = ConversationReadStates()
+        self._scheduled_chats = None
+        if mcp_pool is not None:
+            self._mcp_pool: McpSessionPool | None = mcp_pool
+            self._owns_mcp_pool = False
+        elif str(os.environ.get("ORIN_MCP_POOL_ENABLED", "1")).strip().lower() not in {"0", "false", "no", "off"}:
+            self._mcp_pool = McpSessionPool()
+            self._owns_mcp_pool = True
+        else:
+            self._mcp_pool = None
+            self._owns_mcp_pool = False
+        if hasattr(store, "_on_scheduled_turn_finished") and getattr(store, "_on_scheduled_turn_finished", None) is None:
+            store._on_scheduled_turn_finished = self._on_scheduled_turn_finished
+
+    def close(self) -> None:
+        """Close worker-owned shared resources such as the MCP session pool."""
+        pool = getattr(self, "_mcp_pool", None)
+        if pool is not None and getattr(self, "_owns_mcp_pool", False):
+            try:
+                pool.close()
+            except Exception:
+                _LOGGER.debug("could not close MCP session pool cleanly", exc_info=True)
+
+    def _get_scheduled_chats(self):
+        if self._scheduled_chats is None:
+            from agentos.scheduler.scheduled_chats import ScheduledChatService
+
+            self._scheduled_chats = ScheduledChatService(self.store._engine)
+        return self._scheduled_chats
+
+    def _finish_store(
+        self,
+        turn: dict[str, object],
+        *,
+        failed: bool = False,
+        code: str | None = None,
+        error_message: str | None = None,
+        segments: Sequence[Mapping[str, object]] | None = None,
+    ) -> None:
+        kwargs: dict[str, object] = {}
+        if failed:
+            kwargs["failed"] = True
+        if code is not None:
+            kwargs["code"] = code
+        if error_message is not None and _callable_accepts_kwarg(self.store.finish, "error_message"):
+            kwargs["error_message"] = error_message
+        effective_segments = segments if segments is not None else turn.get("_finalized_segments")
+        if effective_segments is not None and _callable_accepts_kwarg(self.store.finish, "segments"):
+            kwargs["segments"] = effective_segments
+        self.store.finish(turn, **kwargs)
+
+    def _on_scheduled_turn_finished(
+        self,
+        turn: Mapping[str, object],
+        status: str,
+        code: str | None,
+        error_message: str | None,
+    ) -> None:
+        schedule_id = str(turn.get("scheduled_by_schedule_id") or "").strip()
+        if not schedule_id:
+            return
+        svc = self._get_scheduled_chats()
+        err = (error_message or code or "").strip() or None
+        result = svc.record_turn_outcome(
+            schedule_id,
+            turn_id=str(turn.get("turn_id") or ""),
+            status=status,  # type: ignore[arg-type]
+            error=err,
+        )
+        if not result:
+            return
+        notify_kind = result.get("notify_kind")
+        if notify_kind in {"first_failure", "auto_paused"}:
+            activity_fn = getattr(self.store, "_activity", None)
+            is_auto_pause = notify_kind == "auto_paused"
+            title = (
+                "Agenda pausada automaticamente após falhas seguidas"
+                if is_auto_pause
+                else "Falha na execução de agenda"
+            )
+            summary = (
+                f"A agenda foi pausada após {result.get('consecutive_failures', 10)} falhas seguidas."
+                if is_auto_pause
+                else f"Uma execução agendada falhou ({err or 'erro desconhecido'})."
+            )
+            if callable(activity_fn):
+                from agentos.agentic.events import AgentActivityEventType
+
+                activity_fn(
+                    turn,
+                    AgentActivityEventType.NOTIFICATION_PUSHED,
+                    title,
+                    {
+                        "title": title,
+                        "message": summary,
+                        "schedule_id": schedule_id,
+                        "notify_kind": notify_kind,
+                        "consecutive_failures": result.get("consecutive_failures"),
+                        "auto_paused_reason": result.get("auto_paused_reason"),
+                        "error": result.get("error"),
+                    },
+                )
+            user_id = str(turn.get("user_id") or "").strip()
+            if user_id:
+                self._notify_schedule_failure_discord(
+                    user_id=user_id,
+                    title=title,
+                    summary=summary,
+                    schedule_id=schedule_id,
+                    notify_kind=str(notify_kind),
+                )
+
+    def _notify_schedule_failure_discord(
+        self,
+        *,
+        user_id: str,
+        title: str,
+        summary: str,
+        schedule_id: str,
+        notify_kind: str,
+    ) -> bool:
+        """Optionally push schedule failure/auto-pause notifications to Discord via REST (cross-process, non-blocking)."""
+        try:
+            from agentos.settings.loader import load_effective_settings
+
+            effective = load_effective_settings(None)
+            data = getattr(effective, "data", effective)
+            sched_cfg = data.get("schedules") if isinstance(data, Mapping) else None
+            enabled = bool(sched_cfg.get("notifyDiscordOnFailure", False)) if isinstance(sched_cfg, Mapping) else False
+        except Exception:
+            enabled = False
+        if not enabled:
+            return False
+
+        engine = getattr(self.store, "_engine", None)
+        if engine is None:
+            return False
+
+        try:
+            import asyncio
+            from agentos.discord.rest_client import DiscordRestClient
+            from agentos.discord.store import PostgresDiscordStore
+            from agentos.persistence.provider_secrets import ProviderSecretCipher
+
+            cipher = ProviderSecretCipher.from_environment(required=True)
+            discord_store = PostgresDiscordStore(engine, cipher)
+            config = discord_store.get_config(user_id)
+            token = discord_store.get_decrypted_bot_token(user_id)
+            if not config or not config.enabled or not token:
+                return False
+
+            message = f"**{title}**\n{summary}"
+
+            async def _dispatch() -> bool:
+                async with DiscordRestClient(token) as rest:
+                    channel_id = str(getattr(config, "default_notify_channel_id", "") or "").strip()
+                    if not channel_id:
+                        allowed = tuple(getattr(config, "allowed_discord_user_ids", ()) or ())
+                        if not allowed:
+                            return False
+                        dm = await rest.open_dm(str(allowed[0]))
+                        channel_id = str(dm.get("id") or "").strip() if isinstance(dm, Mapping) else ""
+                        if not channel_id:
+                            return False
+                    await rest.send_message(channel_id, content=message)
+                    return True
+
+            return bool(asyncio.run(asyncio.wait_for(_dispatch(), timeout=5.0)))
+        except Exception as exc:  # noqa: BLE001 - never block or fail the chat worker on network errors
+            _LOGGER.warning(
+                "discord failure notification skipped for schedule %s (%s): %s",
+                schedule_id,
+                notify_kind,
+                exc,
+            )
+            return False
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()
@@ -607,7 +845,7 @@ class ChatWorker:
                     raise AssertionError("unknown conversational Kernel outcome")
             else:
                 result = runtime.run(str(turn_id))
-        except Exception:
+        except Exception as exc:
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
             # local install: the UI shows "failed" with no way to learn why.
@@ -616,7 +854,7 @@ class ChatWorker:
                 self._project(turn, "FAILED", "provider_failed")
             except Exception:
                 _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
-            self.store.finish(turn, failed=True, code="provider_unavailable")
+            self._finish_store(turn, failed=True, code="provider_unavailable", error_message=str(exc)[:512] or "provider_unavailable")
             return
         finally:
             with self._state_lock:
@@ -635,19 +873,20 @@ class ChatWorker:
             if callable(cancel_req) and cancel_req(turn["turn_id"]):
                 result_state = "cancelled"
                 error_code = "TURN_CANCELLED"
+        result_err_msg = getattr(result, "message", None) or error_code
         try:
             if result_state in {"completed", "completed_with_caveats"}:
                 self._project(turn, "COMPLETED", "provider_completed", result_ref=f"conversation-message:{turn['assistant_message_id']}")
                 if kernel_managed:
-                    self.store.finish(turn)
+                    self._finish_store(turn)
             elif result_state == "waiting_user":
                 self._project(turn, "WAITING_USER", "agent_requested_user_input")
                 if kernel_managed:
-                    self.store.finish(turn, code="WAITING_USER")
+                    self._finish_store(turn, code="WAITING_USER")
             elif result_state == "cancelled":
                 self._project(turn, "CANCELLED", "user_cancelled")
                 if kernel_managed:
-                    self.store.finish(turn, failed=True, code="TURN_CANCELLED")
+                    self._finish_store(turn, failed=True, code="TURN_CANCELLED")
             elif result_state == "reconciliation_required":
                 self._project(turn, "PAUSED", "effect_reconciliation_required")
                 self.store.pause_for_reconciliation(
@@ -659,18 +898,18 @@ class ChatWorker:
             else:
                 self._project(turn, "FAILED", error_code or "agentic_runtime_failed")
                 if kernel_managed:
-                    self.store.finish(turn, failed=True, code=error_code or "agentic_runtime_failed")
+                    self._finish_store(turn, failed=True, code=error_code or "agentic_runtime_failed", error_message=str(result_err_msg)[:512] if result_err_msg else None)
         except ApplicationConflictError:
             _LOGGER.info("execution %s already transitioned concurrently for turn %s", turn.get("execution_id"), turn_id)
             if kernel_managed:
                 if result_state == "cancelled":
-                    self.store.finish(turn, failed=True, code="TURN_CANCELLED")
+                    self._finish_store(turn, failed=True, code="TURN_CANCELLED")
                 elif result_state in {"completed", "completed_with_caveats"}:
-                    self.store.finish(turn)
+                    self._finish_store(turn)
                 elif result_state == "waiting_user":
-                    self.store.finish(turn, code="WAITING_USER")
+                    self._finish_store(turn, code="WAITING_USER")
                 elif result_state != "reconciliation_required":
-                    self.store.finish(turn, failed=True, code=error_code or "agentic_runtime_failed")
+                    self._finish_store(turn, failed=True, code=error_code or "agentic_runtime_failed", error_message=str(result_err_msg)[:512] if result_err_msg else None)
         finally:
             self._settle_code_mode(turn, result_state, error_code=error_code, verification=getattr(result, "verification", None))
         self._promote_queued_inputs(turn, result_state)
@@ -1151,6 +1390,7 @@ class ChatWorker:
 
         learned_limit: int | None = None
         learned_source: str | None = None
+        learned_observed_at = None
         obs_store = self._context_observation_store()
         if obs_store is not None and user_id and provider and model_id:
             try:
@@ -1180,6 +1420,7 @@ class ChatWorker:
                     if not invalidated:
                         learned_limit = obs.observed_limit_tokens
                         learned_source = obs.source
+                        learned_observed_at = obs.observed_at
             except Exception:
                 pass
 
@@ -1210,6 +1451,7 @@ class ChatWorker:
                 managed_window_overrides=managed_overrides,
                 learned_limit=learned_limit,
                 learned_source=learned_source,
+                learned_observed_at=learned_observed_at,
                 account_state=account_state,
                 long_context_with_credits=long_ctx_with_credits,
                 cli_catalog_window=cli_catalog_window,
@@ -1242,6 +1484,7 @@ class ChatWorker:
                 managed_window_overrides=managed_overrides,
                 learned_limit=learned_limit,
                 learned_source=learned_source,
+                learned_observed_at=learned_observed_at,
                 account_state=None,
                 long_context_with_credits=False,
                 cli_catalog_window=None,
@@ -1888,6 +2131,7 @@ class ChatWorker:
         if hasattr(skill_library, "_sync_personal_disk_skills"):
             skill_library._sync_personal_disk_skills = bool(self._capabilities.plugin_hooks)
         configured_limits = self._runtime_settings.get(str(turn["user_id"]))
+        turn = self._hydrate_scheduled_turn(turn)
         turn = self._hydrate_code_mode(turn)
         local_root = turn.get("workspace_root_path")
         try:
@@ -1916,7 +2160,25 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not load the MCP servers for %s", turn["user_id"])
             mcp_bundles = []
-        mcp_provider = McpToolProvider(mcp_bundles, oauth=McpOAuth(engine)) if mcp_bundles else None
+        try:
+            from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+
+            browser_handoff_store = PostgresBrowserHandoffStore(engine)
+        except Exception:
+            _LOGGER.debug("could not create browser handoff store for %s", turn.get("conversation_id"), exc_info=True)
+            browser_handoff_store = None
+        mcp_provider = (
+            McpToolProvider(
+                mcp_bundles,
+                oauth=McpOAuth(engine),
+                user_id=str(turn["user_id"]),
+                conversation_id=str(turn["conversation_id"]),
+                handoff_store=browser_handoff_store,
+                session_pool=self._mcp_pool,
+            )
+            if mcp_bundles
+            else None
+        )
         try:
             memory_embedder = build_embedder()
         except Exception:
@@ -1926,15 +2188,26 @@ class ChatWorker:
         turn = self._apply_quota_fallback_before_runtime(engine, turn, quota_kwargs)
         effective_window = self._effective_window_for(turn)
         effective_window_tokens = effective_window.tokens if effective_window is not None else None
+        try:
+            web_search_client = create_search_client_for_user(engine, str(turn["user_id"]))
+        except Exception:
+            _LOGGER.debug("could not build web search client for %s", turn.get("user_id"), exc_info=True)
+            web_search_client = None
         return TurnSession(
             turn=turn,
             store=_RuntimeStore(self, turn),
+            browser_handoff_store=browser_handoff_store,
             agents_store=ConversationAgentStore(engine, conversation_id=str(turn["conversation_id"]), user_id=str(turn["user_id"])),
             memory_store=PostgresAgentMemoryStore(
                 engine, str(turn["user_id"]), conversation_id=str(turn["conversation_id"]),
                 project_id=str(turn["project_id"]) if turn.get("project_id") else None,
                 execution_id=str(turn["execution_id"]),
                 embedder=memory_embedder,
+                conflict_adjudicator=ConflictAdjudicator(
+                    provider_factory=lambda: self._provider_transport(turn),
+                    provider_name=str(turn.get("provider") or ""),
+                    model_id=str(turn.get("model_id") or ""),
+                ),
             ),
             friend_persona_store=FriendPersonaStore(engine),
             conversation_mode=str(turn.get("conversation_mode") or "chat"),
@@ -1965,7 +2238,7 @@ class ChatWorker:
                 user_id=str(turn["user_id"]), execution_id=str(turn["execution_id"]),
                 agent_id=str(self.store.main_agent_id(turn)), loaded=loaded,
             ),
-            search_client=search_client_from_environment(),
+            search_client=web_search_client,
             retrieval_bundle=retrieval_bundle,
             browser=None,
             enable_subagents=self._enable_subagents,
@@ -1998,6 +2271,11 @@ class ChatWorker:
             plugin_hooks=self._capabilities.plugin_hooks,
             project_store=PostgresProjectStore(engine),
             chat_store=self.store,
+            tool_activity_sink=(
+                __import__("agentos.persistence.postgres.tool_activity", fromlist=["PostgresToolActivitySink"]).PostgresToolActivitySink(engine)
+                if engine is not None
+                else None
+            ),
             local_workspaces=PostgresLocalWorkspaceStore(engine),
             provider_catalog=PostgresProviderCatalogRepository(engine),
             on_session_watch=self._record_session_watch,
@@ -2138,6 +2416,7 @@ class ChatWorker:
                     source: str,
                     *,
                     first_message_tokens: int | None = None,
+                    catalog_window_tokens: int | None = None,
                 ) -> None:
                     cli_ver_str: str | None = None
                     credits_on: bool | None = None
@@ -2158,6 +2437,7 @@ class ChatWorker:
                         first_message_tokens=first_message_tokens,
                         cli_version=cli_ver_str,
                         account_credits_on=credits_on,
+                        catalog_window_tokens=catalog_window_tokens,
                     )
 
                 def _invalidate(provider_name: str, model_id: str) -> bool:
@@ -2331,6 +2611,44 @@ class ChatWorker:
         except Exception:
             _LOGGER.debug("could not record session watch for %s", target_conversation_id, exc_info=True)
 
+    def _hydrate_scheduled_turn(self, turn: dict[str, object]) -> dict[str, object]:
+        """Attach schedule source and goal-pipeline marker for scheduled turns (Chat and Code)."""
+        schedule_id = turn.get("scheduled_by_schedule_id")
+        if not schedule_id:
+            return turn
+        schedule_source = "user"
+        is_goal_turn = False
+        try:
+            with self.store._engine.connect() as connection:
+                rule = connection.execute(
+                    select(schedules.c.rule).where(
+                        schedules.c.schedule_id == str(schedule_id),
+                        schedules.c.user_id == turn["user_id"],
+                    )
+                ).scalar_one_or_none()
+                if isinstance(rule, dict):
+                    schedule_source = str(rule.get("source") or "user")
+                turn_id = str(turn.get("turn_id") or "")
+                if turn_id:
+                    goal_row = connection.execute(
+                        select(pipeline_runs.c.run_id)
+                        .where(
+                            pipeline_runs.c.pipeline_id == "goal",
+                            pipeline_runs.c.turn_id == turn_id,
+                        )
+                        .limit(1)
+                    ).first()
+                    is_goal_turn = goal_row is not None
+        except Exception:
+            _LOGGER.debug("could not hydrate scheduled turn metadata for %s", turn.get("turn_id"), exc_info=True)
+        return {
+            **turn,
+            "initiator_kind": "schedule",
+            "interactive_permissions": False,
+            "scheduled_source": schedule_source,
+            "is_goal_turn": is_goal_turn,
+        }
+
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach durable Code run policy to the otherwise generic chat turn."""
         if turn.get("code_mode") != "code":
@@ -2341,26 +2659,44 @@ class ChatWorker:
                     code_mode_runs.c.execution_id == turn["execution_id"],
                     code_mode_runs.c.user_id == turn["user_id"],
                 )).mappings().first()
+                is_scheduled = bool(turn.get("scheduled_by_schedule_id"))
                 if run is None:
-                    return {**turn, "interactive_permissions": bool(turn.get("interactive_permissions", True))}
-                raw_perm = (
-                    turn.get("permission_mode")
-                    or turn.get("code_mode_permission_mode")
-                    or run.get("autonomy")
-                    or "accept_edits"
-                )
+                    return {
+                        **turn,
+                        "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
+                    }
+                schedule_row = None
+                if is_scheduled:
+                    schedule_row = connection.execute(
+                        select(schedules.c.rule, schedules.c.policies).where(
+                            schedules.c.schedule_id == str(turn["scheduled_by_schedule_id"]),
+                            schedules.c.user_id == turn["user_id"],
+                        )
+                    ).mappings().first()
+                if is_scheduled:
+                    sched_rule = schedule_row.get("rule") if schedule_row is not None else None
+                    sched_policies = schedule_row.get("policies") if schedule_row is not None else None
+                    explicit_mode = (
+                        (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
+                        or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
+                    )
+                    raw_perm = explicit_mode or CodePermissionMode.ASK_PERMISSIONS.value
+                else:
+                    raw_perm = (
+                        turn.get("permission_mode")
+                        or turn.get("code_mode_permission_mode")
+                        or run.get("autonomy")
+                        or "accept_edits"
+                    )
                 resolved_perm = normalize_permission_mode(str(raw_perm))
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
                 push_authorized = explicitly_authorizes_git_push(request_text)
-                if push_authorized and turn.get("scheduled_by_schedule_id"):
+                if push_authorized and is_scheduled:
                     # A scheduled run's message is the person's words only when they wrote the schedule; one a tool
                     # made (CronCreate, ScheduleWakeup, a Monitor wake) was written by the model and authorizes nothing.
-                    rule = connection.execute(select(schedules.c.rule).where(
-                        schedules.c.schedule_id == str(turn["scheduled_by_schedule_id"]),
-                        schedules.c.user_id == turn["user_id"],
-                    )).scalar_one_or_none()
+                    rule = schedule_row.get("rule") if schedule_row is not None else None
                     if not isinstance(rule, dict) or str(rule.get("source") or "user") != "user":
                         push_authorized = False
                 existing_plan = str(turn.get("code_mode_plan_path") or run.get("plan_path") or "").strip() or None
@@ -2386,12 +2722,13 @@ class ChatWorker:
                     if resolved_perm is CodePermissionMode.PLAN_MODE or plan_path is not None
                     else CodeStage.IMPLEMENTING
                 )
-                connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
-                    autonomy=resolved_autonomy.value,
-                    stage=stage.value,
-                    plan_path=plan_path,
-                    updated_at=datetime.now(UTC),
-                ))
+                if not is_scheduled:
+                    connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
+                        autonomy=resolved_autonomy.value,
+                        stage=stage.value,
+                        plan_path=plan_path,
+                        updated_at=datetime.now(UTC),
+                    ))
             enriched = dict(turn)
             enriched.update({
                 "permission_mode": resolved_perm.value,
@@ -2400,7 +2737,7 @@ class ChatWorker:
                 "code_mode_autonomy": resolved_autonomy.value,
                 "code_mode_push_authorized": push_authorized,
                 "code_mode_plan_path": plan_path,
-                "interactive_permissions": bool(turn.get("interactive_permissions", True)),
+                "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
             })
             if stage is CodeStage.PLANNING:
                 self.store._activity(enriched, AgentActivityEventType.CODE_MODE_STAGE_CHANGED, "Planejando entrega de código", {
@@ -2418,7 +2755,7 @@ async def agentos_agent(ctx: dict, turn_id: str) -> None:
     await asyncio.to_thread(ctx["chat_worker"].run, turn_id)
 
 
-def create_chat_worker() -> ChatWorker:
+def create_chat_worker(*, engine: Engine | None = None) -> ChatWorker:
     """Build the synchronous worker used by the local durable poller."""
     # ``run`` is synchronous throughout: it streams from the provider over a
     # blocking HTTP client and talks to PostgreSQL between chunks. arq drives
@@ -2428,7 +2765,8 @@ def create_chat_worker() -> ChatWorker:
     # ``worker_unavailable`` after 30s. A slow route (OmniRoute's free providers
     # routinely stream keepalives for tens of seconds) makes that the norm.
     settings = ProductionSettings()
-    engine = create_local_engine(settings.DATABASE_URL)
+    if engine is None:
+        engine = create_local_engine(settings.DATABASE_URL)
     secret = settings.AGENTOS_ACTIVITY_CURSOR_SECRET.get_secret_value() if settings.AGENTOS_ACTIVITY_CURSOR_SECRET else None
     # The worker and the API must sign activity cursors identically, otherwise a
     # cursor issued by one is rejected by the other and every stream resyncs.

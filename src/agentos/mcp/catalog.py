@@ -13,6 +13,9 @@ from dataclasses import dataclass
 
 from .models import McpTransport
 
+# Pinned Playwright MCP package version (R-39): never use floating @latest in production.
+PLAYWRIGHT_MCP_PACKAGE = "@playwright/mcp@0.0.28"
+
 
 @dataclass(frozen=True, slots=True)
 class McpSecretRequirement:
@@ -169,8 +172,11 @@ CATALOG: tuple[McpCatalogEntry, ...] = (
         summary="Navegador automatizado via Playwright MCP para abrir páginas dinâmicas, clicar, preencher formulários e capturar telas.",
         transport=McpTransport.STDIO,
         command="npx",
-        args=("-y", "@playwright/mcp@latest", "--isolated"),
-        setup_instructions="Requer Node.js (npx) disponível no ambiente. Nenhuma chave ou credencial é necessária.",
+        args=("-y", PLAYWRIGHT_MCP_PACKAGE, "--isolated"),
+        setup_instructions=(
+            "Requer Node.js (npx) disponível no ambiente. O navegador Chromium gerenciado pelo Orin "
+            "aplica automaticamente a política de rede local via proxy loopback. Nenhuma chave ou credencial é necessária."
+        ),
         keywords=("playwright", "browser", "navegador", "web", "chromium", "automacao", "pagina"),
     ),
 )
@@ -201,5 +207,6 @@ def search_catalog(text: str) -> tuple[McpCatalogEntry, ...]:
 
 __all__ = [
     "CATALOG", "McpCatalogEntry", "McpOAuthRequirement", "McpSecretRequirement",
+    "PLAYWRIGHT_MCP_PACKAGE",
     "find_catalog_entry", "oauth_configured", "search_catalog",
 ]

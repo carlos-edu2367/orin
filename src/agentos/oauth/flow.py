@@ -67,11 +67,25 @@ class OAuthTokens:
     scope: str | None
 
 
-def begin_authorization(config: OAuthProviderConfig, *, redirect_uri: str) -> PendingAuthorization:
+def _redirect_uri_allowed(redirect_uri: str, allowed_public_origin: str | None = None) -> bool:
+    if redirect_uri.startswith("http://127.0.0.1:") or redirect_uri.startswith("http://localhost:"):
+        return True
+    origin = str(allowed_public_origin or "").strip().rstrip("/")
+    if origin and origin.lower().startswith("https://"):
+        return redirect_uri.startswith(f"{origin}/")
+    return False
+
+
+def begin_authorization(
+    config: OAuthProviderConfig,
+    *,
+    redirect_uri: str,
+    allowed_public_origin: str | None = None,
+) -> PendingAuthorization:
     if not config.is_configured:
         raise OAuthFlowError(f"OAuth provider '{config.provider_id}' has no client_id configured")
-    if not (redirect_uri.startswith("http://127.0.0.1:") or redirect_uri.startswith("http://localhost:")):
-        raise OAuthFlowError("the redirect_uri must be a loopback address")
+    if not _redirect_uri_allowed(redirect_uri, allowed_public_origin=allowed_public_origin):
+        raise OAuthFlowError("the redirect_uri must be a loopback address or the configured HTTPS public origin")
     verifier = generate_code_verifier()
     params = {
         "response_type": "code",

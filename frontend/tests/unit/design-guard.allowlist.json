@@ -1,0 +1,69 @@
+{
+  "src/app/Home.tsx": {
+    "reload-page-copy": 3
+  },
+  "src/features/agents/CustomAgentsSection.tsx": {
+    "reload-page-copy": 1
+  },
+  "src/features/conversations/ChatMessageRow.tsx": {
+    "arbitrary-text-px": 3
+  },
+  "src/features/conversations/ChatPage.tsx": {
+    "arbitrary-text-px": 2
+  },
+  "src/features/conversations/CodePermissionDock.tsx": {
+    "raw-tailwind-palette": 2
+  },
+  "src/features/conversations/CodeToolCallBlock.tsx": {
+    "raw-tailwind-palette": 20,
+    "arbitrary-text-px": 19
+  },
+  "src/features/conversations/Composer.tsx": {
+    "arbitrary-text-px": 2
+  },
+  "src/features/conversations/PlanApprovalCard.tsx": {
+    "raw-tailwind-palette": 5,
+    "arbitrary-text-px": 11
+  },
+  "src/features/conversations/TodoBar.tsx": {
+    "raw-tailwind-palette": 3,
+    "arbitrary-text-px": 4
+  },
+  "src/features/conversations/TurnTimeline.tsx": {
+    "raw-tailwind-palette": 26,
+    "arbitrary-text-px": 23
+  },
+  "src/features/conversations/WorkspaceFileCard.tsx": {
+    "arbitrary-text-px": 2
+  },
+  "src/features/conversations/live/useLiveVoice.ts": {
+    "reload-page-copy": 1
+  },
+  "src/features/conversations/useBtwSession.ts": {
+    "reload-page-copy": 1
+  },
+  "src/features/projects/WorkspaceNavigation.tsx": {
+    "arbitrary-text-px": 3
+  },
+  "src/features/providers/MediaModelsSetting.tsx": {
+    "reload-page-copy": 1
+  },
+  "src/features/providers/OmniRouteSetup.tsx": {
+    "reload-page-copy": 1
+  },
+  "src/features/providers/ProviderDetail.tsx": {
+    "reload-page-copy": 1
+  },
+  "src/features/providers/ProviderSettingsPage.tsx": {
+    "reload-page-copy": 4
+  },
+  "src/features/providers/VisionModelSetting.tsx": {
+    "reload-page-copy": 1
+  },
+  "src/styles/agentos.css": {
+    "css-prefers-color-scheme": 2
+  },
+  "src/styles/theme.css": {
+    "css-prefers-color-scheme": 2
+  }
+}

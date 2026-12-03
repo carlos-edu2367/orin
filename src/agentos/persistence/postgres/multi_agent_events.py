@@ -78,7 +78,14 @@ class PostgresMultiAgentEventRecorder:
                     created_at=datetime.now(UTC),
                 )
             )
-            return True
+        if event.user_id:
+            try:
+                from agentos.events.signal_bus import get_activity_signal_bus
+
+                get_activity_signal_bus().notify(f"user:{event.user_id}")
+            except Exception:
+                pass
+        return True
 
 
 __all__ = ["PostgresMultiAgentEventRecorder"]

@@ -458,7 +458,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       display_name: 'Playwright',
       transport: 'stdio',
       command: 'npx',
-      args: ['-y', '@playwright/mcp@latest'],
+      args: ['-y', '@playwright/mcp@0.0.28', '--isolated'],
       url: null,
       secret_names: [],
       catalog_id: 'playwright',
@@ -548,7 +548,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
     )
 
     expect(await screen.findByRole('heading', { name: /Playwright MCP/i })).toBeInTheDocument()
-    expect(screen.getByText(/npx -y @playwright\/mcp@latest/i)).toBeInTheDocument()
+    expect(screen.getByText(/npx -y @playwright\/mcp@0\.0\.28/i)).toBeInTheDocument()
 
     const installBtn = await screen.findByRole('button', { name: /Instalar e ativar Playwright MCP/i })
     await user.click(installBtn)
@@ -578,7 +578,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       display_name: 'Playwright',
       transport: 'stdio',
       command: 'npx',
-      args: ['-y', '@playwright/mcp@latest'],
+      args: ['-y', '@playwright/mcp@0.0.28', '--isolated'],
       url: null,
       secret_names: [],
       catalog_id: 'playwright',
@@ -647,6 +647,30 @@ describe('PreferencesModal & Sidebar Hubs', () => {
 
     expect(await screen.findByTestId('playwright-mcp-status')).toHaveTextContent('Ativo')
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('exports diagnostics from AboutSection via desktop bridge when available', async () => {
+    const user = userEvent.setup()
+    const exportDiagnostics = vi.fn().mockResolvedValue({ ok: true, path: 'C:/Downloads/orin-diagnostics.zip' })
+    const prevDesktop = window.orinDesktop
+    window.orinDesktop = {
+      ...(prevDesktop ?? { onUpdateAvailable: () => () => {} }),
+      exportDiagnostics,
+    }
+    try {
+      const { client } = createMockClient()
+      render(
+        <MemoryRouter>
+          <AboutSection client={client} />
+        </MemoryRouter>,
+      )
+      const btn = await screen.findByRole('button', { name: 'Exportar diagnóstico' })
+      await user.click(btn)
+      expect(exportDiagnostics).toHaveBeenCalledTimes(1)
+      expect(await screen.findByText(/orin-diagnostics\.zip/)).toBeInTheDocument()
+    } finally {
+      window.orinDesktop = prevDesktop
+    }
   })
 })
 

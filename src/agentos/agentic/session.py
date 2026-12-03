@@ -475,10 +475,11 @@ def memories_for_friend_task(
             else:
                 items = list(friend_ranker(task, limit=18))
             affective = [item for item in items if str(item.get("scope_type") or "") == "friend"]
-            return affective if affective else items
+            selected = affective if affective else items
+            return [{**item, "source_kind": str(item.get("source_kind") or "inferred")} for item in selected]
         lister = getattr(memory_store, "list_friend_memories", None)
         if callable(lister):
-            return list(lister(limit=18))
+            return [{**item, "source_kind": str(item.get("source_kind") or "inferred")} for item in list(lister(limit=18))]
     except Exception:  # noqa: BLE001 - a prompt enrichment never breaks a turn
         return []
     return []
@@ -686,10 +687,7 @@ def build_system_prompt(
     if agents:
         roster = "; ".join(f"{item['name']} ({item['role']})" for item in agents[:8])
         volatile += [f"- Subagents that already exist in this conversation: {roster}."]
-    if memories:
-        mem_lines = render_memory_prompt_lines(memories, recall_label=label("recall"))
-        if mem_lines:
-            volatile += ["", "## What you remember about this user", *mem_lines]
+    # R-32: memories are injected as untrusted user-role data via memory_user_context, never in the system prompt.
     volatile += ["", "## Workspace contents"]
     if workspace_tree:
         volatile += [f"  {item}" for item in workspace_tree]
@@ -727,16 +725,7 @@ def build_system_prompt(
             "## Estado Emocional e Humor Atual (Orin Friend)",
             f"- Humor atual: {str(friend_mood).strip()}",
         ]
-    if friend_memories:
-        volatile += [
-            "",
-            "## Memórias Afetivas e Relacionais (Dual-Layer)",
-        ]
-        for item in list(friend_memories)[:18]:
-            cat = str(item.get("category") or "friend").strip()
-            fact_val = str(item.get("fact") or "").strip()
-            if fact_val:
-                volatile.append(f"- [{cat}] {fact_val}")
+    # R-32: friend_memories are injected as untrusted user-role data via memory_user_context, never in the system prompt.
     if hook_context:
         volatile += [
             "",
@@ -1391,7 +1380,7 @@ class _SubagentStore:
     def attachments_for_turn(self, turn: dict[str, object]) -> list[dict[str, object]]:
         return [dict(item) for item in self._attachments]
 
-    def delta(self, turn: dict[str, object], text: str) -> None:
+    def delta(self, turn: dict[str, object], text: str, *, segment_id: str | None = None) -> None:
         self.text.append(text)
         if callable(self._on_tool_activity):
             try:
@@ -1399,7 +1388,7 @@ class _SubagentStore:
             except Exception:
                 pass
 
-    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None) -> None:
+    def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, segments=None) -> None:
         self.failed, self.error_code = failed, code
 
     def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
@@ -1452,7 +1441,12 @@ class _SubagentStore:
                     self._on_tool_activity(state, name)
                 except Exception:
                     pass
+        if state == "waiting_model":
+            self.heartbeat(turn)
         self._session.emit_lifecycle(turn, state, agent_id=self.agent_id, agent_name=self.name, **payload)
+
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        AgenticTurnRuntime._call_turn_heartbeat(self._session.store, turn)
 
     def record_step(self, turn: dict[str, object], **values: object) -> None:
         payload = values.get("payload")
@@ -1546,7 +1540,22 @@ class _MainAgentStore:
             )
         except Exception:
             pass
+        from agentos.scheduler.framing import frame_scheduled_turn_history
+
+        history = frame_scheduled_turn_history(
+            history,
+            schedule_id=str(turn.get("scheduled_by_schedule_id")) if turn.get("scheduled_by_schedule_id") else None,
+            schedule_source=str(turn.get("scheduled_source")) if turn.get("scheduled_source") else None,
+            is_goal_turn=bool(turn.get("is_goal_turn")),
+        )
         return history
+
+    def heartbeat(self, turn: dict[str, object]) -> None:
+        if AgenticTurnRuntime._call_turn_heartbeat(self._inner, turn):
+            return
+        forward = getattr(self._inner, "lifecycle", None)
+        if callable(forward):
+            forward(turn, "waiting_model")
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
         self._session.emit_lifecycle(turn, state, **payload)
@@ -1683,6 +1692,7 @@ class TurnSession:
         host_folders: bool = True,
         project_store=None,
         chat_store=None,
+        browser_handoff_store=None,
         local_workspaces=None,
         provider_catalog=None,
         on_session_watch: Callable[..., object] | None = None,
@@ -1717,6 +1727,7 @@ class TurnSession:
         quota_service: object | None = None,
         review_recorder: object | None = None,
         effort_escalator: object | None = None,
+        tool_activity_sink: object | None = None,
     ) -> None:
         self.turn = turn
         self.conversation_id = str(turn.get("conversation_id") or "")
@@ -1756,6 +1767,8 @@ class TurnSession:
             self.turn["live_mode"] = True
         self._built_system_prompt: str | None = None
         self._built_volatile_prompt: str | None = None
+        self._actor_lifecycle_state: dict[str, str] = {}
+        self._actor_lifecycle_key: dict[str, tuple[str, str]] = {}
         self.lifecycle: LifecycleBus | None = lifecycle
         # The turn model's catalog prices; the cost estimator uses them when the provider reports no cost.
         self.catalog_pricing = dict(catalog_pricing) if catalog_pricing else None
@@ -1819,6 +1832,18 @@ class TurnSession:
         self._memory = None
         self.project_store = project_store
         self.chat_store = chat_store
+        if browser_handoff_store is None:
+            _handoff_engine = getattr(chat_store, "_engine", None)
+            if _handoff_engine is not None:
+                from agentos.browser.handoff_store import PostgresBrowserHandoffStore
+                browser_handoff_store = PostgresBrowserHandoffStore(_handoff_engine)
+        self.browser_handoff_store = browser_handoff_store
+        if tool_activity_sink is None:
+            _sink_engine = getattr(chat_store, "_engine", None)
+            if _sink_engine is not None:
+                from agentos.persistence.postgres.tool_activity import PostgresToolActivitySink
+                tool_activity_sink = PostgresToolActivitySink(_sink_engine)
+        self.tool_activity_sink = tool_activity_sink
         self.local_workspaces = local_workspaces
         self.provider_catalog = provider_catalog
         self.on_session_watch = on_session_watch
@@ -2078,6 +2103,39 @@ class TurnSession:
             )
             if char_name:
                 base["character_name"] = char_name
+        actor_states = self.__dict__.setdefault("_actor_lifecycle_state", {})
+        actor_keys = self.__dict__.setdefault("_actor_lifecycle_key", {})
+        actor_running_active = self.__dict__.setdefault("_actor_running_active", set())
+        _non_phase_states = {
+            "waiting_model",
+            "provider_waiting",
+            "retrying",
+            "waiting_subagents",
+            "running",
+            "context_updated",
+            "context_compacting",
+            "context_microcompacted",
+            "context_compacted",
+            "code_verification",
+            "plugin_hook",
+            "model_switched",
+            "queued_input",
+            "completed_with_caveats",
+            AgentActivityEventType.SPEAK_BLOCK_STARTED.value,
+            AgentActivityEventType.SPEAK_DELTA.value,
+            AgentActivityEventType.SPEAK_CHUNK_READY.value,
+            AgentActivityEventType.SPEAK_FILLER_TRIGGERED.value,
+            AgentActivityEventType.SPEAK_INTERRUPTED.value,
+            AgentActivityEventType.SPEAK_FINISHED.value,
+            AgentActivityEventType.CODE_SESSION_PROGRESS.value,
+        }
+        if state not in _non_phase_states and not (
+            state == "thinking_delta" and not str(payload.get("delta") or "").strip()
+        ):
+            actor_states[actor] = state
+            actor_keys.pop(actor, None)
+            if state in {"waiting_user", "waiting_user_in_turn", "waiting_browser_handoff", "completed", "failed", "cancelled"}:
+                actor_running_active.discard(actor)
         if state == "thinking_delta":
             delta_text = str(payload.get("delta") or "")
             if not delta_text.strip():
@@ -2087,6 +2145,7 @@ class TurnSession:
                 "AGENT_THOUGHT_DELTA",
                 AgentActivityEventType.CONTEXT_UPDATED,
             )
+            thought_seg = str(payload.get("segment_id") or "").strip()
             self._record(
                 thought_event_type,
                 "Pensando",
@@ -2094,6 +2153,7 @@ class TurnSession:
                     **base,
                     "title": "Pensando",
                     "delta": delta_text,
+                    **({"segment_id": thought_seg} if thought_seg else {}),
                     "iteration": payload.get("iteration"),
                 },
                 agent_id=actor,
@@ -2187,6 +2247,15 @@ class TurnSession:
             name = str(payload.get("tool_name") or "tool")
             status = str(payload.get("status") or "succeeded")
             extra = dict(payload.get("tool_payload") or {})
+            if (
+                name in {"browser_request_help", "browser_request_secret"}
+                or "browser_handoff" in extra
+                or "handoff_request_id" in extra
+                or "waiting_human_handoff" in extra
+            ):
+                from .tools.browser_control import sanitize_browser_handoff_payload
+
+                extra = sanitize_browser_handoff_payload(extra)
             summary = str(payload.get("summary") or f"{name} {status}")
             if self.cli_options is not None and self.cli_options.transcript:
                 from .cli_turn import capped_text
@@ -2377,6 +2446,81 @@ class TurnSession:
                 agent_id=actor,
             )
             return
+        if state == "waiting_browser_handoff":
+            from .tools.browser_control import sanitize_browser_handoff_object
+            from agentos.redaction import redact_text
+
+            raw_tp = payload.get("tool_payload")
+            tp_in = sanitize_browser_handoff_object(raw_tp if isinstance(raw_tp, Mapping) else {})
+            raw_bh = raw_tp.get("browser_handoff") if isinstance(raw_tp, Mapping) and isinstance(raw_tp.get("browser_handoff"), Mapping) else {}
+            bh_in = sanitize_browser_handoff_object(raw_bh)
+            tool_name = str(payload.get("tool_name") or (raw_tp.get("tool_name") if isinstance(raw_tp, Mapping) else None) or "browser_request_help")
+            invocation_id = str(payload.get("invocation_id") or "")
+            kind = str(
+                tp_in.get("handoff_kind")
+                or bh_in.get("kind")
+                or ("secret" if tool_name == "browser_request_secret" else "help")
+            )
+            req_id = str(tp_in.get("handoff_request_id") or bh_in.get("handoff_request_id") or "")
+            reason = str(tp_in.get("reason") or bh_in.get("reason") or "")
+            field_label = str(tp_in.get("field_label") or bh_in.get("field_label") or "")
+            field_ref = str(tp_in.get("field_ref") or bh_in.get("field_ref") or "")
+            snapshot_id = str(tp_in.get("snapshot_id") or bh_in.get("snapshot_id") or "")
+            compact_bh: dict[str, object] = {
+                "handoff_request_id": req_id,
+                "kind": kind,
+                "status": "pending",
+                "waiting_human_handoff": True,
+                "reason": reason,
+            }
+            compact_tp: dict[str, object] = {
+                "waiting_human_handoff": True,
+                "handoff_request_id": req_id,
+                "handoff_kind": kind,
+                "handoff_status": "pending",
+                "reason": reason,
+            }
+            if field_label:
+                compact_tp["field_label"] = field_label
+                compact_bh["field_label"] = field_label
+            if field_ref:
+                compact_tp["field_ref"] = field_ref
+                compact_bh["field_ref"] = field_ref
+            if snapshot_id:
+                compact_tp["snapshot_id"] = snapshot_id
+                compact_bh["snapshot_id"] = snapshot_id
+            summary = redact_text(
+                f"Aguardando preenchimento seguro de '{field_label}'"
+                if kind == "secret" and field_label
+                else (reason or "Aguardando ajuda humana no navegador")
+            )[:240]
+            handoff_event_payload: dict[str, object] = {
+                **base,
+                "in_turn": True,
+                "tool_name": tool_name,
+                "invocation_id": invocation_id,
+                "waiting_human_handoff": True,
+                "handoff_request_id": req_id,
+                "handoff_kind": kind,
+                "handoff_status": "pending",
+                "reason": reason,
+                "browser_handoff": compact_bh,
+                "tool_payload": compact_tp,
+            }
+            if field_label:
+                handoff_event_payload["field_label"] = field_label
+            if field_ref:
+                handoff_event_payload["field_ref"] = field_ref
+            if snapshot_id:
+                handoff_event_payload["snapshot_id"] = snapshot_id
+            self._record(
+                AgentActivityEventType.BROWSER_HANDOFF_REQUESTED,
+                summary,
+                handoff_event_payload,
+                agent_id=actor,
+                parent_agent_id=self._parent_of(actor) if is_subagent else None,
+            )
+            return
         if state == "code_verification":
             status_val = payload.get("status") or (
                 payload.get("extra", {}).get("status")
@@ -2411,6 +2555,12 @@ class TurnSession:
                 "waiting_for_slot": True,
                 "queue_position": position,
             }
+            dedup_key = (state, wait_summary)
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             if is_subagent:
                 self._record(
                     AgentActivityEventType.TOOL_PROGRESSED,
@@ -2428,16 +2578,24 @@ class TurnSession:
                 )
             return
         if state == "retrying":
+            attempt = payload.get("attempt")
+            retry_summary = f"{agent_name or 'Subagente'} tentando novamente" if is_subagent else "Tentando novamente"
+            dedup_key = (state, f"{retry_summary}:{attempt}")
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             if is_subagent:
                 self._record(
                     AgentActivityEventType.TOOL_PROGRESSED,
-                    f"{agent_name or 'Subagente'} tentando novamente",
-                    {**base, "attempt": payload.get("attempt")},
+                    retry_summary,
+                    {**base, "attempt": attempt},
                     agent_id=actor,
                     parent_agent_id=self._parent_of(actor),
                 )
             else:
-                self._record(AgentActivityEventType.TURN_STARTED, "Tentando novamente", {**base, "attempt": payload.get("attempt")}, agent_id=actor)
+                self._record(AgentActivityEventType.TURN_STARTED, retry_summary, {**base, "attempt": attempt}, agent_id=actor)
             return
         if state == "queued_input":
             queued_payload: dict[str, object] = {
@@ -2464,14 +2622,30 @@ class TurnSession:
         if state == "waiting_subagents":
             agents_list = [str(a) for a in (payload.get("agents") or ()) if str(a).strip()]
             names_str = ", ".join(agents_list) or "subagentes"
+            summary = f"Aguardando {names_str}"
+            dedup_key = (state, summary)
+            actor_states[actor] = state
+            actor_running_active.discard(actor)
+            if actor_keys.get(actor) == dedup_key:
+                return
+            actor_keys[actor] = dedup_key
             self._record(
                 AgentActivityEventType.TURN_STARTED,
-                f"Aguardando {names_str}",
+                summary,
                 {**base, "waiting_subagents": True, "agents": agents_list},
                 agent_id=actor,
             )
             return
         if state == "waiting_model":
+            # Main-agent liveness stays on the worker heartbeat and writes 0 rows to conversation_activity_events (D-11).
+            if not is_subagent:
+                actor_states[actor] = "waiting_model"
+                actor_keys.pop(actor, None)
+                return
+            if actor_states.get(actor) == "waiting_model":
+                return
+            actor_states[actor] = "waiting_model"
+            actor_keys.pop(actor, None)
             seconds = int(payload.get("seconds") or 0)
             wait_summary = f"pensando há {seconds} s" if seconds > 0 else "pensando"
             wait_payload = {
@@ -2481,21 +2655,13 @@ class TurnSession:
                 "phase": "waiting_model",
                 "waiting_model": True,
             }
-            if is_subagent:
-                self._record(
-                    AgentActivityEventType.TOOL_PROGRESSED,
-                    wait_summary,
-                    wait_payload,
-                    agent_id=actor,
-                    parent_agent_id=self._parent_of(actor),
-                )
-            else:
-                self._record(
-                    AgentActivityEventType.TURN_STARTED,
-                    wait_summary,
-                    wait_payload,
-                    agent_id=actor,
-                )
+            self._record(
+                AgentActivityEventType.TOOL_PROGRESSED,
+                wait_summary,
+                wait_payload,
+                agent_id=actor,
+                parent_agent_id=self._parent_of(actor),
+            )
             return
         if state == "model_switched":
             self._record(
@@ -2507,10 +2673,32 @@ class TurnSession:
             return
         if state == "failed":
             if not is_subagent:
+                hstore = getattr(self, "browser_handoff_store", None)
+                close_fn = getattr(hstore, "close_turn_handoffs", None)
+                if callable(close_fn):
+                    try:
+                        close_fn(
+                            turn_id=str(self.turn.get("turn_id") or ""),
+                            conversation_id=str(self.turn.get("conversation_id") or "") or None,
+                            new_status="interrupted",
+                        )
+                    except Exception:
+                        pass
                 self._record(AgentActivityEventType.TURN_FAILED, "Falhou", {**base, "error_code": payload.get("code")}, agent_id=actor)
             return
         if state == "cancelled":
             if not is_subagent:
+                hstore = getattr(self, "browser_handoff_store", None)
+                close_fn = getattr(hstore, "close_turn_handoffs", None)
+                if callable(close_fn):
+                    try:
+                        close_fn(
+                            turn_id=str(self.turn.get("turn_id") or ""),
+                            conversation_id=str(self.turn.get("conversation_id") or "") or None,
+                            new_status="cancelled",
+                        )
+                    except Exception:
+                        pass
                 self._record(AgentActivityEventType.TURN_FAILED, "Cancelado", {**base, "error_code": "TURN_CANCELLED"}, agent_id=actor)
             return
         if state == "plugin_hook":
@@ -2520,14 +2708,21 @@ class TurnSession:
                 **base, "hook_id": hook_id, "hook_event": payload.get("hook_event"), "status": payload.get("status"),
             }, agent_id=actor)
             return
-        if state == "running" and agent_id is not None:
-            self._record(
-                AgentActivityEventType.TURN_STARTED,
-                f"{agent_name or 'Subagente'} trabalhando",
-                base,
-                agent_id=actor,
-                parent_agent_id=self._parent_of(actor) if is_subagent else None,
-            )
+        if state == "running":
+            actor_states[actor] = "running"
+            actor_keys.pop(actor, None)
+            if agent_id is not None:
+                if actor not in actor_running_active:
+                    actor_running_active.add(actor)
+                    self._record(
+                        AgentActivityEventType.TURN_STARTED,
+                        f"{agent_name or 'Subagente'} trabalhando",
+                        base,
+                        agent_id=actor,
+                        parent_agent_id=self._parent_of(actor) if is_subagent else None,
+                    )
+            else:
+                actor_running_active.add(actor)
             return
         if state == "completed_with_caveats":
             summary_text = str(payload.get("summary") or "Concluído com pendências")[:240]
@@ -2596,6 +2791,7 @@ class TurnSession:
             agent_id=self.main_agent_id, name="Main", depth=0, permission_mode=self.permission_mode,
             read_only=bool(getattr(getattr(self, "toolset", None), "_plan_mode_active", False)) or self.permission_mode == "plan_mode",
             cancelled=self.cancelled, history=history,
+            toolset=getattr(self, "toolset", None),
         )
 
     def _adopt_subagent(self, record: Mapping[str, object], parent_agent_id: str) -> None:
@@ -4857,7 +5053,7 @@ class TurnSession:
                 on_usage_recorded=_on_subagent_usage,
             )
             sub_store_ref[0] = sub_store
-            from .agent_definitions import AgentToolPolicy, child_permission_mode
+            from .agent_definitions import AgentToolPolicy, child_permission_mode, inherit_agent_tool_policy, inherit_tool_restrictions
 
             # W5: a definition's mode applies only when it is not more permissive than the parent's; a plugin's never does.
             requested_mode = definition.permission_mode if definition is not None and definition.origin != "plugin" else None
@@ -4879,8 +5075,15 @@ class TurnSession:
                 slot=slot,
             )
             grants = self._inherited_code_grants(caller, sub_permission_mode, read_only=read_only_subagent)
+            from agentos.settings.registry import resolve as resolve_setting
+            parent_tainted = any(
+                bool(getattr(ts, "_turn_tainted", False))
+                for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
+            )
             subagent_tools = self._toolset(
                 subagents=can_delegate,
+                initial_turn_tainted=parent_tainted,
+                taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
                 # Its own model decides whether view_file hands it the picture, not the main agent's.
                 model_sees_images=self._sees_images_for(active_model_id, provider_name),
                 **self._native_media_for(active_model_id, provider_name),
@@ -4917,6 +5120,9 @@ class TurnSession:
             # W3-R26: its own instruction-file tracker, so a subdirectory's CLAUDE.md and path rules load for its reads.
             if getattr(self, "_memory", None) is not None:
                 subagent_tools.memory_tracker = self._memory_files(self._workspace_trusted())
+            caller_policy = getattr(getattr(caller, "toolset", None), "_policy", None)
+            if caller_policy is not None:
+                subagent_tools._policy = inherit_agent_tool_policy(subagent_tools._policy, caller_policy)
             if definition is not None:
                 # Its tools only narrow what the parent may publish.
                 subagent_tools._policy = AgentToolPolicy(
@@ -4925,6 +5131,28 @@ class TurnSession:
                     allow_agent_memory=sub_memory_view is not None,
                     allow_task_board=self._task_board_enabled(),
                 )
+            restriction_sources: list[tuple[Any, Any]] = []
+            if (
+                self.cli_options is not None
+                and hasattr(self.cli_options, "settings")
+                and hasattr(self.cli_options, "tools")
+            ):
+                from .cli_turn import tool_selection
+
+                restriction_sources.append(tool_selection(self.cli_options, CODE_MODE_CORE_TOOLS))
+            caller_toolset = getattr(caller, "toolset", None) or getattr(self, "toolset", None)
+            if caller_toolset is not None:
+                restriction_sources.append((
+                    getattr(caller_toolset, "_offered_tools", None),
+                    getattr(caller_toolset, "_withheld_tools", None),
+                ))
+            restriction_sources.append((
+                getattr(subagent_tools, "_offered_tools", None),
+                getattr(subagent_tools, "_withheld_tools", None),
+            ))
+            sub_offered, sub_withheld = inherit_tool_restrictions(*restriction_sources)
+            if sub_offered is not None or sub_withheld:
+                subagent_tools.set_tool_restrictions(offered_tools=sub_offered, withheld_tools=sub_withheld)
             sub_max_iterations = (
                 self.limits.subagent_max_iterations
                 if self.limits.subagent_max_iterations is not None
@@ -4965,6 +5193,10 @@ class TurnSession:
                 effort=self._definition_effort(definition, active_model_id, provider_name, call_effort=requested_effort, subagent_type=builtin_key, agent_id=agent_id),
                 **self._subagent_accounting(active_model_id, code_mode=is_code_mode, provider=provider_name),
             )
+            if sub_offered is not None:
+                runtime.offered_tools = sub_offered
+            if sub_withheld:
+                runtime.withheld_tools = frozenset(runtime.withheld_tools or ()) | sub_withheld
             with bind_agent_id(agent_id):
                 result = runtime.run(str(self.turn["turn_id"]), turn=subagent_turn)
 
@@ -5041,6 +5273,10 @@ class TurnSession:
                     effort=self._definition_effort(definition, active_model_id, provider_name, call_effort=requested_effort, subagent_type=builtin_key, agent_id=agent_id),
                     **self._subagent_accounting(active_model_id, code_mode=is_code_mode, provider=provider_name),
                 )
+                if sub_offered is not None:
+                    runtime.offered_tools = sub_offered
+                if sub_withheld:
+                    runtime.withheld_tools = frozenset(runtime.withheld_tools or ()) | sub_withheld
                 result = runtime.run(str(self.turn["turn_id"]), turn=subagent_turn)
             if pinned and failed_before_acting(result):
                 # Every model of a pinned agent failed before acting; it does not fall back to the parent's model.
@@ -6775,13 +7011,46 @@ class TurnSession:
         self._budget_meter.add(cost)
         return "".join(parts).strip() or None
 
+    def _resolve_browser_profile_mode(self, workspace_id: str) -> str:
+        try:
+            from agentos.settings.loader import load_effective_settings
+            from agentos.settings.registry import resolve
+
+            effective = load_effective_settings(None)
+            default_mode = resolve(effective, "browser.profileMode").value
+            persistent_ws = resolve(effective, "browser.persistentWorkspaces").value
+            if isinstance(persistent_ws, list) and workspace_id in persistent_ws:
+                return "persistent"
+            return "persistent" if default_mode == "persistent" else "isolated"
+        except Exception:  # noqa: BLE001
+            return "isolated"
+
     def _bind_mcp_workspace(self) -> None:
         """Browser MCP servers start in, and write under, this conversation's workspace."""
         bind = getattr(getattr(self, "mcp_provider", None), "bind_workspace", None)
         root = getattr(getattr(self, "workspace", None), "root", None)
         if callable(bind) and root is not None:
+            workspace_id = resolve_effective_workspace_id(self.turn) if isinstance(getattr(self, "turn", None), Mapping) else None
+            mode = self._resolve_browser_profile_mode(workspace_id) if workspace_id else "isolated"
+            conv_id = str(self.turn.get("conversation_id") or "").strip() if isinstance(getattr(self, "turn", None), Mapping) else ""
             try:
-                bind(root)
+                bind(
+                    root,
+                    workspace_id=workspace_id,
+                    browser_profile_mode=mode,
+                    conversation_id=conv_id or None,
+                    handoff_store=getattr(self, "browser_handoff_store", None),
+                )
+            except TypeError:
+                try:
+                    bind(root, workspace_id=workspace_id, browser_profile_mode=mode)
+                except TypeError:
+                    try:
+                        bind(root)
+                    except Exception:  # noqa: BLE001
+                        pass
+                except Exception:  # noqa: BLE001
+                    pass
             except Exception:  # noqa: BLE001 - the server then starts where it used to
                 pass
 
@@ -6856,6 +7125,8 @@ class TurnSession:
         native_media_hears: bool | None = None,
         memory_override: object | None = None,
         workspace_override: Any | None = None,
+        initial_turn_tainted: bool = False,
+        taint_policy: str | None = None,
     ) -> AgentToolset:
         browser = None if read_only_mode else self.browser
         actor_id = browser_agent_key or self.main_agent_id
@@ -6867,6 +7138,12 @@ class TurnSession:
                 return None
             return partial(method, caller=caller) if caller is not None else method
 
+        from agentos.settings.registry import resolve as resolve_setting
+        eff_taint_policy = (
+            str(taint_policy)
+            if taint_policy is not None
+            else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
+        )
         is_main_toolset = subagents and caller is None
         task_board = self._shared_task_board()
         toolset = AgentToolset(
@@ -6933,6 +7210,7 @@ class TurnSession:
             host_folders=self.host_folders,
             interactive_permissions=interactive_permissions,
             turn_id=str(self.turn.get("turn_id") or "") or None,
+            user_id=str(self.turn.get("user_id") or "").strip() or None,
             file_history=None if workspace_override is not None else self.file_history,
             user_message_id=str(self.turn.get("user_message_id") or "") or None,
             web_answerer=self._web_answer,
@@ -6962,6 +7240,14 @@ class TurnSession:
             schedule_context=self._schedule_context(),
             on_notification=self._push_notification if code_mode_active and not read_only_mode else None,
             notification_budget=self._notification_budget,
+            tool_activity_sink=getattr(self, "tool_activity_sink", None),
+            execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
+            agent_id=str(actor_id or self.main_agent_id or "main"),
+            correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
+            initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
+            browser_handoff_store=getattr(self, "browser_handoff_store", None),
+            initial_turn_tainted=bool(initial_turn_tainted),
+            taint_policy=eff_taint_policy,
         )
         # W5: skills and commands read from disk, for the Skill tool of this toolset (subagents' too).
         toolset._disk_skills = getattr(self, "_disk_skills", None)
@@ -7614,7 +7900,12 @@ class TurnSession:
                 notes.append(f"- {', '.join(recovered)}: available again")
             if ready:
                 if provider is None:
-                    self.mcp_provider = McpToolProvider(ready)
+                    self.mcp_provider = McpToolProvider(
+                        ready,
+                        user_id=str(self.turn.get("user_id") or "").strip() or None,
+                        conversation_id=str(self.turn.get("conversation_id") or "").strip() or None,
+                        handoff_store=getattr(self, "browser_handoff_store", None),
+                    )
                     self._bind_mcp_workspace()
                 else:
                     provider.add_bundles(ready)
@@ -8228,11 +8519,12 @@ class TurnSession:
             return
         state = self._consolidation_state or ConsolidationState()
         state.note_completed_turn(user_id)
-        if not state.claim_run(user_id, datetime.now(UTC)):
+        if not state.reserve_run(user_id, now=datetime.now(UTC)):
             return
         try:
             history = list(self.store.history_for_turn(self.turn))
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            state.release_run(user_id, error=str(exc))
             return
         reader = getattr(self.store, "tool_ledger", None)
         if callable(reader):
@@ -8307,7 +8599,7 @@ class TurnSession:
             provider = None
             try:
                 provider = provider_factory()
-                MemoryConsolidator(
+                consolidator = MemoryConsolidator(
                     provider,
                     provider_name=provider_name,
                     model_id=model_id,
@@ -8319,13 +8611,35 @@ class TurnSession:
                     on_memory_learned=_on_learned,
                     on_skill_proposed=_on_skill_proposed,
                     available_tools=available_tools,
-                ).run(
-                    history,
-                    tool_ledger=tool_ledger,
-                    had_untrusted_external_input=True if external_taint else None,
                 )
-            except Exception:  # noqa: BLE001 - consolidation is best effort
+                batch_conversations: list[dict[str, Any]] = []
+                lister = getattr(self.store, "list_completed_conversations_since", None)
+                if callable(lister):
+                    try:
+                        last_run_iso = state.status(user_id).get("last_run")
+                        batch_conversations = list(lister(user_id, last_run_iso, limit=50))
+                    except Exception:  # noqa: BLE001
+                        batch_conversations = []
+                if not batch_conversations:
+                    batch_conversations = [{
+                        "conversation_id": conversation_id,
+                        "project_id": project_id,
+                        "history": history,
+                        "tool_ledger": tool_ledger,
+                        "had_untrusted_external_input": bool(external_taint),
+                    }]
+                batch_summary = consolidator.run_batch(user_id, batch_conversations)
+                state.complete_run(
+                    user_id,
+                    memories_proposed=int(batch_summary["memories_proposed"]),
+                    skills_proposed=int(batch_summary["skills_proposed"]),
+                    conversations_processed=int(batch_summary["conversations_processed"]),
+                    conversations_tainted=int(batch_summary["conversations_tainted"]),
+                    trigger_source="automatic",
+                )
+            except Exception as exc:  # noqa: BLE001 - consolidation is best effort
                 logger.exception("memory consolidation failed")
+                state.release_run(user_id, error=str(exc))
             finally:
                 closer = getattr(provider, "close", None)
                 if callable(closer):
@@ -8340,7 +8654,7 @@ class TurnSession:
         """W1-R9: a Code turn declared non-interactive refuses an ordinary ask unless the user opted in."""
         from .loop_settings import operator_value
 
-        if self.turn.get("code_mode") != "code" or self.turn.get("interactive_permissions") is not False:
+        if self.turn.get("interactive_permissions") is not False:
             return "allow"
         opted_in = str(operator_value(self.effective_settings, "permissions.nonInteractiveAsk") or "").strip().lower() == "allow"
         return "allow" if opted_in else "deny"
@@ -8492,8 +8806,11 @@ class TurnSession:
         )
         if not is_live_or_friend or explicit_file_mcp:
             self._load_file_mcp_servers(trusted_workspace)
+        from agentos.permissions.taint import is_turn_tainted
+        from agentos.settings.registry import resolve as resolve_setting
         toolset = self._toolset(
             subagents=self.enable_subagents,
+            taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
             share_read_state=True,
             non_interactive_ask=self._non_interactive_ask(),
             code_mode_active=self.turn.get("code_mode") == "code",
@@ -8551,6 +8868,7 @@ class TurnSession:
         workspace_guidance = self._memory.render() if self._memory is not None else _workspace_guidance(self.workspace.root)
         toolset.memory_tracker = self._memory
         history = self.store.history_for_turn(self.turn)
+        toolset.set_turn_tainted(is_turn_tainted(history, ledger))
         task = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
         turn_start = self._emit_turn_start_events(history, task)
         # W2-R6: a prompt a UserPromptSubmit hook refused is not used for anything else in this turn: no @-mention
@@ -8750,6 +9068,7 @@ class TurnSession:
                 str(self.turn["project_id"]) if self.turn.get("project_id") else None,
             ) if self._auto_memory_enabled() else None,
             first_user_context=first_user_context,
+            memory_user_context=self._render_memory_user_context(memories, friend_memories, toolset=toolset),
             autocompact=self._autocompact_setting(),
             prompt_renderer=self._render_code_prompt_again if self.turn.get("code_mode") == "code" else None,
             compact_request=self._compact_request(task),
@@ -8782,6 +9101,31 @@ class TurnSession:
         if resumed is not None:
             runtime.contract = resumed
         return runtime
+
+    def _render_memory_user_context(
+        self,
+        memories: Sequence[Mapping[str, object]],
+        friend_memories: Sequence[Mapping[str, object]],
+        *,
+        toolset: Any = None,
+    ) -> str:
+        from .reminders import render_friend_memory_data_reminder, render_memory_data_reminder
+
+        recall_label = (
+            toolset.name_translator.name_out("recall")
+            if toolset is not None and getattr(toolset, "name_translator", None) is not None
+            else "recall"
+        )
+        blocks: list[str] = []
+        if memories:
+            mem_block = render_memory_data_reminder(memories, recall_label=recall_label)
+            if mem_block:
+                blocks.append(mem_block)
+        if friend_memories:
+            friend_block = render_friend_memory_data_reminder(friend_memories)
+            if friend_block:
+                blocks.append(friend_block)
+        return "\n\n".join(blocks)
 
     @property
     def _system_prompt(self) -> str:
