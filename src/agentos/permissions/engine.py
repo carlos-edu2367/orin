@@ -13,7 +13,7 @@ from agentos.agentic.tools._shared import ToolPolicyHints
 from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
 from agentos.settings import EffectiveSettings
 
-from .paths import PROTECTED_FILE_NAMES, glob_to_regex, is_protected_path, workspace_path
+from .paths import PROTECTED_FILE_NAMES, glob_to_regex, is_protected_path, path_meanings, workspace_path
 from .powershell import analyze_for
 from .rules import (
     EDIT_FAMILY,
@@ -166,6 +166,12 @@ class PermissionEngine:
             return None
         return workspace_path(str(raw), self.workspace_root, self.additional_roots)
 
+    def _targets(self, args: Mapping[str, Any]) -> list[Path]:
+        raw = args.get("path") or args.get("file_path") or args.get("notebook_path")
+        if not raw:
+            return []
+        return path_meanings(str(raw), self.workspace_root, self.additional_roots, home=self.ctx.home)
+
     def _inside(self, path: Path) -> bool:
         try:
             resolved = path.resolve()
@@ -183,14 +189,21 @@ class PermissionEngine:
         return any(is_protected_path(path, workspace_root=root) for root in (self.workspace_root, *self.additional_roots))
 
     def _is_plan_file(self, args: Mapping[str, Any]) -> bool:
-        target = self._target(args)
-        if target is None:
+        targets = self._targets(args)
+        if not targets:
             return False
         try:  # plan files live in the workspace itself, never in an additional directory
-            relative = target.resolve().relative_to(self.workspace_root.resolve()).as_posix()
-        except (OSError, ValueError):
+            root_resolved = self.workspace_root.resolve()
+        except OSError:
             return False
-        return relative.lower().startswith(".orin/plans/") and len(relative.split("/")) >= 3
+        for target in targets:
+            try:
+                relative = target.resolve().relative_to(root_resolved).as_posix()
+            except (OSError, ValueError):
+                return False
+            if not (relative.lower().startswith(".orin/plans/") and len(relative.split("/")) >= 3):
+                return False
+        return True
 
     def _command_tokens(self, subcommand: str) -> list[str]:
         """Every reading of every argument, options included (``--target-directory=DIR``, ``-tDIR``)."""
@@ -573,8 +586,7 @@ class PermissionEngine:
 
         protected = False
         if internal in EDIT_FAMILY:
-            target = self._target(args)
-            protected = target is not None and self._protected(target)
+            protected = any(self._protected(target) for target in self._targets(args))
         elif analysis is not None:
             protected = self._mentions_protected(analysis)
         if protected:
@@ -622,8 +634,8 @@ class PermissionEngine:
             return PermissionDecision("allow", "bypass mode", layer="full_autonomy")
         if resolved is CodePermissionMode.ACCEPT_EDITS:
             if internal in EDIT_FAMILY:
-                target = self._target(args)
-                if target is not None and self._inside(target):
+                targets = self._targets(args)
+                if targets and all(self._inside(target) for target in targets):
                     return PermissionDecision("allow", "acceptEdits: edit inside the workspace", layer="accept_edits")
             if internal == "run_command" and analysis is not None and self._safe_file_command(analysis):
                 return PermissionDecision("allow", "acceptEdits: file command inside the workspace", layer="accept_edits")

@@ -325,13 +325,16 @@ def rule_matches(
             return True
         return any(command_matches(spec, sub, shell=dialect) for sub in parsed.subcommands)
     if internal in EDIT_FAMILY or internal in READ_FAMILY:
+        targets = _targets(internal, args, ctx)
         if any_meaning:
             return any(
                 path_rule_matches(spec, target, workspace_root=ctx.workspace_root, home=ctx.home)
-                for target in _targets(internal, args, ctx)
+                for target in targets
             )
-        target = _target(internal, args, ctx)
-        return target is not None and path_rule_matches(spec, target, workspace_root=ctx.workspace_root, home=ctx.home)
+        return bool(targets) and all(
+            path_rule_matches(spec, target, workspace_root=ctx.workspace_root, home=ctx.home)
+            for target in targets
+        )
     if internal == "fetch_url":
         url = str(args.get("url") or "")
         if spec.startswith("domain:"):
@@ -370,11 +373,20 @@ def suggest_rule(internal: str, arguments: Mapping[str, Any], ctx: MatchContext)
         first = analysis.subcommands[0].split(" ", 1)[0] if analysis.subcommands else ""
         return f"PowerShell({first}:*)" if first else "PowerShell"
     if internal in EDIT_FAMILY:
-        target = _target(internal, args, ctx)
-        if target is None:
+        targets = _targets(internal, args, ctx)
+        if not targets:
             return "Edit"
         try:
-            relative = PurePosixPath(target.resolve().relative_to(ctx.workspace_root.resolve()).as_posix())
+            root_resolved = ctx.workspace_root.resolve()
+        except OSError:
+            return "Edit"
+        for candidate in targets:
+            try:
+                candidate.resolve().relative_to(root_resolved)
+            except (OSError, ValueError):
+                return "Edit"
+        try:
+            relative = PurePosixPath(targets[0].resolve().relative_to(root_resolved).as_posix())
         except (OSError, ValueError):
             return "Edit"
         if len(relative.parts) > 1:

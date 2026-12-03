@@ -662,3 +662,98 @@ def test_allow_conversation_and_standing_rule_require_strict_ascii_allowlist_for
             assert req["offers_standing_rule"] is False and req["suggested_rule"] is None, f"Offered rule for {cmd!r}"
     finally:
         engine_db.dispose()
+
+
+def test_outside_workspace_paths_never_suggest_or_match_workspace_edit_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Paths with any outside-workspace meaning (~ or POSIX /abs) stay fail-closed across platforms."""
+    from agentos.permissions.rules import MatchContext, suggest_rule
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "tmp").mkdir()
+    (ws / "~").mkdir()
+
+    db_path = tmp_path / "grants_outside.db"
+    engine_db = create_local_engine(f"sqlite:///{db_path.as_posix()}")
+    metadata.create_all(engine_db)
+    try:
+        store = PostgresConversationGrantStore(engine_db)
+        # Legitimate workspace-scoped grants for ws/tmp/** and ws/~/**
+        store.grant(
+            user_id="u1",
+            conversation_id="conv-1",
+            tool_name="edit_file",
+            rule_text="Edit(tmp/**)",
+            workspace_root=ws,
+        )
+        store.grant(
+            user_id="u1",
+            conversation_id="conv-1",
+            tool_name="edit_file",
+            rule_text="Edit(~/**)",
+            workspace_root=ws,
+        )
+        grants = store.list_for_conversation("conv-1", user_id="u1")
+        ctx = MatchContext(workspace_root=ws, home=home, shell="posix")
+        pe = PermissionEngine(ws, load_effective_settings(ws, trusted=False), home=home)
+        broker = ToolPermissionBroker(ws)
+
+        # In-workspace edit matches normally
+        ok_in = pe.decide(
+            "edit_file",
+            {"path": "tmp/inside.txt"},
+            CodePermissionMode.ASK_PERMISSIONS,
+            conversation_grants=grants,
+            conversation_id="conv-1",
+        )
+        assert ok_in.behavior == "allow" and ok_in.layer == "allow_conversation"
+        assert suggest_rule("edit_file", {"path": str(ws / "tmp" / "inside.txt")}, ctx) == "Edit(tmp/**)"
+
+        # Tilde path outside workspace must never suggest Edit(~/**) or match workspace grant/acceptEdits
+        assert suggest_rule("edit_file", {"path": "~/outside.txt"}, ctx) == "Edit"
+        dec_tilde = pe.decide(
+            "edit_file",
+            {"path": "~/outside.txt"},
+            CodePermissionMode.ASK_PERMISSIONS,
+            conversation_grants=grants,
+            conversation_id="conv-1",
+        )
+        assert dec_tilde.behavior == "ask"
+        assert pe.decide("edit_file", {"path": "~/outside.txt"}, CodePermissionMode.ACCEPT_EDITS).behavior == "ask"
+        req_tilde = broker.create_permission_request(
+            tool_name="edit_file",
+            arguments={"path": "~/outside.txt"},
+            conversation_id="conv-1",
+            turn_id="turn-tilde",
+        )
+        assert req_tilde["offers_standing_rule"] is False and req_tilde["suggested_rule"] is None
+
+        # Outside absolute path (POSIX /tmp/... on Linux/macOS, drive path on Windows) must stay fail-closed
+        outside = tmp_path / "other_dir" / "target.txt"
+        assert suggest_rule("edit_file", {"path": str(outside)}, ctx) == "Edit"
+        dec_abs = pe.decide(
+            "edit_file",
+            {"path": str(outside)},
+            CodePermissionMode.ASK_PERMISSIONS,
+            conversation_grants=grants,
+            conversation_id="conv-1",
+        )
+        assert dec_abs.behavior == "ask"
+        assert pe.decide("edit_file", {"path": str(outside)}, CodePermissionMode.ACCEPT_EDITS).behavior == "ask"
+        req_abs = broker.create_permission_request(
+            tool_name="edit_file",
+            arguments={"path": str(outside)},
+            conversation_id="conv-1",
+            turn_id="turn-abs",
+        )
+        assert req_abs["offers_standing_rule"] is False and req_abs["suggested_rule"] is None
+    finally:
+        engine_db.dispose()
