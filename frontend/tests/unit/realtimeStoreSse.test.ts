@@ -7,12 +7,17 @@ import { createGlobalEventsClient } from '../../src/features/realtime/globalEven
 class FakeEventSource {
   readonly url: string
   readonly listeners = new Map<string, Set<(ev: MessageEvent) => void>>()
+  onopen: ((ev: Event) => void) | null = null
   onmessage: ((ev: MessageEvent) => void) | null = null
   onerror: ((ev: Event) => void) | null = null
   closed = false
 
   constructor(url: string) {
     this.url = url
+  }
+
+  open(): void {
+    this.onopen?.(new Event('open'))
   }
 
   addEventListener(type: string, listener: (ev: Event) => void): void {
@@ -153,6 +158,113 @@ describe('ExecutionRealtimeStore SSE + PAT fallback (R-72)', () => {
     store.start()
     await waitFor(() => expect(readCalls).toBeGreaterThanOrEqual(1))
     expect(createdSources.length).toBe(0)
+    store.stop()
+  })
+
+  it('falls back immediately to polling when the initial SSE connection fails before opening', async () => {
+    const createdSources: FakeEventSource[] = []
+    let streamOpens = 0
+    let readCalls = 0
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const path = String(input)
+      if (path === '/v1/executions/exec-nosse') {
+        return json({
+          execution_id: 'exec-nosse',
+          agent_id: 'agent-1',
+          state: 'RUNNING',
+          state_version: 1,
+          parent_execution_id: null,
+          created_at: '2026-12-01T10:00:00.000Z',
+          updated_at: '2026-12-01T10:00:00.000Z',
+          finished_at: null,
+          result: null,
+          failure: null,
+        })
+      }
+      if (path === '/v1/events/streams') {
+        streamOpens += 1
+        return json({ stream_id: `stream-${streamOpens}`, cursor: 'cur-1', stream_binding_digest: 'd', revocation_epoch: 1 }, 201)
+      }
+      if (path.endsWith('/read')) {
+        readCalls += 1
+        return json({ events: [], cursor: 'cur-1' })
+      }
+      throw new Error(`unexpected path: ${path}`)
+    })
+
+    const store = new ExecutionRealtimeStore({
+      client: new ApiClient({ fetchImpl, maxAttempts: 1 }),
+      executionId: 'exec-nosse',
+      pollDelayMs: 20,
+      recoveryDelayMs: 20,
+      eventSourceFactory: (url) => {
+        const es = new FakeEventSource(url)
+        createdSources.push(es)
+        return es as unknown as EventSource
+      },
+    })
+
+    store.start()
+    await waitFor(() => expect(createdSources.length).toBe(1))
+    createdSources[0].fail()
+
+    await waitFor(() => expect(readCalls).toBeGreaterThanOrEqual(1))
+    expect(streamOpens).toBe(1)
+    expect(createdSources.length).toBe(1)
+    expect(store.getSnapshot().connection).toBe('live')
+    store.stop()
+  })
+
+  it('recovers via SSE when an already-opened EventSource drops transiently', async () => {
+    const createdSources: FakeEventSource[] = []
+    let streamOpens = 0
+    let readCalls = 0
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const path = String(input)
+      if (path === '/v1/executions/exec-drop') {
+        return json({
+          execution_id: 'exec-drop',
+          agent_id: 'agent-1',
+          state: 'RUNNING',
+          state_version: 1,
+          parent_execution_id: null,
+          created_at: '2026-12-01T10:00:00.000Z',
+          updated_at: '2026-12-01T10:00:00.000Z',
+          finished_at: null,
+          result: null,
+          failure: null,
+        })
+      }
+      if (path === '/v1/events/streams') {
+        streamOpens += 1
+        return json({ stream_id: `stream-${streamOpens}`, cursor: 'cur-1', stream_binding_digest: 'd', revocation_epoch: 1 }, 201)
+      }
+      if (path.endsWith('/read')) {
+        readCalls += 1
+        return json({ events: [], cursor: 'cur-1' })
+      }
+      throw new Error(`unexpected path: ${path}`)
+    })
+
+    const store = new ExecutionRealtimeStore({
+      client: new ApiClient({ fetchImpl, maxAttempts: 1 }),
+      executionId: 'exec-drop',
+      pollDelayMs: 20,
+      recoveryDelayMs: 20,
+      eventSourceFactory: (url) => {
+        const es = new FakeEventSource(url)
+        createdSources.push(es)
+        return es as unknown as EventSource
+      },
+    })
+
+    store.start()
+    await waitFor(() => expect(createdSources.length).toBe(1))
+    createdSources[0].open()
+    createdSources[0].fail()
+
+    await waitFor(() => expect(createdSources.length).toBe(2))
+    expect(readCalls).toBe(0)
     store.stop()
   })
 })

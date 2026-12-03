@@ -160,14 +160,21 @@ export class ExecutionRealtimeStore {
       es = this.eventSourceFactory ? this.eventSourceFactory(url) : new EventSource(url, { withCredentials: true })
     } catch {
       this.sseDisabled = true
-      void this.poll(generation, streamId)
+      void this.startPollingAfterDelay(generation, streamId)
       return
     }
     this.eventSource = es
+    let opened = false
+    es.onopen = () => {
+      if (!this.isCurrent(generation)) return
+      opened = true
+      this.consecutiveSseErrors = 0
+    }
 
     const applyIncoming = (raw: Event) => {
       const msg = raw as MessageEvent
       if (!this.isCurrent(generation)) return
+      opened = true
       if (typeof msg.data !== 'string' || !msg.data) return
       try {
         const parsed = JSON.parse(msg.data) as Record<string, unknown>
@@ -209,6 +216,7 @@ export class ExecutionRealtimeStore {
     es.onmessage = applyIncoming
     es.addEventListener('heartbeat', (raw: Event) => {
       if (!this.isCurrent(generation)) return
+      opened = true
       this.consecutiveSseErrors = 0
       const msg = raw as MessageEvent
       if (typeof msg.data === 'string' && msg.data) {
@@ -244,13 +252,24 @@ export class ExecutionRealtimeStore {
       if (!this.isCurrent(generation)) return
       this.closeEventSource()
       this.consecutiveSseErrors += 1
-      if (this.consecutiveSseErrors >= 3) {
+      if (!opened || this.consecutiveSseErrors >= 3) {
         this.sseDisabled = true
-        void this.poll(generation, streamId)
+        void this.startPollingAfterDelay(generation, streamId)
         return
       }
       void this.recover(generation, new TypeError('SSE connection interrupted'))
     }
+  }
+
+  private async startPollingAfterDelay(generation: number, streamId: string): Promise<void> {
+    try {
+      await wait(this.pollDelayMs, this.abortController?.signal)
+    } catch (error) {
+      if (isAbort(error)) return
+      throw error
+    }
+    if (!this.isCurrent(generation)) return
+    await this.poll(generation, streamId)
   }
 
   private async poll(generation: number, streamId: string): Promise<void> {
