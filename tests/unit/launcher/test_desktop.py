@@ -231,3 +231,29 @@ def test_electron_preserves_error_mode_and_supports_offline_diagnostics_export()
 
 
 
+
+
+def test_desktop_status_survives_a_locked_snapshot_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Electron polls desktop-startup.json; on Windows replacing it while it is
+    # open raises WinError 5. A status write must retry and never abort startup.
+    paths = _paths(tmp_path)
+    writer = DesktopStatusWriter(paths, restart_command=(sys.executable, "-m", "agentos.launcher"))
+    original_replace = Path.replace
+    failures = {"left": 2}
+
+    def flaky_replace(self: Path, target):
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise PermissionError(5, "Acesso negado")
+        return original_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    writer.service("migrations", "starting", "backup 50%")
+    assert json.loads(writer.path.read_text(encoding="utf-8"))["services"]["migrations"]["detail"] == "backup 50%"
+
+    def locked_replace(self: Path, target):
+        raise PermissionError(5, "Acesso negado")
+
+    monkeypatch.setattr(Path, "replace", locked_replace)
+    writer.service("migrations", "starting", "backup 90%")
+    assert writer.snapshot.services["migrations"].detail == "backup 90%"

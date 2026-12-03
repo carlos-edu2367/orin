@@ -376,3 +376,22 @@ def test_find_matching_backup_requires_exact_alembic_revision_and_restore_preser
     rows2 = c_check2.execute("SELECT id, val FROM items ORDER BY id").fetchall()
     c_check2.close()
     assert rows2 == [(1, "checkpointed"), (2, "uncheckpointed-wal-row")]
+
+
+def test_backup_progress_callback_failure_never_aborts_backup(tmp_path: Path) -> None:
+    db_path = tmp_path / "orin.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE items (value TEXT)")
+    conn.executemany("INSERT INTO items VALUES (?)", [("x" * 2000,) for _ in range(2000)])
+    conn.commit()
+    conn.close()
+    calls: list[str] = []
+
+    def broken_progress(message: str) -> None:
+        calls.append(message)
+        raise PermissionError(5, "Acesso negado: desktop-startup.tmp -> desktop-startup.json")
+
+    backup = create_verified_backup(db_path, previous_version="0.13.8", progress_cb=broken_progress)
+    assert backup.is_file()
+    assert calls
+    assert len(calls) == len(set(calls))

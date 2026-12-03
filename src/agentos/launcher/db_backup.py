@@ -197,13 +197,25 @@ def create_verified_backup(
     final_path = target_dir / final_name
     part_path = target_dir / f"{final_name}.part"
 
-    if progress_cb is not None:
-        progress_cb("Fazendo backup de segurança do banco antes de atualizar...")
+    def _report(message: str) -> None:
+        # Progress is cosmetic: a failing reporter must never abort the backup.
+        if progress_cb is None:
+            return
+        try:
+            progress_cb(message)
+        except Exception:
+            pass
+
+    _report("Fazendo backup de segurança do banco antes de atualizar...")
+    last_pct = -1
 
     def _sqlite_progress(_status: int, remaining: int, total: int) -> None:
-        if progress_cb is not None and total > 0:
+        nonlocal last_pct
+        if total > 0:
             pct = int(((total - remaining) / total) * 100)
-            progress_cb(f"Fazendo backup de segurança do banco antes de atualizar... ({pct}%)")
+            if pct != last_pct:
+                last_pct = pct
+                _report(f"Fazendo backup de segurança do banco antes de atualizar... ({pct}%)")
 
     try:
         src = sqlite3.connect(str(db_path))

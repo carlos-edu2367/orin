@@ -10,6 +10,7 @@ also leaves a useful final error for the user to act on.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,12 @@ from typing import Literal
 from agentos.installation import OrinPaths
 
 StartupState = Literal["pending", "starting", "ready", "error", "stopped"]
+
+# Electron polls the snapshot, and on Windows replacing a file that another
+# process has open fails with WinError 5. Retry briefly; if it stays locked the
+# next write publishes the newer state anyway.
+_REPLACE_ATTEMPTS = 5
+_REPLACE_BACKOFF_SECONDS = 0.02
 
 SERVICE_ORDER = (
     "database",
@@ -132,7 +139,15 @@ class DesktopStatusWriter:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(asdict(self._snapshot), ensure_ascii=False, indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        for attempt in range(1, _REPLACE_ATTEMPTS + 1):
+            try:
+                temporary.replace(self.path)
+                return
+            except PermissionError:
+                # The snapshot is a display aid: a locked file must never abort startup.
+                if attempt == _REPLACE_ATTEMPTS:
+                    return
+                time.sleep(_REPLACE_BACKOFF_SECONDS * attempt)
 
 
 def _brief(message: str, maximum: int = 500) -> str:
