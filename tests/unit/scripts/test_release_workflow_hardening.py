@@ -50,14 +50,20 @@ def test_release_workflow_permissions_gate_environment_pinning_and_signing() -> 
         "actions": "read",
     }
 
-    # Build jobs depend on ci-gate, never skip tests, and run smoke_bundle.py
+    # Build jobs depend on ci-gate, skip the unit suite only when ci-gate verified a green
+    # ci.yml (never when the gate was bypassed), and run smoke_bundle.py
+    tests_run_when_gate_bypassed = "${{ (github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate) && '0' || '1' }}"
+    skip_env = {"build-windows": "ORIN_RELEASE_SKIP_TESTS", "build-linux": "SKIP_TESTS"}
     for build_job in ("build-windows", "build-linux"):
         needs = jobs[build_job]["needs"]
         assert "ci-gate" in needs
         runs = "\n".join(str(step.get("run", "")) for step in jobs[build_job]["steps"])
-        assert "-SkipTests" not in runs
         assert "SKIP_TESTS=1" not in runs
         assert "smoke_bundle.py" in runs
+        build_step = next(step for step in jobs[build_job]["steps"] if "Build packaged" in str(step.get("name", "")))
+        assert build_step["env"][skip_env[build_job]] == tests_run_when_gate_bypassed
+    windows_build = next(step for step in jobs["build-windows"]["steps"] if "Build packaged" in str(step.get("name", "")))
+    assert "if ($env:ORIN_RELEASE_SKIP_TESTS -eq '1')" in windows_build["run"]
 
     # Publish job uses release environment, contents: write, setup-uv, cryptography signing and release notes
     publish = jobs["publish"]
@@ -76,7 +82,6 @@ def test_release_workflow_permissions_gate_environment_pinning_and_signing() -> 
     for ref in uses_list:
         assert _SHA_ACTION_RE.fullmatch(ref), f"Action not pinned to 40-char SHA: {ref}"
 
-    assert "-SkipTests" not in raw
     assert "SKIP_TESTS=1" not in raw
 
 

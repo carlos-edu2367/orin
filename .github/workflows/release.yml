@@ -135,11 +135,16 @@ jobs:
           } else {
             Write-Warning 'ORIN_CODESIGN_PFX_BASE64 is not configured; Windows binaries will remain unsigned (D-01).'
           }
+      # When ci-gate verified a green ci.yml on this exact commit, repeating the unit suite here
+      # only costs time (~29 of the job's 34 minutes). When the gate was bypassed it is the only
+      # suite run before publishing, so it still runs (in parallel).
       - name: Build packaged Windows release
         shell: pwsh
         env:
           ORIN_CODESIGN_PASSWORD: ${{ secrets.ORIN_CODESIGN_PASSWORD }}
-        run: .\scripts\build-windows.ps1
+          ORIN_RELEASE_SKIP_TESTS: ${{ (github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate) && '0' || '1' }}
+        run: |
+          if ($env:ORIN_RELEASE_SKIP_TESTS -eq '1') { .\scripts\build-windows.ps1 -SkipTests } else { .\scripts\build-windows.ps1 }
       - name: Smoke-test frozen Windows bundle
         shell: pwsh
         run: uv run python scripts/smoke_bundle.py --runtime-dir dist\runtime
@@ -199,6 +204,9 @@ jobs:
       - name: Create isolated Python runtime
         run: uv sync --frozen --all-groups
       - name: Build packaged Linux release
+        env:
+          # Same rule as the Windows build: skip only when ci-gate verified ci.yml on this commit.
+          SKIP_TESTS: ${{ (github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate) && '0' || '1' }}
         run: |
           chmod +x scripts/build-linux.sh scripts/package-release.sh scripts/fetch-ripgrep.sh
           scripts/build-linux.sh "$ORIN_RELEASE_VERSION"

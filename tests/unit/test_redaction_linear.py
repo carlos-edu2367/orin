@@ -13,12 +13,12 @@ from agentos.discord.formatter import iter_markdown_target_spans, strip_attached
 from agentos.redaction import REDACTED, redact_text, redact_value
 
 
+@pytest.mark.timing
 def test_markdown_and_media_scanners_linear_on_adversarial_inputs() -> None:
     # 1. Exact unclosed mid-stream pattern that froze live backend PID 30912 (scaled to 100 KB)
     midstream = "[caption.txt](workspace://instagram/studio/renders/2026-11-15/reel-01" + ("a" * 100000)
-    t0 = time.perf_counter()
     assert list(_iter_markdown_targets(midstream)) == []
-    assert (time.perf_counter() - t0) < 0.05
+    assert _best_of(3, lambda: list(_iter_markdown_targets(midstream))) < 0.05
 
     # 2. Repeated 50-100 KB unclosed links, images, angles, quotes, CRLF, and plain media tokens
     adversarial_cases = [
@@ -32,17 +32,16 @@ def test_markdown_and_media_scanners_linear_on_adversarial_inputs() -> None:
         ("[[a]](<" * 15000) + ">",
     ]
     for payload in adversarial_cases:
-        t0 = time.perf_counter()
         assert list(iter_markdown_target_spans(payload)) == []
-        stripped = strip_attached_workspace_links(payload, ["workspace://shot.png"])
-        elapsed = time.perf_counter() - t0
-        assert isinstance(stripped, str)
+        assert isinstance(strip_attached_workspace_links(payload, ["workspace://shot.png"]), str)
+        elapsed = _best_of(3, lambda p=payload: (
+            list(iter_markdown_target_spans(p)), strip_attached_workspace_links(p, ["workspace://shot.png"]),
+        ))
         assert elapsed < 0.08, f"Markdown scanner/stripper took {elapsed:.3f}s on len={len(payload)}"
 
     media_adversarial = "=/a" * 35000
-    t0 = time.perf_counter()
     assert list(_iter_plain_media_paths(media_adversarial)) == []
-    assert (time.perf_counter() - t0) < 0.08
+    assert _best_of(3, lambda: list(_iter_plain_media_paths(media_adversarial))) < 0.08
 
 
 def test_markdown_scanner_preserves_valid_links_and_all_four_edge_cases() -> None:
@@ -125,6 +124,7 @@ def test_markdown_scanner_preserves_valid_links_and_all_four_edge_cases() -> Non
     assert cleaned_inner_empty_label == "[](https://example.com/external)"
 
 
+@pytest.mark.timing
 def test_redact_text_linear_on_adversarial_inputs() -> None:
     payloads = [
         ("auth_" * 3000) + " end",
@@ -133,10 +133,9 @@ def test_redact_text_linear_on_adversarial_inputs() -> None:
         "A" * 50000,
         "-" * 50000,
     ]
-    t0 = time.perf_counter()
     for p in payloads:
         assert redact_text(p) == p
-    elapsed = time.perf_counter() - t0
+    elapsed = _best_of(3, lambda: [redact_text(p) for p in payloads])
     assert elapsed < 0.08, f"Expected strict O(N) < 80ms across all adversarial inputs, took {elapsed:.3f}s"
 
     # 100 KB adversarial inputs
@@ -148,9 +147,19 @@ def test_redact_text_linear_on_adversarial_inputs() -> None:
         ("A" * 100000),
         ("-" * 100000),
     ):
-        t1 = time.perf_counter()
         assert redact_text(p100k) == p100k
-        assert (time.perf_counter() - t1) < 0.08
+        assert _best_of(3, lambda p=p100k: redact_text(p)) < 0.08
+
+
+def _best_of(attempts: int, run) -> float:
+    # Under parallel test workers a single sample measures CPU contention, not the scanner.
+    # Catastrophic backtracking would still take seconds on every attempt.
+    best = float("inf")
+    for _ in range(attempts):
+        started = time.perf_counter()
+        run()
+        best = min(best, time.perf_counter() - started)
+    return best
 
 
 @pytest.mark.parametrize(

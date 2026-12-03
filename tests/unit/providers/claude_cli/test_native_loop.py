@@ -31,6 +31,10 @@ from agentos.providers.cli_tools_mcp import (
 
 FAKE_CLAUDE_SCRIPT = str(Path(__file__).with_name("fake_claude.py"))
 
+# Real subprocesses with 2-3.5s idle/wall-clock limits: under pytest-xdist the process
+# spawns slow down enough to trip them, so the module runs in the serial timing pass.
+pytestmark = pytest.mark.timing
+
 
 class _RecordingSink(NativeTurnSink):
     def __init__(self) -> None:

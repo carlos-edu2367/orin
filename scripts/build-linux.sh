@@ -39,7 +39,8 @@ if ! find "$frozen_runtime" -type f -path '*/bin/rg' | grep -q .; then
 fi
 
 if [ "${SKIP_TESTS:-0}" != "1" ]; then
-  "$PYTHON" -m pytest -q tests/unit
+  "$PYTHON" -m pytest -q -n auto -m "not timing" tests/unit
+  "$PYTHON" -m pytest -q -m timing tests/unit
 fi
 
 cd desktop

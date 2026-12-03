@@ -44,7 +44,9 @@ jobs:
           print("Versions aligned:", v_desktop)
           '
       - name: Run Python suite
-        run: uv run pytest -q --tb=short --junitxml=pytest-report.xml
+        run: uv run pytest -q --tb=short -n auto -m "not timing" --junitxml=pytest-report.xml
+      - name: Run wall-clock tests serially
+        run: uv run pytest -q --tb=short -m timing
       - name: Verify executed test floor
         run: uv run python scripts/check_test_floor.py --junit-xml pytest-report.xml
 

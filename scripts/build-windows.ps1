@@ -35,8 +35,10 @@ try {
     if (-not $ripgrep) { throw 'Frozen runtime was built without bundled ripgrep (bin\rg.exe).' }
 
     if (-not $SkipTests) {
-        & $python -m pytest -q tests\unit
+        & $python -m pytest -q -n auto -m 'not timing' tests\unit
         if ($LASTEXITCODE -ne 0) { throw 'Python unit tests failed.' }
+        & $python -m pytest -q -m timing tests\unit
+        if ($LASTEXITCODE -ne 0) { throw 'Python wall-clock tests failed.' }
     }
 
     # Sign dist\runtime\orin.exe BEFORE electron-builder copies extraResources into win-unpacked (R-75).

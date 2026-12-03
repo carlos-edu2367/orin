@@ -52,6 +52,7 @@ dev = [
     "claude-agent-sdk==0.2.159",
     "pyinstaller>=6.11,<7",
     "pytest>=8.3,<9",
+    "pytest-xdist>=3.6,<4",
     "ruff>=0.8,<1",
 ]
 
@@ -71,3 +72,6 @@ where = ["src"]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
 addopts = ["-p", "tests.conftest"]
+markers = [
+    "timing: wall-clock assertions; run serially (-m timing), never under pytest-xdist workers",
+]
