@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
+import secrets
 import subprocess
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _imported_modules_after(module_name: str, check: tuple[str, ...]) -> list[str]:
+def _imported_modules_after(
+    module_name: str,
+    check: tuple[str, ...],
+    *,
+    env: dict[str, str] | None = None,
+) -> list[str]:
     code = (
         "import json, sys\n"
         f"import {module_name}\n"
@@ -17,7 +24,7 @@ def _imported_modules_after(module_name: str, check: tuple[str, ...]) -> list[st
     )
     import json
 
-    out = subprocess.check_output([sys.executable, "-c", code], text=True)
+    out = subprocess.check_output([sys.executable, "-c", code], text=True, env=env)
     return json.loads(out.strip())
 
 
@@ -34,9 +41,24 @@ def test_workers_chat_does_not_pull_fastapi_gateway_numpy_jsonschema_pil_or_alem
     assert _imported_modules_after("agentos.workers.chat", forbidden) == []
 
 
-def test_api_asgi_does_not_pull_numpy_jsonschema_pil_or_alembic_at_boot() -> None:
+def test_api_asgi_does_not_pull_numpy_jsonschema_pil_or_alembic_at_boot(tmp_path: Path) -> None:
+    from agentos.persistence.postgres.schema import metadata
+    from agentos.persistence.sqlite import create_local_engine
+
+    db_url = f"sqlite+pysqlite:///{(tmp_path / 'asgi-boot.db').as_posix()}"
+    engine = create_local_engine(db_url)
+    try:
+        metadata.create_all(engine)
+    finally:
+        engine.dispose()
+
     forbidden = ("numpy", "jsonschema", "PIL", "alembic", "mako")
-    assert _imported_modules_after("agentos.api.asgi", forbidden) == []
+    env = dict(os.environ)
+    env["DATABASE_URL"] = db_url
+    env["AGENTOS_PROVIDER_ENCRYPTION_KEY"] = secrets.token_urlsafe(32)
+    env.pop("LOCALHOST_TRUST_ENABLED", None)
+    env.pop("ORIN_MODE", None)
+    assert _imported_modules_after("agentos.api.asgi", forbidden, env=env) == []
 
 
 def test_lazy_pep562_exports_still_resolve_on_demand() -> None:

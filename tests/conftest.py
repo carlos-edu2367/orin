@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from pathlib import Path
+import secrets
 
 import pytest
+
+_EPHEMERAL_TEST_ENCRYPTION_KEY = secrets.token_urlsafe(32)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -67,6 +70,10 @@ def _isolated_settings_dirs(
     monkeypatch.setenv("ORIN_RUN_DIR", str(root / "orin-run"))
     # And the data folder (W6): in a checkout it is the repository's data/, the developer's own Orin data.
     monkeypatch.setenv("ORIN_DATA_DIR", str(root / "orin-data"))
+    # Isolate every test from the developer's real encryption key while still satisfying R-63's
+    # required-key invariant in clean CI environments; tests asserting missing-key behavior clear it via monkeypatch.
+    monkeypatch.setenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", _EPHEMERAL_TEST_ENCRYPTION_KEY)
+    monkeypatch.delenv("APP_MASTER_KEY", raising=False)
     # Claude Code's ~/.claude.json is found next to ORIN_CLAUDE_HOME (inside this temporary folder) unless overridden.
     monkeypatch.delenv("ORIN_CLAUDE_CONFIG", raising=False)
     reset_cached_paths()

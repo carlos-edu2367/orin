@@ -97,8 +97,12 @@ def test_run_combined_creates_single_sqlite_engine_without_importing_asgi_and_de
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_url = f"sqlite+pysqlite:///{(tmp_path / 'combined.db').as_posix()}"
+    web_dist = tmp_path / "web-dist"
+    (web_dist / "assets").mkdir(parents=True)
+    (web_dist / "index.html").write_text("<div id='root'></div>", encoding="utf-8")
     monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("LOCALHOST_TRUST_ENABLED", "true")
+    monkeypatch.setenv("WEB_DIST_DIR", str(web_dist))
     monkeypatch.delitem(sys.modules, "agentos.api.asgi", raising=False)
 
     created_engines: list[sa.Engine] = []
