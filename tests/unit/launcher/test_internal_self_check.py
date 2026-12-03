@@ -12,7 +12,10 @@ def test_internal_service_parser_accepts_self_check_flag() -> None:
     assert parsed.self_check is True
 
 
-def test_backend_self_check_verifies_imports_and_isolated_health_endpoints(capsys) -> None:
+def test_backend_self_check_verifies_imports_and_isolated_health_endpoints(capsys, monkeypatch) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("APP_MASTER_KEY", raising=False)
     code = run_service("backend", self_check=True)
     out = capsys.readouterr()
     assert code == 0, out.err

@@ -241,15 +241,20 @@ def run_backend_self_check() -> int:
     serves ``/healthz`` and ``/readyz`` against an isolated temporary SQLite database.
     """
     from pathlib import Path
+    import secrets
     import tempfile
 
-    # The updater and the release smoke run this with DATABASE_URL cleared, and importing
-    # agentos.api.asgi builds the app (and reads the schema) from the environment: point it at a
-    # throwaway database whose schema exists before that import.
+    # The updater and the release smoke run this with DATABASE_URL and
+    # AGENTOS_PROVIDER_ENCRYPTION_KEY cleared, and importing agentos.api.asgi
+    # builds the app (and reads the schema) from the environment: supply a
+    # throwaway database and an ephemeral encryption key before that import,
+    # then restore the caller's environment on exit.
     with tempfile.TemporaryDirectory(prefix="orin-self-check-", ignore_cleanup_errors=True) as tmp:
         db_url = f"sqlite+pysqlite:///{(Path(tmp) / 'selfcheck.db').as_posix()}"
         previous_url = os.environ.get("DATABASE_URL")
+        previous_key = os.environ.get("AGENTOS_PROVIDER_ENCRYPTION_KEY")
         os.environ["DATABASE_URL"] = db_url
+        os.environ["AGENTOS_PROVIDER_ENCRYPTION_KEY"] = secrets.token_urlsafe(32)
         try:
             return _backend_self_check_in(db_url)
         finally:
@@ -261,6 +266,10 @@ def run_backend_self_check() -> int:
                 os.environ.pop("DATABASE_URL", None)
             else:
                 os.environ["DATABASE_URL"] = previous_url
+            if previous_key is None:
+                os.environ.pop("AGENTOS_PROVIDER_ENCRYPTION_KEY", None)
+            else:
+                os.environ["AGENTOS_PROVIDER_ENCRYPTION_KEY"] = previous_key
 
 
 def _backend_self_check_in(db_url: str) -> int:
