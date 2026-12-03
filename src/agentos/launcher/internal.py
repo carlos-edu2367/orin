@@ -240,9 +240,44 @@ def run_backend_self_check() -> int:
     Verifies critical runtime modules import cleanly and that ``create_production_app``
     serves ``/healthz`` and ``/readyz`` against an isolated temporary SQLite database.
     """
-    import importlib
     from pathlib import Path
     import tempfile
+
+    # The updater and the release smoke run this with DATABASE_URL cleared, and importing
+    # agentos.api.asgi builds the app (and reads the schema) from the environment: point it at a
+    # throwaway database whose schema exists before that import.
+    with tempfile.TemporaryDirectory(prefix="orin-self-check-", ignore_cleanup_errors=True) as tmp:
+        db_url = f"sqlite+pysqlite:///{(Path(tmp) / 'selfcheck.db').as_posix()}"
+        previous_url = os.environ.get("DATABASE_URL")
+        os.environ["DATABASE_URL"] = db_url
+        try:
+            return _backend_self_check_in(db_url)
+        finally:
+            asgi = sys.modules.get("agentos.api.asgi")
+            asgi_engine = getattr(asgi, "engine", None)
+            if asgi_engine is not None:
+                asgi_engine.dispose()
+            if previous_url is None:
+                os.environ.pop("DATABASE_URL", None)
+            else:
+                os.environ["DATABASE_URL"] = previous_url
+
+
+def _backend_self_check_in(db_url: str) -> int:
+    import importlib
+
+    try:
+        from agentos.persistence.postgres.schema import metadata
+        from agentos.persistence.sqlite import create_local_engine
+
+        schema_engine = create_local_engine(db_url)
+        try:
+            metadata.create_all(schema_engine)
+        finally:
+            schema_engine.dispose()
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"self-check could not prepare its temporary database: {exc}\n")
+        return 1
 
     for module_name in (
         "agentos.api.asgi",
@@ -266,38 +301,36 @@ def run_backend_self_check() -> int:
         from agentos.persistence.postgres.schema import metadata
         from agentos.persistence.sqlite import create_local_engine
 
-        with tempfile.TemporaryDirectory(prefix="orin-self-check-") as tmp:
-            db_url = f"sqlite+pysqlite:///{(Path(tmp) / 'selfcheck.db').as_posix()}"
-            engine = create_local_engine(db_url)
-            try:
-                metadata.create_all(engine)
-                settings = ProductionSettings(DATABASE_URL=db_url)
-                services = compose_production_services(
-                    engine,
-                    localhost_trust_enabled=settings.LOCALHOST_TRUST_ENABLED,
-                    activity_cursor_secret=(
-                        settings.AGENTOS_ACTIVITY_CURSOR_SECRET.get_secret_value()
-                        if settings.AGENTOS_ACTIVITY_CURSOR_SECRET
-                        else None
-                    ),
-                    mode=settings.ORIN_MODE,
-                    public_origin=settings.public_origin,
-                )
-                app = create_production_app(
-                    settings,
-                    services=services,
-                    probe=DependencyProbe.from_engine(engine),
-                )
-                with TestClient(app) as client:
-                    h = client.get("/healthz")
-                    r = client.get("/readyz")
-                    if h.status_code != 200 or r.status_code != 200:
-                        sys.stderr.write(
-                            f"self-check health endpoints failed: /healthz={h.status_code} /readyz={r.status_code}\n"
-                        )
-                        return 1
-            finally:
-                engine.dispose()
+        engine = create_local_engine(db_url)
+        try:
+            metadata.create_all(engine)
+            settings = ProductionSettings(DATABASE_URL=db_url)
+            services = compose_production_services(
+                engine,
+                localhost_trust_enabled=settings.LOCALHOST_TRUST_ENABLED,
+                activity_cursor_secret=(
+                    settings.AGENTOS_ACTIVITY_CURSOR_SECRET.get_secret_value()
+                    if settings.AGENTOS_ACTIVITY_CURSOR_SECRET
+                    else None
+                ),
+                mode=settings.ORIN_MODE,
+                public_origin=settings.public_origin,
+            )
+            app = create_production_app(
+                settings,
+                services=services,
+                probe=DependencyProbe.from_engine(engine),
+            )
+            with TestClient(app) as client:
+                h = client.get("/healthz")
+                r = client.get("/readyz")
+                if h.status_code != 200 or r.status_code != 200:
+                    sys.stderr.write(
+                        f"self-check health endpoints failed: /healthz={h.status_code} /readyz={r.status_code}\n"
+                    )
+                    return 1
+        finally:
+            engine.dispose()
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"self-check backend verification failed: {exc}\n")
         return 1
