@@ -103,7 +103,7 @@ import { useEffortSelection } from './useEffortSelection'
 import { useSubscriptionQuota } from './useSubscriptionQuota'
 import { StickyUserMessage } from './StickyUserMessage'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
-import { useSessionStore } from '../sessions/sessionStore'
+import { plainTitle, useSessionStore } from '../sessions/sessionStore'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
@@ -1728,7 +1728,7 @@ export function ChatPage() {
 
   const activeConvProjectId = conversation?.project_id ?? projectId ?? null
   // A rename from the sidebar or a tab shows up here before the conversation reloads.
-  const headerTitle = (conversationId ? sessionTitles[conversationId] : undefined) ?? conversation?.title ?? 'Conversa'
+  const headerTitle = plainTitle((conversationId ? sessionTitles[conversationId] : undefined) ?? conversation?.title ?? 'Conversa')
   const activeConvProjectName =
     conversation?.project_name
     ?? conversation?.workspace?.projectName

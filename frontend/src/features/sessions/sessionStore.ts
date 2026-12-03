@@ -110,7 +110,21 @@ export function sessionPath(ref: Pick<SessionRef, 'id' | 'projectId'>): string {
 }
 
 export function displayTitle(ref: SessionRef, snapshot: SessionStoreSnapshot = state): string {
-  return snapshot.titles[ref.id] ?? ref.title
+  return plainTitle(snapshot.titles[ref.id] ?? ref.title)
+}
+
+/** Auto titles are the first 80 chars of the user's message, so they can carry
+ * markdown (often an unclosed `**` cut at the limit). Show them as plain text. */
+export function plainTitle(title: string): string {
+  const plain = title
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*/g, '')
+    .replace(/(^|\W)__(\S(?:.*?\S)?)__(?=\W|$)/g, '$1$2')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain || title
 }
 
 export function notifyConversationsUpdated(): void {
