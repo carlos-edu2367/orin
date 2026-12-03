@@ -346,6 +346,15 @@ def test_follow_file_recovers_after_truncation_and_rotation_on_windows(tmp_path:
     )
     worker.start()
     try:
+        # follow_file skips whatever exists when it takes its first stat; under load the thread
+        # can start after our first append. Append sync lines until one arrives: it is now live.
+        def _follower_is_live() -> bool:
+            with open(log_path, "ab") as handle:
+                handle.write(b"sync\n")
+            return _wait_for(lambda: "sync" in received, timeout=0.2)
+
+        assert _wait_for(_follower_is_live)
+
         # 1. Normal append (including split partial line)
         with open(log_path, "ab") as handle:
             handle.write(b"first-line\npart-")
@@ -372,7 +381,7 @@ def test_follow_file_recovers_after_truncation_and_rotation_on_windows(tmp_path:
 
     assert not worker.is_alive()
     assert "before-start" not in received
-    assert received == [
+    assert [line for line in received if line != "sync"] == [
         "first-line",
         "part-complete",
         "after-truncate",
@@ -797,6 +806,17 @@ def test_follow_file_handles_late_creation_recreation_crlf_split_utf8_and_large_
     monkeypatch.setattr(log_rotation, "FOLLOW_READ_CHUNK_BYTES", 128)
     log_path = tmp_path / "late_follow.log"
 
+    # follow_file skips whatever exists at its first stat. Its first poll wait means it has
+    # already seen the file missing, so only then is the creation below really "late".
+    polling = threading.Event()
+    original_wait_poll = log_rotation._wait_poll
+
+    def _signalling_wait_poll(*args, **kwargs):
+        polling.set()
+        return original_wait_poll(*args, **kwargs)
+
+    monkeypatch.setattr(log_rotation, "_wait_poll", _signalling_wait_poll)
+
     received: list[str] = []
     stop_event = threading.Event()
     worker = threading.Thread(
@@ -807,7 +827,7 @@ def test_follow_file_handles_late_creation_recreation_crlf_split_utf8_and_large_
     )
     worker.start()
     try:
-        time.sleep(0.06)
+        assert polling.wait(timeout=5.0)
 
         # 1. Late creation with CRLF
         log_path.write_bytes(b"first-crlf\r\n")
