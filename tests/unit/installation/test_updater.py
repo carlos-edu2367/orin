@@ -183,7 +183,13 @@ def test_manifest_must_point_at_the_official_release_and_this_platform(tmp_path:
     server = Server("0.5.0", _archive("0.5.0"))
     manifest = json.loads(server.files[f"{BASE}/latest/download/release.json"])
     manifest["platforms"]["linux-x64"]["archive_url"] = "https://evil.test/Orin.tar.gz"
-    server.files[f"{BASE}/latest/download/release.json"] = json.dumps(manifest).encode()
+    tampered_bytes = json.dumps(manifest).encode()
+    server.files[f"{BASE}/latest/download/release.json"] = tampered_bytes
+    server.files[f"{BASE}/latest/download/release.json.sig"] = sign_bytes(
+        tampered_bytes,
+        server.private_key,
+        key_id=server.public_key.key_id,
+    ).encode("ascii")
     with pytest.raises(UpdateError, match="oficial"):
         _updater(root, server, []).run()
     with pytest.raises(UpdateError, match="pacote para este sistema"):

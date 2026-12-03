@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from agentos.installation import updater as updater_mod
 from agentos.installation import versions
 from agentos.installation.paths import OrinPaths
 from agentos.installation.profile import RuntimeProfile
@@ -17,6 +18,17 @@ from agentos.launcher.ui import Console
 from tests.unit.installation.test_updater import BASE, Server, _archive, _installed
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the fake runtimes are POSIX shell scripts")
+
+
+def _with_test_signing_keys(monkeypatch: pytest.MonkeyPatch, server: Server) -> None:
+    """Inject the fake server's test public key into Updater instances constructed by CLI commands."""
+    real_updater = updater_mod.Updater
+
+    def _patched_updater(*args, **kwargs):
+        kwargs.setdefault("signing_keys", (server.public_key,))
+        return real_updater(*args, **kwargs)
+
+    monkeypatch.setattr(updater_mod, "Updater", _patched_updater)
 
 
 def _paths(tmp_path: Path) -> OrinPaths:
@@ -33,15 +45,16 @@ def _frozen(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ORIN_RELEASE_BASE_URL", BASE)
 
 
-def _run(tmp_path: Path, root: Path, server: Server, **options) -> tuple[int, str]:
+def _run(tmp_path: Path, root: Path, server: Server, monkeypatch: pytest.MonkeyPatch, **options) -> tuple[int, str]:
+    _with_test_signing_keys(monkeypatch, server)
     stream = io.StringIO()
     code = cli.command_update(_paths(tmp_path), _profile(root), Console(stream, colour=False), argparse.Namespace(**options), opener=server)
     return code, stream.getvalue()
 
 
-def test_update_prints_numbered_steps_and_a_summary(tmp_path: Path) -> None:
+def test_update_prints_numbered_steps_and_a_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _installed(tmp_path)
-    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0")))
+    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0")), monkeypatch)
 
     assert code == 0
     for number in range(1, 7):
@@ -50,26 +63,28 @@ def test_update_prints_numbered_steps_and_a_summary(tmp_path: Path) -> None:
     assert (root / "current").resolve() == (root / "0.5.0").resolve()
 
 
-def test_update_reports_failure_with_what_to_do_and_leaves_the_install_alone(tmp_path: Path) -> None:
+def test_update_reports_failure_with_what_to_do_and_leaves_the_install_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _installed(tmp_path)
-    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0"), sha="0" * 64))
+    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0"), sha="0" * 64), monkeypatch)
 
     assert code == 1
     assert "não foi concluída" in out and "descartado" in out and "continua a mesma" in out
     assert (root / "current").resolve() == (root / "0.4.0").resolve()
 
 
-def test_check_says_when_a_release_is_available_and_changes_nothing(tmp_path: Path) -> None:
+def test_check_says_when_a_release_is_available_and_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _installed(tmp_path)
-    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0"), notes="- mais rápido"), check=True)
+    code, out = _run(tmp_path, root, Server("0.5.0", _archive("0.5.0"), notes="- mais rápido"), monkeypatch, check=True)
 
     assert code == 0 and "Nova versão disponível: 0.5.0" in out and "- mais rápido" in out and "orin update" in out
     assert not (root / "0.5.0").exists()
 
 
-def test_json_mode_emits_one_object_per_line_ending_in_a_result(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_json_mode_emits_one_object_per_line_ending_in_a_result(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     root = _installed(tmp_path)
-    code = cli.command_update(_paths(tmp_path), _profile(root), Console(io.StringIO(), colour=False, quiet=True), argparse.Namespace(json=True), opener=Server("0.5.0", _archive("0.5.0")))
+    server = Server("0.5.0", _archive("0.5.0"))
+    _with_test_signing_keys(monkeypatch, server)
+    code = cli.command_update(_paths(tmp_path), _profile(root), Console(io.StringIO(), colour=False, quiet=True), argparse.Namespace(json=True), opener=server)
 
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert code == 0
@@ -77,9 +92,9 @@ def test_json_mode_emits_one_object_per_line_ending_in_a_result(tmp_path: Path, 
     assert {"check", "download", "activate"} <= {line["step"] for line in lines if line["type"] == "event"}
 
 
-def test_rollback_flag_goes_back_to_the_previous_version(tmp_path: Path) -> None:
+def test_rollback_flag_goes_back_to_the_previous_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _installed(tmp_path)
-    _run(tmp_path, root, Server("0.5.0", _archive("0.5.0")))
+    _run(tmp_path, root, Server("0.5.0", _archive("0.5.0")), monkeypatch)
     stream = io.StringIO()
     code = cli.command_update(_paths(tmp_path), _profile(root, "0.5.0"), Console(stream, colour=False), argparse.Namespace(rollback=True))
 
@@ -108,7 +123,7 @@ def test_apply_activates_the_prepared_update_and_reopens_the_desktop(tmp_path: P
     root = _installed(tmp_path)
     server = Server("0.5.0", _archive("0.5.0"))
     from agentos.installation.updater import Updater
-    Updater(versions_root=root, current_version="0.4.0", base_url=BASE, platform="linux-x64", opener=server).prepare()
+    Updater(versions_root=root, current_version="0.4.0", base_url=BASE, platform="linux-x64", opener=server, signing_keys=(server.public_key,)).prepare()
     launched: list[list[str]] = []
     waited: list[float] = []
     stream = io.StringIO()
@@ -128,7 +143,8 @@ def test_apply_that_gets_undone_still_reopens_the_desktop_on_the_old_version(tmp
     from agentos.installation.updater import Updater
     from tests.unit.installation.test_updater import _runtime_script
     broken = _archive("0.5.0", runtime=_runtime_script("0.5.0", fail_when_current=True))
-    Updater(versions_root=root, current_version="0.4.0", base_url=BASE, platform="linux-x64", opener=Server("0.5.0", broken)).prepare()
+    server = Server("0.5.0", broken)
+    Updater(versions_root=root, current_version="0.4.0", base_url=BASE, platform="linux-x64", opener=server, signing_keys=(server.public_key,)).prepare()
     launched: list[list[str]] = []
     stream = io.StringIO()
 

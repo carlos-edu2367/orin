@@ -22,7 +22,14 @@ def _job(tmp_path: Path, server: Server, monkeypatch: pytest.MonkeyPatch) -> tup
     profile = RuntimeProfile("installed", root / "0.4.0" / "resources" / "runtime", "0.4.0", None)
 
     def factory(**kwargs):
-        return Updater(base_url=BASE, platform="linux-x64", opener=server, sleep=lambda _: None, **kwargs)
+        return Updater(
+            base_url=BASE,
+            platform="linux-x64",
+            opener=server,
+            signing_keys=(server.public_key,),
+            sleep=lambda _: None,
+            **kwargs,
+        )
 
     return UpdateJob(profile, updater_factory=factory), root
 
@@ -57,7 +64,7 @@ def test_job_failure_carries_the_message_and_hint(tmp_path: Path, monkeypatch: p
     final = _wait(job)
 
     assert final["state"] == "failed"
-    assert "assinatura" in final["error"]["message"] and final["error"]["hint"]
+    assert "SHA-256" in final["error"]["message"] and final["error"]["hint"]
 
 
 def test_a_ready_update_survives_a_new_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

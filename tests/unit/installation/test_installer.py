@@ -32,7 +32,7 @@ def _installer(tmp_path: Path, server: Server, integration: FakeIntegration, eve
     root = tmp_path / "Orin"
     opts = InstallOptions(root=root, bin_root=tmp_path / "bin", **options)
     return Installer(opts, emit=(events if events is not None else []).append, integration=integration, platform="linux-x64",
-                     base_url=BASE, opener=server, sleep=lambda _: None)
+                     base_url=BASE, opener=server, signing_keys=(server.public_key,), sleep=lambda _: None)
 
 
 def test_merge_path_adds_once_and_removes_case_insensitively() -> None:
@@ -75,14 +75,16 @@ def test_first_install_runs_the_engine_then_integrates(tmp_path: Path) -> None:
 def test_installing_over_an_existing_install_updates_and_repairs(tmp_path: Path) -> None:
     root = _installed(tmp_path)  # creates <tmp>/Orin with 0.4.0 active
     integration = FakeIntegration()
+    server1 = Server("0.5.0", _archive("0.5.0"))
     installer = Installer(InstallOptions(root=root, bin_root=tmp_path / "bin"), integration=integration, platform="linux-x64",
-                          base_url=BASE, opener=Server("0.5.0", _archive("0.5.0")), sleep=lambda _: None)
+                          base_url=BASE, opener=server1, signing_keys=(server1.public_key,), sleep=lambda _: None)
 
     result = installer.run()
     assert (result.status, result.version) == ("updated", "0.5.0")
 
+    server2 = Server("0.5.0", _archive("0.5.0"))
     again = Installer(InstallOptions(root=root, bin_root=tmp_path / "bin"), integration=integration, platform="linux-x64",
-                      base_url=BASE, opener=Server("0.5.0", _archive("0.5.0")), sleep=lambda _: None).run()
+                      base_url=BASE, opener=server2, signing_keys=(server2.public_key,), sleep=lambda _: None).run()
     assert (again.status, again.version) == ("up_to_date", "0.5.0")
     assert len(integration.calls) == 2  # shortcuts are repaired even when nothing new was downloaded
 
@@ -91,8 +93,9 @@ def test_installing_over_an_existing_install_updates_and_repairs(tmp_path: Path)
 def test_a_failed_download_installs_nothing_and_skips_integration(tmp_path: Path) -> None:
     integration = FakeIntegration()
     from agentos.installation.updater import UpdateError
-    with pytest.raises(UpdateError, match="assinatura"):
+    with pytest.raises(UpdateError, match="SHA-256") as caught:
         _installer(tmp_path, Server("0.5.0", _archive("0.5.0"), sha="0" * 64), integration).run()
+    assert caught.value.step == "verify"
     assert integration.calls == [] and not (tmp_path / "Orin" / "current").exists()
 
 
@@ -153,10 +156,11 @@ def test_options_from_arguments() -> None:
 def test_silent_mode_prints_numbered_steps_and_a_summary(tmp_path: Path) -> None:
     out = io.StringIO()
     integration = FakeIntegration(hint="export PATH=...")
+    server = Server("0.5.0", _archive("0.5.0"))
 
     def factory(options, emit=None):
         return Installer(options, emit=emit, integration=integration, platform="linux-x64", base_url=BASE,
-                         opener=Server("0.5.0", _archive("0.5.0")), sleep=lambda _: None)
+                         opener=server, signing_keys=(server.public_key,), sleep=lambda _: None)
 
     code = setup_app.run_silent(InstallOptions(root=tmp_path / "Orin", bin_root=tmp_path / "bin"), stream=out, installer_factory=factory)
 
@@ -168,10 +172,11 @@ def test_silent_mode_prints_numbered_steps_and_a_summary(tmp_path: Path) -> None
 @posix_only
 def test_silent_mode_failure_exits_nonzero_with_the_reason(tmp_path: Path) -> None:
     out = io.StringIO()
+    server = Server("0.5.0", _archive("0.5.0"), sha="0" * 64)
 
     def factory(options, emit=None):
         return Installer(options, emit=emit, integration=FakeIntegration(), platform="linux-x64", base_url=BASE,
-                         opener=Server("0.5.0", _archive("0.5.0"), sha="0" * 64), sleep=lambda _: None)
+                         opener=server, signing_keys=(server.public_key,), sleep=lambda _: None)
 
     assert setup_app.run_silent(InstallOptions(root=tmp_path / "Orin", bin_root=tmp_path / "bin"), stream=out, installer_factory=factory) == 1
     assert "não foi concluída" in out.getvalue()
