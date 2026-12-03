@@ -49,7 +49,9 @@ class ReleasePublicKey:
 
 # Rotatable list of trusted Ed25519 public keys for official Orin releases.
 # Populated by the product owner per docs/releases/SIGNING-RUNBOOK.md (D-01).
-RELEASE_SIGNING_PUBLIC_KEYS: tuple[ReleasePublicKey, ...] = ()
+RELEASE_SIGNING_PUBLIC_KEYS: tuple[ReleasePublicKey, ...] = (
+    ReleasePublicKey(key_id="release-v1", public_key_b64="N0MMcEMbFvByPSKL1AmQJ1D0+bWcKntxdjjGPhruMec="),
+)
 
 
 def archive_signing_payload(archive_name: str, sha256_hex: str) -> bytes:

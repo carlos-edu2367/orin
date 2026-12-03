@@ -77,8 +77,15 @@ def test_ed25519_sign_verify_tamper_rotation_and_fail_closed() -> None:
     with pytest.raises(SignatureVerificationError):
         verify_signature_bytes(wrong_name_payload, sig_arch, public_keys=ring)
 
-    # Fail-closed when public key list is empty (D-01 default in repo)
-    assert RELEASE_SIGNING_PUBLIC_KEYS == ()
+    # The official keyring holds the production key used by release.yml (default key_id release-v1)
+    # and rejects signatures from any other key.
+    assert [key.key_id for key in RELEASE_SIGNING_PUBLIC_KEYS] == ["release-v1"]
+    for key in RELEASE_SIGNING_PUBLIC_KEYS:
+        key.as_public_key()
+    with pytest.raises(SignatureVerificationError):
+        verify_signature_bytes(manifest_bytes, sig_new, public_keys=RELEASE_SIGNING_PUBLIC_KEYS)
+
+    # Fail-closed when public key list is empty (D-01)
     with pytest.raises(SignatureVerificationError, match="não configurada"):
         verify_signature_bytes(manifest_bytes, sig_new, public_keys=())
 
