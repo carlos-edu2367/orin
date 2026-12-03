@@ -1064,6 +1064,9 @@ def test_r4_b01_strict_allowlist_value_filter_denylist_and_live_run_command(
         assert json.loads(leaked_lines[-1]) == [], f"leaked under live {pol}: {leaked_lines[-1]}"
 
 
+# Spawns every installed CLI (gh, git, node, ...) under both policies with 15s limits; on a
+# loaded xdist runner `gh --version` alone exceeded them, so it runs in the serial timing pass.
+@pytest.mark.timing
 def test_r5_b01_b03_safe_value_filter_platform_exempt_pat_and_live_clis_verify(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
