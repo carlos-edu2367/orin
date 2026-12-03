@@ -25,7 +25,9 @@
   }
 
   .chat:has([data-rail-collapsed="true"]) .live-stage,
-  .chat:has([data-rail-collapsed="true"]) .friend-drawer {
+  .chat:has([data-rail-collapsed="true"]) .friend-drawer,
+  .workspace-shell[data-rail-collapsed="true"] .live-stage,
+  .workspace-shell[data-rail-collapsed="true"] .friend-drawer {
     left: 64px;
   }
 }

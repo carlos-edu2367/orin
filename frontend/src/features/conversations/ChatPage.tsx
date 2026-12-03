@@ -1901,7 +1901,11 @@ export function ChatPage() {
     commitWidth: commitChatPaneWidth,
     resetWidth: resetChatPaneWidth,
     style: chatPaneStyle,
-  } = useChatPaneWidth({ enabled: isCodeSplit, containerRef: chatMainRef })
+  } = useChatPaneWidth({
+    enabled: isCodeSplit,
+    containerRef: chatMainRef,
+    railWidth: inWorkspaceShell ? 0 : undefined,
+  })
 
   const chatHeaderLeft = (
     <>
