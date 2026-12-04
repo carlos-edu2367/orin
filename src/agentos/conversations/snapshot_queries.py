@@ -346,6 +346,8 @@ def _is_structural_turn_started(summary: str, payload: Mapping[str, object]) -> 
         return True
     if payload.get("queue_id"):
         return True
+    if str(payload.get("state") or "").strip().lower() == "queued_input":
+        return True
     if summary.startswith(_STRUCTURAL_RESUME_SUMMARY_PREFIX):
         return True
     return False

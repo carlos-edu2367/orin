@@ -324,6 +324,90 @@ describe('Queued messages lifecycle: UI alignment, live eviction, normal user bu
     await waitFor(() => expect(deferCalledWith).toBe('q-att-now'))
   })
 
+  it('reconciles QueuePanel against GET /queue when main agent advances after server consumed/blocked an item without a queued_input event', async () => {
+    let pushSse: ((ev: ActivityRecord) => void) | null = null
+    let queueItems: QueueRecord[] = [
+      {
+        queue_id: 'q-hook-blocked',
+        content: 'Mensagem consumida sem evento queued_input',
+        created_at: '2026-12-04T15:00:05+00:00',
+      },
+    ]
+
+    globalThis.fetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const pathname = new URL(url, 'http://localhost').pathname
+
+      if (pathname === `/v1/conversations/${CONVERSATION_ID}` && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            conversation_id: CONVERSATION_ID,
+            title: 'Reconciliação da fila',
+            state: 'running',
+            mode: 'code',
+            permission_mode: 'accept_edits',
+            provider: 'openai',
+            model_id: 'gpt-5',
+            messages: [
+              { message_id: 'msg-u1', turn_id: TURN_ID, role: 'user', content: 'Trabalha aí', status: 'completed', retryable: false, attachments: [] },
+              { message_id: 'msg-a1', turn_id: TURN_ID, role: 'assistant', content: '', status: 'streaming', retryable: false, attachments: [] },
+            ],
+            turns: [
+              { turn_id: TURN_ID, state: 'running', created_at: '2026-12-04T15:00:00+00:00', started_at: '2026-12-04T15:00:00+00:00', finished_at: null, scheduled_by_schedule_id: null, code_mode: 'code' },
+            ],
+            activities: [makeActivity(1, 'turn.started', 'Executando', { state: 'running' })],
+            activity_cursor: 'a.1',
+            workspace: { path: '/repo', managed: false, exists: true },
+            context_usage: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      if (pathname === `/v1/conversations/${CONVERSATION_ID}/queue` && method === 'GET') {
+        return new Response(JSON.stringify({ items: queueItems }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+
+      if (pathname === `/v1/conversations/${CONVERSATION_ID}/events` && method === 'GET') {
+        const encoder = new TextEncoder()
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            pushSse = (ev: ActivityRecord) => {
+              controller.enqueue(encoder.encode(`id: ${ev.cursor}\nevent: ${ev.event_type}\ndata: ${JSON.stringify(ev)}\n\n`))
+            }
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      }
+
+      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+
+    renderChat()
+
+    const bar = await screen.findByTestId('compact-queue-bar')
+    expect(bar).toHaveTextContent('Mensagem consumida sem evento queued_input')
+    await waitFor(() => expect(pushSse).not.toBeNull())
+
+    // Simulate server clearing the queue (e.g. hook-blocked) and main agent emitting new assistant text.
+    queueItems = []
+    pushSse!(
+      makeActivity(2, 'assistant.delta', 'Resposta em andamento', {
+        content: 'Anotado, seguindo adiante.',
+        message_id: 'msg-a1',
+        segment_id: 'text:msg-a1:1',
+      }),
+    )
+
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('compact-queue-bar')).not.toBeInTheDocument()
+      },
+      { timeout: 3000 },
+    )
+  })
+
   it('keeps .queue-panel horizontally centered via auto margins in agentos.css', () => {
     expect(agentosCss).toMatch(/\.queue-panel\s*\{[^}]*margin:\s*0 auto 8px;/)
   })

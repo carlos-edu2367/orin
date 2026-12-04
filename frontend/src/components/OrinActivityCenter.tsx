@@ -29,6 +29,7 @@ import {
   OPAQUE_LAUNCH_WARNING,
   type LaunchSpecPreview,
 } from '../features/conversations/activityTypes'
+import { collectDurableSettledPermissions } from '../features/conversations/permissionState'
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
 import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
@@ -420,6 +421,9 @@ function extractPendingApprovalsFromConversation(
         resolvedRequestIds.add(reqId)
       }
     }
+  }
+  for (const reqId of collectDurableSettledPermissions(snapshot.activities).keys()) {
+    resolvedRequestIds.add(reqId)
   }
 
   const fallbackTurnId =
@@ -1034,7 +1038,9 @@ export function OrinActivityCenter({
         const urgent =
           event.kind === 'approval.pending' ||
           event.kind === 'schedule.alert' ||
-          event.kind === 'notification.pushed'
+          event.kind === 'notification.pushed' ||
+          rawEventType === 'tool.permission_resolved' ||
+          rawEventType === 'code_mode.permission_resolved'
         scheduleGlobalRefresh(urgent)
       },
       onPollTick: () => {
@@ -1191,13 +1197,22 @@ export function OrinActivityCenter({
   ) {
     detailCacheRef.current.delete(item.conversationId)
     void runGuardedAction(item.key, async () => {
-      await submitToolPermission(
-        apiClient,
-        item.conversationId,
-        item.turnId,
-        item.requestId,
-        decision,
-      )
+      try {
+        await submitToolPermission(
+          apiClient,
+          item.conversationId,
+          item.turnId,
+          item.requestId,
+          decision,
+        )
+      } catch (caught) {
+        if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
+          // Request already expired or was answered elsewhere; dismiss it cleanly on refresh.
+          detailCacheRef.current.delete(item.conversationId)
+          return
+        }
+        throw caught
+      }
       detailCacheRef.current.delete(item.conversationId)
     })
   }

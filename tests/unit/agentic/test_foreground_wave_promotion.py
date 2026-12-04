@@ -30,6 +30,7 @@ class _QueueStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._queued: list[str] = []
+        self.recorded_events: list[tuple[Any, str, dict[str, Any], str | None, str | None]] = []
 
     def enqueue(self, text: str) -> None:
         with self._lock:
@@ -57,8 +58,18 @@ class _QueueStore:
     def finish(self, _turn: object, *, failed: bool = False, code: str | None = None) -> None:
         pass
 
-    def record(self, *args: Any, **kwargs: Any) -> None:
-        pass
+    def record(
+        self,
+        _turn: Any,
+        event_type: Any,
+        summary: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        agent_id: str | None = None,
+        parent_agent_id: str | None = None,
+    ) -> None:
+        with self._lock:
+            self.recorded_events.append((event_type, summary, dict(payload or {}), agent_id, parent_agent_id))
 
     def main_agent_id(self, turn: dict[str, Any]) -> str:
         return f"agent:{turn['conversation_id']}:main"
@@ -169,6 +180,20 @@ def test_foreground_wave_promotes_all_running_subagents_when_user_sends_message(
         ]
         assert len(with_user_msg) == 1, contents
         assert len(with_sibling_note) == 1, contents
+
+        queued_events = [
+            (ev_type, summary, payload, agent_id, parent_agent_id)
+            for ev_type, summary, payload, agent_id, parent_agent_id in store.recorded_events
+            if payload.get("state") == "queued_input"
+        ]
+        assert len(queued_events) == 1, queued_events
+        ev_type, summary, payload, agent_id, parent_agent_id = queued_events[0]
+        assert getattr(ev_type, "value", str(ev_type)) == "turn.started"
+        assert summary == "Mensagem da fila entregue ao agente"
+        assert payload["queued_text"] == "Pare e considere esta nova instrução do usuário!"
+        assert payload["queue_id"] == "q-0"
+        assert agent_id == session.main_agent_id
+        assert parent_agent_id is None
 
         # A third foreground subagent started AFTER the promotion has the new sequence and is NOT promoted
         t3 = threading.Thread(target=_run_fg, args=(3,), daemon=True)
@@ -285,4 +310,140 @@ def test_fast_batch_finishing_does_not_steal_queue_from_slow_foreground_subagent
         release_slow.set()
         session.close_background_subagents()
         engine.dispose()
+
+
+def test_foreground_subagent_wake_persists_queued_input_activity_in_postgres_store_and_snapshot(
+    tmp_path: Path,
+) -> None:
+    """Regression: when a foreground subagent wakes on a queued user message via PostgresChatStore,
+    TurnSession._claim_queued_user_inputs must emit the public turn.started(state='queued_input')
+    activity event so SSE evicts QueuePanel immediately and snapshot/TurnTimeline render the user bubble.
+    """
+    from sqlalchemy import select
+    from agentos.persistence.postgres.agentic_activity import PostgresAgenticActivityStore
+    from agentos.conversations.chat import ChatApplication, PostgresChatStore
+    from agentos.conversations.snapshot_queries import query_activity_window
+    from agentos.persistence.postgres.schema import conversation_activity_events
+
+    db_file = tmp_path / "fg_wake_real_store.db"
+    engine = create_local_engine(f"sqlite:///{db_file.as_posix()}")
+    metadata.create_all(engine)
+
+    activity_store = PostgresAgenticActivityStore(engine, "test-cursor-secret")
+    chat_store = PostgresChatStore(engine, activity_store=activity_store)
+    app = ChatApplication(chat_store)
+    receipt = chat_store.create(
+        user_id="user-1",
+        message="Rode o subagente",
+        provider="litellm",
+        model_id="~anthropic/claude-opus-4-6",
+        idempotency_key="turn-1",
+    )
+    conversation_id = str(receipt.conversation_id)
+    turn_id = str(receipt.turn_id)
+    turn = chat_store.claim(turn_id)
+    assert turn is not None and str(turn["turn_id"]) == turn_id
+
+    enqueued = app.enqueue(
+        "user-1",
+        conversation_id,
+        "quando finalizar essa fase, tira umas screenshots",
+        idempotency_key="q-fg-1",
+    )
+    assert enqueued["queued"] is True
+    queue_id = str(enqueued["queue_id"])
+
+    agents_store = ConversationAgentStore(engine, conversation_id=conversation_id, user_id="user-1")
+    child_started = threading.Event()
+    release_child = threading.Event()
+
+    class _SlowProvider:
+        def stream(self, _request: dict[str, Any]):
+            child_started.set()
+            release_child.wait(timeout=5.0)
+            return iter(
+                [
+                    NormalizedStreamItem(StreamKind.TEXT, 1, text="child done"),
+                    NormalizedStreamItem(StreamKind.FINISH, 2, finish_reason="stop"),
+                ]
+            )
+
+    session = TurnSession(
+        turn=dict(turn),
+        store=chat_store,
+        agents_store=agents_store,
+        memory_store=None,
+        provider_factory=_SlowProvider,
+        workspace_root=tmp_path,
+        child_provider_factory=lambda _m: _SlowProvider(),
+    )
+
+    try:
+        rec = agents_store.create(
+            "antigravity-55",
+            "Worker",
+            parent_agent_id=session.main_agent_id,
+            provider="litellm",
+            model_id="~anthropic/claude-opus-4-6",
+            force_new=True,
+        )
+        outcome = session._run_foreground_subagent_watching_queue(
+            record=rec,
+            agent_id=str(rec["agent_id"]),
+            clean="antigravity-55",
+            builtin_key="general",
+            builtin_spec=session._subagent_spec("general"),
+            child_model_id="~anthropic/claude-opus-4-6",
+            current_model_id="~anthropic/claude-opus-4-6",
+            task_text="Execute WS4.6",
+            description="WS4.6",
+            resumed_agent_id=None,
+            caller=session._main_caller(),
+            max_depth=2,
+            routing={},
+        )
+        assert outcome.payload.get("promoted_to_background") is True
+        assert "quando finalizar essa fase, tira umas screenshots" in outcome.content
+
+        # Queue is now empty (consumed/injected)
+        assert chat_store.queued_inputs(conversation_id, "user-1") == []
+
+        # Activity event MUST be persisted in conversation_activity_events
+        with engine.connect() as conn:
+            rows = conn.execute(
+                select(
+                    conversation_activity_events.c.event_type,
+                    conversation_activity_events.c.agent_id,
+                    conversation_activity_events.c.parent_agent_id,
+                    conversation_activity_events.c.summary,
+                    conversation_activity_events.c.payload,
+                ).where(conversation_activity_events.c.conversation_id == conversation_id)
+            ).mappings().all()
+            queued_rows = [
+                row for row in rows if isinstance(row["payload"], dict) and row["payload"].get("state") == "queued_input"
+            ]
+            assert len(queued_rows) == 1, rows
+            assert queued_rows[0]["event_type"] == "turn.started"
+            assert queued_rows[0]["parent_agent_id"] is None
+            assert queued_rows[0]["payload"]["queue_id"] == queue_id
+            assert queued_rows[0]["payload"]["queued_text"] == "quando finalizar essa fase, tira umas screenshots"
+
+            # Snapshot query MUST preserve this queued_input event for TurnTimeline rendering
+            snapshot_events, _has_more, _earliest = query_activity_window(
+                conn,
+                user_id="user-1",
+                conversation_id=conversation_id,
+                turns=[{"turn_id": turn_id, "state": "running"}],
+                limit=50,
+            )
+            snap_queued = [
+                ev for ev in snapshot_events if isinstance(ev.get("payload"), dict) and ev["payload"].get("queue_id") == queue_id
+            ]
+            assert len(snap_queued) == 1, snapshot_events
+            assert snap_queued[0]["payload"]["queued_text"] == "quando finalizar essa fase, tira umas screenshots"
+    finally:
+        release_child.set()
+        session.close_background_subagents()
+        engine.dispose()
+
 

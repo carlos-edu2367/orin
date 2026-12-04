@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 import type { ApiClient } from '../../../api/client'
+import { ApiError } from '../../../api/errors'
 import {
   createConversation,
   listConversationPermissionGrants,
@@ -22,6 +23,7 @@ import type { CodePermissionDockDecision, DockToolPermissionRequest } from '../C
 import type { CodeSessionProposalDecision } from '../CodeSessionProposalCard'
 import type { UserQuestionAnswer } from '../UserQuestionCard'
 import { pendingMessageId } from '../pendingMessageId'
+import { collectDurableSettledPermissions } from '../permissionState'
 import { QUESTION_ANSWERS_HEADER } from './useTurnProjection'
 import { hasPendingAttentionInUi, setActiveScreenPendingAttention } from '../../notifications/pendingAttention'
 
@@ -85,6 +87,11 @@ export function useChatApprovals({
   const questionSubmitInFlightRef = useRef(false)
   const [conversationGrants, setConversationGrants] = useState<ConversationPermissionGrant[]>([])
 
+  const durableSettledPermissions = useMemo(
+    () => collectDurableSettledPermissions(activity.events),
+    [activity.events],
+  )
+
   const pendingToolPermissions = useMemo<DockToolPermissionRequest[]>(() => {
     const map = new Map<string, DockToolPermissionRequest>()
     const rawPendingFromState = (activity as { pendingPermissions?: DockToolPermissionRequest[] }).pendingPermissions
@@ -96,7 +103,8 @@ export function useChatApprovals({
           (req.state ?? 'pending') === 'pending' &&
           req.toolName !== 'exit_plan_mode' &&
           !req.planApproval &&
-          !resolvedPermissionDecisions.has(req.requestId)
+          !resolvedPermissionDecisions.has(req.requestId) &&
+          !durableSettledPermissions.has(req.requestId)
         ) {
           map.set(req.requestId, req)
         }
@@ -109,6 +117,7 @@ export function useChatApprovals({
       const turnId = req.turnId ?? event.turnId
       const isSettled =
         resolvedPermissionDecisions.has(req.requestId) ||
+        durableSettledPermissions.has(req.requestId) ||
         req.state === 'allowed' ||
         req.state === 'denied' ||
         event.state === 'completed' ||
@@ -122,7 +131,7 @@ export function useChatApprovals({
       }
     }
     return Array.from(map.values())
-  }, [activity, cancelledTurnIds, openQuestionTurnIds, resolvedPermissionDecisions])
+  }, [activity, cancelledTurnIds, durableSettledPermissions, openQuestionTurnIds, resolvedPermissionDecisions])
 
   const hasPendingAttention = hasPendingAttentionInUi({
     pendingToolPermissions,
@@ -432,6 +441,38 @@ export function useChatApprovals({
     [loadSnapshot, running, sendChatMessage, setError, setPendingUserMessage],
   )
 
+  const handlePermissionSubmitFailure = useCallback(
+    (requestId: string, caught: unknown) => {
+      if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
+        // Request already expired, was cancelled, or was answered in another surface (e.g. Discord/other tab).
+        // Dismiss the stale card immediately and reconcile with the server snapshot instead of trapping the user.
+        setResolvedPermissionDecisions((current) => {
+          const next = new Map(current)
+          if (!next.has(requestId)) next.set(requestId, 'denied')
+          return next
+        })
+        void loadSnapshot(false).catch(() => undefined)
+        setError(
+          caught.code === 'permission_request_already_resolved'
+            ? 'Esta permissão já foi respondida.'
+            : 'Esta solicitação de permissão expirou ou já foi respondida.',
+        )
+        return
+      }
+      setResolvedPermissionDecisions((current) => {
+        const next = new Map(current)
+        next.delete(requestId)
+        return next
+      })
+      if (caught instanceof ApiError && caught.status === 400) {
+        setError('Esta ação aceita apenas aprovar uma vez ou negar.')
+        return
+      }
+      setError('Não foi possível enviar a decisão de permissão. Tente novamente.')
+    },
+    [loadSnapshot, setError, setResolvedPermissionDecisions],
+  )
+
   const submitToolPermissionDecision = useCallback(
     async (event: ConversationActivityEvent, decision: ToolPermissionDecision) => {
       const request = event.toolPermission
@@ -444,12 +485,24 @@ export function useChatApprovals({
         next.set(request.requestId, resolvedState)
         return next
       })
-      await submitToolPermission(client, conversationId, turnId, request.requestId, decision)
-      if (decision === 'allow_conversation') {
-        void refreshConversationGrants()
+      try {
+        await submitToolPermission(client, conversationId, turnId, request.requestId, decision)
+        if (decision === 'allow_conversation') {
+          void refreshConversationGrants()
+        }
+      } catch (caught) {
+        handlePermissionSubmitFailure(request.requestId, caught)
       }
     },
-    [client, conversationId, openQuestionTurnIds, refreshConversationGrants, setError, setResolvedPermissionDecisions],
+    [
+      client,
+      conversationId,
+      handlePermissionSubmitFailure,
+      openQuestionTurnIds,
+      refreshConversationGrants,
+      setError,
+      setResolvedPermissionDecisions,
+    ],
   )
 
   const handleResolveDockPermission = useCallback(
@@ -476,13 +529,8 @@ export function useChatApprovals({
       })
       try {
         await submitToolPermission(client, conversationId, turnId, requestId, apiDecision, decisionPayload.reason)
-      } catch {
-        setResolvedPermissionDecisions((current) => {
-          const next = new Map(current)
-          next.delete(requestId)
-          return next
-        })
-        setError('Não foi possível enviar a decisão de permissão. Tente novamente.')
+      } catch (caught) {
+        handlePermissionSubmitFailure(requestId, caught)
       }
     },
     [
@@ -491,6 +539,7 @@ export function useChatApprovals({
       client,
       codePermissionMode,
       conversationId,
+      handlePermissionSubmitFailure,
       pendingToolPermissions,
       setError,
       setResolvedPermissionDecisions,

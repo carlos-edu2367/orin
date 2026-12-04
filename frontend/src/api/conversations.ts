@@ -1353,6 +1353,28 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (phase) extraPayload.phase = phase
   if (callId) extraPayload.call_id = callId
   if (payloadToolName) extraPayload.tool_name = payloadToolName
+  const permissionRequestId = optionalText(payload.permission_request_id, 128)
+  if (permissionRequestId) extraPayload.permission_request_id = permissionRequestId
+  if (type === 'tool.permission_resolved' || type === 'code_mode.permission_resolved') {
+    const resolvedReqId =
+      optionalText(payload.request_id, 128) ??
+      (typeof payload.permission_request === 'object' &&
+      payload.permission_request !== null &&
+      !Array.isArray(payload.permission_request)
+        ? optionalText((payload.permission_request as Record<string, unknown>).request_id, 128)
+        : undefined)
+    const resolvedDecision = optionalText(payload.decision, 64)
+    const resolvedChannel = optionalText(payload.channel, 64)
+    const resolvedStatus = optionalText(payload.status, 32)
+    const resolvedLayer = optionalText(payload.layer, 64)
+    const resolvedReason = optionalText(payload.reason, 500)
+    if (resolvedReqId) extraPayload.request_id = resolvedReqId
+    if (resolvedDecision) extraPayload.decision = resolvedDecision
+    if (resolvedChannel) extraPayload.channel = resolvedChannel
+    if (resolvedStatus) extraPayload.status = resolvedStatus
+    if (resolvedLayer) extraPayload.layer = resolvedLayer
+    if (resolvedReason) extraPayload.reason = resolvedReason
+  }
   if (queueId) extraPayload.queue_id = queueId
   if (queuedText) extraPayload.queued_text = queuedText
   if (rawQueuedAttachments.length > 0) extraPayload.attachments = rawQueuedAttachments

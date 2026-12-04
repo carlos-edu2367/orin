@@ -1098,10 +1098,11 @@ export function isFriendQueuedInputEvent(event: ConversationActivityEvent): bool
 export function isUserQueuedInputEvent(event: ConversationActivityEvent): boolean {
   if (isFriendQueuedInputEvent(event)) return false
   const queueId = typeof event.payload?.queue_id === 'string' ? event.payload.queue_id.trim() : ''
+  const payloadState = typeof event.payload?.state === 'string' ? event.payload.state.trim().toLowerCase() : ''
   const isQueueEvent =
     event.type === 'turn.queued_input' ||
     event.type === 'queued_input' ||
-    ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && queueId.length > 0)
+    ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && (queueId.length > 0 || payloadState === 'queued_input'))
   if (!isQueueEvent) return false
   const text = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
   if (text.startsWith(QUESTION_ANSWERS_PREFIX)) return false

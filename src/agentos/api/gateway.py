@@ -2245,6 +2245,7 @@ def create_app(services: ApiServices) -> FastAPI:
 
             workspace = conversation_workspace(conversation_id, principal)
             broker = ToolPermissionBroker(workspace)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
             try:
                 result = broker.submit_decision(
                     payload.request_id,
@@ -2255,9 +2256,15 @@ def create_app(services: ApiServices) -> FastAPI:
                 )
             except PermissionDecisionNotAllowedError as err:
                 return _error(400, "VALIDATION", str(err), retryable=False)
-            except (PermissionRequestScopeError, LookupError):
+            except PermissionRequestScopeError:
                 return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
-            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            except LookupError:
+                settled_code = _settled_permission_error_code(
+                    chat_store, conversation_id, turn_id, payload.request_id
+                )
+                if settled_code is not None:
+                    return _error(409, "CONFLICT", settled_code, retryable=False)
+                return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
             if payload.decision == "allow_conversation":
                 _grant_engine = getattr(chat_store, "_engine", None)
                 if _grant_engine is not None:
@@ -4504,6 +4511,77 @@ def _jsonable(value: object) -> Any:
 
 def json_dumps(value: object) -> str:
     return fast_json.dumps_str(value)
+
+
+def _settled_permission_error_code(
+    chat_store: object,
+    conversation_id: str,
+    turn_id: str,
+    request_id: str,
+) -> str | None:
+    """Return a conflict code only if ``request_id`` belonged to ``(conversation_id, turn_id)`` and already settled."""
+    engine = getattr(chat_store, "_engine", None)
+    clean_req_id = str(request_id or "").strip()
+    if engine is None or not clean_req_id:
+        return None
+    try:
+        import json as _json
+        from sqlalchemy import select as _select
+        from agentos.persistence.postgres.schema import conversation_activity_events as _act_tbl
+
+        with engine.connect() as conn:
+            rows = conn.execute(
+                _select(_act_tbl.c.event_type, _act_tbl.c.payload)
+                .where(
+                    _act_tbl.c.conversation_id == str(conversation_id),
+                    _act_tbl.c.turn_id == str(turn_id),
+                    _act_tbl.c.event_type.in_(
+                        (
+                            "tool.permission_resolved",
+                            "code_mode.permission_resolved",
+                            "code_mode.decision_required",
+                            "tool.permission_required",
+                            "tool.finished",
+                        )
+                    ),
+                )
+                .order_by(_act_tbl.c.id.desc())
+                .limit(200)
+            ).all()
+    except Exception:
+        return None
+
+    saw_request = False
+    for ev_type, raw_payload in rows:
+        if isinstance(raw_payload, str):
+            try:
+                payload = _json.loads(raw_payload)
+            except Exception:
+                continue
+        elif isinstance(raw_payload, Mapping):
+            payload = raw_payload
+        else:
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        nested = payload.get("permission_request")
+        nested_req_id = str(nested.get("request_id") or "").strip() if isinstance(nested, Mapping) else ""
+        row_req_id = str(
+            payload.get("request_id")
+            or payload.get("permission_request_id")
+            or nested_req_id
+            or ""
+        ).strip()
+        if row_req_id != clean_req_id:
+            continue
+        if ev_type in {"tool.permission_resolved", "code_mode.permission_resolved"}:
+            channel = str(payload.get("channel") or "").strip().lower()
+            status = str(payload.get("status") or "").strip().lower()
+            if channel in {"timeout", "cancelled"} or status in {"timed_out", "cancelled"}:
+                return "permission_request_expired"
+            return "permission_request_already_resolved"
+        saw_request = True
+    return "permission_request_expired" if saw_request else None
 
 
 def _error(status: int, category: str, code: str, *, retryable: bool, retry_after: int | None = None, details: object | None = None) -> JSONResponse:

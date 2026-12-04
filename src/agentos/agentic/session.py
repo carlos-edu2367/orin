@@ -4277,6 +4277,11 @@ class TurnSession:
                         recorder(self.turn, kind=transcript.STEP_QUEUED_INPUT, payload=step_payload)
                     except Exception:  # noqa: BLE001
                         pass
+                if getattr(candidate, "_session", None) is not self:
+                    try:
+                        self.emit_lifecycle(self.turn, "queued_input", **life_kwargs)
+                    except Exception:  # noqa: BLE001
+                        pass
                 life = getattr(candidate, "lifecycle", None)
                 if callable(life):
                     try:
@@ -8793,6 +8798,47 @@ class TurnSession:
             and (self._in_plan_mode or effective_autonomy == "approval_required")
             and resumed is None
         )
+        def _emit_broker_resolved(resolved_record: dict[str, Any]) -> None:
+            req_id = str(resolved_record.get("request_id") or "").strip() or None
+            tool_name = str(resolved_record.get("tool_name") or "").strip()
+            decision = str(resolved_record.get("decision") or "deny").strip()
+            status = str(resolved_record.get("status") or "").strip()
+            channel = str(
+                resolved_record.get("channel")
+                or ("timeout" if status == "timed_out" else "cancelled" if status == "cancelled" else "system")
+            )
+            resolution_reason = str(
+                resolved_record.get("resolution_reason") or resolved_record.get("reason") or ""
+            )
+            summary = (
+                f"Aprovação expirada para {tool_name or 'ferramenta'}"
+                if status == "timed_out"
+                else f"Aprovação cancelada para {tool_name or 'ferramenta'}"
+                if status == "cancelled"
+                else f"Permissão resolvida ({decision}) para {tool_name or 'ferramenta'}"
+            )
+            self._record(
+                AgentActivityEventType.TOOL_PERMISSION_RESOLVED,
+                summary,
+                {
+                    "request_id": req_id,
+                    "tool_name": tool_name,
+                    "decision": decision,
+                    "status": status or "resolved",
+                    "channel": channel,
+                    "actor_id": None,
+                    "actor_kind": str(resolved_record.get("actor_kind") or "system"),
+                    "rule": None,
+                    "layer": channel,
+                    "attempt_id": resolved_record.get("attempt_id"),
+                    "initiator_kind": str(
+                        resolved_record.get("initiator_kind") or self.turn.get("initiator_kind") or "person"
+                    ),
+                    "reason": resolution_reason,
+                    "invocation_id": resolved_record.get("invocation_id"),
+                },
+            )
+
         broker_kwargs: dict[str, Any] = {
             "trusted": trusted_workspace,
             "classifier": self._auto_mode_classifier() if self.permission_mode == "auto" else None,
@@ -8807,10 +8853,13 @@ class TurnSession:
         }
         try:
             sig = inspect.signature(ToolPermissionBroker)
-            if "mode" in sig.parameters or any(
+            accepts_varkw = any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            ):
+            )
+            if "mode" in sig.parameters or accepts_varkw:
                 broker_kwargs["mode"] = self.permission_mode
+            if "on_resolved" in sig.parameters or accepts_varkw:
+                broker_kwargs["on_resolved"] = _emit_broker_resolved
         except Exception:
             pass
         permission_broker = ToolPermissionBroker(

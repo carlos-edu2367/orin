@@ -585,4 +585,29 @@ describe('Fase B: ToolPermissionCard, 4 Permission Modes & Rewind UI', () => {
     fireEvent.click(trustBtn)
     expect(onDecision).toHaveBeenCalledWith('allow_always')
   })
+
+  it('R-22: CodePermissionDock hides allow-always button when offersStandingRule is false and key 2 falls back safely to allow_once', () => {
+    const onResolve = vi.fn()
+    render(
+      <CodePermissionDock
+        requests={[
+          {
+            requestId: 'req-compound-1',
+            turnId: 'turn-1',
+            toolName: 'run_command',
+            command: 'ls -la && echo done',
+            offersStandingRule: false,
+            offersWorkspaceTrust: false,
+            state: 'pending',
+          },
+        ]}
+        onResolve={onResolve}
+      />,
+    )
+    expect(screen.getByTestId('code-perm-allow-once')).toBeInTheDocument()
+    expect(screen.queryByTestId('code-perm-allow-always')).not.toBeInTheDocument()
+    expect(screen.getByTestId('code-perm-deny')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: '2' })
+    expect(onResolve).toHaveBeenCalledWith('req-compound-1', { behavior: 'allow', scope: 'once' })
+  })
 })

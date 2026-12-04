@@ -948,6 +948,52 @@ export function ChatPage() {
     return () => { cancelled = true }
   }, [client, conversationId, running, latestTurnId])
 
+  const hasDeliveredInQueue = useMemo(
+    () => queue.some((item) => deliveredQueueIds.has(item.queueId)),
+    [deliveredQueueIds, queue],
+  )
+  const lastMainProgressEventId = useMemo(() => {
+    for (let idx = activity.events.length - 1; idx >= 0; idx -= 1) {
+      const ev = activity.events[idx]
+      if (ev.parentAgentId) continue
+      if (
+        ev.kind === 'message' ||
+        ev.type === 'tool.finished' ||
+        ev.type === 'turn.waiting_user' ||
+        isQueuedInputEvent(ev)
+      ) {
+        return ev.eventId
+      }
+    }
+    return ''
+  }, [activity.events])
+
+  // Reconcile local queue state with the server once SSE confirms delivery so delivered items do not linger.
+  useEffect(() => {
+    if (!conversationId || !hasDeliveredInQueue) return
+    let cancelled = false
+    listQueue(client, conversationId)
+      .then((items) => { if (!cancelled) setQueue(items) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [client, conversationId, hasDeliveredInQueue, deliveredQueueIds.size])
+
+  // Safety net: while items remain queued in a running turn, reconcile with the server after main-agent progress
+  // so hook-blocked or externally consumed items never stay stuck in QueuePanel.
+  useEffect(() => {
+    if (!conversationId || !running || visibleQueue.length === 0 || !lastMainProgressEventId) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      listQueue(client, conversationId)
+        .then((items) => { if (!cancelled) setQueue(items) })
+        .catch(() => undefined)
+    }, 800)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [client, conversationId, running, visibleQueue.length, lastMainProgressEventId])
+
   // W7: the person's messages in this conversation, oldest first, for up/down and ctrl+r in the composer.
   const sentHistory = useMemo(
     () => messages.filter((item) => item.role === 'user' && item.content.trim() && !item.message_id.startsWith('pending-') && !isQueuedAnswerMessage(item)).map((item) => item.content),
