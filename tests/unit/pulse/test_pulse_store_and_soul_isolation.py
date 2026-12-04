@@ -491,3 +491,93 @@ def test_soul_markdown_parser_and_candor_patcher_yaml_edge_cases() -> None:
     parsed_scoped = parse_soul_markdown(scoped_notes_md)
     assert parsed_scoped["has_style_notes_section"] is True
     assert parsed_scoped["style_notes"] == ["Keep replies sharp"]
+
+
+def test_transition_initiative_state_atomic_cas_concurrency(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "pulse_cas.db"
+    engine = create_engine(
+        f"sqlite+pysqlite:///{db_path.as_posix()}",
+        future=True,
+        connect_args={"timeout": 30, "check_same_thread": False},
+    )
+    try:
+        metadata.create_all(engine)
+        store = PulseStore(engine)
+        pulse = store.ensure_primary("user-a")
+        initiative = store.create_initiative(
+            "user-a",
+            pulse.pulse_id,
+            kind="proposal",
+            title="Ship migration",
+            dedupe_key="cas-dedupe-1",
+            state="awaiting_approval",
+        )
+
+        # Cross-user CAS fails safely
+        assert (
+            store.transition_initiative_state(
+                "user-b",
+                initiative.initiative_id,
+                expected_states=("awaiting_approval",),
+                new_state="approved",
+                resolved_via="web",
+            )
+            is None
+        )
+
+        # Invalid states raise PulseValidationError
+        with pytest.raises(PulseValidationError):
+            store.transition_initiative_state(
+                "user-a",
+                initiative.initiative_id,
+                expected_states=(),
+                new_state="approved",
+            )
+        with pytest.raises(PulseValidationError):
+            store.transition_initiative_state(
+                "user-a",
+                initiative.initiative_id,
+                expected_states=("awaiting_approval",),
+                new_state="nonexistent_state",
+            )
+
+        # Concurrent callers racing to approve/reject the same initiative:
+        # strictly ONE caller must win the CAS transition.
+        surfaces = ("web", "discord", "android", "desktop", "web", "discord", "mobile", "api")
+        now = datetime.now(UTC)
+
+        def _compete(surface: str):
+            return store.transition_initiative_state(
+                "user-a",
+                initiative.initiative_id,
+                expected_states=("awaiting_approval",),
+                new_state="approved",
+                resolved_via=surface,
+                resolved_at=now,
+            )
+
+        with ThreadPoolExecutor(max_workers=len(surfaces)) as pool:
+            results = list(pool.map(_compete, surfaces))
+
+        winners = [item for item in results if item is not None]
+        assert len(winners) == 1
+        assert winners[0].state == "approved"
+        assert winners[0].resolved_via in surfaces
+        assert winners[0].resolved_at is not None
+
+        # Subsequent CAS expecting awaiting_approval returns None
+        assert (
+            store.transition_initiative_state(
+                "user-a",
+                initiative.initiative_id,
+                expected_states=("awaiting_approval",),
+                new_state="rejected",
+                resolved_via="discord",
+            )
+            is None
+        )
+    finally:
+        engine.dispose()
+

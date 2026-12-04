@@ -145,6 +145,8 @@ def run_combined(
                 if stop_event.wait(min(5.0, restart_backoff_seconds * restarts)):
                     return
 
+    services_ref: dict[str, object] = {}
+
     w_fn = (
         worker_loop
         if callable(worker_loop)
@@ -162,6 +164,7 @@ def run_combined(
             ev,
             engine=engine,
             configure_logging=False,
+            notification_router=getattr(services_ref.get("services"), "notification_router", None),
         )
     )
 
@@ -190,6 +193,7 @@ def run_combined(
             mode=settings.ORIN_MODE,
             public_origin=settings.public_origin,
         )
+        services_ref["services"] = services
         probe = DependencyProbe.from_engine(shared_engine, extra_checks=(threads_healthy,))
         app = create_production_app(settings, services=services, probe=probe)
 

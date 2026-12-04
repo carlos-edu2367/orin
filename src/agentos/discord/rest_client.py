@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import json
 import logging
 import math
+import re
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -17,6 +18,11 @@ from agentos.uploads.media import MAX_UPLOAD_BYTES, UploadRejected
 _LOGGER = logging.getLogger("agentos.discord.rest")
 
 DISCORD_API_BASE_URL = "https://discord.com/api/v10"
+DISCORD_DEFAULT_BOT_PERMISSIONS = 277025770560
+_DISCORD_GATEWAY_MESSAGE_CONTENT_FLAG = 1 << 18
+_DISCORD_GATEWAY_MESSAGE_CONTENT_LIMITED_FLAG = 1 << 19
+_SNOWFLAKE_RE = re.compile(r"^[0-9]{17,20}$")
+_VALID_THREAD_AUTO_ARCHIVE_MINUTES = frozenset({60, 1440, 4320, 10080})
 ALLOWED_DISCORD_ATTACHMENT_HOSTS: frozenset[str] = frozenset({
     "cdn.discordapp.com",
     "media.discordapp.net",
@@ -63,6 +69,42 @@ class DiscordFileAttachment:
     filename: str
     content: bytes
     content_type: str = "application/octet-stream"
+
+
+def _require_snowflake(value: Any, field_name: str) -> str:
+    cleaned = str(value or "").strip()
+    if not _SNOWFLAKE_RE.fullmatch(cleaned):
+        raise ValueError(f"{field_name} must be a valid Discord Snowflake ID (17-20 ASCII digits)")
+    return cleaned
+
+
+def build_bot_invite_url(application_id: str | None) -> str | None:
+    """Build the 1-click Discord OAuth2 bot invite URL when ``application_id`` is a valid Snowflake."""
+    cleaned = str(application_id or "").strip()
+    if not _SNOWFLAKE_RE.fullmatch(cleaned):
+        return None
+    return (
+        f"https://discord.com/oauth2/authorize?client_id={cleaned}"
+        f"&permissions={DISCORD_DEFAULT_BOT_PERMISSIONS}&scope=bot%20applications.commands"
+    )
+
+
+def inspect_message_content_intent(application_info: Mapping[str, Any] | None) -> str:
+    """Inspect Discord Application ``flags`` for the Message Content privileged intent."""
+    if not isinstance(application_info, Mapping) or "flags" not in application_info:
+        return "unknown"
+    raw_flags = application_info.get("flags")
+    if raw_flags is None or isinstance(raw_flags, bool):
+        return "unknown"
+    try:
+        flags = int(raw_flags)
+    except (TypeError, ValueError):
+        return "unknown"
+    if flags & _DISCORD_GATEWAY_MESSAGE_CONTENT_FLAG:
+        return "enabled"
+    if flags & _DISCORD_GATEWAY_MESSAGE_CONTENT_LIMITED_FLAG:
+        return "limited"
+    return "disabled"
 
 
 def validate_discord_attachment_url(url: str) -> str:
@@ -276,6 +318,65 @@ class DiscordRestClient:
     async def get_current_bot(self) -> dict[str, Any]:
         """Fetch the authenticated bot user (`GET /users/@me`)."""
         result = await self._request("GET", "/users/@me")
+        return dict(result) if isinstance(result, Mapping) else {}
+
+    async def get_current_application(self) -> dict[str, Any]:
+        """Fetch the authenticated bot's Discord application metadata (`GET /applications/@me`)."""
+        result = await self._request("GET", "/applications/@me")
+        return dict(result) if isinstance(result, Mapping) else {}
+
+    async def list_bot_guilds(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        """List Discord guilds the authenticated bot belongs to (`GET /users/@me/guilds`)."""
+        safe_limit = max(1, min(200, int(limit)))
+        result = await self._request("GET", f"/users/@me/guilds?limit={safe_limit}")
+        if isinstance(result, list):
+            return [dict(item) for item in result if isinstance(item, Mapping)]
+        return []
+
+    async def list_guild_channels(self, guild_id: str) -> list[dict[str, Any]]:
+        """List channels in ``guild_id`` (`GET /guilds/{guild_id}/channels`)."""
+        clean_gid = _require_snowflake(guild_id, "guild_id")
+        result = await self._request("GET", f"/guilds/{clean_gid}/channels")
+        if isinstance(result, list):
+            return [dict(item) for item in result if isinstance(item, Mapping)]
+        return []
+
+    async def list_guild_members(self, guild_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        """List members in ``guild_id`` (`GET /guilds/{guild_id}/members`)."""
+        clean_gid = _require_snowflake(guild_id, "guild_id")
+        safe_limit = max(1, min(1000, int(limit)))
+        result = await self._request("GET", f"/guilds/{clean_gid}/members?limit={safe_limit}")
+        if isinstance(result, list):
+            return [dict(item) for item in result if isinstance(item, Mapping)]
+        return []
+
+    async def create_thread_from_message(
+        self,
+        channel_id: str,
+        message_id: str,
+        *,
+        name: str,
+        auto_archive_duration: int = 1440,
+    ) -> dict[str, Any]:
+        """Create a public discussion thread from an existing message (`POST /channels/{cid}/messages/{mid}/threads`)."""
+        clean_cid = _require_snowflake(channel_id, "channel_id")
+        clean_mid = _require_snowflake(message_id, "message_id")
+        clean_name = " ".join(str(name or "").split()).strip()
+        if not clean_name:
+            clean_name = "Pulse discussion"
+        if len(clean_name) > 100:
+            clean_name = clean_name[:99].rstrip() + "…"
+        duration = int(auto_archive_duration) if not isinstance(auto_archive_duration, bool) else 1440
+        if duration not in _VALID_THREAD_AUTO_ARCHIVE_MINUTES:
+            duration = 1440
+        result = await self._request(
+            "POST",
+            f"/channels/{clean_cid}/messages/{clean_mid}/threads",
+            json_body={
+                "name": clean_name,
+                "auto_archive_duration": duration,
+            },
+        )
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def open_dm(self, discord_user_id: str) -> dict[str, Any]:
@@ -529,10 +630,13 @@ class DiscordRestClient:
 __all__ = [
     "ALLOWED_DISCORD_ATTACHMENT_HOSTS",
     "DISCORD_API_BASE_URL",
+    "DISCORD_DEFAULT_BOT_PERMISSIONS",
     "DiscordApiError",
     "DiscordAttachmentError",
     "DiscordFileAttachment",
     "DiscordRestClient",
     "SAFE_ALLOWED_MENTIONS",
+    "build_bot_invite_url",
+    "inspect_message_content_intent",
     "validate_discord_attachment_url",
 ]

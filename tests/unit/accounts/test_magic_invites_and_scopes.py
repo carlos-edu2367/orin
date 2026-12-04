@@ -355,3 +355,73 @@ def test_rt1_01_scope_delegation_prevents_privilege_escalation(world) -> None:
     )
     assert created_admin.pat.scopes == ("admin",)
     assert enforce_scope_delegation(["code:full"], caller_scopes=code_only_scopes, is_admin=False) == ("code:full",)
+
+
+def test_wave5_discord_mobile_push_presence_and_sse_mobile_scopes(world) -> None:
+    from agentos.accounts.session_security import required_scopes_for
+    from agentos.accounts.stream_tickets import StreamTicketStore
+    from agentos.api.auth_routes import StreamTicketRequest
+
+    engine, clock, users, _invites, pats, sessions, _admin = world
+    member = users.create(username="elena", password="a long password", role="member")
+
+    p_read = pats.create(member.user_id, name="ReadOnly", scopes=["pulse:read"], is_admin=False)
+    p_interact = pats.create(member.user_id, name="Interact", scopes=["pulse:interact"], is_admin=False)
+    p_code = pats.create(member.user_id, name="CodeFull", scopes=["code:full"], is_admin=False)
+
+    pr_read = sessions.authenticate(bearer_token=p_read.token, session_id=None)
+    pr_interact = sessions.authenticate(bearer_token=p_interact.token, session_id=None)
+    pr_code = sessions.authenticate(bearer_token=p_code.token, session_id=None)
+
+    # Exact scope mappings
+    assert required_scopes_for("discord.read") == frozenset({"pulse:read", "code:full"})
+    assert required_scopes_for("discord.write") == frozenset({"pulse:interact", "code:full"})
+    assert required_scopes_for("mobile.push.write") == frozenset({"pulse:interact", "code:full"})
+    assert required_scopes_for("presence.write") == frozenset({"pulse:interact", "code:full"})
+    assert required_scopes_for("mobile.notifications.read") == frozenset({"pulse:read", "code:full"})
+    assert required_scopes_for("pulse.read") == frozenset({"pulse:read"})
+    assert required_scopes_for("auth.stream_ticket", "sse.mobile") == frozenset(
+        {"pulse:read", "pulse:interact", "code:full"}
+    )
+
+    # pulse:read allowed on discord.read, mobile.notifications.read, sse.mobile ticket
+    sessions.authorize(pr_read, action="discord.read", resource_id=None, purpose="discord.guilds")
+    sessions.authorize(pr_read, action="mobile.notifications.read", resource_id="ev_1", purpose="mobile.notif")
+    sessions.authorize(pr_read, action="auth.stream_ticket", resource_id=None, purpose="sse.mobile")
+
+    # pulse:read MUST BE BLOCKED on discord.write, mobile.push.write, presence.write
+    for action in ("discord.write", "mobile.push.write", "presence.write"):
+        with pytest.raises(AuthorizationError):
+            sessions.authorize(pr_read, action=action, resource_id=None, purpose=action)
+
+    # pulse:interact allowed on discord.write, mobile.push.write, presence.write, sse.mobile
+    for action, purp in (
+        ("discord.write", "discord.pulse_route"),
+        ("mobile.push.write", "mobile.push.register"),
+        ("presence.write", "presence.heartbeat"),
+        ("auth.stream_ticket", "sse.mobile"),
+    ):
+        sessions.authorize(pr_interact, action=action, resource_id=None, purpose=purp)
+
+    # code:full allowed on all Wave 5 actions, but pulse.read stays strictly pulse:read
+    for action, purp in (
+        ("discord.read", "discord.guilds"),
+        ("discord.write", "discord.pulse_route"),
+        ("mobile.push.write", "mobile.push.register"),
+        ("presence.write", "presence.heartbeat"),
+        ("mobile.notifications.read", "mobile.notif"),
+        ("auth.stream_ticket", "sse.mobile"),
+    ):
+        sessions.authorize(pr_code, action=action, resource_id=None, purpose=purp)
+    with pytest.raises(AuthorizationError):
+        sessions.authorize(pr_code, action="pulse.read", resource_id=None, purpose="pulse.feed")
+
+    # StreamTicketStore & StreamTicketRequest accept sse.mobile
+    req = StreamTicketRequest(purpose="sse.mobile")
+    assert req.purpose == "sse.mobile"
+    tickets = StreamTicketStore(engine, clock=clock)
+    issued = tickets.issue(pr_read, purpose="sse.mobile")
+    consumed = tickets.consume(issued.ticket, expected_purpose="sse.mobile")
+    assert consumed.user_id == member.user_id
+    assert consumed.purpose == "sse.mobile"
+

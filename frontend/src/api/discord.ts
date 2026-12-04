@@ -17,6 +17,8 @@ export type DiscordRuntimeSnapshot = {
   latency_ms: number | null
 }
 
+export type DiscordMessageContentIntent = 'enabled' | 'limited' | 'disabled' | 'unknown'
+
 export type DiscordIntegrationState = {
   enabled: boolean
   has_bot_token: boolean
@@ -27,7 +29,80 @@ export type DiscordIntegrationState = {
   bot_application_id: string | null
   bot_user_id: string | null
   bot_username: string | null
+  invite_url: string | null
+  message_content_intent: DiscordMessageContentIntent
   runtime: DiscordRuntimeSnapshot
+}
+
+export type DiscordGuildSummary = {
+  id: string
+  name: string
+  icon: string | null
+  owner: boolean
+  permissions: string | null
+}
+
+export type DiscordGuildChannel = {
+  id: string
+  name: string
+  type: number
+  parent_id: string | null
+}
+
+export type DiscordGuildMember = {
+  id: string
+  username: string
+  display_name: string
+  bot: boolean
+}
+
+export type DiscordGuildsResponse = {
+  guilds: DiscordGuildSummary[]
+  invite_url: string | null
+  message_content_intent: DiscordMessageContentIntent
+  bot_application_id: string | null
+  bot_username: string | null
+}
+
+export type DiscordGuildChannelsResponse = {
+  guild_id: string
+  channels: DiscordGuildChannel[]
+  members: DiscordGuildMember[]
+  members_intent_missing: boolean
+}
+
+export type DiscordPulseRouteDeliveryMode = 'dm' | 'channel' | 'thread'
+
+export type DiscordPulseRoute = {
+  route_id: string
+  pulse_id: string
+  delivery_mode: DiscordPulseRouteDeliveryMode
+  guild_id: string | null
+  channel_id: string | null
+  thread_id: string | null
+  has_dedicated_bot_token: boolean
+  dedicated_bot_token_hint: string | null
+  dedicated_bot_application_id: string | null
+  dedicated_bot_user_id: string | null
+  dedicated_bot_username: string | null
+  voice_reply_enabled: boolean
+  enabled: boolean
+}
+
+export type UpsertDiscordPulseRouteInput = {
+  delivery_mode: DiscordPulseRouteDeliveryMode
+  guild_id?: string | null
+  channel_id?: string | null
+  thread_id?: string | null
+  dedicated_bot_token?: string | null
+  clear_dedicated_bot_token?: boolean
+  voice_reply_enabled?: boolean
+  enabled?: boolean
+}
+
+export type DeleteDiscordPulseRouteResult = {
+  deleted: boolean
+  pulse_id: string
 }
 
 export type UpdateDiscordIntegrationInput = {
@@ -70,6 +145,8 @@ export const DEFAULT_DISCORD_INTEGRATION_STATE: DiscordIntegrationState = {
   bot_application_id: null,
   bot_user_id: null,
   bot_username: null,
+  invite_url: null,
+  message_content_intent: 'unknown',
   runtime: {
     status: 'disconnected',
     last_connected_at: null,
@@ -175,6 +252,81 @@ export function deleteDiscordIntegration(
   })
 }
 
+export function listDiscordGuilds(
+  client: ApiClient,
+  options?: { pulseId?: string; signal?: AbortSignal },
+): Promise<DiscordGuildsResponse> {
+  return client.request({
+    path: '/v1/discord/guilds',
+    query: options?.pulseId ? { pulse_id: options.pulseId } : undefined,
+    signal: options?.signal,
+    parse: parseDiscordGuildsResponse,
+  })
+}
+
+export function listDiscordGuildChannels(
+  client: ApiClient,
+  guildId: string,
+  options?: { pulseId?: string; signal?: AbortSignal },
+): Promise<DiscordGuildChannelsResponse> {
+  return client.request({
+    path: `/v1/discord/guilds/${encodeURIComponent(guildId)}/channels`,
+    query: options?.pulseId ? { pulse_id: options.pulseId } : undefined,
+    signal: options?.signal,
+    parse: parseDiscordGuildChannelsResponse,
+  })
+}
+
+export function listDiscordPulseRoutes(
+  client: ApiClient,
+  signal?: AbortSignal,
+): Promise<DiscordPulseRoute[]> {
+  return client.request({
+    path: '/v1/discord/pulse-routes',
+    signal,
+    parse: (value) => {
+      const data = record(value)
+      const rawItems = Array.isArray(data.items) ? data.items : Array.isArray(value) ? value : null
+      if (!rawItems) throw invalidResponseError()
+      return rawItems.map(parseDiscordPulseRoute)
+    },
+  })
+}
+
+export function upsertDiscordPulseRoute(
+  client: ApiClient,
+  pulseId: string,
+  input: UpsertDiscordPulseRouteInput,
+  intent = client.createMutationIntent(),
+): Promise<DiscordPulseRoute> {
+  return client.request({
+    path: `/v1/discord/pulse-routes/${encodeURIComponent(pulseId)}`,
+    method: 'PUT',
+    body: input,
+    intent,
+    parse: parseDiscordPulseRoute,
+  })
+}
+
+export function deleteDiscordPulseRoute(
+  client: ApiClient,
+  pulseId: string,
+  intent = client.createMutationIntent(),
+): Promise<DeleteDiscordPulseRouteResult> {
+  return client.request({
+    path: `/v1/discord/pulse-routes/${encodeURIComponent(pulseId)}`,
+    method: 'DELETE',
+    intent,
+    parse: (value) => {
+      const data = record(value)
+      return {
+        deleted: data.deleted === true,
+        pulse_id: typeof data.pulse_id === 'string' ? data.pulse_id : pulseId,
+      }
+    },
+  })
+}
+
 function parseDiscordIntegrationState(value: unknown): DiscordIntegrationState {
   const data = record(value)
   const runtimeRaw = isRecord(data.runtime) ? data.runtime : {}
@@ -188,6 +340,8 @@ function parseDiscordIntegrationState(value: unknown): DiscordIntegrationState {
     bot_application_id: nullableText(data.bot_application_id),
     bot_user_id: nullableText(data.bot_user_id),
     bot_username: nullableText(data.bot_username),
+    invite_url: nullableText(data.invite_url),
+    message_content_intent: parseMessageContentIntent(data.message_content_intent),
     runtime: {
       status: parseGatewayStatus(runtimeRaw.status),
       last_connected_at: nullableText(runtimeRaw.last_connected_at),
@@ -197,6 +351,101 @@ function parseDiscordIntegrationState(value: unknown): DiscordIntegrationState {
       latency_ms: nullableNumber(runtimeRaw.latency_ms),
     },
   }
+}
+
+function parseDiscordGuildSummary(value: unknown): DiscordGuildSummary {
+  const data = record(value)
+  if (typeof data.id !== 'string' || !data.id.trim()) throw invalidResponseError()
+  return {
+    id: data.id,
+    name: typeof data.name === 'string' ? data.name : data.id,
+    icon: nullableText(data.icon),
+    owner: data.owner === true,
+    permissions: nullableText(data.permissions),
+  }
+}
+
+function parseDiscordGuildsResponse(value: unknown): DiscordGuildsResponse {
+  const data = record(value)
+  const rawGuilds = Array.isArray(data.guilds) ? data.guilds : []
+  return {
+    guilds: rawGuilds.map(parseDiscordGuildSummary),
+    invite_url: nullableText(data.invite_url),
+    message_content_intent: parseMessageContentIntent(data.message_content_intent),
+    bot_application_id: nullableText(data.bot_application_id),
+    bot_username: nullableText(data.bot_username),
+  }
+}
+
+function parseDiscordGuildChannel(value: unknown): DiscordGuildChannel {
+  const data = record(value)
+  if (typeof data.id !== 'string' || !data.id.trim()) throw invalidResponseError()
+  return {
+    id: data.id,
+    name: typeof data.name === 'string' ? data.name : data.id,
+    type: typeof data.type === 'number' && !Number.isNaN(data.type) ? data.type : 0,
+    parent_id: nullableText(data.parent_id),
+  }
+}
+
+function parseDiscordGuildMember(value: unknown): DiscordGuildMember {
+  const data = record(value)
+  if (typeof data.id !== 'string' || !data.id.trim()) throw invalidResponseError()
+  const username = typeof data.username === 'string' ? data.username : data.id
+  const displayName =
+    typeof data.display_name === 'string' && data.display_name.trim()
+      ? data.display_name
+      : username
+  return {
+    id: data.id,
+    username,
+    display_name: displayName,
+    bot: data.bot === true,
+  }
+}
+
+function parseDiscordGuildChannelsResponse(value: unknown): DiscordGuildChannelsResponse {
+  const data = record(value)
+  const rawChannels = Array.isArray(data.channels) ? data.channels : []
+  const rawMembers = Array.isArray(data.members) ? data.members : []
+  return {
+    guild_id: typeof data.guild_id === 'string' ? data.guild_id : '',
+    channels: rawChannels.map(parseDiscordGuildChannel),
+    members: rawMembers.map(parseDiscordGuildMember),
+    members_intent_missing: data.members_intent_missing === true,
+  }
+}
+
+function parsePulseRouteDeliveryMode(value: unknown): DiscordPulseRouteDeliveryMode {
+  if (value === 'dm' || value === 'channel' || value === 'thread') return value
+  return 'dm'
+}
+
+export function parseDiscordPulseRoute(value: unknown): DiscordPulseRoute {
+  const data = record(value)
+  if (typeof data.pulse_id !== 'string' || !data.pulse_id.trim()) throw invalidResponseError()
+  return {
+    route_id: typeof data.route_id === 'string' ? data.route_id : '',
+    pulse_id: data.pulse_id,
+    delivery_mode: parsePulseRouteDeliveryMode(data.delivery_mode),
+    guild_id: nullableText(data.guild_id),
+    channel_id: nullableText(data.channel_id),
+    thread_id: nullableText(data.thread_id),
+    has_dedicated_bot_token: data.has_dedicated_bot_token === true,
+    dedicated_bot_token_hint: nullableText(data.dedicated_bot_token_hint),
+    dedicated_bot_application_id: nullableText(data.dedicated_bot_application_id),
+    dedicated_bot_user_id: nullableText(data.dedicated_bot_user_id),
+    dedicated_bot_username: nullableText(data.dedicated_bot_username),
+    voice_reply_enabled: data.voice_reply_enabled === true,
+    enabled: data.enabled !== false,
+  }
+}
+
+function parseMessageContentIntent(value: unknown): DiscordMessageContentIntent {
+  if (value === 'enabled' || value === 'limited' || value === 'disabled' || value === 'unknown') {
+    return value
+  }
+  return 'unknown'
 }
 
 function parseTestDiscordResult(value: unknown): TestDiscordIntegrationResult {

@@ -22,6 +22,7 @@ VALID_STREAM_PURPOSES: frozenset[str] = frozenset(
     {
         "sse.global",
         "sse.stream",
+        "sse.mobile",
         "ws.live_voice",
         "ws.browser",
     }

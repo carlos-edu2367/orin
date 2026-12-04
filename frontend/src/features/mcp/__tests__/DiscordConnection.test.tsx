@@ -34,6 +34,8 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
       bot_application_id: null,
       bot_user_id: null,
       bot_username: null,
+      invite_url: null,
+      message_content_intent: 'unknown',
       runtime: {
         status: 'disconnected',
         last_connected_at: null,
@@ -71,6 +73,8 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
           bot_application_id: '111222333444555666',
           bot_user_id: '999888777666555444',
           bot_username: 'OrinFriendBot',
+          invite_url: null,
+          message_content_intent: 'unknown',
           runtime: {
             status: body.enabled ? 'connected' : 'disconnected',
             last_connected_at: '2026-11-13T10:00:00Z',
@@ -108,6 +112,8 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
           bot_application_id: null,
           bot_user_id: null,
           bot_username: null,
+          invite_url: null,
+          message_content_intent: 'unknown',
           runtime: {
             status: 'disconnected',
             last_connected_at: null,
@@ -269,6 +275,430 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
     await user.click(screen.getByTestId('discord-save-button'))
     expect(await screen.findByTestId('discord-feedback')).toHaveTextContent(
       'ID do Discord inválido. Informe apenas IDs numéricos Snowflake de 17 a 20 dígitos.',
+    )
+  })
+
+  it('renders 3-card Discord 2.0 layout with invite link, Message Content Intent warning, visual guild/channel/member picker, and Multi-Pulse route CRUD', async () => {
+    const user = userEvent.setup()
+
+    const putConfigPayloads: Array<Record<string, unknown>> = []
+    const putRoutePayloads: Array<{ url: string; body: Record<string, unknown> }> = []
+    const deletedRouteUrls: string[] = []
+
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (method === 'GET' && /\/v1\/integrations\/discord$/.test(url)) {
+        return jsonResponse({
+          enabled: true,
+          has_bot_token: true,
+          masked_token_hint: '...99Zz',
+          allowed_discord_user_ids: ['123456789012345678'],
+          allowed_channel_ids: ['222333444555666777'],
+          default_notify_channel_id: null,
+          bot_application_id: '111222333444555666',
+          bot_user_id: '999888777666555444',
+          bot_username: 'OrinPulseBot',
+          invite_url: 'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+          message_content_intent: 'disabled',
+          runtime: {
+            status: 'connected',
+            last_connected_at: '2026-12-04T12:00:00Z',
+            last_error: null,
+            bot_user_id: '999888777666555444',
+            bot_username: 'OrinPulseBot',
+            latency_ms: 42,
+          },
+        })
+      }
+
+      if (method === 'PUT' && /\/v1\/integrations\/discord$/.test(url)) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        putConfigPayloads.push(body)
+        return jsonResponse({
+          enabled: Boolean(body.enabled),
+          has_bot_token: true,
+          masked_token_hint: '...99Zz',
+          allowed_discord_user_ids: body.allowed_discord_user_ids ?? [],
+          allowed_channel_ids: body.allowed_channel_ids ?? [],
+          default_notify_channel_id: null,
+          bot_application_id: '111222333444555666',
+          bot_user_id: '999888777666555444',
+          bot_username: 'OrinPulseBot',
+          invite_url: 'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+          message_content_intent: 'disabled',
+          runtime: {
+            status: 'connected',
+            last_connected_at: '2026-12-04T12:00:00Z',
+            last_error: null,
+            bot_user_id: '999888777666555444',
+            bot_username: 'OrinPulseBot',
+            latency_ms: 42,
+          },
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/guilds$/.test(url)) {
+        return jsonResponse({
+          guilds: [
+            { id: '333444555666777888', name: 'Orin Lab HQ', icon: null, owner: true, permissions: '8' },
+          ],
+          invite_url: 'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+          message_content_intent: 'disabled',
+          bot_application_id: '111222333444555666',
+          bot_username: 'OrinPulseBot',
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/guilds\/333444555666777888\/channels$/.test(url)) {
+        return jsonResponse({
+          guild_id: '333444555666777888',
+          channels: [
+            { id: '222333444555666777', name: 'general', type: 0, parent_id: null },
+            { id: '444555666777888999', name: 'pulse-alerts', type: 0, parent_id: null },
+          ],
+          members: [
+            { id: '123456789012345678', username: 'carlos', display_name: 'Carlos', bot: false },
+            { id: '555666777888999000', username: 'ana', display_name: 'Ana', bot: false },
+          ],
+          members_intent_missing: true,
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/pulses$/.test(url)) {
+        return jsonResponse({
+          items: [
+            {
+              pulse_id: 'pulse-primary',
+              user_id: 'local-user',
+              slug: 'primary',
+              is_primary: true,
+              display_name: 'Orin Pulse',
+              user_nickname: 'Carlos',
+              response_language: null,
+              template_id: null,
+              role_summary: null,
+              status: 'active',
+              autonomy_level: 2,
+              mascot_family: 'orb',
+              mascot_preset: 'aura',
+              mascot_config: {},
+              traits: {},
+              bond_stage: 'familiar',
+              affinity_score: 0.6,
+              current_mood: 'calm',
+              style_notes: [],
+              interaction_count: 5,
+              scoped_project_ids: [],
+              reflection_provider: null,
+              reflection_model_id: null,
+              daily_token_budget: 250000,
+              tokens_used_today: 0,
+              check_interval_minutes: 30,
+              deep_reflect_hours: 24,
+              quiet_hours: null,
+              primary_conversation_id: null,
+              pending_initiatives_count: 0,
+              active_objectives_count: 0,
+              suggested_objectives_count: 0,
+              created_at: null,
+              updated_at: null,
+            },
+          ],
+          user_preferred_language: 'auto',
+          ui_locale: 'en',
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/pulse-routes$/.test(url)) {
+        return jsonResponse({ items: [] })
+      }
+
+      if (method === 'PUT' && /\/v1\/discord\/pulse-routes\/pulse-primary$/.test(url)) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        putRoutePayloads.push({ url, body })
+        return jsonResponse({
+          route_id: 'dpr_1',
+          pulse_id: 'pulse-primary',
+          delivery_mode: body.delivery_mode,
+          guild_id: body.guild_id ?? null,
+          channel_id: body.channel_id ?? null,
+          thread_id: body.thread_id ?? null,
+          has_dedicated_bot_token: Boolean(body.dedicated_bot_token),
+          dedicated_bot_token_hint: body.dedicated_bot_token ? '...ded1' : null,
+          dedicated_bot_application_id: null,
+          dedicated_bot_user_id: null,
+          dedicated_bot_username: null,
+          voice_reply_enabled: Boolean(body.voice_reply_enabled),
+          enabled: true,
+        })
+      }
+
+      if (method === 'DELETE' && /\/v1\/discord\/pulse-routes\/pulse-primary$/.test(url)) {
+        deletedRouteUrls.push(url)
+        return jsonResponse({ deleted: true, pulse_id: 'pulse-primary' })
+      }
+
+      return jsonResponse({ detail: `Unexpected ${method} ${url}` }, 404)
+    })
+
+    const client = new ApiClient({
+      fetchImpl,
+      csrfToken: 'csrf-v2',
+      maxAttempts: 1,
+      createIdempotencyKey: () => 'intent-discord-v2',
+    })
+
+    render(
+      <I18nProvider initialLocale="en">
+        <DiscordConnectionPanel client={client} />
+      </I18nProvider>,
+    )
+
+    // 3 cards are present
+    expect(screen.getByTestId('discord-card-setup')).toBeInTheDocument()
+    expect(screen.getByTestId('discord-card-picker')).toBeInTheDocument()
+    expect(screen.getByTestId('discord-card-pulse-routes')).toBeInTheDocument()
+
+    // Invite button and Message Content Intent disabled callout appear
+    const inviteLink = await screen.findByTestId('discord-invite-bot-link')
+    expect(inviteLink).toHaveAttribute(
+      'href',
+      'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+    )
+    expect(inviteLink).toHaveAttribute('target', '_blank')
+    expect(screen.getByTestId('discord-intent-status')).toHaveTextContent(
+      /Enable Message Content Intent/i,
+    )
+
+    // Visual picker loads guild, channels, members, and members_intent_missing banner
+    expect(await screen.findByTestId('discord-guild-select')).toHaveValue('333444555666777888')
+    expect(await screen.findByTestId('discord-members-intent-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('discord-advanced-manual-ids')).toBeInTheDocument()
+
+    // Click visual channel and member chips to add their Snowflakes
+    await user.click(await screen.findByTestId('discord-channel-chip-444555666777888999'))
+    await user.click(await screen.findByTestId('discord-member-chip-555666777888999000'))
+    await user.click(screen.getByTestId('discord-save-button'))
+
+    expect(putConfigPayloads).toHaveLength(1)
+    expect(putConfigPayloads[0]).toEqual({
+      enabled: true,
+      bot_token: null,
+      allowed_discord_user_ids: ['123456789012345678', '555666777888999000'],
+      allowed_channel_ids: ['222333444555666777', '444555666777888999'],
+    })
+
+    // Card 3: Configure Multi-Pulse route (channel + voice reply + save + reset)
+    const routeCard = await screen.findByTestId('discord-pulse-route-pulse-primary')
+    expect(routeCard).toHaveTextContent('Orin Pulse')
+
+    await user.selectOptions(screen.getByTestId('discord-route-mode-pulse-primary'), 'channel')
+    await user.selectOptions(
+      screen.getByTestId('discord-route-channel-pulse-primary'),
+      '444555666777888999',
+    )
+    await user.click(screen.getByTestId('discord-route-voice-pulse-primary'))
+    await user.click(screen.getByTestId('discord-route-save-pulse-primary'))
+
+    expect(putRoutePayloads).toHaveLength(1)
+    expect(putRoutePayloads[0].body).toMatchObject({
+      delivery_mode: 'channel',
+      guild_id: '333444555666777888',
+      channel_id: '444555666777888999',
+      voice_reply_enabled: true,
+      enabled: true,
+    })
+    expect(await screen.findByTestId('discord-route-feedback-pulse-primary')).toHaveTextContent(
+      'Route saved for Orin Pulse.',
+    )
+
+    // Reset route via DELETE
+    await user.click(screen.getByTestId('discord-route-reset-pulse-primary'))
+    expect(deletedRouteUrls).toHaveLength(1)
+    expect(await screen.findByTestId('discord-route-feedback-pulse-primary')).toHaveTextContent(
+      'Route reset for Orin Pulse.',
+    )
+  })
+
+  it('validates thread_id in thread mode without requiring channel_id and saves valid thread routes', async () => {
+    const user = userEvent.setup()
+    const putRoutePayloads: Array<{ url: string; body: Record<string, unknown> }> = []
+
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (method === 'GET' && /\/v1\/integrations\/discord$/.test(url)) {
+        return jsonResponse({
+          enabled: true,
+          has_bot_token: true,
+          masked_token_hint: '...99Zz',
+          allowed_discord_user_ids: ['123456789012345678'],
+          allowed_channel_ids: ['222333444555666777'],
+          default_notify_channel_id: null,
+          bot_application_id: '111222333444555666',
+          bot_user_id: '999888777666555444',
+          bot_username: 'OrinPulseBot',
+          invite_url: 'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+          message_content_intent: 'enabled',
+          runtime: {
+            status: 'connected',
+            last_connected_at: '2026-12-04T12:00:00Z',
+            last_error: null,
+            bot_user_id: '999888777666555444',
+            bot_username: 'OrinPulseBot',
+            latency_ms: 42,
+          },
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/guilds$/.test(url)) {
+        return jsonResponse({
+          guilds: [
+            { id: '333444555666777888', name: 'Orin Lab HQ', icon: null, owner: true, permissions: '8' },
+          ],
+          invite_url: 'https://discord.com/oauth2/authorize?client_id=111222333444555666&scope=bot',
+          message_content_intent: 'enabled',
+          bot_application_id: '111222333444555666',
+          bot_username: 'OrinPulseBot',
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/guilds\/333444555666777888\/channels$/.test(url)) {
+        return jsonResponse({
+          guild_id: '333444555666777888',
+          channels: [
+            { id: '222333444555666777', name: 'general', type: 0, parent_id: null },
+          ],
+          members: [],
+          members_intent_missing: false,
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/pulses$/.test(url)) {
+        return jsonResponse({
+          items: [
+            {
+              pulse_id: 'pulse-primary',
+              user_id: 'local-user',
+              slug: 'primary',
+              is_primary: true,
+              display_name: 'Orin Pulse',
+              user_nickname: 'Carlos',
+              response_language: null,
+              template_id: null,
+              role_summary: null,
+              status: 'active',
+              autonomy_level: 2,
+              mascot_family: 'orb',
+              mascot_preset: 'aura',
+              mascot_config: {},
+              traits: {},
+              bond_stage: 'familiar',
+              affinity_score: 0.6,
+              current_mood: 'calm',
+              style_notes: [],
+              interaction_count: 5,
+              scoped_project_ids: [],
+              reflection_provider: null,
+              reflection_model_id: null,
+              daily_token_budget: 250000,
+              tokens_used_today: 0,
+              check_interval_minutes: 30,
+              deep_reflect_hours: 24,
+              quiet_hours: null,
+              primary_conversation_id: null,
+              pending_initiatives_count: 0,
+              active_objectives_count: 0,
+              suggested_objectives_count: 0,
+              created_at: null,
+              updated_at: null,
+            },
+          ],
+          user_preferred_language: 'auto',
+          ui_locale: 'en',
+        })
+      }
+
+      if (method === 'GET' && /\/v1\/discord\/pulse-routes$/.test(url)) {
+        return jsonResponse({ items: [] })
+      }
+
+      if (method === 'PUT' && /\/v1\/discord\/pulse-routes\/pulse-primary$/.test(url)) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        putRoutePayloads.push({ url, body })
+        return jsonResponse({
+          route_id: 'dpr_thread_1',
+          pulse_id: 'pulse-primary',
+          delivery_mode: body.delivery_mode,
+          guild_id: body.guild_id ?? null,
+          channel_id: body.channel_id ?? null,
+          thread_id: body.thread_id ?? null,
+          has_dedicated_bot_token: false,
+          dedicated_bot_token_hint: null,
+          dedicated_bot_application_id: null,
+          dedicated_bot_user_id: null,
+          dedicated_bot_username: null,
+          voice_reply_enabled: Boolean(body.voice_reply_enabled),
+          enabled: true,
+        })
+      }
+
+      return jsonResponse({ detail: `Unexpected ${method} ${url}` }, 404)
+    })
+
+    const client = new ApiClient({
+      fetchImpl,
+      csrfToken: 'csrf-thread',
+      maxAttempts: 1,
+      createIdempotencyKey: () => 'intent-discord-thread',
+    })
+
+    render(
+      <I18nProvider initialLocale="en">
+        <DiscordConnectionPanel client={client} />
+      </I18nProvider>,
+    )
+
+    const routeCard = await screen.findByTestId('discord-pulse-route-pulse-primary')
+    await user.selectOptions(screen.getByTestId('discord-route-mode-pulse-primary'), 'thread')
+
+    // Thread ID label is clear and NOT misleadingly marked (optional)
+    const threadInput = within(routeCard).getByLabelText('Thread ID')
+    expect(threadInput).toBe(screen.getByTestId('discord-route-thread-pulse-primary'))
+    expect(within(routeCard).queryByText(/Thread ID \(optional\)/i)).not.toBeInTheDocument()
+
+    // Blank thread_id blocks save with localized validation error and does NOT send PUT
+    await user.click(screen.getByTestId('discord-route-save-pulse-primary'))
+    expect(putRoutePayloads).toHaveLength(0)
+    expect(screen.getByTestId('discord-route-feedback-pulse-primary')).toHaveTextContent(
+      'Enter a valid Discord thread ID for thread delivery.',
+    )
+
+    // Invalid Snowflake thread_id also blocks save
+    await user.type(threadInput, 'not-a-snowflake')
+    await user.click(screen.getByTestId('discord-route-save-pulse-primary'))
+    expect(putRoutePayloads).toHaveLength(0)
+    expect(screen.getByTestId('discord-route-feedback-pulse-primary')).toHaveTextContent(
+      'Enter a valid Discord thread ID for thread delivery.',
+    )
+
+    // Valid Snowflake thread_id WITHOUT channel_id succeeds and sends PUT
+    await user.clear(threadInput)
+    await user.type(threadInput, '888999000111222333')
+    await user.click(screen.getByTestId('discord-route-save-pulse-primary'))
+
+    expect(putRoutePayloads).toHaveLength(1)
+    expect(putRoutePayloads[0].url).toMatch(/\/v1\/discord\/pulse-routes\/pulse-primary$/)
+    expect(putRoutePayloads[0].body).toMatchObject({
+      delivery_mode: 'thread',
+      thread_id: '888999000111222333',
+      channel_id: null,
+    })
+    expect(await screen.findByTestId('discord-route-feedback-pulse-primary')).toHaveTextContent(
+      'Route saved for Orin Pulse.',
     )
   })
 })

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import PurePosixPath
@@ -1142,6 +1143,479 @@ def build_resolved_decision_components(
     ]
 
 
+_KNOWN_RESOLVED_VIA: frozenset[str] = frozenset({
+    "web",
+    "desktop",
+    "android",
+    "mobile",
+    "discord",
+    "api",
+})
+
+_INITIATIVE_OUTCOME_KEYS: dict[str, str] = {
+    "approve": "discord.pulse.outcome.approved",
+    "approved": "discord.pulse.outcome.approved",
+    "reject": "discord.pulse.outcome.rejected",
+    "rejected": "discord.pulse.outcome.rejected",
+    "dismiss": "discord.pulse.outcome.rejected",
+    "dismissed": "discord.pulse.outcome.rejected",
+    "snooze": "discord.pulse.outcome.snoozed",
+    "snoozed": "discord.pulse.outcome.snoozed",
+    "cancel": "discord.pulse.outcome.cancelled",
+    "cancelled": "discord.pulse.outcome.cancelled",
+    "canceled": "discord.pulse.outcome.cancelled",
+}
+
+
+def _obj_field(obj: Any, name: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    if isinstance(obj, Mapping):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _format_resolved_timestamp(value: datetime | str | None) -> str:
+    dt: datetime | None = None
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str) and value.strip():
+        raw = value.strip()
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            sanitized = " ".join(raw.split())
+            return _truncate_str(sanitized, 24)
+    if dt is None:
+        dt = datetime.now(UTC)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    else:
+        dt = dt.astimezone(UTC)
+    return dt.strftime("%H:%M UTC")
+
+
+def _normalize_resolved_via(resolved_via: str | None) -> str:
+    clean = str(resolved_via or "").strip().lower()
+    if clean in _KNOWN_RESOLVED_VIA:
+        return clean
+    return "api"
+
+
+def _concise_pulse_summary(raw_text: str, *, max_lines: int = 5, max_chars: int = 900) -> str:
+    cleaned = strip_residual_speak_tags(raw_text or "").strip()
+    if not cleaned:
+        return ""
+    lines = [line.rstrip() for line in cleaned.splitlines() if line.strip()]
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = _truncate_str(lines[-1], 180)
+        joined = "\n".join(lines)
+        if not joined.endswith("…"):
+            joined = f"{joined}…"
+    else:
+        joined = "\n".join(lines)
+    return _truncate_str(joined, min(max_chars, EMBED_MAX_DESCRIPTION_CHARS))
+
+
+_PULSE_CUSTOM_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9:_-]+")
+
+
+def _pulse_action_custom_id(prefix: str, raw_id: str, action: str) -> str:
+    cleaned = str(raw_id or "").strip()
+    if cleaned.startswith("orin:"):
+        candidate = cleaned
+    else:
+        safe_id = _PULSE_CUSTOM_ID_SAFE_RE.sub("_", cleaned).strip("_") or "item"
+        safe_action = _PULSE_CUSTOM_ID_SAFE_RE.sub("_", str(action or "").strip()).strip("_") or "action"
+        candidate = f"orin:{prefix}:{safe_id}:{safe_action}"
+    return _PULSE_CUSTOM_ID_SAFE_RE.sub("_", candidate)[:CUSTOM_ID_MAX_CHARS]
+
+
+def build_pulse_initiative_card(
+    pulse: Any,
+    initiative: Any,
+    *,
+    locale: str = "en",
+    binding_ids: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build a localized Discord Embed + ActionRow for a proactive Pulse 2.0 initiative."""
+    norm_locale = normalize_ui_locale(locale)
+    pulse_name = str(_obj_field(pulse, "display_name") or _obj_field(pulse, "slug") or "Pulse").strip() or "Pulse"
+    init_id = str(_obj_field(initiative, "initiative_id") or "").strip()
+    title = str(_obj_field(initiative, "title") or "").strip() or f"Pulse · {pulse_name}"
+    summary_raw = str(
+        _obj_field(initiative, "summary_markdown")
+        or _obj_field(initiative, "summary")
+        or ""
+    ).strip()
+    why_now = str(
+        _obj_field(initiative, "why_now")
+        or _obj_field(initiative, "rationale")
+        or ""
+    ).strip()
+    worktree_branch = str(_obj_field(initiative, "worktree_branch") or "").strip()
+    tokens_spent = _obj_field(initiative, "tokens_spent", 0)
+    estimated_cost = _obj_field(initiative, "estimated_cost_usd", None)
+    urgency = str(_obj_field(initiative, "urgency") or "normal").strip().lower()
+    state = str(_obj_field(initiative, "state") or "").strip().lower()
+    tainted = bool(_obj_field(initiative, "tainted", False))
+
+    description = _concise_pulse_summary(summary_raw)
+    fields: list[dict[str, Any]] = []
+
+    if why_now:
+        fields.append(
+            {
+                "name": _truncate_str(
+                    translate("discord.pulse.card.why_now", locale=norm_locale),
+                    EMBED_MAX_FIELD_NAME_CHARS,
+                ),
+                "value": _truncate_str(
+                    strip_residual_speak_tags(why_now),
+                    EMBED_MAX_FIELD_VALUE_CHARS,
+                ),
+                "inline": False,
+            }
+        )
+
+    if worktree_branch:
+        fields.append(
+            {
+                "name": _truncate_str(
+                    translate("discord.pulse.card.branch", locale=norm_locale),
+                    EMBED_MAX_FIELD_NAME_CHARS,
+                ),
+                "value": _truncate_str(f"`{worktree_branch}`", EMBED_MAX_FIELD_VALUE_CHARS),
+                "inline": True,
+            }
+        )
+
+    cost_parts: list[str] = []
+    if isinstance(estimated_cost, (int, float)) and not isinstance(estimated_cost, bool) and estimated_cost > 0:
+        cost_parts.append(f"${float(estimated_cost):.4f}")
+    if isinstance(tokens_spent, int) and not isinstance(tokens_spent, bool) and tokens_spent > 0:
+        cost_parts.append(f"{tokens_spent:,} tokens")
+    if cost_parts:
+        fields.append(
+            {
+                "name": "Custo estimado" if norm_locale == "pt-BR" else "Estimated cost",
+                "value": _truncate_str(" · ".join(cost_parts), EMBED_MAX_FIELD_VALUE_CHARS),
+                "inline": True,
+            }
+        )
+
+    # CRITICAL M4: Prominent external-source warning field BEFORE the action buttons when tainted.
+    if tainted:
+        fields.append(
+            {
+                "name": "⚠ Aviso de segurança" if norm_locale == "pt-BR" else "⚠ Security warning",
+                "value": _truncate_str(
+                    translate("discord.pulse.card.tainted_warning", locale=norm_locale),
+                    EMBED_MAX_FIELD_VALUE_CHARS,
+                ),
+                "inline": False,
+            }
+        )
+
+    color = (
+        COLOR_WAITING_USER
+        if tainted or state == "awaiting_approval" or urgency == "immediate"
+        else COLOR_RUNNING
+    )
+
+    embed: dict[str, Any] = {
+        "author": {"name": _truncate_str(f"Pulse · {pulse_name}", EMBED_MAX_TITLE_CHARS)},
+        "title": _truncate_str(title, EMBED_MAX_TITLE_CHARS),
+        "color": color,
+        "footer": {
+            "text": _truncate_str(
+                translate(
+                    "discord.pulse.card.footer",
+                    locale=norm_locale,
+                    pulse_name=pulse_name,
+                    initiative_id=init_id or "-",
+                ),
+                EMBED_MAX_FOOTER_CHARS,
+            )
+        },
+    }
+    if description:
+        embed["description"] = description
+    if fields:
+        embed["fields"] = fields[:EMBED_MAX_FIELDS]
+
+    components: list[dict[str, Any]] = []
+    if isinstance(binding_ids, Mapping) and binding_ids:
+        button_specs = (
+            ("approve", 3, "discord.pulse.button.approve"),
+            ("discuss_thread", 1, "discord.pulse.button.discuss_thread"),
+            ("snooze", 2, "discord.pulse.button.snooze"),
+            ("reject", 4, "discord.pulse.button.reject"),
+        )
+        buttons: list[dict[str, Any]] = []
+        for action_key, style, i18n_key in button_specs:
+            raw_bid = binding_ids.get(action_key)
+            if not raw_bid or not str(raw_bid).strip():
+                continue
+            buttons.append(
+                {
+                    "type": 2,
+                    "style": style,
+                    "label": _truncate_str(
+                        translate(i18n_key, locale=norm_locale),
+                        BUTTON_MAX_LABEL_CHARS,
+                    ),
+                    "custom_id": _pulse_action_custom_id("pulse_init", str(raw_bid), action_key),
+                }
+            )
+        if buttons:
+            components.append({"type": 1, "components": buttons[:5]})
+
+    return [embed], components
+
+
+def build_pulse_initiative_resolved_components(
+    decision: str,
+    *,
+    resolved_via: str,
+    resolved_at: datetime | str | None = None,
+    locale: str = "en",
+) -> list[dict[str, Any]]:
+    """Build disabled Discord components showing localized outcome + trusted resolution surface."""
+    norm_locale = normalize_ui_locale(locale)
+    outcome_key = _INITIATIVE_OUTCOME_KEYS.get(
+        str(decision or "").strip().lower(),
+        "discord.pulse.outcome.resolved",
+    )
+    safe_via = _normalize_resolved_via(resolved_via)
+    outcome_label = translate(outcome_key, locale=norm_locale)
+    surface_label = translate(f"pulse.resolved_via.{safe_via}", locale=norm_locale)
+    ts_str = _format_resolved_timestamp(resolved_at)
+    banner = translate(
+        "discord.resolved_banner",
+        locale=norm_locale,
+        outcome=outcome_label,
+        surface=surface_label,
+        timestamp=ts_str,
+    )
+    return [
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 2,
+                    "style": 2,
+                    "label": _truncate_str(f"✔ {banner}", BUTTON_MAX_LABEL_CHARS),
+                    "custom_id": "orin:pulse_init:resolved",
+                    "disabled": True,
+                }
+            ],
+        }
+    ]
+
+
+def build_pulse_objective_card(
+    pulse: Any,
+    objective: Any,
+    *,
+    locale: str = "en",
+    binding_ids: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build a localized Discord Embed + Confirm/Dismiss buttons for an inferred Pulse objective."""
+    norm_locale = normalize_ui_locale(locale)
+    pulse_name = str(_obj_field(pulse, "display_name") or _obj_field(pulse, "slug") or "Pulse").strip() or "Pulse"
+    obj_id = str(_obj_field(objective, "objective_id") or "").strip()
+    obj_title = str(_obj_field(objective, "title") or "").strip() or pulse_name
+    obj_desc = str(_obj_field(objective, "description") or "").strip()
+    tainted = bool(_obj_field(objective, "tainted", False))
+
+    fields: list[dict[str, Any]] = []
+    if tainted:
+        fields.append(
+            {
+                "name": "⚠ Aviso de segurança" if norm_locale == "pt-BR" else "⚠ Security warning",
+                "value": _truncate_str(
+                    translate("discord.pulse.card.tainted_warning", locale=norm_locale),
+                    EMBED_MAX_FIELD_VALUE_CHARS,
+                ),
+                "inline": False,
+            }
+        )
+
+    embed: dict[str, Any] = {
+        "author": {"name": _truncate_str(f"Pulse · {pulse_name}", EMBED_MAX_TITLE_CHARS)},
+        "title": _truncate_str(
+            translate("discord.pulse.objective.title", locale=norm_locale, title=obj_title),
+            EMBED_MAX_TITLE_CHARS,
+        ),
+        "color": COLOR_WAITING_USER,
+        "footer": {
+            "text": _truncate_str(
+                translate(
+                    "discord.pulse.objective.footer",
+                    locale=norm_locale,
+                    pulse_name=pulse_name,
+                    objective_id=obj_id or "-",
+                ),
+                EMBED_MAX_FOOTER_CHARS,
+            )
+        },
+    }
+    if obj_desc:
+        embed["description"] = _concise_pulse_summary(obj_desc)
+    if fields:
+        embed["fields"] = fields[:EMBED_MAX_FIELDS]
+
+    components: list[dict[str, Any]] = []
+    if isinstance(binding_ids, Mapping) and binding_ids:
+        button_specs = (
+            ("confirm", 3, "discord.pulse.objective.confirm"),
+            ("dismiss", 4, "discord.pulse.objective.dismiss"),
+        )
+        buttons: list[dict[str, Any]] = []
+        for action_key, style, i18n_key in button_specs:
+            raw_bid = binding_ids.get(action_key)
+            if not raw_bid or not str(raw_bid).strip():
+                continue
+            buttons.append(
+                {
+                    "type": 2,
+                    "style": style,
+                    "label": _truncate_str(
+                        translate(i18n_key, locale=norm_locale),
+                        BUTTON_MAX_LABEL_CHARS,
+                    ),
+                    "custom_id": _pulse_action_custom_id("pulse_obj", str(raw_bid), action_key),
+                }
+            )
+        if buttons:
+            components.append({"type": 1, "components": buttons[:5]})
+
+    return [embed], components
+
+
+def build_pulse_objective_resolved_components(
+    decision: str,
+    *,
+    resolved_via: str,
+    resolved_at: datetime | str | None = None,
+    locale: str = "en",
+) -> list[dict[str, Any]]:
+    """Build disabled Discord components after confirming or dismissing a Pulse objective."""
+    norm_locale = normalize_ui_locale(locale)
+    clean_decision = str(decision or "").strip().lower()
+    key = (
+        "discord.pulse.objective.confirmed"
+        if clean_decision in {"confirm", "confirmed", "approve", "approved", "active"}
+        else "discord.pulse.objective.dismissed"
+    )
+    safe_via = _normalize_resolved_via(resolved_via)
+    surface_label = translate(f"pulse.resolved_via.{safe_via}", locale=norm_locale)
+    ts_str = _format_resolved_timestamp(resolved_at)
+    banner = translate(
+        key,
+        locale=norm_locale,
+        surface=surface_label,
+        timestamp=ts_str,
+    )
+    return [
+        {
+            "type": 1,
+            "components": [
+                {
+                    "type": 2,
+                    "style": 2,
+                    "label": _truncate_str(f"✔ {banner}", BUTTON_MAX_LABEL_CHARS),
+                    "custom_id": "orin:pulse_obj:resolved",
+                    "disabled": True,
+                }
+            ],
+        }
+    ]
+
+
+def build_pulse_daily_digest_embed(
+    pulse: Any,
+    items: Sequence[Any],
+    *,
+    locale: str = "en",
+) -> list[dict[str, Any]]:
+    """Consolidate non-urgent Pulse items into one compact Discord embed within Discord limits."""
+    norm_locale = normalize_ui_locale(locale)
+    pulse_name = str(_obj_field(pulse, "display_name") or _obj_field(pulse, "slug") or "Pulse").strip() or "Pulse"
+    item_list = list(items or [])
+
+    embed: dict[str, Any] = {
+        "author": {"name": _truncate_str(f"Pulse · {pulse_name}", EMBED_MAX_TITLE_CHARS)},
+        "title": _truncate_str(
+            translate("discord.pulse.digest.header", locale=norm_locale, count=len(item_list)),
+            EMBED_MAX_TITLE_CHARS,
+        ),
+        "color": COLOR_RUNNING,
+        "footer": {
+            "text": _truncate_str(
+                translate("discord.pulse.digest.footer", locale=norm_locale, pulse_name=pulse_name),
+                EMBED_MAX_FOOTER_CHARS,
+            )
+        },
+    }
+
+    if not item_list:
+        embed["description"] = translate("discord.pulse.digest.empty", locale=norm_locale)
+        return [embed]
+
+    # Respect Discord's 25-field limit, 1024-char field value limit, and 6000-char total embed budget.
+    max_rendered_fields = EMBED_MAX_FIELDS
+    budget_remaining = 5200 - len(embed["title"]) - len(embed["author"]["name"]) - len(embed["footer"]["text"])
+    fields: list[dict[str, Any]] = []
+    tainted_notice = translate("discord.pulse.card.tainted_warning", locale=norm_locale)
+
+    for idx, item in enumerate(item_list):
+        if len(fields) >= max_rendered_fields or budget_remaining < 80:
+            overflow = len(item_list) - idx
+            if overflow > 0 and fields:
+                suffix = f"\n… (+{overflow})"
+                last_val = fields[-1]["value"]
+                fields[-1]["value"] = _truncate_str(f"{last_val}{suffix}", EMBED_MAX_FIELD_VALUE_CHARS)
+            break
+
+        if isinstance(item, str):
+            item_title = f"{idx + 1}. {_truncate_str(item.strip(), 120)}"
+            item_body = _truncate_str(strip_residual_speak_tags(item), 240) or "—"
+            is_tainted = False
+        else:
+            raw_title = str(_obj_field(item, "title") or f"Item {idx + 1}").strip()
+            item_title = f"{idx + 1}. {raw_title}"
+            raw_summary = str(
+                _obj_field(item, "summary_markdown")
+                or _obj_field(item, "summary")
+                or _obj_field(item, "why_now")
+                or ""
+            ).strip()
+            item_body = _concise_pulse_summary(raw_summary, max_lines=2, max_chars=260) or "—"
+            is_tainted = bool(_obj_field(item, "tainted", False))
+
+        if is_tainted:
+            item_body = f"⚠ {tainted_notice}\n{item_body}"
+
+        field_name = _truncate_str(item_title, EMBED_MAX_FIELD_NAME_CHARS)
+        max_val_len = min(EMBED_MAX_FIELD_VALUE_CHARS, max(64, budget_remaining - len(field_name)))
+        field_value = _truncate_str(item_body, max_val_len)
+        fields.append(
+            {
+                "name": field_name,
+                "value": field_value,
+                "inline": False,
+            }
+        )
+        budget_remaining -= len(field_name) + len(field_value)
+
+    if fields:
+        embed["fields"] = fields
+    return [embed]
+
+
 __all__ = [
     "AGENT_ANSWERS_HEADER",
     "BUTTON_MAX_LABEL_CHARS",
@@ -1164,6 +1638,11 @@ __all__ = [
     "build_decision_components",
     "build_live_progress_embed",
     "build_progress_components",
+    "build_pulse_daily_digest_embed",
+    "build_pulse_initiative_card",
+    "build_pulse_initiative_resolved_components",
+    "build_pulse_objective_card",
+    "build_pulse_objective_resolved_components",
     "build_resolved_decision_components",
     "compute_progress_digest_hash",
     "format_agent_question_answers",

@@ -16,12 +16,15 @@ from agentos.discord import (
     normalize_optional_snowflake_id,
     normalize_snowflake_ids,
 )
+from agentos.discord.store import DiscordPulseRoute
 from agentos.persistence.postgres.migrate import downgrade, upgrade
 from agentos.persistence.postgres.schema import (
     discord_bot_configs,
     discord_interaction_bindings,
+    discord_pulse_routes,
     friend_session_watches,
     metadata,
+    pulse_instances,
 )
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 
@@ -381,4 +384,165 @@ def test_get_config_without_secret_does_not_decrypt_or_require_encryption_key(
     assert cfg2 is not None
     assert cfg2.has_bot_token is True
     assert cfg2.default_notify_channel_id == "222333444555666777"
+
+
+def test_pulse_nullable_bindings_and_consume_bindings_for_message() -> None:
+    engine = create_engine("sqlite:///:memory:", future=True)
+    metadata.create_all(engine)
+    store = PostgresDiscordStore(engine, _make_cipher())
+
+    # Legacy action kinds still require target_conversation_id and target_turn_id
+    with pytest.raises(ValueError, match="target_conversation_id"):
+        store.create_binding(
+            "user-1",
+            target_conversation_id=None,
+            target_turn_id="turn-1",
+            action_kind="tool_permission",
+            payload={"decision": "allow_once"},
+        )
+
+    # Pulse action kinds allow target_conversation_id=None and target_turn_id=None
+    b1 = store.create_binding(
+        "user-1",
+        action_kind="pulse_initiative_decision",
+        payload={"initiative_id": "init-1", "decision": "approve"},
+        discord_channel_id="123456789012345678",
+        discord_message_id="323456789012345678",
+    )
+    b2 = store.create_binding(
+        "user-1",
+        action_kind="pulse_objective_confirm",
+        payload={"objective_id": "obj-1", "decision": "confirm"},
+        discord_channel_id="123456789012345678",
+        discord_message_id="323456789012345678",
+    )
+    other_user_b = store.create_binding(
+        "user-2",
+        action_kind="pulse_initiative_decision",
+        payload={"initiative_id": "init-2", "decision": "reject"},
+        discord_channel_id="123456789012345678",
+        discord_message_id="323456789012345678",
+    )
+
+    assert b1.target_conversation_id is None
+    assert b1.target_turn_id is None
+    assert b2.target_conversation_id is None
+    assert b2.target_turn_id is None
+
+    consumed_count = store.consume_bindings_for_message("user-1", "323456789012345678")
+    assert consumed_count == 2
+    assert store.get_binding(b1.binding_id).is_consumed is True
+    assert store.get_binding(b2.binding_id).is_consumed is True
+    # Other user's binding on the same message ID is untouched
+    assert store.get_binding(other_user_b.binding_id).is_consumed is False
+    # Calling again is a no-op
+    assert store.consume_bindings_for_message("user-1", "323456789012345678") == 0
+
+
+def test_discord_pulse_routes_crud_mode_coherence_and_hkdf_encryption() -> None:
+    engine = create_engine("sqlite:///:memory:", future=True)
+    metadata.create_all(engine)
+    cipher = _make_cipher()
+    store = PostgresDiscordStore(engine, cipher)
+    now = datetime.now(UTC)
+
+    with engine.begin() as conn:
+        conn.execute(
+            pulse_instances.insert().values(
+                pulse_id="pulse-main",
+                user_id="user-1",
+                slug="main",
+                is_primary=True,
+                display_name="Main Pulse",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        conn.execute(
+            pulse_instances.insert().values(
+                pulse_id="pulse-eng",
+                user_id="user-1",
+                slug="engineering",
+                is_primary=False,
+                display_name="Engineering Pulse",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    # Mode coherence checks: channel requires channel_id, thread requires thread_id
+    with pytest.raises(ValueError, match="channel_id"):
+        store.upsert_pulse_route("user-1", "pulse-main", delivery_mode="channel")
+    with pytest.raises(ValueError, match="thread_id"):
+        store.upsert_pulse_route("user-1", "pulse-main", delivery_mode="thread")
+    with pytest.raises(ValueError, match="Snowflake"):
+        store.upsert_pulse_route(
+            "user-1",
+            "pulse-main",
+            delivery_mode="channel",
+            channel_id="not-a-snowflake",
+        )
+
+    # Upsert channel route with dedicated bot token
+    raw_token = "MTk5OTk5OTk5OTk5OTk5OTk5.secret.dedicated_token_77ab"
+    route = store.upsert_pulse_route(
+        "user-1",
+        "pulse-eng",
+        delivery_mode="channel",
+        guild_id="111111111111111111",
+        channel_id="222222222222222222",
+        dedicated_bot_token=raw_token,
+        dedicated_bot_application_id="333333333333333333",
+        dedicated_bot_user_id="444444444444444444",
+        dedicated_bot_username="EngPulseBot",
+        voice_reply_enabled=True,
+        enabled=True,
+    )
+    assert isinstance(route, DiscordPulseRoute)
+    assert route.delivery_mode == "channel"
+    assert route.has_dedicated_bot_token is True
+    assert route.dedicated_bot_token_hint == "...77ab"
+    assert route.voice_reply_enabled is True
+    assert raw_token not in str(route.public())
+    assert "dedicated_bot_token_ciphertext" not in route.public()
+
+    # Token is encrypted with HKDF per-user (enc:v2:) and cannot be decrypted by another user
+    with engine.connect() as conn:
+        raw_ct = conn.execute(
+            select(discord_pulse_routes.c.dedicated_bot_token_ciphertext).where(
+                discord_pulse_routes.c.route_id == route.route_id
+            )
+        ).scalar_one()
+    assert str(raw_ct).startswith("enc:v2:")
+    assert store.get_decrypted_dedicated_bot_token("user-1", "pulse-eng") == raw_token
+    with pytest.raises(ValueError, match="cannot be decrypted"):
+        cipher.for_user("other-user").decrypt(str(raw_ct))
+
+    # Lookup helpers
+    assert store.get_pulse_route("user-1", "pulse-eng") == route
+    assert len(store.list_pulse_routes("user-1")) == 1
+    assert [r.pulse_id for r in store.list_enabled_dedicated_routes()] == ["pulse-eng"]
+    found_by_bot = store.find_route_by_bot_user_id("user-1", "444444444444444444")
+    assert found_by_bot is not None and found_by_bot.pulse_id == "pulse-eng"
+    assert store.find_route_by_bot_user_id("other-user", "444444444444444444") is None
+
+    # Clearing dedicated bot token clears hint and metadata
+    cleared = store.upsert_pulse_route(
+        "user-1",
+        "pulse-eng",
+        delivery_mode="dm",
+        dedicated_bot_token=None,
+    )
+    assert cleared.delivery_mode == "dm"
+    assert cleared.has_dedicated_bot_token is False
+    assert cleared.dedicated_bot_token_hint is None
+    assert cleared.dedicated_bot_user_id is None
+    assert store.get_decrypted_dedicated_bot_token("user-1", "pulse-eng") is None
+    assert store.list_enabled_dedicated_routes() == []
+
+    # Delete route
+    assert store.delete_pulse_route("user-1", "pulse-eng") is True
+    assert store.delete_pulse_route("user-1", "pulse-eng") is False
+    assert store.get_pulse_route("user-1", "pulse-eng") is None
+
 

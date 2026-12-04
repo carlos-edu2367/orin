@@ -25,6 +25,7 @@ const ONDA3_I18N_TARGETS = [
   'src/features/settings/SettingsShell.tsx',
   'src/features/settings/SettingsNav.tsx',
   'src/features/settings/PreferencesModal.tsx',
+  'src/features/settings/DevicesAndKeysSection.tsx',
   'src/features/conversations/header',
   'src/features/pulse',
   'src/features/conversations/LiveVoiceStage.tsx',

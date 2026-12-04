@@ -1543,6 +1543,69 @@ class PulseStore:
             )
         return self.get_initiative(uid, initiative_id)
 
+    def transition_initiative_state(
+        self,
+        user_id: str,
+        initiative_id: str,
+        *,
+        expected_states: Sequence[str] | Iterable[str],
+        new_state: str,
+        resolved_via: str | None = _UNSET,
+        resolved_at: datetime | None = _UNSET,
+        snoozed_until: datetime | None = _UNSET,
+    ) -> PulseInitiative | None:
+        """Atomically compare-and-swap an initiative's state if currently in ``expected_states``."""
+        uid = self._validate_user_id(user_id)
+        clean_new = str(new_state or "").strip().lower()
+        if clean_new not in VALID_INITIATIVE_STATES:
+            raise PulseValidationError(f"Invalid initiative state: {new_state!r}")
+
+        clean_expected: list[str] = []
+        for raw_state in expected_states:
+            candidate = str(raw_state or "").strip().lower()
+            if candidate not in VALID_INITIATIVE_STATES:
+                raise PulseValidationError(f"Invalid expected initiative state: {raw_state!r}")
+            if candidate not in clean_expected:
+                clean_expected.append(candidate)
+        if not clean_expected:
+            raise PulseValidationError("expected_states must contain at least one valid state")
+
+        now_db = _db_dt(self._engine, _utcnow())
+        values: dict[str, Any] = {
+            "state": clean_new,
+            "updated_at": now_db,
+        }
+        if resolved_via is not _UNSET:
+            values["resolved_via"] = str(resolved_via).strip()[:24] if resolved_via else None
+        if resolved_at is not _UNSET:
+            values["resolved_at"] = _db_dt(self._engine, resolved_at)
+        if snoozed_until is not _UNSET:
+            values["snoozed_until"] = _db_dt(self._engine, snoozed_until)
+
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(pulse_initiatives)
+                .where(
+                    pulse_initiatives.c.initiative_id == initiative_id,
+                    pulse_initiatives.c.user_id == uid,
+                    pulse_initiatives.c.state.in_(clean_expected),
+                )
+                .values(**values)
+            )
+            if result.rowcount != 1:
+                return None
+            row = (
+                conn.execute(
+                    select(pulse_initiatives).where(
+                        pulse_initiatives.c.initiative_id == initiative_id,
+                        pulse_initiatives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+        return self._row_to_initiative(row) if row is not None else None
+
     def has_recent_dedupe_key(
         self,
         pulse_id: str,

@@ -257,3 +257,119 @@ def test_b3_pat_rejects_deactivated_must_change_password_expired_and_demoted_adm
     clock.now += timedelta(days=2, seconds=1)
     with pytest.raises(AuthenticationError):
         sessions.authenticate(bearer_token=member_pat.token, session_id=None)
+
+
+def test_device_push_config_crud_encryption_eligibility_and_principal_device_id(env) -> None:
+    engine, _clock, cipher, users, devices, _pats, sessions, admin, member = env
+    paired = devices.pair_with_password(
+        username=admin.username,
+        password="a long password",
+        device_name="Pixel 9 Pro",
+        platform="android",
+        users=users,
+    )
+    second = devices.pair_with_password(
+        username=admin.username,
+        password="a long password",
+        device_name="Tablet SSE",
+        platform="android",
+        users=users,
+    )
+
+    # Device authentication populates principal.device_id
+    principal = sessions.authenticate(bearer_token=paired.access_token, session_id=None)
+    assert principal.credential_kind == "device"
+    assert principal.device_id == paired.device.device_id
+
+    # Cross-user lookup returns None
+    assert devices.get_device_for_user(member.user_id, paired.device.device_id) is None
+    fetched = devices.get_device_for_user(admin.user_id, paired.device.device_id)
+    assert fetched is not None
+    assert fetched.push_mode == "relay"
+    assert fetched.has_push_token is False
+    # Unconfigured relay device (no token) is not push-eligible
+    assert devices.list_push_eligible_devices(admin.user_id) == []
+
+    # Update device 1 to relay with FCM token (encrypted HKDF per user)
+    updated_relay = devices.update_push_config(
+        admin.user_id,
+        paired.device.device_id,
+        push_mode="relay",
+        push_token="fcm-live-token-xyz",
+        push_urgency_policy="approvals_only",
+        push_locale="pt-BR",
+    )
+    assert updated_relay is not None
+    assert updated_relay.push_mode == "relay"
+    assert updated_relay.has_push_token is True
+    assert updated_relay.push_urgency_policy == "approvals_only"
+    assert updated_relay.push_locale == "pt-BR"
+    assert updated_relay.push_updated_at is not None
+    pub = updated_relay.public()
+    assert "fcm-live-token-xyz" not in str(pub)
+    assert pub["push_mode"] == "relay"
+    assert pub["has_push_endpoint"] is False
+    assert devices.get_decrypted_push_token(admin.user_id, paired.device.device_id) == "fcm-live-token-xyz"
+    assert devices.get_decrypted_push_token(member.user_id, paired.device.device_id) is None
+
+    # Verify HKDF ciphertext cannot be decrypted under another user
+    with engine.connect() as conn:
+        raw_ct = conn.execute(
+            select(security_devices.c.push_token_ciphertext).where(
+                security_devices.c.device_id == paired.device.device_id
+            )
+        ).scalar_one()
+    assert str(raw_ct).startswith("enc:v2:")
+    with pytest.raises(ValueError, match="cannot be decrypted"):
+        cipher.for_user(member.user_id).decrypt(str(raw_ct))
+
+    # Update device 2 to unified_push with endpoint URL (public() exposes host only, never secret path)
+    updated_up = devices.update_push_config(
+        admin.user_id,
+        second.device.device_id,
+        push_mode="unified_push",
+        push_endpoint_url="https://ntfy.example.com/up_secret_topic_999",
+        push_urgency_policy="all",
+    )
+    assert updated_up is not None
+    assert updated_up.has_push_endpoint is True
+    assert updated_up.push_endpoint_host == "ntfy.example.com"
+    assert "up_secret_topic_999" not in str(updated_up.public())
+    assert (
+        devices.get_push_endpoint_url(admin.user_id, second.device.device_id)
+        == "https://ntfy.example.com/up_secret_topic_999"
+    )
+
+    eligible_ids = {d.device_id for d in devices.list_push_eligible_devices(admin.user_id)}
+    assert eligible_ids == {paired.device.device_id, second.device.device_id}
+
+    # Muted policy excludes device from eligible list
+    devices.update_push_config(
+        admin.user_id,
+        second.device.device_id,
+        push_mode="unified_push",
+        push_urgency_policy="muted",
+    )
+    assert [d.device_id for d in devices.list_push_eligible_devices(admin.user_id)] == [paired.device.device_id]
+
+    # Direct SSE mode is eligible without token or endpoint
+    devices.update_push_config(
+        admin.user_id,
+        second.device.device_id,
+        push_mode="direct_sse",
+        push_urgency_policy="all",
+    )
+    assert {d.device_id for d in devices.list_push_eligible_devices(admin.user_id)} == {
+        paired.device.device_id,
+        second.device.device_id,
+    }
+
+    # clear_push_config disables push and wipes token & endpoint
+    cleared = devices.clear_push_config(admin.user_id, paired.device.device_id)
+    assert cleared is not None
+    assert cleared.push_mode == "disabled"
+    assert cleared.has_push_token is False
+    assert cleared.has_push_endpoint is False
+    assert devices.get_decrypted_push_token(admin.user_id, paired.device.device_id) is None
+    assert [d.device_id for d in devices.list_push_eligible_devices(admin.user_id)] == [second.device.device_id]
+

@@ -66,6 +66,7 @@ Para manter o repositório sempre verde, testável e revisável (seguindo o proc
 - **Critério de Pronto:** Fluxo ponta a ponta Web/Desktop permitindo criar Pulses Extras, aprovar objetivos/iniciativas, abrir worktrees preparadas no `Orin Code` e conversar por voz ao vivo.
 
 ### Onda 5 — Discord 2.0 e Infraestrutura de Push Notifications
+- **Plano tático aprovado & concluído:** [onda-5-discord-2-e-push-notifications.md](plans/onda-5-discord-2-e-push-notifications.md) (`VEREDICT: APPROVED`)
 - **Escopo:**
   - Migração `0083`, seletor visual de servidores/canais/membros Discord sem IDs manuais, mapeamento Multi-Pulse → canais/threads, novos slash commands `/pulse` e cards interativos de aprovação.
   - `NotificationRouter` com coalescência cross-channel, sincronização de resolução (Web ↔ Mobile ↔ Discord) e Horário de Silêncio unificado.

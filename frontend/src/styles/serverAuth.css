@@ -396,3 +396,105 @@
   color: var(--orin-text-secondary);
   line-height: 1.35;
 }
+
+/* Mobile Push Status & APK Compatibility Card */
+.devices-access__push-cell {
+  display: grid;
+  gap: 4px;
+}
+
+.devices-access__push-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-3);
+  color: var(--orin-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.devices-access__push-badge.is-relay,
+.devices-access__push-badge.is-direct_sse,
+.devices-access__push-badge.is-unified_push,
+.devices-access__push-badge.is-active {
+  border-color: var(--orin-success-border);
+  background: var(--orin-success-bg);
+  color: var(--orin-success);
+}
+
+.devices-access__push-badge.is-disabled {
+  border-color: var(--orin-border-subtle);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-secondary);
+}
+
+.devices-access__push-policy {
+  font-size: 11.5px;
+  color: var(--orin-text-secondary);
+}
+
+.devices-access__push-feedback {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.devices-access__push-feedback.is-success {
+  color: var(--orin-success);
+}
+
+.devices-access__push-feedback.is-warning {
+  color: var(--orin-warn);
+}
+
+.devices-access__push-feedback.is-error {
+  color: var(--orin-danger);
+}
+
+.devices-access__row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.devices-access__apk-layout {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.devices-access__apk-copy {
+  display: grid;
+  gap: 10px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.devices-access__apk-meta,
+.devices-access__apk-modes-list {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.devices-access__apk-modes {
+  display: grid;
+  gap: 6px;
+}
+
+.devices-access__apk-modes-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--orin-text-secondary);
+}
+
+.devices-access__apk-qr {
+  flex-shrink: 0;
+}

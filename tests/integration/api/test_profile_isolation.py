@@ -142,6 +142,11 @@ OWNED = {
     ("DELETE", "/v1/pulses/{pulse_id}/memories/{memory_id}"),
     ("POST", "/v1/pulses/{pulse_id}/conversation/ensure"),
     ("POST", "/v1/pulses/{pulse_id}/reflect-now"),
+    # Wave 5 (Discord 2.0 Multi-Pulse routing & Zero-Knowledge Mobile Push):
+    ("PUT", "/v1/discord/pulse-routes/{pulse_id}"),
+    ("DELETE", "/v1/discord/pulse-routes/{pulse_id}"),
+    ("DELETE", "/v1/mobile/push/register/{device_id}"),
+    ("GET", "/v1/mobile/notifications/{notification_event_id}"),
     *{("GET", f"/v1/{resource}/{{resource_id}}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 LISTING = {
@@ -155,6 +160,7 @@ LISTING = {
     ("GET", "/v1/activity"), ("GET", "/v1/activity/export.csv"),
     ("GET", "/v1/auth/devices"), ("GET", "/v1/auth/pats"),
     ("GET", "/v1/pulses"), ("GET", "/v1/pulses/feed"), ("GET", "/v1/pulses/objectives"),
+    ("GET", "/v1/discord/pulse-routes"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -198,6 +204,12 @@ SCOPED = {
     ("POST", "/v1/auth/stream-ticket"),
     ("POST", "/v1/auth/devices/pairing-code"),
     ("GET", "/v1/shared-pool/status"),
+    ("GET", "/v1/discord/guilds"),
+    ("GET", "/v1/discord/guilds/{guild_id}/channels"),
+    ("POST", "/v1/mobile/push/register"),
+    ("POST", "/v1/mobile/push/test"),
+    ("GET", "/v1/events/mobile-stream"),
+    ("POST", "/v1/presence/heartbeat"),
 }
 CREATE = {
     ("POST", "/v1/executions"), ("POST", "/v1/uploads"), ("POST", "/v1/workspaces/inspect"), ("POST", "/v1/conversations"),
@@ -214,6 +226,7 @@ CREATE = {
 INSTANCE = {
     ("GET", "/v1/plugins/library"), ("GET", "/v1/mcp/catalog"), ("GET", "/v1/installation/status"), ("GET", "/v1/instance"),
     ("GET", "/v1/pulses/templates"),
+    ("GET", "/v1/mobile/compatibility"),
     ("GET", "/v1/live-voice/hardware"), ("GET", "/v1/live-voice/hardware-status"),
     # Local voice engines (and Chatterbox reference clips) are installed once per machine.
     ("GET", "/v1/live-voice/engines/{engine}/install"), ("POST", "/v1/live-voice/engines/{engine}/install"),
@@ -411,6 +424,30 @@ def _seed(world, a):
         dedupe_key="seed-init-a",
         state="awaiting_approval",
     )
+    from agentos.pulse.notification_router import NotificationDeliveryStore
+
+    notif_delivery_a = NotificationDeliveryStore(engine).create_delivery(
+        user_id=a.user_id,
+        pulse_id=pulse_a_id,
+        initiative_id=initiative_a.initiative_id,
+        channel_kind="mobile_push",
+        target_ref=f"device:{paired.json()['device']['device_id']}",
+        urgency="normal",
+        status="sent",
+        payload_summary={
+            "title": f"{SECRET} notificacao",
+            "summary": f"{SECRET} corpo",
+            "pulse_name": f"{SECRET} Pulse",
+            "actions": ["approve", "reject", "open"],
+        },
+        now=now,
+    )
+    route_a = a.api.put(
+        f"/v1/discord/pulse-routes/{pulse_a_id}",
+        json={"delivery_mode": "channel", "channel_id": "111222333444555666"},
+        headers=a.headers(),
+    )
+    assert route_a.status_code == 200, route_a.text
     return {
         "project_id": project.project_id,
         "conversation_id": conversation.conversation_id,
@@ -432,10 +469,11 @@ def _seed(world, a):
         "pulse_id": pulse_a_id,
         "objective_id": objective_a_id,
         "initiative_id": initiative_a.initiative_id,
+        "notification_event_id": notif_delivery_a["event_id"],
     }
 
 
-SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id"}
+SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id"}
 
 
 def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:
@@ -498,7 +536,7 @@ def test_profile_b_cannot_reach_profile_a(world):
 
     for method, template in sorted(LISTING):
         response = b.api.request(method, template, params={"path": ""} if template == "/v1/files" else None)
-        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id"}):
+        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id"}):
             leaks.append(f"{method} {template} lists A's data")
         if template == "/v1/files" and "segredo-a" in response.text:
             leaks.append("B sees A's file area")

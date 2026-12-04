@@ -489,6 +489,9 @@ class ApiServices:
         pulse_store: Any | None = None,
         pulse_soul_sync: Any | None = None,
         pulse_engine: Any | None = None,
+        notification_router: Any | None = None,
+        presence_store: Any | None = None,
+        mobile_push_dispatcher: Any | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -540,6 +543,9 @@ class ApiServices:
         self.pulse_store = pulse_store
         self.pulse_soul_sync = pulse_soul_sync
         self.pulse_engine = pulse_engine
+        self.notification_router = notification_router
+        self.presence_store = presence_store
+        self.mobile_push_dispatcher = mobile_push_dispatcher
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -4161,6 +4167,13 @@ def create_app(services: ApiServices) -> FastAPI:
     register_friend_delivery_routes(app, services, principal_for)
     from .discord_routes import register_discord_routes
     register_discord_routes(app, services, principal_for)
+    from .mobile_push_routes import register_mobile_push_routes
+    register_mobile_push_routes(
+        app,
+        services,
+        principal_for,
+        authenticate_sse_request=_authenticate_sse_request,
+    )
     from .custom_agent_routes import register_custom_agent_routes
     register_custom_agent_routes(app, services, principal_for)
     from .scene_character_routes import register_scene_character_routes

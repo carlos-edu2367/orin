@@ -28,6 +28,7 @@ from agentos.persistence.postgres.schema import (
     discord_bot_configs,
     discord_channel_routes,
     discord_interaction_bindings,
+    discord_pulse_routes,
     friend_session_watches,
 )
 from agentos.persistence.provider_secrets import ProviderSecretCipher
@@ -57,6 +58,19 @@ ALLOWED_BINDING_ACTION_KINDS = frozenset({
     "plan_decision",
     "tool_permission",
     "stop_session",
+    "pulse_initiative_decision",
+    "pulse_objective_confirm",
+})
+
+_PULSE_NULLABLE_TARGET_ACTION_KINDS = frozenset({
+    "pulse_initiative_decision",
+    "pulse_objective_confirm",
+})
+
+ALLOWED_PULSE_ROUTE_DELIVERY_MODES = frozenset({
+    "dm",
+    "channel",
+    "thread",
 })
 
 _UPDATABLE_WATCH_FIELDS = frozenset({
@@ -260,8 +274,8 @@ class DiscordInteractionBinding:
     user_id: str
     discord_channel_id: str | None
     discord_message_id: str | None
-    target_conversation_id: str
-    target_turn_id: str
+    target_conversation_id: str | None
+    target_turn_id: str | None
     action_kind: str
     payload: Mapping[str, Any]
     payload_json: str
@@ -291,6 +305,49 @@ class DiscordInteractionBinding:
             "expires_at": self.expires_at.isoformat(),
             "created_at": self.created_at.isoformat(),
         }
+
+
+@dataclass(frozen=True, slots=True)
+class DiscordPulseRoute:
+    route_id: str
+    user_id: str
+    pulse_id: str
+    delivery_mode: str
+    guild_id: str | None
+    channel_id: str | None
+    thread_id: str | None
+    has_dedicated_bot_token: bool
+    dedicated_bot_token_hint: str | None
+    dedicated_bot_application_id: str | None
+    dedicated_bot_user_id: str | None
+    dedicated_bot_username: str | None
+    voice_reply_enabled: bool
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "route_id": self.route_id,
+            "user_id": self.user_id,
+            "pulse_id": self.pulse_id,
+            "delivery_mode": self.delivery_mode,
+            "guild_id": self.guild_id,
+            "channel_id": self.channel_id,
+            "thread_id": self.thread_id,
+            "has_dedicated_bot_token": self.has_dedicated_bot_token,
+            "dedicated_bot_token_hint": self.dedicated_bot_token_hint,
+            "dedicated_bot_application_id": self.dedicated_bot_application_id,
+            "dedicated_bot_user_id": self.dedicated_bot_user_id,
+            "dedicated_bot_username": self.dedicated_bot_username,
+            "voice_reply_enabled": self.voice_reply_enabled,
+            "enabled": self.enabled,
+            "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return self.public()
 
 
 class PostgresDiscordStore:
@@ -367,14 +424,46 @@ class PostgresDiscordStore:
             user_id=str(row["user_id"]),
             discord_channel_id=row.get("discord_channel_id") or None,
             discord_message_id=row.get("discord_message_id") or None,
-            target_conversation_id=str(row["target_conversation_id"]),
-            target_turn_id=str(row["target_turn_id"]),
+            target_conversation_id=(
+                str(row["target_conversation_id"])
+                if row.get("target_conversation_id") is not None
+                else None
+            ),
+            target_turn_id=(
+                str(row["target_turn_id"])
+                if row.get("target_turn_id") is not None
+                else None
+            ),
             action_kind=str(row["action_kind"]),
             payload=MappingProxyType(parsed),
             payload_json=raw_payload,
             consumed_at=_as_aware(row.get("consumed_at")),
             expires_at=_as_aware(row["expires_at"]) or _now(),
             created_at=_as_aware(row["created_at"]) or _now(),
+        )
+
+    @staticmethod
+    def _row_to_pulse_route(row: Mapping[str, Any]) -> DiscordPulseRoute:
+        ciphertext = row.get("dedicated_bot_token_ciphertext")
+        has_token = bool(isinstance(ciphertext, str) and ciphertext.strip())
+        hint = row.get("dedicated_bot_token_hint")
+        return DiscordPulseRoute(
+            route_id=str(row["route_id"]),
+            user_id=str(row["user_id"]),
+            pulse_id=str(row["pulse_id"]),
+            delivery_mode=str(row["delivery_mode"]),
+            guild_id=row.get("guild_id") or None,
+            channel_id=row.get("channel_id") or None,
+            thread_id=row.get("thread_id") or None,
+            has_dedicated_bot_token=has_token,
+            dedicated_bot_token_hint=str(hint) if (has_token and hint) else None,
+            dedicated_bot_application_id=row.get("dedicated_bot_application_id") or None,
+            dedicated_bot_user_id=row.get("dedicated_bot_user_id") or None,
+            dedicated_bot_username=row.get("dedicated_bot_username") or None,
+            voice_reply_enabled=bool(row.get("voice_reply_enabled")),
+            enabled=bool(row.get("enabled")),
+            created_at=_as_aware(row["created_at"]) or _now(),
+            updated_at=_as_aware(row["updated_at"]) or _now(),
         )
 
     # ------------------------------------------------------------------
@@ -852,8 +941,8 @@ class PostgresDiscordStore:
         self,
         user_id: str,
         *,
-        target_conversation_id: str,
-        target_turn_id: str,
+        target_conversation_id: str | None = None,
+        target_turn_id: str | None = None,
         action_kind: str,
         payload: Mapping[str, Any],
         ttl_seconds: int = 86400,
@@ -861,13 +950,25 @@ class PostgresDiscordStore:
         discord_message_id: str | None = None,
     ) -> DiscordInteractionBinding:
         clean_uid = _require_non_empty_str(user_id, "user_id")
-        clean_target_cid = _require_non_empty_str(target_conversation_id, "target_conversation_id")
-        clean_turn_id = _require_non_empty_str(target_turn_id, "target_turn_id")
         clean_kind = str(action_kind or "").strip()
         if clean_kind not in ALLOWED_BINDING_ACTION_KINDS:
             raise ValueError(
                 f"Invalid action_kind {action_kind!r}; must be one of {sorted(ALLOWED_BINDING_ACTION_KINDS)}"
             )
+        if clean_kind in _PULSE_NULLABLE_TARGET_ACTION_KINDS:
+            clean_target_cid = (
+                _require_non_empty_str(target_conversation_id, "target_conversation_id")
+                if target_conversation_id is not None
+                else None
+            )
+            clean_turn_id = (
+                _require_non_empty_str(target_turn_id, "target_turn_id")
+                if target_turn_id is not None
+                else None
+            )
+        else:
+            clean_target_cid = _require_non_empty_str(target_conversation_id, "target_conversation_id")
+            clean_turn_id = _require_non_empty_str(target_turn_id, "target_turn_id")
         if not isinstance(payload, Mapping):
             raise ValueError("payload must be a mapping")
         if isinstance(ttl_seconds, bool) or int(ttl_seconds) <= 0:
@@ -1033,6 +1134,33 @@ class PostgresDiscordStore:
             )
         return [self._row_to_binding(row) for row in rows]
 
+    def consume_bindings_for_message(
+        self,
+        user_id: str,
+        discord_message_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> int:
+        """Atomically mark all unconsumed bindings attached to a Discord message as consumed."""
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_msg_id = normalize_optional_snowflake_id(
+            discord_message_id, field_name="discord_message_id"
+        )
+        if clean_msg_id is None:
+            return 0
+        effective_now = _as_aware(now) or _now()
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(discord_interaction_bindings)
+                .where(
+                    discord_interaction_bindings.c.user_id == clean_uid,
+                    discord_interaction_bindings.c.discord_message_id == clean_msg_id,
+                    discord_interaction_bindings.c.consumed_at.is_(None),
+                )
+                .values(consumed_at=effective_now)
+            )
+        return int(result.rowcount or 0)
+
     def update_binding_payload(
         self,
         binding_id: str,
@@ -1186,3 +1314,283 @@ class PostgresDiscordStore:
                 )
             )
         return int(result.rowcount or 0) > 0
+
+    # ------------------------------------------------------------------
+    # Multi-Pulse -> Discord routing (0083 / Discord 2.0)
+    # ------------------------------------------------------------------
+
+    def list_pulse_routes(self, user_id: str) -> list[DiscordPulseRoute]:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(discord_pulse_routes)
+                    .where(discord_pulse_routes.c.user_id == clean_uid)
+                    .order_by(
+                        discord_pulse_routes.c.created_at.asc(),
+                        discord_pulse_routes.c.pulse_id.asc(),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [self._row_to_pulse_route(row) for row in rows]
+
+    def get_pulse_route(self, user_id: str, pulse_id: str) -> DiscordPulseRoute | None:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_pulse_id = _require_non_empty_str(pulse_id, "pulse_id", max_len=64)
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(discord_pulse_routes).where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return self._row_to_pulse_route(row) if row is not None else None
+
+    def upsert_pulse_route(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        delivery_mode: str | None = None,
+        guild_id: object = _UNSET,
+        channel_id: object = _UNSET,
+        thread_id: object = _UNSET,
+        dedicated_bot_token: object = _UNSET,
+        dedicated_bot_application_id: object = _UNSET,
+        dedicated_bot_user_id: object = _UNSET,
+        dedicated_bot_username: object = _UNSET,
+        voice_reply_enabled: bool | None = None,
+        enabled: bool | None = None,
+    ) -> DiscordPulseRoute:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_pulse_id = _require_non_empty_str(pulse_id, "pulse_id", max_len=64)
+        now = _now()
+
+        norm_guild_id = (
+            normalize_optional_snowflake_id(guild_id, field_name="guild_id")
+            if guild_id is not _UNSET
+            else _UNSET
+        )
+        norm_channel_id = (
+            normalize_optional_snowflake_id(channel_id, field_name="channel_id")
+            if channel_id is not _UNSET
+            else _UNSET
+        )
+        norm_thread_id = (
+            normalize_optional_snowflake_id(thread_id, field_name="thread_id")
+            if thread_id is not _UNSET
+            else _UNSET
+        )
+
+        token_action: str = "keep"
+        new_ciphertext: str | None = None
+        new_hint: str | None = None
+        if dedicated_bot_token is not _UNSET:
+            if dedicated_bot_token is None or (
+                isinstance(dedicated_bot_token, str) and not dedicated_bot_token.strip()
+            ):
+                token_action = "clear"
+            elif isinstance(dedicated_bot_token, str):
+                clean_token = dedicated_bot_token.strip()
+                new_hint = mask_bot_token_hint(clean_token)
+                new_ciphertext = self._get_cipher().for_user(clean_uid).encrypt(clean_token)
+                token_action = "set"
+            else:
+                raise ValueError("dedicated_bot_token must be a string or None")
+
+        with self._engine.begin() as conn:
+            existing = (
+                conn.execute(
+                    select(discord_pulse_routes).where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+
+            effective_mode = (
+                str(delivery_mode).strip().lower()
+                if delivery_mode is not None
+                else (str(existing["delivery_mode"]) if existing is not None else "dm")
+            )
+            if effective_mode not in ALLOWED_PULSE_ROUTE_DELIVERY_MODES:
+                raise ValueError(
+                    f"Invalid delivery_mode {delivery_mode!r}; must be one of "
+                    f"{sorted(ALLOWED_PULSE_ROUTE_DELIVERY_MODES)}"
+                )
+
+            effective_guild_id = (
+                norm_guild_id
+                if norm_guild_id is not _UNSET
+                else (existing["guild_id"] if existing is not None else None)
+            )
+            effective_channel_id = (
+                norm_channel_id
+                if norm_channel_id is not _UNSET
+                else (existing["channel_id"] if existing is not None else None)
+            )
+            effective_thread_id = (
+                norm_thread_id
+                if norm_thread_id is not _UNSET
+                else (existing["thread_id"] if existing is not None else None)
+            )
+
+            if effective_mode == "channel" and not effective_channel_id:
+                raise ValueError("channel_id must be a valid Discord Snowflake when delivery_mode is 'channel'")
+            if effective_mode == "thread" and not effective_thread_id:
+                raise ValueError("thread_id must be a valid Discord Snowflake when delivery_mode is 'thread'")
+
+            if token_action == "set":
+                effective_ciphertext = new_ciphertext
+                effective_hint = new_hint
+            elif token_action == "clear":
+                effective_ciphertext = None
+                effective_hint = None
+            else:
+                effective_ciphertext = (
+                    existing["dedicated_bot_token_ciphertext"] if existing is not None else None
+                )
+                effective_hint = (
+                    existing["dedicated_bot_token_hint"] if existing is not None else None
+                )
+
+            effective_voice_reply = (
+                bool(voice_reply_enabled)
+                if voice_reply_enabled is not None
+                else (bool(existing["voice_reply_enabled"]) if existing is not None else False)
+            )
+            effective_enabled = (
+                bool(enabled)
+                if enabled is not None
+                else (bool(existing["enabled"]) if existing is not None else True)
+            )
+
+            values: dict[str, Any] = {
+                "delivery_mode": effective_mode,
+                "guild_id": effective_guild_id,
+                "channel_id": effective_channel_id,
+                "thread_id": effective_thread_id,
+                "dedicated_bot_token_ciphertext": effective_ciphertext,
+                "dedicated_bot_token_hint": effective_hint,
+                "voice_reply_enabled": effective_voice_reply,
+                "enabled": effective_enabled,
+                "updated_at": now,
+            }
+
+            for col_name, passed_val in (
+                ("dedicated_bot_application_id", dedicated_bot_application_id),
+                ("dedicated_bot_user_id", dedicated_bot_user_id),
+                ("dedicated_bot_username", dedicated_bot_username),
+            ):
+                if passed_val is not _UNSET:
+                    values[col_name] = str(passed_val).strip() if passed_val else None
+                elif token_action == "clear" or existing is None:
+                    values[col_name] = None
+
+            if existing is None:
+                route_id = f"dpr_{secrets.token_hex(12)}"
+                values["route_id"] = route_id
+                values["user_id"] = clean_uid
+                values["pulse_id"] = clean_pulse_id
+                values["created_at"] = now
+                conn.execute(discord_pulse_routes.insert().values(**values))
+            else:
+                conn.execute(
+                    update(discord_pulse_routes)
+                    .where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                    )
+                    .values(**values)
+                )
+
+            row = (
+                conn.execute(
+                    select(discord_pulse_routes).where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        return self._row_to_pulse_route(row)
+
+    def delete_pulse_route(self, user_id: str, pulse_id: str) -> bool:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_pulse_id = _require_non_empty_str(pulse_id, "pulse_id", max_len=64)
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                delete(discord_pulse_routes).where(
+                    discord_pulse_routes.c.user_id == clean_uid,
+                    discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                )
+            )
+        return int(result.rowcount or 0) > 0
+
+    def get_decrypted_dedicated_bot_token(self, user_id: str, pulse_id: str) -> str | None:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_pulse_id = _require_non_empty_str(pulse_id, "pulse_id", max_len=64)
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(discord_pulse_routes.c.dedicated_bot_token_ciphertext).where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.pulse_id == clean_pulse_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None or not row["dedicated_bot_token_ciphertext"]:
+            return None
+        return (
+            self._get_cipher()
+            .for_user(clean_uid)
+            .decrypt(str(row["dedicated_bot_token_ciphertext"]))
+        )
+
+    def list_enabled_dedicated_routes(self) -> list[DiscordPulseRoute]:
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(discord_pulse_routes)
+                    .where(
+                        discord_pulse_routes.c.enabled.is_(True),
+                        discord_pulse_routes.c.dedicated_bot_token_ciphertext.is_not(None),
+                    )
+                    .order_by(
+                        discord_pulse_routes.c.user_id.asc(),
+                        discord_pulse_routes.c.pulse_id.asc(),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return [self._row_to_pulse_route(row) for row in rows]
+
+    def find_route_by_bot_user_id(self, user_id: str, bot_user_id: str) -> DiscordPulseRoute | None:
+        clean_uid = _require_non_empty_str(user_id, "user_id")
+        clean_bot_uid = str(bot_user_id or "").strip()
+        if not clean_bot_uid:
+            return None
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(discord_pulse_routes).where(
+                        discord_pulse_routes.c.user_id == clean_uid,
+                        discord_pulse_routes.c.dedicated_bot_user_id == clean_bot_uid,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        return self._row_to_pulse_route(row) if row is not None else None

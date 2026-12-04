@@ -149,7 +149,7 @@ class UpdatePreferencesRequest(_Model):
 
 
 class StreamTicketRequest(_Model):
-    purpose: str = Field(pattern="^(sse\\.global|sse\\.stream|ws\\.live_voice|ws\\.browser)$")
+    purpose: str = Field(pattern="^(sse\\.global|sse\\.stream|sse\\.mobile|ws\\.live_voice|ws\\.browser)$")
 
 
 def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., AuthenticatedPrincipal]) -> None:

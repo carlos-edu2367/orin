@@ -11,6 +11,7 @@ import {
 } from '../features/projects/WorkspaceNavigation'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { openPulseConversation } from '../features/pulse/pulseNavigation'
+import { usePresenceHeartbeat } from '../features/realtime/usePresenceHeartbeat'
 import { PreferencesModal, type PreferencesTab } from '../features/settings/PreferencesModal'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { useI18n } from '../i18n'
@@ -73,6 +74,10 @@ function WorkspaceShellFrame({
   const handleRightHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerRightEl', el), [setPortalHost])
   const handlePinnedBarHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('pinnedBarEl', el), [setPortalHost])
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
+  usePresenceHeartbeat({
+    client: apiClient,
+    activeConversationId: slots.activeConversationId ?? null,
+  })
   const [preferencesOpen, setPreferencesOpen] = useState<boolean>(defaultPreferencesOpen)
   const [preferencesTabOverride, setPreferencesTabOverride] = useState<PreferencesTab | null>(null)
   const preferencesTab: PreferencesTab = preferencesTabOverride ?? initialPreferencesTab

@@ -6,11 +6,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
-from typing import Callable
-from urllib.parse import quote
+from typing import Any, Callable
+from urllib.parse import quote, urlparse
 from uuid import uuid4
 
-from sqlalchemy import insert, or_, select, update
+from sqlalchemy import and_, insert, or_, select, update
 from sqlalchemy.engine import Engine
 
 from agentos.persistence.postgres.schema import security_devices, security_pairing_codes
@@ -30,6 +30,21 @@ DEVICE_ACCESS_PREFIX = "orin_dev_"
 DEVICE_REFRESH_PREFIX = "orin_ref_"
 DEFAULT_DEVICE_SCOPES: tuple[str, ...] = ("api", "pulse:read", "pulse:interact", "pulse:approve")
 VALID_PLATFORMS: frozenset[str] = frozenset({"android", "ios", "desktop", "cli"})
+VALID_PUSH_MODES: frozenset[str] = frozenset({"relay", "unified_push", "direct_sse", "disabled"})
+VALID_PUSH_URGENCY_POLICIES: frozenset[str] = frozenset({"all", "approvals_only", "urgent_only", "muted"})
+
+_UNSET: Any = object()
+
+
+def _extract_endpoint_host(url: str | None) -> str | None:
+    clean = str(url or "").strip()
+    if not clean:
+        return None
+    try:
+        parsed = urlparse(clean)
+        return parsed.hostname or None
+    except ValueError:
+        return None
 
 
 def _digest(value: str) -> str:
@@ -90,6 +105,12 @@ class DeviceRecord:
     created_at: datetime
     access_expires_at: datetime
     refresh_expires_at: datetime
+    push_mode: str = "relay"
+    has_push_endpoint: bool = False
+    push_endpoint_host: str | None = None
+    push_urgency_policy: str = "all"
+    push_locale: str | None = None
+    push_updated_at: datetime | None = None
 
     def public(self) -> dict[str, object]:
         return {
@@ -99,6 +120,12 @@ class DeviceRecord:
             "scopes": list(self.scopes),
             "has_public_key": self.has_public_key,
             "has_push_token": self.has_push_token,
+            "push_mode": self.push_mode,
+            "has_push_endpoint": self.has_push_endpoint,
+            "push_endpoint_host": self.push_endpoint_host,
+            "push_urgency_policy": self.push_urgency_policy,
+            "push_locale": self.push_locale,
+            "push_updated_at": self.push_updated_at.isoformat() if self.push_updated_at else None,
             "last_ip": self.last_ip,
             "last_seen_at": self.last_seen_at.isoformat(),
             "revoked": self.revoked,
@@ -128,6 +155,9 @@ class DeviceTokenPair:
 
 
 def _record(row) -> DeviceRecord:
+    raw_endpoint = row.get("push_endpoint_url")
+    clean_endpoint = str(raw_endpoint).strip() if raw_endpoint else ""
+    raw_push_updated = row.get("push_updated_at")
     return DeviceRecord(
         device_id=str(row["device_id"]),
         user_id=str(row["user_id"]),
@@ -142,6 +172,12 @@ def _record(row) -> DeviceRecord:
         created_at=aware(row["created_at"]),
         access_expires_at=aware(row["access_expires_at"]),
         refresh_expires_at=aware(row["refresh_expires_at"]),
+        push_mode=str(row.get("push_mode") or "relay"),
+        has_push_endpoint=bool(clean_endpoint),
+        push_endpoint_host=_extract_endpoint_host(clean_endpoint),
+        push_urgency_policy=str(row.get("push_urgency_policy") or "all"),
+        push_locale=str(row["push_locale"]).strip() if row.get("push_locale") else None,
+        push_updated_at=aware(raw_push_updated) if raw_push_updated is not None else None,
     )
 
 
@@ -159,12 +195,14 @@ class DeviceSessionStore:
         self._cipher = cipher
         self._clock = clock
 
+    def _get_cipher(self) -> ProviderSecretCipher:
+        return self._cipher or ProviderSecretCipher()
+
     def _encrypt_push_token(self, user_id: str, push_token: str | None) -> str | None:
         clean = str(push_token or "").strip()
         if not clean:
             return None
-        cipher = self._cipher or ProviderSecretCipher()
-        return cipher.for_user(user_id).encrypt(clean)
+        return self._get_cipher().for_user(user_id).encrypt(clean)
 
     def create_pairing_code(
         self,
@@ -507,6 +545,180 @@ class DeviceSessionStore:
             ).mappings().all()
         return [_record(row) for row in rows]
 
+    def get_device_for_user(
+        self,
+        user_id: str,
+        device_id: str,
+        *,
+        include_revoked: bool = False,
+    ) -> DeviceRecord | None:
+        clean_uid = str(user_id or "").strip()
+        clean_did = str(device_id or "").strip()
+        if not clean_uid or not clean_did:
+            return None
+        condition = (security_devices.c.user_id == clean_uid) & (security_devices.c.device_id == clean_did)
+        if not include_revoked:
+            condition = condition & security_devices.c.revoked.is_(False)
+        with self._engine.connect() as connection:
+            row = connection.execute(select(security_devices).where(condition)).mappings().first()
+        return _record(row) if row is not None else None
+
+    def update_push_config(
+        self,
+        user_id: str,
+        device_id: str,
+        *,
+        push_mode: str,
+        push_token: Any = _UNSET,
+        push_endpoint_url: Any = _UNSET,
+        push_urgency_policy: Any = _UNSET,
+        push_locale: Any = _UNSET,
+    ) -> DeviceRecord | None:
+        clean_uid = str(user_id or "").strip()
+        clean_did = str(device_id or "").strip()
+        if not clean_uid or not clean_did:
+            return None
+        clean_mode = str(push_mode or "").strip().lower()
+        if clean_mode not in VALID_PUSH_MODES:
+            raise AccountError(
+                f"push_mode must be one of: {', '.join(sorted(VALID_PUSH_MODES))}"
+            )
+        now = self._clock()
+        values: dict[str, object] = {
+            "push_mode": clean_mode,
+            "push_updated_at": now,
+        }
+        if push_token is not _UNSET:
+            values["push_token_ciphertext"] = self._encrypt_push_token(clean_uid, push_token)
+        if push_endpoint_url is not _UNSET:
+            clean_endpoint = str(push_endpoint_url or "").strip()
+            values["push_endpoint_url"] = clean_endpoint or None
+        if push_urgency_policy is not _UNSET and push_urgency_policy is not None:
+            clean_policy = str(push_urgency_policy).strip().lower()
+            if clean_policy not in VALID_PUSH_URGENCY_POLICIES:
+                raise AccountError(
+                    f"push_urgency_policy must be one of: {', '.join(sorted(VALID_PUSH_URGENCY_POLICIES))}"
+                )
+            values["push_urgency_policy"] = clean_policy
+        if push_locale is not _UNSET:
+            clean_locale = str(push_locale or "").strip()[:16]
+            values["push_locale"] = clean_locale or None
+
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(security_devices)
+                .where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                    security_devices.c.revoked.is_(False),
+                )
+                .values(**values)
+            )
+            if result.rowcount != 1:
+                return None
+            row = connection.execute(
+                select(security_devices).where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                )
+            ).mappings().first()
+        return _record(row) if row is not None else None
+
+    def clear_push_config(self, user_id: str, device_id: str) -> DeviceRecord | None:
+        clean_uid = str(user_id or "").strip()
+        clean_did = str(device_id or "").strip()
+        if not clean_uid or not clean_did:
+            return None
+        now = self._clock()
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(security_devices)
+                .where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                    security_devices.c.revoked.is_(False),
+                )
+                .values(
+                    push_mode="disabled",
+                    push_token_ciphertext=None,
+                    push_endpoint_url=None,
+                    push_updated_at=now,
+                )
+            )
+            if result.rowcount != 1:
+                return None
+            row = connection.execute(
+                select(security_devices).where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                )
+            ).mappings().first()
+        return _record(row) if row is not None else None
+
+    def list_push_eligible_devices(self, user_id: str) -> list[DeviceRecord]:
+        clean_uid = str(user_id or "").strip()
+        if not clean_uid:
+            return []
+        now = self._clock()
+        has_delivery_target = or_(
+            security_devices.c.push_mode == "direct_sse",
+            and_(
+                security_devices.c.push_mode == "relay",
+                security_devices.c.push_token_ciphertext.is_not(None),
+            ),
+            and_(
+                security_devices.c.push_mode == "unified_push",
+                security_devices.c.push_endpoint_url.is_not(None),
+            ),
+        )
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(security_devices)
+                .where(
+                    security_devices.c.user_id == clean_uid,
+                    security_devices.c.revoked.is_(False),
+                    security_devices.c.refresh_expires_at > now,
+                    security_devices.c.push_mode != "disabled",
+                    security_devices.c.push_urgency_policy != "muted",
+                    has_delivery_target,
+                )
+                .order_by(security_devices.c.last_seen_at.desc())
+            ).mappings().all()
+        return [_record(row) for row in rows]
+
+    def get_decrypted_push_token(self, user_id: str, device_id: str) -> str | None:
+        clean_uid = str(user_id or "").strip()
+        clean_did = str(device_id or "").strip()
+        if not clean_uid or not clean_did:
+            return None
+        with self._engine.connect() as connection:
+            ciphertext = connection.execute(
+                select(security_devices.c.push_token_ciphertext).where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                    security_devices.c.revoked.is_(False),
+                )
+            ).scalar_one_or_none()
+        if not ciphertext:
+            return None
+        return self._get_cipher().for_user(clean_uid).decrypt(str(ciphertext))
+
+    def get_push_endpoint_url(self, user_id: str, device_id: str) -> str | None:
+        clean_uid = str(user_id or "").strip()
+        clean_did = str(device_id or "").strip()
+        if not clean_uid or not clean_did:
+            return None
+        with self._engine.connect() as connection:
+            endpoint = connection.execute(
+                select(security_devices.c.push_endpoint_url).where(
+                    security_devices.c.device_id == clean_did,
+                    security_devices.c.user_id == clean_uid,
+                    security_devices.c.revoked.is_(False),
+                )
+            ).scalar_one_or_none()
+        clean = str(endpoint or "").strip()
+        return clean or None
+
     def revoke_device(self, user_id: str, device_id: str) -> bool:
         with self._engine.begin() as connection:
             result = connection.execute(
@@ -546,4 +758,6 @@ __all__ = [
     "PairingCodeIssued",
     "REFRESH_TOKEN_TTL",
     "VALID_PLATFORMS",
+    "VALID_PUSH_MODES",
+    "VALID_PUSH_URGENCY_POLICIES",
 ]

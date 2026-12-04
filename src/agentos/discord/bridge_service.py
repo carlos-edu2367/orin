@@ -81,13 +81,16 @@ from .formatter import (
     strip_residual_speak_tags,
 )
 from .gateway_client import DEFAULT_GATEWAY_URL, DiscordGatewayClient, DiscordRuntimeStatus
+from .pulse_handlers import handle_pulse_interaction
 from .rest_client import DiscordApiError, DiscordAttachmentError, DiscordFileAttachment, DiscordRestClient
 from .store import (
     DiscordBotConfig,
     DiscordInteractionBinding,
+    DiscordPulseRoute,
     FriendSessionWatch,
     PostgresDiscordStore,
 )
+from .voice_reply import synthesize_discord_voice_reply
 
 _LOGGER = logging.getLogger("agentos.discord.bridge")
 
@@ -266,6 +269,10 @@ def _strip_custom_id_prefix(raw_id: str) -> str:
     cleaned = str(raw_id or "").strip()
     if cleaned.startswith("orin:v1:"):
         return cleaned[len("orin:v1:") :].strip()
+    if cleaned.startswith("orin:pulse_init:") or cleaned.startswith("orin:pulse_obj:"):
+        parts = cleaned.split(":")
+        if len(parts) >= 3:
+            return parts[2].strip()
     if cleaned.startswith("orin:"):
         parts = cleaned.split(":", 2)
         return parts[-1].strip()
@@ -281,6 +288,8 @@ class _UserDiscordRunner:
     status: DiscordRuntimeStatus = field(default_factory=lambda: DiscordRuntimeStatus(status="connecting"))
     active_tasks: set[asyncio.Task[Any]] = field(default_factory=set)
     stop_bindings_by_watch: dict[str, str] = field(default_factory=dict)
+    pulse_id: str | None = None
+    bot_user_id: str | None = None
 
 
 class SessionWatchCoordinator:
@@ -907,6 +916,10 @@ class DiscordBridgeService:
         gateway_client_factory: Callable[..., DiscordGatewayClient] | None = None,
         turn_executor: Callable[[str, str], Awaitable[None] | None] | None = None,
         audio_transcriber: Callable[..., Awaitable[str] | str] | DiscordAudioTranscriber | None = None,
+        pulse_store: Any | None = None,
+        notification_router: Any | None = None,
+        pulse_engine: Any | None = None,
+        voice_tts_fn: Callable[..., Any] | None = None,
         watch_poll_interval_seconds: float = 2.0,
         typing_interval_seconds: float = 8.0,
         progress_debounce_seconds: float = 5.0,
@@ -931,12 +944,18 @@ class DiscordBridgeService:
         self._turn_executor = turn_executor
         self._audio_transcriber = audio_transcriber
         self._default_audio_transcriber: DiscordAudioTranscriber | None = None
+        self.pulse_store = pulse_store
+        self.notification_router = notification_router
+        self.pulse_engine = pulse_engine
+        self._voice_tts_fn = voice_tts_fn
         self._typing_interval = max(0.05, float(typing_interval_seconds))
         self._turn_poll_interval = max(0.02, float(turn_poll_interval_seconds))
         self._turn_wait_timeout = max(1.0, float(turn_wait_timeout_seconds))
         self._clock = clock
 
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._runners: dict[str, _UserDiscordRunner] = {}
+        self._pulse_runners: dict[tuple[str, str], _UserDiscordRunner] = {}
         self._disconnected_statuses: dict[str, DiscordRuntimeStatus] = {}
         self._friend_locks: dict[str, asyncio.Lock] = {}
         self._registered_command_hashes: set[tuple[str, str, str]] = set()
@@ -963,9 +982,97 @@ class DiscordBridgeService:
             self._friend_locks[user_id] = lock
         return lock
 
-    def _get_rest_client(self, user_id: str) -> DiscordRestClient | None:
+    def _get_rest_client(self, user_id: str, *, pulse_id: str | None = None) -> DiscordRestClient | None:
+        if pulse_id:
+            pulse_runner = self._pulse_runners.get((user_id, pulse_id))
+            if pulse_runner is not None:
+                return pulse_runner.rest_client
         runner = self._runners.get(user_id)
         return runner.rest_client if runner is not None else None
+
+    def _get_pulse_store(self) -> Any | None:
+        if self.pulse_store is not None:
+            return self.pulse_store
+        engine = (
+            getattr(self.discord_store, "_engine", None)
+            or getattr(self.discord_store, "engine", None)
+            or getattr(self.chat_store, "_engine", None)
+            or getattr(self.chat_store, "engine", None)
+        )
+        if engine is None:
+            return None
+        from agentos.pulse.store import PulseStore
+
+        self.pulse_store = PulseStore(engine)
+        return self.pulse_store
+
+    def _is_channel_authorized(
+        self,
+        user_id: str,
+        config: DiscordBotConfig,
+        channel_id: str,
+        parent_channel_id: str = "",
+    ) -> bool:
+        """B-15: authorize a guild channel/thread if listed in allowed_channel_ids OR enabled discord_pulse_routes."""
+        if channel_id and channel_id in config.allowed_channel_ids:
+            return True
+        if parent_channel_id and parent_channel_id in config.allowed_channel_ids:
+            return True
+        list_routes = getattr(self.discord_store, "list_pulse_routes", None)
+        if callable(list_routes):
+            try:
+                routes = list_routes(user_id)
+            except Exception:
+                routes = ()
+            for route in routes:
+                if not getattr(route, "enabled", False):
+                    continue
+                route_ch = str(getattr(route, "channel_id", "") or "").strip()
+                route_th = str(getattr(route, "thread_id", "") or "").strip()
+                if route_ch and (channel_id == route_ch or (parent_channel_id and parent_channel_id == route_ch)):
+                    return True
+                if route_th and (channel_id == route_th or (parent_channel_id and parent_channel_id == route_th)):
+                    return True
+        return False
+
+    def _find_matching_pulse_route(
+        self,
+        user_id: str,
+        *,
+        channel_id: str,
+        parent_channel_id: str = "",
+        is_dm: bool = False,
+        route_pulse_id: str | None = None,
+    ) -> DiscordPulseRoute | None:
+        if route_pulse_id:
+            getter = getattr(self.discord_store, "get_pulse_route", None)
+            if callable(getter):
+                try:
+                    route = getter(user_id, route_pulse_id)
+                    if route is not None and route.enabled:
+                        return route
+                except Exception:
+                    return None
+        list_routes = getattr(self.discord_store, "list_pulse_routes", None)
+        if not callable(list_routes):
+            return None
+        try:
+            routes = list_routes(user_id)
+        except Exception:
+            return None
+        for route in routes:
+            if not getattr(route, "enabled", False):
+                continue
+            if not is_dm:
+                route_th = str(getattr(route, "thread_id", "") or "").strip()
+                route_ch = str(getattr(route, "channel_id", "") or "").strip()
+                if route_th and (channel_id == route_th or (parent_channel_id and parent_channel_id == route_th)):
+                    return route
+                if route_ch and (channel_id == route_ch or (parent_channel_id and parent_channel_id == route_ch)):
+                    return route
+            elif getattr(route, "delivery_mode", "") == "dm":
+                return route
+        return None
 
     def _channel_adapter_for(self, rest_client: DiscordRestClient) -> DiscordChannelAdapter:
         return DiscordChannelAdapter(rest_client)
@@ -1004,19 +1111,39 @@ class DiscordBridgeService:
         """
         self._started = True
         try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
+
+        try:
             enabled_configs = await asyncio.to_thread(self.discord_store.list_enabled_configs)
         except Exception:
             _LOGGER.warning("Could not query enabled Discord configs on startup", exc_info=True)
-            return
-
-        if not enabled_configs:
-            return
+            enabled_configs = []
 
         for cfg in enabled_configs:
             try:
                 await self.reload_user(cfg.user_id)
             except Exception:
                 _LOGGER.exception("Failed to start Discord runner for user %s", cfg.user_id)
+
+        # Start enabled dedicated Pulse bot runners (strictly fail-closed when allowed_discord_user_ids is empty).
+        list_dedicated = getattr(self.discord_store, "list_enabled_dedicated_routes", None)
+        if callable(list_dedicated):
+            try:
+                dedicated_routes = await asyncio.to_thread(list_dedicated)
+            except Exception:
+                _LOGGER.warning("Could not query dedicated Discord pulse routes on startup", exc_info=True)
+                dedicated_routes = []
+            for route in dedicated_routes:
+                try:
+                    await self.reload_pulse_runner(route.user_id, route.pulse_id)
+                except Exception:
+                    _LOGGER.exception(
+                        "Failed to start dedicated Discord pulse runner for user=%s pulse=%s",
+                        route.user_id,
+                        route.pulse_id,
+                    )
 
         if self._runners:
             self.watch_coordinator.start()
@@ -1030,9 +1157,14 @@ class DiscordBridgeService:
         return loop.create_task(self.start(), name="discord-bridge-startup")
 
     async def stop(self) -> None:
-        """Gracefully stop the watch coordinator and all active user Gateway connections."""
+        """Gracefully stop the watch coordinator and all active user/pulse Gateway connections."""
         self._started = False
         await self.watch_coordinator.stop()
+        for uid, pid in list(self._pulse_runners.keys()):
+            try:
+                await self.stop_pulse_runner(uid, pid)
+            except Exception:
+                _LOGGER.warning("Error stopping dedicated Discord runner for user=%s pulse=%s", uid, pid, exc_info=True)
         user_ids = list(self._runners.keys())
         for uid in user_ids:
             try:
@@ -1045,11 +1177,189 @@ class DiscordBridgeService:
         if self._background_tasks:
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
         self._background_tasks.clear()
+        self._loop = None
+
+    async def stop_pulse_runner(self, user_id: str, pulse_id: str) -> None:
+        """Stop and clean up a dedicated Pulse Discord bot runner if running."""
+        clean_uid = str(user_id or "").strip()
+        clean_pid = str(pulse_id or "").strip()
+        if not clean_uid or not clean_pid:
+            return
+        async with self._lifecycle_lock:
+            runner = self._pulse_runners.pop((clean_uid, clean_pid), None)
+        if runner is None:
+            return
+
+        for task in list(runner.active_tasks):
+            if not task.done():
+                task.cancel()
+        if runner.active_tasks:
+            await asyncio.gather(*runner.active_tasks, return_exceptions=True)
+        runner.active_tasks.clear()
+
+        try:
+            await runner.gateway_client.stop()
+        except Exception:
+            _LOGGER.debug("Error stopping dedicated pulse gateway for %s/%s", clean_uid, clean_pid, exc_info=True)
+        try:
+            await runner.rest_client.aclose()
+        except Exception:
+            _LOGGER.debug("Error closing dedicated pulse rest client for %s/%s", clean_uid, clean_pid, exc_info=True)
+
+    async def reload_pulse_runner(self, user_id: str, pulse_id: str) -> DiscordRuntimeStatus | None:
+        """Reload and (re)start or stop a dedicated Pulse bot runner (B6 fail-closed)."""
+        clean_uid = str(user_id or "").strip()
+        clean_pid = str(pulse_id or "").strip()
+        if not clean_uid or not clean_pid:
+            return None
+
+        await self.stop_pulse_runner(clean_uid, clean_pid)
+
+        config = await asyncio.to_thread(self.discord_store.get_config, clean_uid)
+        route = await asyncio.to_thread(self.discord_store.get_pulse_route, clean_uid, clean_pid)
+        if (
+            config is None
+            or not config.enabled
+            or not config.allowed_discord_user_ids
+            or route is None
+            or not route.enabled
+            or not route.has_dedicated_bot_token
+        ):
+            return None
+
+        global_bot_uid = str(config.bot_user_id or "").strip()
+        ded_bot_uid = str(route.dedicated_bot_user_id or "").strip()
+        if global_bot_uid and ded_bot_uid and global_bot_uid == ded_bot_uid:
+            _LOGGER.warning(
+                "Refusing to start dedicated Pulse runner for user=%s pulse=%s: "
+                "dedicated_bot_user_id=%s matches global bot_user_id",
+                clean_uid,
+                clean_pid,
+                ded_bot_uid,
+            )
+            return None
+
+        token = await asyncio.to_thread(
+            self.discord_store.get_decrypted_dedicated_bot_token,
+            clean_uid,
+            clean_pid,
+        )
+        if not token:
+            return None
+
+        rest_client = self._rest_client_factory(token)
+        gateway_url = DEFAULT_GATEWAY_URL
+
+        async def _on_ready(payload: dict[str, Any]) -> None:
+            runner_ref = self._pulse_runners.get((clean_uid, clean_pid))
+            user_obj = payload.get("user") if isinstance(payload.get("user"), Mapping) else {}
+            bot_uid = str(user_obj.get("id") or "").strip() or None
+            if runner_ref is not None and bot_uid:
+                runner_ref.bot_user_id = bot_uid
+            if bot_uid:
+                global_runner = self._runners.get(clean_uid)
+                global_uid = (
+                    str(global_runner.config.bot_user_id or "").strip()
+                    if global_runner is not None
+                    else str(config.bot_user_id or "").strip()
+                )
+                if global_uid and bot_uid == global_uid:
+                    _LOGGER.warning(
+                        "Stopping dedicated Pulse runner for user=%s pulse=%s after READY: "
+                        "bot_user_id=%s matches global bot_user_id",
+                        clean_uid,
+                        clean_pid,
+                        bot_uid,
+                    )
+                    await self.stop_pulse_runner(clean_uid, clean_pid)
+
+        async def _on_status(new_status: DiscordRuntimeStatus) -> None:
+            runner_ref = self._pulse_runners.get((clean_uid, clean_pid))
+            if runner_ref is not None:
+                runner_ref.status = new_status
+
+        async def _on_message(payload: dict[str, Any]) -> None:
+            self._spawn_pulse_task(
+                clean_uid,
+                clean_pid,
+                self.handle_message_create(
+                    clean_uid,
+                    payload,
+                    rest_client=rest_client,
+                    route_pulse_id=clean_pid,
+                ),
+            )
+
+        async def _on_interaction(payload: dict[str, Any]) -> None:
+            self._spawn_pulse_task(
+                clean_uid,
+                clean_pid,
+                self.handle_interaction_create(
+                    clean_uid,
+                    payload,
+                    rest_client=rest_client,
+                    route_pulse_id=clean_pid,
+                ),
+            )
+
+        try:
+            gateway_client = self._gateway_client_factory(
+                token,
+                on_message=_on_message,
+                on_interaction=_on_interaction,
+                on_ready=_on_ready,
+                on_status_change=_on_status,
+                gateway_url=gateway_url,
+            )
+            runner = _UserDiscordRunner(
+                user_id=clean_uid,
+                config=config,
+                rest_client=rest_client,
+                gateway_client=gateway_client,
+                pulse_id=clean_pid,
+                bot_user_id=route.dedicated_bot_user_id,
+            )
+            async with self._lifecycle_lock:
+                self._pulse_runners[(clean_uid, clean_pid)] = runner
+
+            start_result = gateway_client.start()
+            if asyncio.iscoroutine(start_result):
+                await start_result
+        except BaseException:
+            async with self._lifecycle_lock:
+                self._pulse_runners.pop((clean_uid, clean_pid), None)
+            try:
+                await rest_client.aclose()
+            except Exception:
+                _LOGGER.debug("Error closing dedicated rest client after failed start", exc_info=True)
+            raise
+
+        return gateway_client.status_snapshot
+
+    def _spawn_pulse_task(
+        self,
+        user_id: str,
+        pulse_id: str,
+        coro: Awaitable[Any],
+    ) -> asyncio.Task[Any]:
+        runner = self._pulse_runners.get((user_id, pulse_id))
+        task = asyncio.create_task(self._run_guarded(coro))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        if runner is not None:
+            runner.active_tasks.add(task)
+            task.add_done_callback(runner.active_tasks.discard)
+        return task
 
     async def stop_user(self, user_id: str) -> None:
         clean_uid = str(user_id or "").strip()
         if not clean_uid:
             return
+        # Stop all dedicated Pulse runners belonging to this user as well.
+        pulse_keys = [key for key in list(self._pulse_runners.keys()) if key[0] == clean_uid]
+        for _, pid in pulse_keys:
+            await self.stop_pulse_runner(clean_uid, pid)
+
         async with self._lifecycle_lock:
             runner = self._runners.pop(clean_uid, None)
         if runner is None:
@@ -1082,6 +1392,26 @@ class DiscordBridgeService:
             bot_application_id=last_snap.bot_application_id or runner.config.bot_application_id,
         )
 
+    async def _reload_dedicated_pulse_runners(
+        self,
+        clean_uid: str,
+        config: DiscordBotConfig | None,
+    ) -> None:
+        if config is None or not config.enabled or not config.allowed_discord_user_ids:
+            return
+        routes = await asyncio.to_thread(self.discord_store.list_pulse_routes, clean_uid)
+        for route in routes:
+            if route.enabled and route.has_dedicated_bot_token:
+                try:
+                    await self.reload_pulse_runner(clean_uid, route.pulse_id)
+                except Exception:
+                    _LOGGER.warning(
+                        "Could not reload dedicated Pulse runner for user=%s pulse=%s",
+                        clean_uid,
+                        route.pulse_id,
+                        exc_info=True,
+                    )
+
     async def reload_user(self, user_id: str) -> DiscordRuntimeStatus:
         """Reload configuration from DB and (re)start or stop the user's Discord Gateway runner."""
         clean_uid = str(user_id or "").strip()
@@ -1106,6 +1436,7 @@ class DiscordBridgeService:
                 bot_application_id=config.bot_application_id if config else None,
             )
             self._disconnected_statuses[clean_uid] = status
+            await self._reload_dedicated_pulse_runners(clean_uid, config)
             return status
 
         rest_client = self._rest_client_factory(token)
@@ -1159,6 +1490,8 @@ class DiscordBridgeService:
 
         if self._started and not self.watch_coordinator.is_running:
             self.watch_coordinator.start()
+
+        await self._reload_dedicated_pulse_runners(clean_uid, config)
 
         return gateway_client.status_snapshot
 
@@ -1249,6 +1582,17 @@ class DiscordBridgeService:
         runner = self._runners.get(user_id)
         if runner is not None and updated_cfg is not None:
             runner.config = updated_cfg
+        if bot_uid:
+            for key, pulse_runner in list(self._pulse_runners.items()):
+                if key[0] == user_id and pulse_runner.bot_user_id == bot_uid:
+                    _LOGGER.warning(
+                        "Stopping dedicated Pulse runner for user=%s pulse=%s because "
+                        "its bot_user_id=%s collides with global bot_user_id",
+                        user_id,
+                        key[1],
+                        bot_uid,
+                    )
+                    await self.stop_pulse_runner(user_id, key[1])
         if app_id and runner is not None and hasattr(runner.rest_client, "register_application_commands"):
             schema_hash = slash_commands_schema_hash(SLASH_COMMAND_DEFINITIONS)
             reg_key = (app_id, "", schema_hash)
@@ -1266,7 +1610,14 @@ class DiscordBridgeService:
     # Inbound MESSAGE_CREATE -> Orin Friend
     # ------------------------------------------------------------------
 
-    async def handle_message_create(self, user_id: str, data: Mapping[str, Any]) -> dict[str, Any] | None:
+    async def handle_message_create(
+        self,
+        user_id: str,
+        data: Mapping[str, Any],
+        *,
+        rest_client: DiscordRestClient | None = None,
+        route_pulse_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Process an inbound Discord `MESSAGE_CREATE` event for `user_id`."""
         if not isinstance(data, Mapping):
             return None
@@ -1287,6 +1638,10 @@ class DiscordBridgeService:
             return None
         if config.bot_user_id and author_id == config.bot_user_id:
             return None
+        if route_pulse_id:
+            pulse_runner = self._pulse_runners.get((user_id, route_pulse_id))
+            if pulse_runner is not None and pulse_runner.bot_user_id and author_id == pulse_runner.bot_user_id:
+                return None
 
         # 2. Strict fail-closed allowlist check
         if author_id not in config.allowed_discord_user_ids:
@@ -1297,7 +1652,7 @@ class DiscordBridgeService:
             )
             return None
 
-        # 3. Validate DM (guild_id is None) or allowed channel (or thread under allowed channel)
+        # 3. Validate DM (guild_id is None) or allowed channel (or thread under allowed channel / Pulse route)
         channel_id = str(data.get("channel_id") or "").strip()
         if not channel_id:
             return None
@@ -1311,15 +1666,21 @@ class DiscordBridgeService:
             or thread_obj.get("parent_id")
             or ""
         ).strip()
-        if not is_dm and channel_id not in config.allowed_channel_ids and (
-            not parent_channel_id or parent_channel_id not in config.allowed_channel_ids
-        ):
-            return None
+        if not is_dm:
+            channel_allowed = await asyncio.to_thread(
+                self._is_channel_authorized,
+                user_id,
+                config,
+                channel_id,
+                parent_channel_id,
+            )
+            if not channel_allowed:
+                return None
         route_channel_id = parent_channel_id or channel_id
         route_thread_id = channel_id if parent_channel_id else ""
 
-        # 4. Update default_notify_channel_id if changed
-        if channel_id != config.default_notify_channel_id:
+        # 4. Update default_notify_channel_id if changed (only for global runner)
+        if route_pulse_id is None and channel_id != config.default_notify_channel_id:
             try:
                 updated_cfg = await asyncio.to_thread(
                     self.discord_store.update_default_notify_channel,
@@ -1332,9 +1693,10 @@ class DiscordBridgeService:
             except Exception:
                 _LOGGER.debug("Could not update default_notify_channel_id for %s", user_id, exc_info=True)
 
-        rest_client = self._get_rest_client(user_id)
-        if rest_client is None:
+        effective_rest_client = rest_client or self._get_rest_client(user_id, pulse_id=route_pulse_id)
+        if effective_rest_client is None:
             return None
+        rest_client = effective_rest_client
 
         message_id = str(data.get("id") or uuid4().hex).strip()
         raw_content = str(data.get("content") or "").strip()
@@ -1568,6 +1930,21 @@ class DiscordBridgeService:
                 rest_client=rest_client,
             )
 
+            has_voice_input = any(is_voice for _, _, is_voice in audio_transcripts)
+            matched_pulse_route = await asyncio.to_thread(
+                self._find_matching_pulse_route,
+                user_id,
+                channel_id=channel_id,
+                parent_channel_id=parent_channel_id,
+                is_dm=is_dm,
+                route_pulse_id=route_pulse_id,
+            )
+            should_voice_reply = bool(
+                has_voice_input
+                and matched_pulse_route is not None
+                and matched_pulse_route.voice_reply_enabled
+            )
+
             await self._deliver_friend_turn_response(
                 user_id=user_id,
                 friend_conversation_id=friend_cid,
@@ -1576,6 +1953,7 @@ class DiscordBridgeService:
                 channel_id=channel_id,
                 rest_client=rest_client,
                 reply_to_message_id=message_id,
+                voice_reply_enabled=should_voice_reply,
             )
             return {
                 "conversation_id": friend_cid,
@@ -2111,6 +2489,7 @@ class DiscordBridgeService:
         rest_client: DiscordRestClient,
         reply_to_message_id: str | None = None,
         extra_conversation_ids: Sequence[str] = (),
+        voice_reply_enabled: bool = False,
     ) -> None:
         turns = list(conversation_snapshot.get("turns") or ())
         target_turn = next(
@@ -2164,6 +2543,23 @@ class DiscordBridgeService:
                 delivery_text = f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} ({err_code})"
             elif turn_state != "waiting_user":
                 delivery_text = f"✅ {translate('discord.execution_done', locale=ui_locale)}"
+
+        if voice_reply_enabled and delivery_text.strip():
+            engine = (
+                getattr(self.discord_store, "_engine", None)
+                or getattr(self.chat_store, "_engine", None)
+            )
+            try:
+                voice_attachment = await synthesize_discord_voice_reply(
+                    engine,
+                    user_id,
+                    delivery_text,
+                    tts_fn=self._voice_tts_fn,
+                )
+                if voice_attachment is not None:
+                    outgoing_files = [*outgoing_files, voice_attachment]
+            except Exception:
+                _LOGGER.debug("Voice reply synthesis skipped due to error", exc_info=True)
 
         adapter = self._channel_adapter_for(rest_client)
         if delivery_text.strip():
@@ -2524,7 +2920,14 @@ class DiscordBridgeService:
     # INTERACTION_CREATE -> Buttons & StringSelect
     # ------------------------------------------------------------------
 
-    async def handle_interaction_create(self, user_id: str, data: Mapping[str, Any]) -> dict[str, Any] | None:
+    async def handle_interaction_create(
+        self,
+        user_id: str,
+        data: Mapping[str, Any],
+        *,
+        rest_client: DiscordRestClient | None = None,
+        route_pulse_id: str | None = None,
+    ) -> dict[str, Any] | None:
         """Handle a Discord `INTERACTION_CREATE` event (`component_type` 2 Button or 3 StringSelect)."""
         if not isinstance(data, Mapping):
             return None
@@ -2534,9 +2937,10 @@ class DiscordBridgeService:
         if not interaction_id or not interaction_token:
             return None
 
-        rest_client = self._get_rest_client(user_id)
-        if rest_client is None:
+        effective_rest_client = rest_client or self._get_rest_client(user_id, pulse_id=route_pulse_id)
+        if effective_rest_client is None:
             return None
+        rest_client = effective_rest_client
 
         # Extract Discord user ID from DM (`user.id`) or guild (`member.user.id`)
         discord_user_id = ""
@@ -2567,19 +2971,19 @@ class DiscordBridgeService:
 
         guild_id = data.get("guild_id")
         is_dm_interaction = guild_id is None or str(guild_id).strip() == ""
-        # B-15: fail-closed on guild channels when allowed_channel_ids is empty (DM-only bot),
-        # matching handle_message_create exactly.
+        # B-15: fail-closed on guild channels unless listed in allowed_channel_ids or an enabled Pulse route.
         if not is_dm_interaction:
             inter_channel_id = str(data.get("channel_id") or "").strip()
             inter_channel_obj = data.get("channel") if isinstance(data.get("channel"), Mapping) else {}
             inter_parent_id = str(inter_channel_obj.get("parent_id") or "").strip()
-            if (
-                not config.allowed_channel_ids
-                or (
-                    inter_channel_id not in config.allowed_channel_ids
-                    and (not inter_parent_id or inter_parent_id not in config.allowed_channel_ids)
-                )
-            ):
+            inter_allowed = await asyncio.to_thread(
+                self._is_channel_authorized,
+                user_id,
+                config,
+                inter_channel_id,
+                inter_parent_id,
+            )
+            if not inter_allowed:
                 try:
                     await rest_client.ack_interaction(
                         interaction_id,
@@ -2645,6 +3049,16 @@ class DiscordBridgeService:
             except Exception:
                 _LOGGER.debug("Could not send expired interaction ACK", exc_info=True)
             return {"status": "already_consumed_or_expired"}
+
+        if binding.action_kind in {"pulse_initiative_decision", "pulse_objective_confirm"}:
+            return await handle_pulse_interaction(
+                self,
+                user_id=user_id,
+                data=data,
+                config=config,
+                rest_client=rest_client,
+                binding=binding,
+            )
 
         msg_obj = data.get("message") if isinstance(data.get("message"), Mapping) else {}
         message_id = str(msg_obj.get("id") or binding.discord_message_id or "").strip()

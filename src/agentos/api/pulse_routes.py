@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+import logging
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,7 +38,25 @@ from agentos.pulse.soul_sync import (
 from agentos.pulse.store import PulseStore
 from agentos.pulse.templates import list_templates
 
+_LOGGER = logging.getLogger("agentos.api.pulse_routes")
 _TERMINAL_INITIATIVE_STATES = frozenset({"rejected", "cancelled", "failed", "approved"})
+_NON_ORCHESTRATED_KINDS = frozenset({"daily_digest", "objective_suggestion"})
+
+
+def _needs_orchestration_on_approve(initiative: Any) -> bool:
+    if getattr(initiative, "orchestrated_conversation_id", None):
+        return False
+    state = str(getattr(initiative, "state", "") or "").strip().lower()
+    if state == "awaiting_approval":
+        return True
+    if state == "snoozed":
+        kind = str(getattr(initiative, "kind", "") or "").strip().lower()
+        return bool(
+            getattr(initiative, "tainted", False)
+            or getattr(initiative, "actions_schema", ())
+            or (kind and kind not in _NON_ORCHESTRATED_KINDS)
+        )
+    return False
 
 
 class CreatePulseRequest(BaseModel):
@@ -121,7 +140,7 @@ class InitiativeDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["approve", "reject", "snooze", "cancel", "feedback"]
-    resolved_via: str = Field(default="web", max_length=24)
+    resolved_via: Literal["web", "desktop", "android", "mobile", "discord", "api"] = "web"
     snooze_minutes: int | None = Field(default=None, ge=5, le=43_200)
     snoozed_until: datetime | None = None
     signal_kind: str | None = Field(default=None, max_length=32)
@@ -204,6 +223,7 @@ def _pulse_engine_for(services: Any) -> PulseEngine:
         soul_sync=_soul_sync_for(services),
         profile_files=_profile_files_flag(services),
         sandbox_manager=getattr(services, "sandbox_manager", None),
+        notification_router=getattr(services, "notification_router", None),
     )
     services.pulse_engine = created
     return created
@@ -635,8 +655,9 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
         initiative_id: str,
         payload: InitiativeDecisionRequest,
         request: Request,
+        background_tasks: BackgroundTasks,
     ) -> JSONResponse:
-        def _decide() -> dict[str, Any]:
+        def _decide() -> tuple[dict[str, Any], tuple[Any, str, Any, Any, str, str, datetime] | None]:
             principal = principal_for(request, mutable=True)
             if payload.decision == "approve":
                 services.security.authorize(
@@ -660,19 +681,20 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             dispatched = False
 
             if payload.decision == "approve":
-                if initiative.state in (_TERMINAL_INITIATIVE_STATES | {"running"}):
-                    raise PulseConflictError(
-                        "Initiative cannot be approved from its current state."
-                    )
-                was_awaiting = initiative.state == "awaiting_approval"
-                updated = store.update_initiative(
+                should_dispatch = _needs_orchestration_on_approve(initiative)
+                updated = store.transition_initiative_state(
                     principal.user_id,
                     initiative_id,
-                    state="approved",
+                    expected_states=("evaluating", "awaiting_approval", "ready", "snoozed"),
+                    new_state="approved",
                     resolved_via=payload.resolved_via,
                     resolved_at=now,
                 )
-                if payload.dispatch and was_awaiting and not initiative.orchestrated_conversation_id:
+                if updated is None:
+                    raise PulseConflictError(
+                        "Initiative cannot be approved from its current state."
+                    )
+                if payload.dispatch and should_dispatch:
                     pulse_engine = _pulse_engine_for(services)
                     orchestrator = getattr(pulse_engine, "_orchestrator", None)
                     if orchestrator is not None:
@@ -684,46 +706,49 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                         )
                         dispatched = True
             elif payload.decision == "snooze":
-                if initiative.state in _TERMINAL_INITIATIVE_STATES:
-                    raise PulseConflictError(
-                        "Initiative is already in a terminal state and cannot be snoozed."
-                    )
                 snoozed_until = (
                     payload.snoozed_until
                     if payload.snoozed_until is not None
                     else now + timedelta(minutes=payload.snooze_minutes or 60)
                 )
-                updated = store.update_initiative(
+                updated = store.transition_initiative_state(
                     principal.user_id,
                     initiative_id,
-                    state="snoozed",
+                    expected_states=("evaluating", "running", "awaiting_approval", "ready", "snoozed"),
+                    new_state="snoozed",
                     snoozed_until=snoozed_until,
                     resolved_via=payload.resolved_via,
                 )
+                if updated is None:
+                    raise PulseConflictError(
+                        "Initiative is already in a terminal state and cannot be snoozed."
+                    )
             elif payload.decision == "reject":
-                if initiative.state in _TERMINAL_INITIATIVE_STATES:
+                updated = store.transition_initiative_state(
+                    principal.user_id,
+                    initiative_id,
+                    expected_states=("evaluating", "running", "awaiting_approval", "ready", "snoozed"),
+                    new_state="rejected",
+                    resolved_via=payload.resolved_via,
+                    resolved_at=now,
+                )
+                if updated is None:
                     raise PulseConflictError(
                         "Initiative is already in a terminal state and cannot be rejected."
                     )
-                updated = store.update_initiative(
+            elif payload.decision == "cancel":
+                updated = store.transition_initiative_state(
                     principal.user_id,
                     initiative_id,
-                    state="rejected",
+                    expected_states=("evaluating", "running", "awaiting_approval", "ready", "snoozed"),
+                    new_state="cancelled",
                     resolved_via=payload.resolved_via,
                     resolved_at=now,
                 )
-            elif payload.decision == "cancel":
-                if initiative.state in _TERMINAL_INITIATIVE_STATES:
+                if updated is None:
                     raise PulseConflictError(
                         "Initiative is already in a terminal state and cannot be cancelled."
                     )
-                updated = store.update_initiative(
-                    principal.user_id,
-                    initiative_id,
-                    state="cancelled",
-                    resolved_via=payload.resolved_via,
-                    resolved_at=now,
-                )
             else:
                 updated = initiative
 
@@ -743,6 +768,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                 now=now,
             )
 
+            pending_side_effects: tuple[Any, str, Any, Any, str, str, datetime] | None = None
             if payload.decision == "feedback":
                 store.emit_event(
                     principal.user_id,
@@ -769,15 +795,86 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                         "dispatched": dispatched,
                     },
                 )
+                resolved_via = updated.resolved_via or payload.resolved_via
+                notification_router = getattr(services, "notification_router", None)
+                if notification_router is not None:
+                    try:
+                        notification_router.on_initiative_resolved(
+                            principal.user_id,
+                            pulse,
+                            updated,
+                            decision=payload.decision,
+                            resolved_via=resolved_via,
+                            resolved_at=now,
+                            emit_event=False,
+                            dispatch_external=False,
+                        )
+                    except Exception:
+                        _LOGGER.warning(
+                            "NotificationRouter DB sync failed for initiative=%s",
+                            updated.initiative_id,
+                            exc_info=True,
+                        )
+                    pending_side_effects = (
+                        notification_router,
+                        principal.user_id,
+                        pulse,
+                        updated,
+                        payload.decision,
+                        resolved_via,
+                        now,
+                    )
+                else:
+                    try:
+                        store.emit_event(
+                            principal.user_id,
+                            initiative.pulse_id,
+                            "notification.dismiss",
+                            {
+                                "initiative_id": updated.initiative_id,
+                                "pulse_id": initiative.pulse_id,
+                                "decision": payload.decision,
+                                "resolved_via": resolved_via,
+                                "resolved_at": now.isoformat(),
+                            },
+                            created_at=now,
+                        )
+                    except Exception:
+                        pass
 
-            return {
-                "initiative": updated.to_dict(),
-                "decision": payload.decision,
-                "feedback": signal.to_dict(),
-                "dispatched": dispatched,
-            }
+            return (
+                {
+                    "initiative": updated.to_dict(),
+                    "decision": payload.decision,
+                    "feedback": signal.to_dict(),
+                    "dispatched": dispatched,
+                },
+                pending_side_effects,
+            )
 
-        return JSONResponse(await run_in_threadpool(_decide), status_code=200)
+        body, side_effects = await run_in_threadpool(_decide)
+        if side_effects is not None:
+            router_ref, uid, pulse_obj, updated_obj, dec, rvia, rts = side_effects
+
+            def _dispatch_bg() -> None:
+                try:
+                    router_ref.dispatch_resolution_side_effects(
+                        uid,
+                        pulse_obj,
+                        updated_obj,
+                        decision=dec,
+                        resolved_via=rvia,
+                        resolved_at=rts,
+                    )
+                except Exception:
+                    _LOGGER.warning(
+                        "Background resolution side effects failed for initiative=%s",
+                        updated_obj.initiative_id,
+                        exc_info=True,
+                    )
+
+            background_tasks.add_task(_dispatch_bg)
+        return JSONResponse(body, status_code=200)
 
     # ------------------------------------------------------------------
     # 9. GET /v1/pulses/{pulse_id}
@@ -943,7 +1040,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
 
     @app.delete("/v1/pulses/{pulse_id}")
     async def delete_pulse(pulse_id: str, request: Request) -> JSONResponse:
-        def _delete() -> dict[str, Any]:
+        def _delete() -> tuple[str, dict[str, Any]]:
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
@@ -956,9 +1053,19 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             target = store.get_pulse(principal.user_id, pulse_id)
             store.delete_pulse(principal.user_id, pulse_id)
             soul_sync.remove_pulse_dir(principal.user_id, target.slug)
-            return {"pulse_id": pulse_id, "slug": target.slug, "deleted": True}
+            return principal.user_id, {"pulse_id": pulse_id, "slug": target.slug, "deleted": True}
 
-        return JSONResponse(await run_in_threadpool(_delete), status_code=200)
+        owner_user_id, result = await run_in_threadpool(_delete)
+        bridge = getattr(services, "discord_bridge", None)
+        stop_runner = getattr(bridge, "stop_pulse_runner", None) if bridge is not None else None
+        if callable(stop_runner):
+            try:
+                maybe_awaitable = stop_runner(owner_user_id, pulse_id)
+                if hasattr(maybe_awaitable, "__await__"):
+                    await maybe_awaitable
+            except Exception:
+                pass
+        return JSONResponse(result, status_code=200)
 
     # ------------------------------------------------------------------
     # 12. POST /v1/pulses/{pulse_id}/soul/sync

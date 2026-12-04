@@ -15,6 +15,7 @@ class AuthenticatedPrincipal:
     credential_kind: str = "pat"
     revoked: bool = False
     session_id: str | None = field(default=None, repr=False)
+    device_id: str | None = None
 
 
 @dataclass(slots=True)

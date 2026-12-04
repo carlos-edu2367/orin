@@ -7,8 +7,11 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
+from agentos.api.discord_routes import clear_message_content_intent_cache
 from agentos.discord.gateway_client import DiscordRuntimeStatus
 from agentos.discord.rest_client import DiscordApiError
+from agentos.i18n.messages import translate
+from agentos.i18n.store import UserLanguageStore
 from agentos.installation import reset_cached_paths
 from agentos.persistence.postgres.schema import discord_bot_configs
 from tests.integration.server_world import build_server_world
@@ -67,12 +70,15 @@ class _FakeDiscordRestClient:
         *,
         fail_auth: bool = False,
         fail_dm_403: bool = False,
+        app_flags: int = 1 << 18,
     ) -> None:
         self.bot_token = bot_token
         self.fail_auth = fail_auth
         self.fail_dm_403 = fail_dm_403
+        self.app_flags = app_flags
         self.opened_dms: list[str] = []
         self.sent_messages: list[tuple[str, str | None]] = []
+        self.app_info_calls = 0
         self.closed = False
 
     async def get_current_bot(self) -> dict[str, Any]:
@@ -87,6 +93,13 @@ class _FakeDiscordRestClient:
             "username": "OrinFriendBot",
             "discriminator": "0",
             "application_id": "111222333444555666",
+        }
+
+    async def get_current_application(self) -> dict[str, Any]:
+        self.app_info_calls += 1
+        return {
+            "id": "111222333444555666",
+            "flags": self.app_flags,
         }
 
     async def open_dm(self, discord_user_id: str) -> dict[str, Any]:
@@ -115,11 +128,13 @@ class _FakeDiscordRestClient:
 
 @pytest.fixture()
 def world(tmp_path, monkeypatch):
+    clear_message_content_intent_cache()
     w = build_server_world(tmp_path, monkeypatch)
     # Replace gateway_client_factory so tests never open real WebSockets to Discord
     w.services.discord_bridge._gateway_client_factory = _FakeGatewayClient
     w.services.discord_bridge._rest_client_factory = lambda token: _FakeDiscordRestClient(token)
     yield w
+    clear_message_content_intent_cache()
     reset_cached_paths()
 
 
@@ -287,7 +302,32 @@ def test_discord_test_endpoint_and_delete(world):
     assert test_data["default_notify_channel_id"] == "777666555444333222"
     assert created_clients[-1].opened_dms == ["123456789012345678"]
     assert created_clients[-1].sent_messages == [
-        ("777666555444333222", "Orin conectado a este PC e pronto para comandos via Orin Friend.")
+        ("777666555444333222", translate("discord.test_confirmation", locale="en"))
+    ]
+    assert test_data["invite_url"] == (
+        "https://discord.com/oauth2/authorize"
+        "?client_id=111222333444555666"
+        "&permissions=277025770560"
+        "&scope=bot%20applications.commands"
+    )
+    assert test_data["message_content_intent"] == "enabled"
+
+    # 3b. GET /v1/integrations/discord MUST return invite_url & cached message_content_intent WITHOUT calling REST
+    clients_before_get = len(created_clients)
+    get_after_test = user.api.get("/v1/integrations/discord", headers=user.headers())
+    assert get_after_test.status_code == 200
+    get_data = get_after_test.json()
+    assert len(created_clients) == clients_before_get
+    assert get_data["invite_url"] == test_data["invite_url"]
+    assert get_data["message_content_intent"] == "enabled"
+
+    # 3c. Switching ui_locale to pt-BR localizes the test DM confirmation message
+    UserLanguageStore(world.engine).set_ui_locale(user.user_id, "pt-BR")
+    test_pt_resp = user.api.post("/v1/integrations/discord/test", json={}, headers=user.headers())
+    assert test_pt_resp.status_code == 200, test_pt_resp.text
+    assert test_pt_resp.json()["message"] == translate("discord.test_confirmation", locale="pt-BR")
+    assert created_clients[-1].sent_messages == [
+        ("777666555444333222", translate("discord.test_confirmation", locale="pt-BR"))
     ]
 
     # 4. When Discord returns 403 on DM open/send, endpoint returns partial success with explanatory warning

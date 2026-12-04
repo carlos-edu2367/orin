@@ -96,6 +96,7 @@ _SHARED_READ_ACTIONS: frozenset[str] = frozenset(
         "memory.read",
         "quota.read",
         "friend.read",
+        "mobile.notifications.read",
     }
 )
 
@@ -169,8 +170,14 @@ def required_scopes_for(action: str, purpose: str = "") -> frozenset[str]:
     if act in _PULSE_READ_ACTIONS or act.startswith("pulse.read"):
         return frozenset({"pulse:read"})
 
+    if act == "discord.read":
+        return frozenset({"pulse:read", "code:full"})
+
+    if act in {"discord.write", "mobile.push.write", "presence.write"}:
+        return frozenset({"pulse:interact", "code:full"})
+
     if act == "auth.stream_ticket":
-        if purp in {"sse.global", "sse.stream"}:
+        if purp in {"sse.global", "sse.stream", "sse.mobile"}:
             return frozenset({"pulse:read", "pulse:interact", "code:full"})
         if purp == "ws.live_voice":
             return frozenset({"pulse:interact", "code:full"})
@@ -281,6 +288,7 @@ class SessionSecurityService(PostgresSecurityService):
             scopes,
             "device",
             False,
+            device_id=device.device_id,
         )
 
     def _authenticate_pat(self, bearer_token: str) -> AuthenticatedPrincipal:

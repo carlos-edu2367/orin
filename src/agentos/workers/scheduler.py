@@ -38,6 +38,7 @@ ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS = 60.0
 ACTIVITY_PRUNE_IDLE_INTERVAL_SECONDS = 6 * 3600.0
 PIPELINE_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
 PULSE_CYCLE_POLL_INTERVAL_SECONDS = 30.0
+PULSE_NOTIFICATION_FLUSH_INTERVAL_SECONDS = 15.0
 PULSE_EVENT_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
 QUOTA_SNAPSHOT_RETENTION_DAYS = 14
 DEFAULT_TOMBSTONE_RETENTION_DAYS = 90
@@ -156,6 +157,7 @@ def _maybe_run_pulse_cycles(
     now_mono: float,
     interval_seconds: float = PULSE_CYCLE_POLL_INTERVAL_SECONDS,
     pulse_engine_factory=None,
+    notification_router: object | None = None,
 ) -> bool:
     """Non-blocking Pulse due-cycle dispatch on a bounded worker pool (never blocks scheduler heartbeat)."""
     in_flight = state.get("future")
@@ -183,14 +185,50 @@ def _maybe_run_pulse_cycles(
         else:
             from agentos.pulse.engine import PulseEngine
 
-            runner = PulseEngine(
-                engine,
-                profile_files=profile_files,
-                sandbox_manager=sandbox_manager,
-            )
+            engine_kwargs: dict[str, object] = {
+                "profile_files": profile_files,
+                "sandbox_manager": sandbox_manager,
+            }
+            if notification_router is not None:
+                engine_kwargs["notification_router"] = notification_router
+            runner = PulseEngine(engine, **engine_kwargs)
         return runner.run_due_pulses(now=datetime.now(UTC))
 
     state["future"] = executor.submit(_run)
+    state["next_run_mono"] = now_mono + max(1.0, float(interval_seconds))
+    return True
+
+
+def _maybe_flush_notifications(
+    router: object | None,
+    executor: ThreadPoolExecutor,
+    state: dict[str, object],
+    *,
+    now_mono: float,
+    interval_seconds: float = PULSE_NOTIFICATION_FLUSH_INTERVAL_SECONDS,
+) -> bool:
+    """Non-blocking periodic flush of Grace Delay and Quiet Hours digest notifications."""
+    if router is None:
+        return False
+    in_flight = state.get("future")
+    if isinstance(in_flight, Future):
+        if not in_flight.done():
+            return False
+        try:
+            in_flight.result()
+        except Exception:
+            logging.getLogger("agentos.workers.scheduler").exception("background notification flush failed")
+        state["future"] = None
+
+    next_run_mono = float(state.get("next_run_mono") or 0.0)
+    if now_mono < next_run_mono:
+        return False
+
+    flush_fn = getattr(router, "flush_due_deliveries", None)
+    if not callable(flush_fn):
+        return False
+
+    state["future"] = executor.submit(lambda: flush_fn(now=datetime.now(UTC)))
     state["next_run_mono"] = now_mono + max(1.0, float(interval_seconds))
     return True
 
@@ -202,8 +240,9 @@ def _maybe_prune_pulse_events(
     next_prune_mono: float,
     older_than_days: int = 7,
     max_per_user: int = 1000,
+    notification_router: object | None = None,
 ) -> float:
-    """Periodically prune aged/overflow rows from ``pulse_events``."""
+    """Periodically prune aged/overflow rows from ``pulse_events`` and Wave 5 delivery/presence/binding tables."""
     if now_mono < next_prune_mono:
         return next_prune_mono
     try:
@@ -216,6 +255,13 @@ def _maybe_prune_pulse_events(
         )
     except Exception:
         logging.getLogger("agentos.workers.scheduler").exception("pulse events prune failed")
+    if notification_router is not None:
+        prune_fn = getattr(notification_router, "prune_stale_data", None)
+        if callable(prune_fn):
+            try:
+                prune_fn(now=datetime.now(UTC))
+            except Exception:
+                logging.getLogger("agentos.workers.scheduler").exception("notification stale data prune failed")
     return now_mono + PULSE_EVENT_PRUNE_INTERVAL_SECONDS
 
 
@@ -328,6 +374,7 @@ def run_scheduler_loop(
     engine: Engine | None = None,
     configure_logging: bool = True,
     poll_seconds: float = POLL_SECONDS,
+    notification_router: object | None = None,
 ) -> None:
     """Run the scheduled-chat and periodic maintenance loop until ``stop_event`` is set."""
     import threading
@@ -340,6 +387,21 @@ def run_scheduler_loop(
     if engine is None:
         settings = ProductionSettings()
         engine = create_local_engine(settings.DATABASE_URL)
+    if notification_router is None:
+        try:
+            from agentos.persistence.provider_secrets import ProviderSecretCipher
+            from agentos.pulse.notification_router import PulseNotificationRouter
+
+            notification_router = PulseNotificationRouter(
+                engine,
+                cipher=ProviderSecretCipher.from_environment(required=False),
+            )
+        except Exception:
+            logging.getLogger("agentos.workers.scheduler").debug(
+                "Standalone PulseNotificationRouter unavailable in scheduler loop",
+                exc_info=True,
+            )
+            notification_router = None
     service = ScheduledChatService(engine)
     chat_store = PostgresChatStore(engine)
     quota_store = QuotaSnapshotStore(engine)
@@ -349,6 +411,7 @@ def run_scheduler_loop(
     next_pipeline_prune_mono = 0.0
     next_pulse_prune_mono = 0.0
     pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
+    notif_flush_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     _resolve_pulse_runtime_security(pulse_state)
     pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
     lint_state = InstructionLintState()
@@ -366,6 +429,13 @@ def run_scheduler_loop(
                     engine,
                     pulse_executor,
                     pulse_state,
+                    now_mono=time.monotonic(),
+                    notification_router=notification_router,
+                )
+                _maybe_flush_notifications(
+                    notification_router,
+                    pulse_executor,
+                    notif_flush_state,
                     now_mono=time.monotonic(),
                 )
                 next_prune_mono = _maybe_prune_activity_events(
@@ -385,6 +455,7 @@ def run_scheduler_loop(
                     engine,
                     now_mono=time.monotonic(),
                     next_prune_mono=next_pulse_prune_mono,
+                    notification_router=notification_router,
                 )
                 _maybe_run_instruction_lint(engine, state=lint_state)
             except Exception:

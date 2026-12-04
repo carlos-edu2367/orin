@@ -328,6 +328,7 @@ class PulseEngine:
         monitor_providers: Sequence[MonitorProvider] = (),
         profile_files: bool | None = None,
         sandbox_manager: Any | None = None,
+        notification_router: Any | None = None,
     ) -> None:
         resolved_profile_files = (
             InstanceCapabilities.for_mode(current_mode()).profile_files
@@ -349,6 +350,7 @@ class PulseEngine:
         self._monitor_providers = tuple(monitor_providers)
         self._profile_files = resolved_profile_files
         self._sandbox_manager = sandbox_manager
+        self._notification_router = notification_router
 
     def _owned_project_ids(self, user_id: str) -> frozenset[str]:
         with self._engine.connect() as conn:
@@ -455,6 +457,21 @@ class PulseEngine:
             },
             created_at=now,
         )
+        if self._notification_router is not None:
+            try:
+                self._notification_router.dispatch_daily_digest(
+                    user_id,
+                    pulse,
+                    [dict(r) for r in rows],
+                    now=now,
+                )
+            except Exception:
+                _LOGGER.warning(
+                    "NotificationRouter.dispatch_daily_digest failed for user=%s pulse=%s",
+                    user_id,
+                    pulse.pulse_id,
+                    exc_info=True,
+                )
         return created.initiative_id
 
     def _invoke_default_reflection(
@@ -1025,6 +1042,23 @@ class PulseEngine:
                             model_id=route.model_id if route is not None else None,
                             effective_autonomy=effective_autonomy,
                         )
+
+                    if self._notification_router is not None:
+                        try:
+                            self._notification_router.dispatch_initiative(
+                                user_id,
+                                pulse,
+                                created_init,
+                                now=utc_now,
+                            )
+                        except Exception:
+                            _LOGGER.warning(
+                                "NotificationRouter.dispatch_initiative failed for user=%s pulse=%s initiative=%s",
+                                user_id,
+                                pulse.pulse_id,
+                                created_init.initiative_id,
+                                exc_info=True,
+                            )
                 except PulseError:
                     _LOGGER.warning(
                         "Skipping malformed/invalid LLM proposal for user=%s pulse=%s title=%r",

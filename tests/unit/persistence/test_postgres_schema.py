@@ -111,6 +111,9 @@ def test_persistence_schema_contains_only_the_durable_boundary_tables():
         "pulse_feedback_signals",
         "pulse_preference_weights",
         "pulse_events",
+        "discord_pulse_routes",
+        "pulse_notification_deliveries",
+        "user_presence_heartbeats",
     }
 
 

@@ -3,6 +3,10 @@ import { invalidResponseError } from './errors'
 
 export type DevicePlatform = 'android' | 'ios' | 'desktop' | 'cli'
 
+export type DevicePushMode = 'relay' | 'unified_push' | 'direct_sse' | 'disabled'
+
+export type DevicePushUrgencyPolicy = 'all' | 'approvals_only' | 'urgent_only' | 'muted'
+
 export const PAT_SCOPE_OPTIONS = [
   'pulse:read',
   'pulse:interact',
@@ -28,6 +32,12 @@ export type DeviceItem = {
   scopes: string[]
   hasPublicKey: boolean
   hasPushToken: boolean
+  pushMode: DevicePushMode
+  hasPushEndpoint: boolean
+  pushEndpointHost: string | null
+  pushUrgencyPolicy: DevicePushUrgencyPolicy
+  pushLocale: string | null
+  pushUpdatedAt: string | null
   lastIp: string | null
   lastSeenAt: string
   revoked: boolean
@@ -83,15 +93,36 @@ export function parsePairingCode(value: unknown): PairingCode {
   }
 }
 
+function parsePushMode(value: unknown, hasPushToken: boolean): DevicePushMode {
+  if (value === 'relay' || value === 'unified_push' || value === 'direct_sse' || value === 'disabled') {
+    return value
+  }
+  return hasPushToken ? 'relay' : 'disabled'
+}
+
+function parsePushUrgencyPolicy(value: unknown): DevicePushUrgencyPolicy {
+  if (value === 'all' || value === 'approvals_only' || value === 'urgent_only' || value === 'muted') {
+    return value
+  }
+  return 'all'
+}
+
 export function parseDeviceItem(value: unknown): DeviceItem {
   const data = record(value)
+  const hasPushToken = data.has_push_token === true
   return {
     deviceId: requiredString(data.device_id),
     deviceName: requiredString(data.device_name),
     platform: requiredString(data.platform),
     scopes: stringList(data.scopes),
     hasPublicKey: data.has_public_key === true,
-    hasPushToken: data.has_push_token === true,
+    hasPushToken,
+    pushMode: parsePushMode(data.push_mode, hasPushToken),
+    hasPushEndpoint: data.has_push_endpoint === true,
+    pushEndpointHost: optionalString(data.push_endpoint_host),
+    pushUrgencyPolicy: parsePushUrgencyPolicy(data.push_urgency_policy),
+    pushLocale: optionalString(data.push_locale),
+    pushUpdatedAt: optionalString(data.push_updated_at),
     lastIp: optionalString(data.last_ip),
     lastSeenAt: requiredString(data.last_seen_at),
     revoked: data.revoked === true,

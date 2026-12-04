@@ -51,6 +51,8 @@ VALID_PULSE_EVENT_TYPES: tuple[str, ...] = (
     "pulse.objective.suggested",
     "pulse.objective.updated",
     "pulse.cycle.skipped",
+    "pulse.digest.ready",
+    "notification.dismiss",
 )
 
 

@@ -423,19 +423,41 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
 
     quota_service = QuotaService(quota_store, active_probes=default_active_probes())
     quota_poller = QuotaPoller(quota_service)
+    from agentos.mobile_push.dispatcher import MobilePushDispatcher
+    from agentos.mobile_push.presence import PresenceStore
     from agentos.pulse.engine import PulseEngine
+    from agentos.pulse.notification_router import PulseNotificationRouter
     from agentos.pulse.soul_sync import PulseSoulSync
     from agentos.pulse.store import PulseStore
 
+    presence_store = PresenceStore(engine)
+    mobile_push_dispatcher = MobilePushDispatcher(
+        engine,
+        device_store=accounts.devices if accounts is not None else None,
+        cipher=provider_cipher,
+    )
     pulse_store = PulseStore(engine)
     pulse_soul_sync = PulseSoulSync(profile_files=capabilities.profile_files)
+    notification_router = PulseNotificationRouter(
+        engine,
+        discord_store=discord_store,
+        discord_bridge=discord_bridge,
+        push_dispatcher=mobile_push_dispatcher,
+        presence_store=presence_store,
+        pulse_store=pulse_store,
+        cipher=provider_cipher,
+    )
     pulse_engine = PulseEngine(
         engine,
         store=pulse_store,
         soul_sync=pulse_soul_sync,
         profile_files=capabilities.profile_files,
         sandbox_manager=active_sandbox_manager,
+        notification_router=notification_router,
     )
+    discord_bridge.pulse_store = pulse_store
+    discord_bridge.pulse_engine = pulse_engine
+    discord_bridge.notification_router = notification_router
     services = ApiServices(
         security=security,
         accounts=accounts,
@@ -471,6 +493,9 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         pulse_store=pulse_store,
         pulse_soul_sync=pulse_soul_sync,
         pulse_engine=pulse_engine,
+        notification_router=notification_router,
+        presence_store=presence_store,
+        mobile_push_dispatcher=mobile_push_dispatcher,
     )
     services.sandbox_manager = active_sandbox_manager
     services.sandbox_self_test = sandbox_self_test

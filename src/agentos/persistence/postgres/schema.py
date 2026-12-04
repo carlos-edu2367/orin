@@ -24,6 +24,7 @@ from sqlalchemy import (
     false,
     ForeignKeyConstraint,
     text,
+    true,
 )
 
 
@@ -1393,15 +1394,16 @@ discord_interaction_bindings = Table(
     Column("user_id", String(255), nullable=False),
     Column("discord_channel_id", String(64), nullable=True),
     Column("discord_message_id", String(64), nullable=True),
-    Column("target_conversation_id", String(255), nullable=False),
-    Column("target_turn_id", String(255), nullable=False),
+    Column("target_conversation_id", String(255), nullable=True),
+    Column("target_turn_id", String(255), nullable=True),
     Column("action_kind", String(32), nullable=False),
     Column("payload_json", Text, nullable=False),
     Column("consumed_at", DateTime(timezone=True), nullable=True),
     Column("expires_at", DateTime(timezone=True), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     CheckConstraint(
-        "action_kind IN ('ask_user', 'plan_decision', 'tool_permission', 'stop_session')",
+        "action_kind IN ('ask_user', 'plan_decision', 'tool_permission', 'stop_session', "
+        "'pulse_initiative_decision', 'pulse_objective_confirm')",
         name="ck_discord_interaction_bindings_action_kind",
     ),
 )
@@ -1418,6 +1420,11 @@ Index(
 Index(
     "ix_discord_interaction_bindings_expires_at",
     discord_interaction_bindings.c.expires_at,
+)
+Index(
+    "ix_discord_interaction_bindings_user_message",
+    discord_interaction_bindings.c.user_id,
+    discord_interaction_bindings.c.discord_message_id,
 )
 
 subscription_quota_snapshots = Table(
@@ -1724,11 +1731,24 @@ security_devices = Table(
     Column("refresh_expires_at", DateTime(timezone=True), nullable=False),
     Column("scopes", JSON, nullable=False),
     Column("push_token_ciphertext", Text, nullable=True),
+    Column("push_mode", String(24), nullable=False, server_default="relay"),
+    Column("push_endpoint_url", Text, nullable=True),
+    Column("push_urgency_policy", String(24), nullable=False, server_default="all"),
+    Column("push_locale", String(16), nullable=True),
+    Column("push_updated_at", DateTime(timezone=True), nullable=True),
     Column("last_ip", String(64), nullable=True),
     Column("last_seen_at", DateTime(timezone=True), nullable=False),
     Column("revoked", Boolean, nullable=False, server_default="false"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("current_refresh_digest", name="uq_security_devices_refresh"),
+    CheckConstraint(
+        "push_mode IN ('relay', 'unified_push', 'direct_sse', 'disabled')",
+        name="ck_security_devices_push_mode",
+    ),
+    CheckConstraint(
+        "push_urgency_policy IN ('all', 'approvals_only', 'urgent_only', 'muted')",
+        name="ck_security_devices_push_urgency",
+    ),
 )
 Index("ix_security_devices_user", security_devices.c.user_id)
 Index("ix_security_devices_access", security_devices.c.access_token_digest)
@@ -2101,6 +2121,134 @@ pulse_events = Table(
 Index("ix_pulse_events_user_id", pulse_events.c.user_id, pulse_events.c.id)
 Index("ix_pulse_events_created_at", pulse_events.c.created_at)
 
+discord_pulse_routes = Table(
+    "discord_pulse_routes",
+    metadata,
+    Column("route_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("delivery_mode", String(16), nullable=False, server_default="dm"),
+    Column("guild_id", String(64), nullable=True),
+    Column("channel_id", String(64), nullable=True),
+    Column("thread_id", String(64), nullable=True),
+    Column("dedicated_bot_token_ciphertext", Text, nullable=True),
+    Column("dedicated_bot_token_hint", String(32), nullable=True),
+    Column("dedicated_bot_application_id", String(64), nullable=True),
+    Column("dedicated_bot_user_id", String(64), nullable=True),
+    Column("dedicated_bot_username", String(120), nullable=True),
+    Column("voice_reply_enabled", Boolean, nullable=False, server_default=false()),
+    Column("enabled", Boolean, nullable=False, server_default=true()),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_discord_pulse_routes_pulse",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("user_id", "pulse_id", name="uq_discord_pulse_routes_user_pulse"),
+    CheckConstraint(
+        "delivery_mode IN ('dm', 'channel', 'thread')",
+        name="ck_discord_pulse_routes_mode",
+    ),
+)
+Index("ix_discord_pulse_routes_user", discord_pulse_routes.c.user_id)
+Index("ix_discord_pulse_routes_channel", discord_pulse_routes.c.user_id, discord_pulse_routes.c.channel_id)
+
+pulse_notification_deliveries = Table(
+    "pulse_notification_deliveries",
+    metadata,
+    Column("delivery_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("initiative_id", String(64), nullable=True),
+    Column("event_id", String(64), nullable=False),
+    Column("channel_kind", String(24), nullable=False),
+    Column("urgency", String(16), nullable=False, server_default="normal"),
+    Column("target_ref", String(128), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("external_channel_id", String(64), nullable=True),
+    Column("external_message_id", String(64), nullable=True),
+    Column("payload_summary_json", Text, nullable=True),
+    Column("scheduled_after", DateTime(timezone=True), nullable=True),
+    Column("sent_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_via", String(24), nullable=True),
+    Column("last_error", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_notif_deliveries_pulse",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["initiative_id"],
+        ["pulse_initiatives.initiative_id"],
+        name="fk_pulse_notif_deliveries_initiative",
+        ondelete="SET NULL",
+    ),
+    UniqueConstraint("event_id", name="uq_pulse_notif_deliveries_event_id"),
+    CheckConstraint(
+        "channel_kind IN ('web', 'discord', 'mobile_push', 'mobile_stream')",
+        name="ck_pulse_notif_deliveries_channel",
+    ),
+    CheckConstraint(
+        "urgency IN ('immediate', 'normal', 'digest')",
+        name="ck_pulse_notif_deliveries_urgency",
+    ),
+    CheckConstraint(
+        "status IN ('pending', 'grace_delayed', 'queued_digest', 'sending', 'sent', "
+        "'resolved', 'failed', 'suppressed')",
+        name="ck_pulse_notif_deliveries_status",
+    ),
+)
+Index(
+    "uq_pulse_notif_deliveries_init_target",
+    pulse_notification_deliveries.c.user_id,
+    pulse_notification_deliveries.c.initiative_id,
+    pulse_notification_deliveries.c.channel_kind,
+    pulse_notification_deliveries.c.target_ref,
+    unique=True,
+    sqlite_where=text("initiative_id IS NOT NULL"),
+    postgresql_where=text("initiative_id IS NOT NULL"),
+)
+Index(
+    "ix_pulse_notif_deliveries_user_status",
+    pulse_notification_deliveries.c.user_id,
+    pulse_notification_deliveries.c.status,
+    pulse_notification_deliveries.c.scheduled_after,
+)
+Index(
+    "ix_pulse_notif_deliveries_initiative",
+    pulse_notification_deliveries.c.user_id,
+    pulse_notification_deliveries.c.initiative_id,
+)
+
+user_presence_heartbeats = Table(
+    "user_presence_heartbeats",
+    metadata,
+    Column("user_id", String(255), nullable=False),
+    Column("surface", String(32), nullable=False),
+    Column("client_id", String(64), nullable=False),
+    Column("active_conversation_id", String(255), nullable=True),
+    Column("window_focused", Boolean, nullable=False, server_default=true()),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("user_id", "surface", "client_id", name="pk_user_presence_heartbeats"),
+    CheckConstraint(
+        "surface IN ('web', 'desktop', 'mobile', 'discord')",
+        name="ck_user_presence_surface",
+    ),
+)
+Index(
+    "ix_user_presence_user_surface_seen",
+    user_presence_heartbeats.c.user_id,
+    user_presence_heartbeats.c.surface,
+    user_presence_heartbeats.c.last_seen_at,
+)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -2187,5 +2335,8 @@ __all__ = [
     "pulse_feedback_signals",
     "pulse_preference_weights",
     "pulse_events",
+    "discord_pulse_routes",
+    "pulse_notification_deliveries",
+    "user_presence_heartbeats",
     "create_engine_for_tests",
 ]
