@@ -725,8 +725,9 @@ class AgenticTurnRuntime:
         return False
 
     def _inject_queued_inputs(self, turn: dict[str, object], messages: list[dict[str, object]]) -> None:
-        """Text the person queued while tools ran joins the conversation now, through UserPromptSubmit."""
+        """Text and optional attachments queued while tools ran join the conversation now, through UserPromptSubmit."""
         from agentos.agentic.tools.orin.session_delivery import format_friend_injected_text
+        from agentos.conversations.chat import _normalize_queue_attachments, format_queued_attachments_note
 
         claim = getattr(self.store, "claim_queued_inputs", None)
         if not callable(claim):
@@ -740,15 +741,22 @@ class AgenticTurnRuntime:
                 items = list(claim(turn) or ())
         except Exception:  # noqa: BLE001 - the queue never breaks a turn
             return
+        ws_root = turn.get("workspace_root_path") or getattr(
+            getattr(self.toolset, "workspace", None), "root", None
+        )
+        provider_name = str(turn.get("provider") or "")
+        model_name = str(turn.get("model_id") or "")
         claimed_texts: list[str] = []
         for item in items:
             text = str((item or {}).get("content") or "").strip()
+            attachments = _normalize_queue_attachments((item or {}).get("attachments"))
             queue_id = str((item or {}).get("queue_id") or "")
             origin = str((item or {}).get("origin") or "user").strip().lower() or "user"
             origin_cid = (item or {}).get("origin_conversation_id") or None
-            if not text:
+            if not text and not attachments:
                 continue
-            decision = self._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=text)
+            hook_prompt = text or ", ".join(str(a["original_name"]) for a in attachments)
+            decision = self._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=hook_prompt)
             if decision is not None and (decision.blocked or decision.stop):
                 reason = decision.reason or decision.stop_reason or "blocked by hook"
                 marker = getattr(self.store, "mark_queued_input_blocked", None)
@@ -763,12 +771,26 @@ class AgenticTurnRuntime:
                 self.store.delta(turn, f"\n\n⚠️ Mensagem da fila bloqueada por um hook: {reason}\n\n")
                 continue
             extra = [entry for entry in (decision.additional_context if decision is not None else []) if entry]
-            injected_text = format_friend_injected_text(text) if origin == "friend" else text
+            base_injected = format_friend_injected_text(text) if origin == "friend" else text
+            attachment_note = (
+                format_queued_attachments_note(
+                    attachments,
+                    workspace_root=ws_root,
+                    provider=provider_name,
+                    model_id=model_name,
+                )
+                if attachments
+                else ""
+            )
+            injected_text = f"{base_injected}{attachment_note}" if base_injected else attachment_note.lstrip()
             content = f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}" if extra else injected_text
             messages.append({"role": "user", "content": content})
             self._queued_turn_count += 1
             step_payload: dict[str, object] = {"content": injected_text}
-            life_kwargs: dict[str, object] = {"queued_text": text[:2000], "queue_id": queue_id}
+            life_kwargs: dict[str, object] = {"queued_text": text[:16000], "queue_id": queue_id}
+            if attachments:
+                step_payload["attachments"] = attachments
+                life_kwargs["attachments"] = attachments
             if origin == "friend":
                 step_payload["origin"] = "friend"
                 if origin_cid:

@@ -244,10 +244,10 @@ describe('Red team round 5: native ask_user in a live turn', () => {
     expect(userBubbleTexts().filter((text) => text.includes('Configure o banco'))).toHaveLength(2)
   })
 
-  it('a composer text sent before the turn starts waiting is not shown as the answer when the turn did not take it', async () => {
+  it('a composer text sent before the turn starts waiting renders as a normal user bubble without closing the open question', async () => {
     // The card is live as soon as tool.finished(questions) arrives; the back-end only waits after the batch's hooks.
-    // A text it claims before waiting (pre_claimed, not starting with the answers header) becomes a reminder, not
-    // the answer, and the turn goes on waiting. The UI must not close the card on that delivery.
+    // A text it claims before waiting (pre_claimed, not starting with the answers header) becomes a normal mid-turn
+    // user message, not the answer, and the turn goes on waiting. The UI must not close the card on that delivery.
     const scenario: Scenario = {
       turnState: 'running',
       conversationState: 'running',
@@ -266,7 +266,8 @@ describe('Red team round 5: native ask_user in a live turn', () => {
     await waitFor(() => expect(queuePosts(posted)).toHaveLength(1))
     await new Promise((resolve) => setTimeout(resolve, 1500))
     expect(cards()[0]).toHaveAttribute('data-active', 'true')
-    expect(userBubbles()).toHaveLength(1)
+    expect(userBubbles()).toHaveLength(2)
+    expect(userBubbleTexts().some((text) => text.includes('Postgres'))).toBe(true)
   })
 
   it('after a reload mid-wait the card is active and the composer queues', async () => {

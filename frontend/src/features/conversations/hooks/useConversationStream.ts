@@ -26,11 +26,15 @@ function isFreshNotice(occurredAt?: string | null): boolean {
 }
 
 export const SNAPSHOT_MESSAGE_LIMIT = 50
+export const SNAPSHOT_LOAD_TIMEOUT_MS = 20_000
 export const INITIAL_MESSAGE_WINDOW = 40
 export const MESSAGE_WINDOW_STEP = 40
 
 export function conversationLoadHeadline(error: unknown): string {
   if (error instanceof ApiError && error.status === 404) return 'Esta conversa não está disponível neste workspace.'
+  if (error instanceof ApiError && error.code === 'request_timeout') {
+    return 'O carregamento da conversa demorou mais que o esperado. Tente novamente.'
+  }
   if (error instanceof ApiError && (error.status === 0 || error.code === 'network_error')) {
     return 'Não foi possível alcançar o backend local. Confirme se o Orin está em execução.'
   }
@@ -130,6 +134,10 @@ export function useConversationStream({
   const cursorRef = useRef('0')
   const loadingOlderRef = useRef(false)
   const loadingOlderMessagesRef = useRef(false)
+  const codeSystemNotificationsRef = useRef(codeSystemNotifications)
+  useEffect(() => {
+    codeSystemNotificationsRef.current = codeSystemNotifications
+  }, [codeSystemNotifications])
   const terminalStateFnRef = useRef(terminalConversationState)
   useEffect(() => {
     terminalStateFnRef.current = terminalConversationState
@@ -139,8 +147,17 @@ export function useConversationStream({
     loadingOlderMessagesRef.current = false
   }, [conversationId])
 
-  const loadSnapshot = useCallback(async (resetActivity: boolean) => {
-    const next = await getConversation(client, conversationId, { messageLimit: SNAPSHOT_MESSAGE_LIMIT })
+  const loadSnapshot = useCallback(async (
+    resetActivity: boolean,
+    signal?: AbortSignal,
+    options?: { timeoutMs?: number },
+  ) => {
+    const next = await getConversation(client, conversationId, {
+      messageLimit: SNAPSHOT_MESSAGE_LIMIT,
+      ...(signal ? { signal } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    })
+    if (signal?.aborted) return next
     if (resetActivity) {
       setHistoricalMessageIds(new Set(next.messages.map((m) => m.message_id)))
       setConversation(next)
@@ -417,7 +434,7 @@ export function useConversationStream({
               mode: conversationModeRef.current,
               away: windowIsAway(),
               shownIds: shownNoticesRef.current,
-              system_notifications: codeSystemNotifications,
+              system_notifications: codeSystemNotificationsRef.current,
               notify_permissions: codeNoticePrefsRef.current.notify_permissions,
               notify_completion: codeNoticePrefsRef.current.notify_completion,
               conversationId,
@@ -453,7 +470,7 @@ export function useConversationStream({
               if (
                 !(
                   !hasPendingApproval &&
-                  codeSystemNotifications &&
+                  codeSystemNotificationsRef.current &&
                   windowIsAway() &&
                   notifySystem({
                     title: 'Orin',
@@ -481,7 +498,7 @@ export function useConversationStream({
                       ),
                     },
               )
-              void loadSnapshot(false).catch(() => undefined)
+              void loadSnapshot(false, controller.signal).catch(() => undefined)
               window.dispatchEvent(new Event('orin:conversations-updated'))
             }
           },
@@ -490,23 +507,26 @@ export function useConversationStream({
             dispatch({ type: 'cursor', cursor })
           },
         }, controller.signal)
-        if (cancelled) return
+        if (cancelled || controller.signal.aborted) return
         attempts = 0
         dispatch({ type: 'connection', connection: 'live' })
-        await loadSnapshot(false)
+        await loadSnapshot(false, controller.signal)
+        if (cancelled || controller.signal.aborted) return
         timer = window.setTimeout(() => { void reconnect() }, 250)
       } catch (caught) {
         if (cancelled || controller.signal.aborted) return
         if (isResyncError(caught)) {
           // R-34: non-destructive resync preserves visible events/cursor and reconciles via snapshot merge
           dispatch({ type: 'resync' })
-          try { await loadSnapshot(false) } catch { setError('Não foi possível ressincronizar esta conversa.') }
+          try { await loadSnapshot(false, controller.signal) } catch { if (!cancelled && !controller.signal.aborted) setError('Não foi possível ressincronizar esta conversa.') }
+          if (cancelled || controller.signal.aborted) return
           timer = window.setTimeout(() => { void reconnect() }, 250)
           return
         }
         attempts = Math.min(attempts + 1, 5)
         dispatch({ type: 'connection', connection: 'degraded' })
-        try { await loadSnapshot(false) } catch { /* the retry below is the recovery */ }
+        try { await loadSnapshot(false, controller.signal) } catch { /* the retry below is the recovery */ }
+        if (cancelled || controller.signal.aborted) return
         timer = window.setTimeout(() => { void reconnect() }, Math.min(5000, 400 * 2 ** attempts))
       }
     }
@@ -514,12 +534,14 @@ export function useConversationStream({
     const start = async () => {
       setLoadFailure(null)
       try {
-        await loadSnapshot(true)
-        void listConversations(client).then((list) => { if (!cancelled) setChats(list.items) }).catch(() => undefined)
+        await loadSnapshot(true, controller.signal, { timeoutMs: SNAPSHOT_LOAD_TIMEOUT_MS })
+        if (cancelled || controller.signal.aborted) return
+        void listConversations(client, controller.signal).then((list) => { if (!cancelled && !controller.signal.aborted) setChats(list.items) }).catch(() => undefined)
         void reconnect()
       } catch (caught) {
-        if (!cancelled) setLoadFailure(conversationLoadHeadline(caught))
-        if (!cancelled) setError('Não foi possível carregar esta conversa.')
+        if (cancelled || controller.signal.aborted) return
+        setLoadFailure(conversationLoadHeadline(caught))
+        setError('Não foi possível carregar esta conversa.')
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -534,7 +556,6 @@ export function useConversationStream({
   }, [
     client,
     codeNoticePrefsRef,
-    codeSystemNotifications,
     conversationId,
     conversationModeRef,
     dispatch,

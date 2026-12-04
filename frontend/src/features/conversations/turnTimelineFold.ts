@@ -1,3 +1,4 @@
+import type { MessageAttachment } from '../../api/conversations'
 import type { ActivityGroup, ConversationActivityEvent } from './activityTypes'
 import {
   applyEventToGroup,
@@ -6,6 +7,7 @@ import {
   computeSettledEventIds,
   computeSubagentDelegationStatus,
   createSubagentSpawnPlaceholderEvent,
+  extractQueuedInputAttachments,
   extractSubagentSpawnTarget,
   groupLabel,
   groupingKey,
@@ -16,6 +18,7 @@ import {
   isRenderable,
   isSubagentCoordinationOrWaitEvent,
   isSubagentDelegationFailed,
+  isUserQueuedInputEvent,
   isVerifierEvent,
   isWaitingModelEvent,
   normalizeGeneratingArgumentsEvent,
@@ -46,7 +49,19 @@ export type TimelineThoughtItem = {
   thought: TimelineThought
   group: ActivityGroup
 }
-export type TimelineItem = TimelineTextItem | TimelineActivityItem | TimelineThoughtItem
+export type TimelineUserMessageItem = {
+  id: string
+  kind: 'user_message'
+  content: string
+  attachments: MessageAttachment[]
+  queueId?: string
+  occurredAt?: string
+}
+export type TimelineItem =
+  | TimelineTextItem
+  | TimelineActivityItem
+  | TimelineThoughtItem
+  | TimelineUserMessageItem
 export type TurnTimelineItem = TimelineItem
 
 const TERMINAL_TURN_EVENT_TYPES = new Set([
@@ -621,6 +636,23 @@ export function buildTurnTimeline(
       }
       items.push(waveItem)
       subagentWaveItems.set(key, waveItem)
+      continue
+    }
+    if (isUserQueuedInputEvent(event)) {
+      flushThought(true, event.occurredAt)
+      flushText()
+      flushGroup()
+      const queueId = typeof event.payload?.queue_id === 'string' ? event.payload.queue_id : undefined
+      const content = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
+      const attachments = extractQueuedInputAttachments(event)
+      items.push({
+        id: `user-msg:${queueId ?? event.eventId}`,
+        kind: 'user_message',
+        content,
+        attachments,
+        ...(queueId ? { queueId } : {}),
+        ...(event.occurredAt ? { occurredAt: event.occurredAt } : {}),
+      })
       continue
     }
     if (isFriendQueuedInputEvent(event)) {

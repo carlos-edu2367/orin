@@ -276,7 +276,7 @@ describe('ChatPage native ask_user: answers inside a live turn', () => {
     expect(cards()[0]).toHaveAttribute('data-active', 'false')
   })
 
-  it('after a reload, an answered question stays closed and its answer shows in no bubble; a normal queued message does not close it', async () => {
+  it('after a reload, an answered question stays closed and its structured answer shows in no bubble; a normal queued message renders as a normal user bubble without closing the open question', async () => {
     const answer = 'Respostas às perguntas do agente:\n\nQual banco de dados usar?\nSeleção: Postgres'
     const scenario: Scenario = {
       turnState: 'running',
@@ -297,10 +297,10 @@ describe('ChatPage native ask_user: answers inside a live turn', () => {
     await waitFor(() => expect(cards()).toHaveLength(2))
     expect(cards()[0]).toHaveAttribute('data-active', 'false')
     expect(cards()[1]).toHaveAttribute('data-active', 'true')
-    expect(userBubbles()).toHaveLength(1)
+    expect(userBubbles()).toHaveLength(2)
     expect(userBubbleTexts().filter((text) => text.includes('Seleção: Postgres'))).toHaveLength(0)
-    // The normal queued message renders as before: no bubble of its own.
-    expect(userBubbleTexts().some((text) => text.includes('Lembrete'))).toBe(false)
+    // A normal queued message that the agent read renders as a normal user message bubble.
+    expect(userBubbleTexts().some((text) => text.includes('Lembrete: use Python 3.12'))).toBe(true)
   })
 
   it('an answer typed in the composer goes to the queue and closes the open question once the turn reads it', async () => {
@@ -330,7 +330,7 @@ describe('ChatPage native ask_user: answers inside a live turn', () => {
     expect(userBubbles()).toHaveLength(2)
   })
 
-  it('never starts a new turn behind a live turn waiting for an answer: files stay in the composer', async () => {
+  it('never starts a new turn behind a live turn waiting for an answer: sends files and text through the queue', async () => {
     const scenario: Scenario = {
       turnState: 'running',
       conversationState: 'running',
@@ -347,20 +347,22 @@ describe('ChatPage native ask_user: answers inside a live turn', () => {
     await waitFor(() => expect(posted.some((item) => item.url.endsWith('/v1/uploads'))).toBe(true))
     const input = screen.getByRole('textbox', { name: 'Mensagem' }) as HTMLTextAreaElement
 
-    // Only a file: blocked, nothing sent.
+    // Only a file: goes through the queue (never /messages) and clears staged attachment.
     await waitFor(() => expect(screen.getAllByText(/shot\.png/).length).toBeGreaterThan(0))
     fireEvent.submit(input.closest('form') as HTMLFormElement)
-    await waitFor(() => expect(screen.getAllByText('Espere o turno atual terminar para enviar.').length).toBeGreaterThan(0))
+    await waitFor(() => expect(queuePosts(posted)).toHaveLength(1))
+    expect(JSON.parse(queuePosts(posted)[0].body)).toEqual({ message: '', attachments: ['up-1'] })
     expect(messagePosts(posted)).toHaveLength(0)
-    expect(queuePosts(posted)).toHaveLength(0)
 
-    // Text and a file: the text goes to the queue as the answer, the file stays in the composer.
+    // Text and a file: both go through the queue.
+    fireEvent.change(fileInput, { target: { files: [new File(['efgh'], 'shot2.png', { type: 'image/png' })] } })
+    await waitFor(() => expect(posted.filter((item) => item.url.endsWith('/v1/uploads'))).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByText(/shot2\.png/).length).toBeGreaterThan(0))
     fireEvent.change(input, { target: { value: 'Postgres, veja o print' } })
     fireEvent.submit(input.closest('form') as HTMLFormElement)
-    await waitFor(() => expect(queuePosts(posted)).toHaveLength(1))
-    expect(queuedText(queuePosts(posted)[0].body)).toBe('Postgres, veja o print')
+    await waitFor(() => expect(queuePosts(posted)).toHaveLength(2))
+    expect(JSON.parse(queuePosts(posted)[1].body)).toEqual({ message: 'Postgres, veja o print', attachments: ['up-1'] })
     expect(messagePosts(posted)).toHaveLength(0)
-    expect(screen.getAllByText(/shot\.png/).length).toBeGreaterThan(0)
   })
 
   it('keeps the classic waiting_user flow: a new message and the optimistic user bubble', async () => {

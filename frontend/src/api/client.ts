@@ -25,6 +25,7 @@ type RequestOptions<T> = {
   body?: unknown
   intent?: MutationIntent
   signal?: AbortSignal
+  timeoutMs?: number
   parse: (value: unknown) => T
 }
 
@@ -91,17 +92,46 @@ export class ApiClient {
 
     for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
       if (options.signal?.aborted) throw abortError()
+      const useTimeout = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      let timeoutController: AbortController | null = null
+      let timeoutHandle: ReturnType<typeof globalThis.setTimeout> | null = null
+      let timedOut = false
+      let onCallerAbort: (() => void) | null = null
+      let effectiveSignal = options.signal
+      if (useTimeout) {
+        timeoutController = new AbortController()
+        effectiveSignal = timeoutController.signal
+        if (options.signal) {
+          onCallerAbort = () => timeoutController?.abort()
+          options.signal.addEventListener('abort', onCallerAbort, { once: true })
+        }
+        timeoutHandle = globalThis.setTimeout(() => {
+          timedOut = true
+          timeoutController?.abort()
+        }, options.timeoutMs)
+      }
+      const clearTimeoutResources = () => {
+        if (timeoutHandle !== null) {
+          globalThis.clearTimeout(timeoutHandle)
+          timeoutHandle = null
+        }
+        if (options.signal && onCallerAbort) {
+          options.signal.removeEventListener('abort', onCallerAbort)
+          onCallerAbort = null
+        }
+      }
       try {
         const response = await this.fetchImpl.call(globalThis, url, {
           method,
           headers,
           credentials: 'same-origin',
           body: options.body === undefined ? undefined : JSON.stringify(options.body),
-          signal: options.signal,
+          signal: effectiveSignal,
         })
         if (!response.ok || (options.expectedStatus !== undefined && response.status !== options.expectedStatus)) {
           if (response.status === 401) this.onUnauthenticated?.()
           const error = await parseApiErrorResponse(response)
+          clearTimeoutResources()
           if (error.retryable && attempt < this.maxAttempts) {
             await delay(this.retryDelayMs, options.signal)
             continue
@@ -113,14 +143,40 @@ export class ApiClient {
         try {
           // A 204 has no body by definition; parsing one would only fail.
           body = response.status === 204 ? undefined : await response.json()
+          clearTimeoutResources()
           return options.parse(body)
         } catch (error) {
+          clearTimeoutResources()
           if (error instanceof ApiError) throw error
+          if (timedOut && !options.signal?.aborted) {
+            throw new ApiError({
+              status: 0,
+              code: 'request_timeout',
+              category: 'INDETERMINATE',
+              messageKey: 'request_timeout',
+              retryable: true,
+            })
+          }
+          if (options.signal?.aborted) throw abortError()
           throw invalidResponseError()
         }
       } catch (error) {
+        clearTimeoutResources()
         if (error instanceof ApiError) throw error
         if (options.signal?.aborted) throw abortError()
+        if (timedOut) {
+          if (attempt < this.maxAttempts) {
+            await delay(this.retryDelayMs, options.signal)
+            continue
+          }
+          throw new ApiError({
+            status: 0,
+            code: 'request_timeout',
+            category: 'INDETERMINATE',
+            messageKey: 'request_timeout',
+            retryable: true,
+          })
+        }
         if (attempt < this.maxAttempts) {
           await delay(this.retryDelayMs, options.signal)
           continue

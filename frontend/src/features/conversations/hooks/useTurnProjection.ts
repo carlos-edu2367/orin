@@ -111,12 +111,9 @@ export function useTurnProjection({
       if (!content || !event.turnId || content.startsWith(QUESTION_ANSWERS_HEADER)) continue
       const turnId = event.turnId
       const anchor = lastAssistantIndexByTurn.get(turnId)
-      const persisted =
-        anchor !== undefined &&
-        base.slice(anchor + 1).some(
-          (item) => item.role === 'user' && (!item.turn_id || item.turn_id === turnId) && item.content.trim() === content,
-        )
-      if (persisted) continue
+      // When the turn has an assistant message, TurnTimeline renders the delivered queued_input inline
+      // as a normal user bubble at the exact moment the agent read it — no duplicate synthetic row needed.
+      if (anchor !== undefined) continue
       const answer: ConversationMessage = {
         message_id: `${QUEUED_ANSWER_MESSAGE_PREFIX}${event.eventId}`,
         role: 'user',

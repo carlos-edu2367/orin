@@ -3,8 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
-  type Conversation, type ConversationMessage, type ConversationMode,
+  cancelConversation, deferConversationQueuedInput, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
+  type Conversation, type ConversationMessage, type ConversationMode, type MessageAttachment,
   updateFriendPersona, syncFriendSoul, deleteFriendMemory,
   } from '../../api/conversations'
 import { ApiError } from '../../api/errors'
@@ -92,6 +92,8 @@ import { useChatApprovals } from './hooks/useChatApprovals'
 import { useChatVoiceAndScene } from './hooks/useChatVoiceAndScene'
 import {
   isQueuedAnswerMessage,
+  isQueuedInputEvent,
+  queuedInputId,
   useTurnProjection,
 } from './hooks/useTurnProjection'
 import { rootTerminalTurns as computeRootTerminalTurns, terminalConversationState } from './turnLiveness'
@@ -469,8 +471,13 @@ export function ChatPage() {
   )
 
   // The person's own agents (Biblioteca › Agentes), offered by the `@` picker: `@name` asks for that agent.
+  // Deferred until the initial conversation snapshot has loaded so picker metadata never competes
+  // with GET /v1/conversations/{id} for the browser's HTTP/1.1 connection pool.
+  const conversationLoaded = conversation !== null
+  const visionCatalogLoadedRef = useRef(false)
   const [mentionAgents, setMentionAgents] = useState<MentionAgent[]>([])
   useEffect(() => {
+    if (!conversationLoaded) return
     const controller = new AbortController()
     listCustomAgents(client, controller.signal)
       .then((agents) => {
@@ -480,7 +487,7 @@ export function ChatPage() {
       })
       .catch(() => { /* no agents to offer; the picker still lists files */ })
     return () => controller.abort()
-  }, [client])
+  }, [client, conversationLoaded])
 
   const toggleWorktreeIsolation = useCallback((nextIsolated: boolean) => {
     setWorktreeIsolated(nextIsolated)
@@ -496,27 +503,10 @@ export function ChatPage() {
   }, [client, conversationId])
 
 
-  // Fetched once, best-effort: every vision-capable model this user has, and
-  // the explicit override, so the composer's notice can name the model that
-  // would actually do the reading. A failure here must never block the chat
-  // itself — it only means the notice falls back to "no vision model".
+  // Fetched once after snapshot load, best-effort: slash invocations are a convenience only.
+  // A failure here must never block an ordinary conversation.
   useEffect(() => {
-    const controller = new AbortController()
-    Promise.allSettled(PROVIDER_NAMES.map((provider) => listProviderModels(client, provider, controller.signal)))
-      .then((results) => {
-        if (controller.signal.aborted) return
-        const items = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
-        setVisionCandidates(items.filter((item) => item.input_modalities.includes('image')))
-      })
-    getVisionModelSetting(client, controller.signal)
-      .then((value) => { if (!controller.signal.aborted) setVisionSetting(value) })
-      .catch(() => { if (!controller.signal.aborted) setVisionSetting({ provider: null, modelId: null, mode: 'automatic' }) })
-    return () => controller.abort()
-  }, [client])
-
-  // Fetched once, best-effort: slash invocations are a convenience only. A
-  // failure here must never block an ordinary conversation.
-  useEffect(() => {
+    if (!conversationLoaded) return
     const controller = new AbortController()
     Promise.allSettled([
       listPluginCommands(client, controller.signal),
@@ -527,17 +517,17 @@ export function ChatPage() {
       setSkills(availableSkills.status === 'fulfilled' ? availableSkills.value.items : [])
     })
     return () => controller.abort()
-  }, [client])
+  }, [client, conversationLoaded])
 
   // W7: the skills and commands of this conversation's folder, for the `/` picker. Best-effort, like the above.
   useEffect(() => {
-    if (!conversationId) return
+    if (!conversationId || !conversationLoaded) return
     let alive = true
     listCommandCatalog(client, conversationId)
       .then((value) => { if (alive) setCatalogCommands(value.commands) })
       .catch(() => { if (alive) setCatalogCommands([]) })
     return () => { alive = false }
-  }, [client, conversationId])
+  }, [client, conversationId, conversationLoaded])
 
   // A conversation opened by a rewind or /branch starts with the chosen message in the composer.
   const [prefillApplied, setPrefillApplied] = useState<string | null>(null)
@@ -689,6 +679,8 @@ export function ChatPage() {
 
   useEffect(() => {
     if (!provider || !modelId || !PROVIDER_NAMES.includes(provider as ProviderName)) return
+    // Avoid a duplicate GET /v1/providers/{provider}/models when chatModels already loads this provider.
+    if (provider === effectiveChatProvider) return
     const controller = new AbortController()
     listProviderModels(client, provider as ProviderName, controller.signal)
       .then((items) => {
@@ -697,14 +689,36 @@ export function ChatPage() {
       })
       .catch(() => { if (!controller.signal.aborted) setTurnModelCatalog(null) })
     return () => controller.abort()
-  }, [client, provider, modelId])
+  }, [client, effectiveChatProvider, modelId, provider])
   // A stale entry from the previous model must never be read as this one's
   // capabilities while the new model's own fetch is still in flight.
-  const turnModel = turnModelCatalog?.model_id === modelId ? turnModelCatalog : null
+  const turnModel = provider === effectiveChatProvider
+    ? (chatModels.find((item) => item.model_id === modelId) ?? null)
+    : (turnModelCatalog?.model_id === modelId ? turnModelCatalog : null)
 
   const hasVisualAttachment = attachments.some((item) => item.kind === 'image' || item.kind === 'pdf')
   const selectedChatModel = chatModels.find((item) => item.model_id === effectiveChatModelId)
   const composerModel = selectedChatModel?.provider === effectiveChatProvider ? selectedChatModel : turnModel
+
+  // Lazy-fetch vision-capable models across all providers only when a visual attachment is
+  // actually present on a model that does not natively see images (saves 10 HTTP requests per tab switch).
+  const needsVisionFallback =
+    hasVisualAttachment && !(composerModel?.input_modalities.includes('image') ?? false)
+  useEffect(() => {
+    if (!needsVisionFallback || visionCatalogLoadedRef.current) return
+    const controller = new AbortController()
+    Promise.allSettled(PROVIDER_NAMES.map((prov) => listProviderModels(client, prov, controller.signal)))
+      .then((results) => {
+        if (controller.signal.aborted) return
+        visionCatalogLoadedRef.current = true
+        const items = results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
+        setVisionCandidates(items.filter((item) => item.input_modalities.includes('image')))
+      })
+    getVisionModelSetting(client, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) setVisionSetting(value) })
+      .catch(() => { if (!controller.signal.aborted) setVisionSetting({ provider: null, modelId: null, mode: 'automatic' }) })
+    return () => controller.abort()
+  }, [client, needsVisionFallback])
   const effortSelection = useEffortSelection({
     client,
     provider: effectiveChatProvider ?? provider ?? null,
@@ -906,8 +920,25 @@ export function ChatPage() {
     return 'V'
   }, [])
 
+  const deliveredQueueIds = useMemo(() => {
+    const delivered = new Set<string>()
+    for (const ev of activity.events) {
+      if (!isQueuedInputEvent(ev)) continue
+      const qid = queuedInputId(ev)
+      if (qid) delivered.add(qid)
+    }
+    return delivered
+  }, [activity.events])
+
+  const visibleQueue = useMemo(
+    () => queue.filter((item) => !deliveredQueueIds.has(item.queueId)),
+    [deliveredQueueIds, queue],
+  )
+
+  const latestTurnId = conversation?.turns[conversation.turns.length - 1]?.turn_id ?? ''
+
   // The queue lives on the server: read it when the chat opens (a reload keeps it visible) and whenever the turn
-  // starts or ends (a turn that ends has read what was queued for it).
+  // starts, changes (promoted next turn), or ends (a turn that ends has read what was queued for it).
   useEffect(() => {
     if (!conversationId) return
     let cancelled = false
@@ -915,7 +946,7 @@ export function ChatPage() {
       .then((items) => { if (!cancelled) setQueue(items) })
       .catch(() => undefined) // the queue is a convenience: a failed read keeps the last list
     return () => { cancelled = true }
-  }, [client, conversationId, running])
+  }, [client, conversationId, running, latestTurnId])
 
   // W7: the person's messages in this conversation, oldest first, for up/down and ctrl+r in the composer.
   const sentHistory = useMemo(
@@ -1259,9 +1290,8 @@ export function ChatPage() {
     }
     if (!text && readyUploads.length === 0) return
     if (liveTurnAwaitingAnswer && !afterStop) {
-      // The live turn reads only the queue, which takes text: never start a new turn behind it. Files (and text
-      // too long for the queue) stay in the composer until the turn ends.
-      if (!text || text.length > MAX_MESSAGE_CHARACTERS) {
+      // The live turn reads the queue (text and optional attachments): never start a new turn behind it.
+      if (text.length > MAX_MESSAGE_CHARACTERS || (!text && readyUploads.length === 0)) {
         setCommandNotice('Espere o turno atual terminar para enviar.')
         return
       }
@@ -1270,11 +1300,26 @@ export function ChatPage() {
       const asAnswer = Boolean(liveQuestionTurnId && waitingTurnIds.has(liveQuestionTurnId))
       if (!preserveComposer) setMessage('')
       setError(null)
-      if (readyUploads.length > 0) setCommandNotice('Espere o turno atual terminar para enviar.')
       try {
-        const receipt = await enqueueMessage(client, conversationId, text)
+        const receipt = await enqueueMessage(client, conversationId, text, readyUploads)
+        if (!preserveComposer && readyUploads.length > 0) resetAttachments()
         const queueId = receipt.queueId
         if (asAnswer && queueId) setAnswerQueueIds((current) => new Set(current).add(queueId))
+        if (receipt.queued && queueId) {
+          setQueue((current) => (
+            current.some((item) => item.queueId === queueId)
+              ? current
+              : [
+                  ...current,
+                  {
+                    queueId,
+                    content: text,
+                    createdAt: new Date().toISOString(),
+                    ...(receipt.attachments.length > 0 ? { attachments: receipt.attachments } : {}),
+                  },
+                ]
+          ))
+        }
         if (!receipt.queued) await loadSnapshot(false) // the turn had already ended: the text was sent as a new turn
         await refreshQueue()
       } catch (caught) {
@@ -1392,16 +1437,46 @@ export function ChatPage() {
     }
   }, [client, conversation?.turns, conversationId, loadSnapshot, stopping])
 
-  /** W7: Enter while a turn runs queues the text for it. */
+  /** W7: Enter (or queue button) while a turn runs queues text and/or attachments for it. */
   async function queueMessage() {
     const text = message.trim()
-    if (!text || text.startsWith('/')) return
+    const readyUploads = readyUploadIds()
+    if (!attachmentsReady) return
+    if ((!text && readyUploads.length === 0) || text.startsWith('/')) return
     setMessage('')
+    setError(null)
+    let oversizedUploadId: string | null = null
     try {
-      const receipt = await enqueueMessage(client, conversationId, text)
+      let effectiveText = text
+      let uploadIds = readyUploads
+      if (text.length > MAX_MESSAGE_CHARACTERS) {
+        const uploaded = await uploadFile(client, new File([text], 'prompt.txt', { type: 'text/plain;charset=utf-8' }))
+        oversizedUploadId = uploaded.upload_id
+        effectiveText = buildOversizedPromptMessage(text)
+        uploadIds = [...readyUploads, uploaded.upload_id]
+      }
+      const receipt = await enqueueMessage(client, conversationId, effectiveText, uploadIds)
+      if (readyUploads.length > 0) resetAttachments()
+      if (receipt.queued && receipt.queueId) {
+        const qid = receipt.queueId
+        setQueue((current) => (
+          current.some((item) => item.queueId === qid)
+            ? current
+            : [
+                ...current,
+                {
+                  queueId: qid,
+                  content: effectiveText,
+                  createdAt: new Date().toISOString(),
+                  ...(receipt.attachments.length > 0 ? { attachments: receipt.attachments } : {}),
+                },
+              ]
+        ))
+      }
       if (!receipt.queued) await loadSnapshot(false) // the turn had already ended: the text was sent as a new turn
       await refreshQueue()
     } catch {
+      if (oversizedUploadId) void deleteUpload(client, oversizedUploadId).catch(() => undefined)
       setMessage(text)
       setError('Não foi possível pôr a mensagem na fila.')
     }
@@ -1487,9 +1562,10 @@ export function ChatPage() {
     return false
   }
 
-  async function sendNow(text: string, queueId?: string) {
+  async function sendNow(text: string, queueId?: string, queuedAttachments?: MessageAttachment[]) {
     const clean = text.trim()
-    if (!clean || queueBusy) return
+    const hasQueuedAttachments = Boolean(queueId && queuedAttachments && queuedAttachments.length > 0)
+    if ((!clean && !hasQueuedAttachments) || queueBusy) return
     if (!running && !queueId) {
       setMessage('')
       await submit(clean, true)
@@ -1500,6 +1576,21 @@ export function ChatPage() {
       await stop({ keepSubagents: true })
       if (!(await waitUntilStopped())) {
         setError('O turno ainda está rodando; a mensagem não foi enviada. Tente de novo quando ele parar.')
+        return
+      }
+      if (queueId && hasQueuedAttachments) {
+        // Preserve already-promoted workspace attachments atomically via /queue/{id}/defer.
+        try {
+          await deferConversationQueuedInput(client, conversationId, queueId)
+        } catch (caught) {
+          if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
+            setError('O agente já leu esta mensagem.')
+            return
+          }
+          throw caught
+        }
+        await loadSnapshot(false)
+        window.dispatchEvent(new Event('orin:conversations-updated'))
         return
       }
       if (queueId) {
@@ -1530,10 +1621,12 @@ export function ChatPage() {
       setPendingUserMessage(null)
       setError('Não foi possível enviar agora. A mensagem continua com você.')
       // The text is not lost: back in an empty composer, or else queued again behind what the person is typing.
-      if (composerTextRef.current.trim()) {
-        await enqueueMessage(client, conversationId, clean).catch(() => setError('Não foi possível guardar a mensagem. Ela não foi enviada.'))
-      } else {
-        setMessage(clean)
+      if (!hasQueuedAttachments && clean) {
+        if (composerTextRef.current.trim()) {
+          await enqueueMessage(client, conversationId, clean).catch(() => setError('Não foi possível guardar a mensagem. Ela não foi enviada.'))
+        } else {
+          setMessage(clean)
+        }
       }
     } finally {
       setQueueBusy(false)
@@ -2559,6 +2652,7 @@ export function ChatPage() {
                     events={unclaimedEvents}
                     conversationId={conversationId}
                     client={client}
+                    userInitial={userInitial}
                     defaultProvider={effectiveChatProvider ?? undefined}
                     defaultModelId={effectiveChatModelId || undefined}
                     models={chatModelsByProvider}
@@ -2893,10 +2987,10 @@ export function ChatPage() {
           onPreview={setPreviewReference}
         />
         <QueuePanel
-          items={queue}
+          items={visibleQueue}
           busy={queueBusy}
           onRemove={(queueId) => { void removeQueued(client, conversationId, queueId).then(refreshQueue).catch(() => setError('Não foi possível tirar da fila.')) }}
-          onSendNow={(item) => { void sendNow(item.content, item.queueId) }}
+          onSendNow={(item) => { void sendNow(item.content, item.queueId, item.attachments) }}
           onEdit={(item) => {
             setQueue((current) => current.filter((q) => q.queueId !== item.queueId))
             setMessage(item.content)
@@ -2933,16 +3027,6 @@ export function ChatPage() {
           onRunCommand={(text) => void submit(text)}
           onQueue={() => void queueMessage()}
           onSendNow={() => void sendNow(message)}
-          queuedCount={queue.length}
-          queuedPreview={queue[0]?.content}
-          onInterruptAndResend={() => {
-            const first = queue[0]
-            if (first) {
-              void sendNow(first.content, first.queueId)
-            } else if (message.trim()) {
-              void sendNow(message)
-            }
-          }}
           onOpenRewind={() => void openRewind()}
           codeMode={conversationMode}
           conversationMode={conversationMode}

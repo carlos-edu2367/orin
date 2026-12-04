@@ -19,6 +19,7 @@ class Store:
         self.blocked: list[str] = []
         self.steps: list[tuple[str, dict]] = []
         self.deltas: list[str] = []
+        self.life_events: list[tuple[str, dict]] = []
 
     def load(self, turn_id):
         return self.turn
@@ -27,7 +28,7 @@ class Store:
         return [{"role": "user", "content": "start"}]
 
     def lifecycle(self, turn, state, **payload):
-        pass
+        self.life_events.append((state, dict(payload)))
 
     def delta(self, turn, text):
         self.deltas.append(text)
@@ -116,3 +117,26 @@ def test_a_queued_input_step_replays_as_a_user_message() -> None:
     projected = transcript.project(steps, "openrouter")
     assert projected[-1] == {"role": "user", "content": "also do X"}
     assert transcript.STEP_QUEUED_INPUT in transcript.STEP_KINDS
+
+
+def test_queued_input_with_attachments_injects_marker_and_emits_attachments_in_lifecycle() -> None:
+    att = {
+        "path": ".orin/uploads/bug.png",
+        "original_name": "bug.png",
+        "media_type": "image/png",
+        "kind": "image",
+        "bytes": 2048,
+    }
+    store = Store([{"queue_id": "q-att", "content": "", "attachments": [att]}])
+    provider = ToolThenText()
+    result = _runtime(store, provider).run("t")
+    assert result.state == "completed" and result.queued_turn_count == 1
+    user_msgs = [m for m in provider.requests[1]["messages"] if m.get("role") == "user"]
+    assert any("bug.png" in str(m.get("content")) for m in user_msgs)
+    queued_steps = [payload for kind, payload in store.steps if kind == transcript.STEP_QUEUED_INPUT]
+    assert len(queued_steps) == 1
+    assert queued_steps[0]["attachments"] == [att]
+    queued_life = [payload for state, payload in store.life_events if state == "queued_input"]
+    assert len(queued_life) == 1
+    assert queued_life[0]["queue_id"] == "q-att"
+    assert queued_life[0]["attachments"] == [att]

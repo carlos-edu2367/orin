@@ -2600,9 +2600,12 @@ class TurnSession:
         if state == "queued_input":
             queued_payload: dict[str, object] = {
                 **base,
-                "queued_text": str(payload.get("queued_text") or "")[:2000],
+                "queued_text": str(payload.get("queued_text") or "")[:16000],
                 "queue_id": payload.get("queue_id"),
             }
+            raw_atts = payload.get("attachments")
+            if isinstance(raw_atts, list) and raw_atts:
+                queued_payload["attachments"] = raw_atts
             if payload.get("origin"):
                 queued_payload["origin"] = str(payload["origin"])
             if payload.get("origin_conversation_id"):
@@ -4194,18 +4197,26 @@ class TurnSession:
             if not items:
                 continue
             from agentos.agentic.tools.orin.session_delivery import format_friend_injected_text
+            from agentos.conversations.chat import _normalize_queue_attachments, format_queued_attachments_note
 
+            ws_root = self.turn.get("workspace_root_path") or getattr(
+                getattr(self, "workspace", None), "root", None
+            )
+            provider_name = str(self.turn.get("provider") or "")
+            model_name = str(self.turn.get("model_id") or "")
             for item in items:
                 text = str((item or {}).get("content") or "").strip()
+                attachments = _normalize_queue_attachments((item or {}).get("attachments"))
                 queue_id = str((item or {}).get("queue_id") or "")
                 origin = str((item or {}).get("origin") or "user").strip().lower() or "user"
                 origin_cid = (item or {}).get("origin_conversation_id") or None
-                if not text:
+                if not text and not attachments:
                     continue
+                hook_prompt = text or ", ".join(str(a["original_name"]) for a in attachments)
                 decision = None
                 if bus is not None:
                     try:
-                        decision = bus.emit(HookEvent.USER_PROMPT_SUBMIT, prompt=text)
+                        decision = bus.emit(HookEvent.USER_PROMPT_SUBMIT, prompt=hook_prompt)
                     except Exception:  # noqa: BLE001 - lifecycle never breaks a turn
                         decision = None
                 if decision is not None and (decision.blocked or decision.stop):
@@ -4231,7 +4242,18 @@ class TurnSession:
                     for entry in (decision.additional_context if decision is not None else [])
                     if entry
                 ]
-                injected_text = format_friend_injected_text(text) if origin == "friend" else text
+                base_injected = format_friend_injected_text(text) if origin == "friend" else text
+                attachment_note = (
+                    format_queued_attachments_note(
+                        attachments,
+                        workspace_root=ws_root,
+                        provider=provider_name,
+                        model_id=model_name,
+                    )
+                    if attachments
+                    else ""
+                )
+                injected_text = f"{base_injected}{attachment_note}" if base_injected else attachment_note.lstrip()
                 content = (
                     f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}"
                     if extra
@@ -4239,7 +4261,10 @@ class TurnSession:
                 )
                 texts.append(content)
                 step_payload: dict[str, object] = {"content": injected_text}
-                life_kwargs: dict[str, object] = {"queued_text": text[:2000], "queue_id": queue_id}
+                life_kwargs: dict[str, object] = {"queued_text": text[:16000], "queue_id": queue_id}
+                if attachments:
+                    step_payload["attachments"] = attachments
+                    life_kwargs["attachments"] = attachments
                 if origin == "friend":
                     step_payload["origin"] = "friend"
                     if origin_cid:

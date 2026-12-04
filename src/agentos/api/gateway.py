@@ -284,7 +284,8 @@ class UpdateMemoryRequest(_RequestModel):
 
 
 class QueueConversationInputRequest(_RequestModel):
-    message: str = Field(min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
+    attachments: list[str] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
 
 
 class SendConversationAgentMessageRequest(_RequestModel):
@@ -404,6 +405,7 @@ class OmniRouteRuntimeActionRequest(_RequestModel):
 class AgentRuntimeSettingsRequest(_RequestModel):
     max_iterations: int | None = Field(default=None, ge=1)
     subagent_max_iterations: int | None = Field(default=None, ge=1)
+    cli_max_processes: int | None = Field(default=None, ge=1)
 
 
 class CodeModeSettingsRequest(_RequestModel):
@@ -2057,10 +2059,28 @@ def create_app(services: ApiServices) -> FastAPI:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             services.security.authorize(principal, action="conversation.send", resource_id=conversation_id, purpose="conversation.queue")
+            require_content(payload.message, payload.attachments)
             idempotency = _idempotency(request)
-            result = require_port(services.conversation_application).enqueue(  # type: ignore[union-attr]
-                principal.user_id, conversation_id, payload.message, idempotency,
-            )
+            attachments: list[dict[str, object]] = []
+            workspace_id = conversation_id
+            if payload.attachments:
+                workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
+                attachments = promote(workspace_id, principal, payload.attachments)
+            app_port = require_port(services.conversation_application)
+            try:
+                if attachments:
+                    result = app_port.enqueue(  # type: ignore[union-attr]
+                        principal.user_id, conversation_id, payload.message, idempotency,
+                        attachments=attachments,
+                    )
+                else:
+                    result = app_port.enqueue(  # type: ignore[union-attr]
+                        principal.user_id, conversation_id, payload.message, idempotency,
+                    )
+            except Exception:
+                if attachments:
+                    discard_promoted(workspace_for(workspace_id, principal), attachments)
+                raise
             return JSONResponse(_jsonable(result), status_code=201)
 
         return await run_in_threadpool(_sync)
@@ -3330,7 +3350,11 @@ def create_app(services: ApiServices) -> FastAPI:
     def get_agent_runtime_settings(request: Request) -> JSONResponse:
         principal = principal_for(request)
         services.security.authorize(principal, action="runtime.inspect", resource_id="agentic", purpose="runtime.inspect")
-        return JSONResponse(_require_port(services.agentic_runtime).get(principal.user_id))
+        port = _require_port(services.agentic_runtime)
+        result = dict(port.get(principal.user_id))
+        if hasattr(port, "effective_cli_max_processes"):
+            result["effective_cli_max_processes"] = port.effective_cli_max_processes(principal.user_id)
+        return JSONResponse(result)
 
     @app.put("/v1/runtime/settings")
     def update_agent_runtime_settings(payload: AgentRuntimeSettingsRequest, request: Request) -> JSONResponse:
@@ -3338,18 +3362,45 @@ def create_app(services: ApiServices) -> FastAPI:
         services.security.authorize(principal, action="runtime.configure", resource_id="agentic", purpose="runtime.configure")
         _idempotency(request)
         port = _require_port(services.agentic_runtime)
+        extra_kwargs: dict[str, int | None] = {}
         if "subagent_max_iterations" in payload.model_fields_set:
+            extra_kwargs["subagent_max_iterations"] = payload.subagent_max_iterations
+        if "cli_max_processes" in payload.model_fields_set:
+            extra_kwargs["cli_max_processes"] = payload.cli_max_processes
+        saved: dict[str, int | None] | None = None
+        if extra_kwargs:
             try:
-                return JSONResponse(
-                    port.set_max_iterations(
-                        principal.user_id,
-                        payload.max_iterations,
-                        subagent_max_iterations=payload.subagent_max_iterations,
-                    )
-                )
+                saved = dict(port.set_max_iterations(principal.user_id, payload.max_iterations, **extra_kwargs))
             except TypeError:
-                pass
-        return JSONResponse(port.set_max_iterations(principal.user_id, payload.max_iterations))
+                if "subagent_max_iterations" in extra_kwargs:
+                    try:
+                        saved = dict(
+                            port.set_max_iterations(
+                                principal.user_id,
+                                payload.max_iterations,
+                                subagent_max_iterations=extra_kwargs["subagent_max_iterations"],
+                            )
+                        )
+                    except TypeError:
+                        saved = None
+        if saved is None:
+            saved = dict(port.set_max_iterations(principal.user_id, payload.max_iterations))
+        if "cli_max_processes" in payload.model_fields_set:
+            from agentos.providers.cli_queue import sync_cli_slot_limit
+
+            effective_cli = (
+                port.effective_cli_max_processes(principal.user_id)
+                if hasattr(port, "effective_cli_max_processes")
+                else payload.cli_max_processes
+            )
+            sync_cli_slot_limit(
+                effective_cli,
+                settings_path=getattr(port, "_path", None),
+                user_id=principal.user_id,
+            )
+        if hasattr(port, "effective_cli_max_processes"):
+            saved["effective_cli_max_processes"] = port.effective_cli_max_processes(principal.user_id)
+        return JSONResponse(saved)
 
     @app.get("/v1/code-mode/settings")
     def get_code_mode_settings(request: Request) -> JSONResponse:
@@ -3957,11 +4008,12 @@ def create_app(services: ApiServices) -> FastAPI:
                     events = await run_in_threadpool(
                         lambda: poll_global_events_batch(engine, principal.user_id, cursors)
                     )
-                    for item in events:
+                    if events:
                         ok = await run_in_threadpool(_still_authorized)
                         if not ok:
                             return
-                        yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
+                        for item in events:
+                            yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
                 hb_payload = {
                     "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
                     "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,

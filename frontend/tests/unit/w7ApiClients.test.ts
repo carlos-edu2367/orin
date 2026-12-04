@@ -85,7 +85,12 @@ describe('W7 session tools client', () => {
       { body: { stopped: true, tasks: [] } },
       { body: { enabled: true, lines: ['a', 'b', 'c', 'd', 'e', 'f'], error: null } },
     ])
-    expect(await enqueueMessage(api, 'chat_1', 'next')).toEqual({ queued: true, queueId: 'q1', turnId: null })
+    expect(await enqueueMessage(api, 'chat_1', 'next')).toEqual({
+      queued: true,
+      queueId: 'q1',
+      turnId: null,
+      attachments: [],
+    })
     expect(calls[0].headers.get('Idempotency-Key')).toBeTruthy()
     const context = await getContext(api, 'chat_1')
     expect(context.categories).toEqual([{ key: 'tools', tokens: 200 }, { key: 'free', tokens: 0 }])

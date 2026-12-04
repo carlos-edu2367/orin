@@ -90,4 +90,39 @@ describe('RuntimeSettingsPage', () => {
       delete (window as { orinDesktop?: unknown }).orinDesktop
     }
   })
+
+  it('exibe o teto padrão de 24 processos CLI e permite alterar o limite ou marcar sem limite', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ max_iterations: null, effective_cli_max_processes: 24 }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ autonomy: 'approval_required', system_notifications: false, monitoring_enabled: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ installation_kind: 'development', current_version: '0.1.12', installed_versions: [], latest_release: null, latest_release_error: null, checked_at: '2026-08-14T00:00:00Z' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ max_iterations: null, cli_max_processes: 32, effective_cli_max_processes: 32 }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ max_iterations: null, cli_max_processes: null, effective_cli_max_processes: null }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+
+    render(<MemoryRouter><RuntimeSettingsPage client={client(fetchImpl)} /></MemoryRouter>)
+
+    const cliInput = await screen.findByTestId('cli-max-processes-input') as HTMLInputElement
+    const cliUnlimited = screen.getByTestId('cli-max-processes-unlimited-toggle') as HTMLInputElement
+    expect(cliInput.value).toBe('24')
+    expect(cliUnlimited).not.toBeChecked()
+
+    fireEvent.change(cliInput, { target: { value: '32' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar limite' }))
+
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(4))
+    expect(JSON.parse(String(fetchImpl.mock.calls[3][1]?.body))).toEqual({
+      max_iterations: null,
+      cli_max_processes: 32,
+    })
+
+    fireEvent.click(cliUnlimited)
+    expect(cliInput).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar limite' }))
+
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(5))
+    expect(JSON.parse(String(fetchImpl.mock.calls[4][1]?.body))).toEqual({
+      max_iterations: null,
+      cli_max_processes: null,
+    })
+  })
 })

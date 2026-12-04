@@ -4,6 +4,7 @@ import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
+import { MessageAttachments } from './MessageAttachments'
 import { useTheme } from '../../app/ThemeContext'
 import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
@@ -19,10 +20,12 @@ import { rewindTurn, type ConversationMode } from '../../api/conversations'
 import type { ProviderModel, ProviderName } from '../../api/providers'
 import { WorkspaceFileCard, type WorkspaceFilePreviewHandler } from './WorkspaceFileCard'
 import {
+  extractQueuedInputAttachments,
   formatTurnWorkDuration,
   isFriendQueuedInputEvent,
   isMergeEvent,
   isSubagentCoordinationOrWaitEvent,
+  isUserQueuedInputEvent,
   isWaitingModelEvent,
   summarizeActivities,
 } from './activitySummary'
@@ -59,6 +62,7 @@ export type TurnTimelineProps = {
   events?: ConversationActivityEvent[]
   conversationId?: string
   client?: ApiClient
+  userInitial?: string
   defaultProvider?: ProviderName
   defaultModelId?: string
   models?: Partial<Record<ProviderName, ProviderModel[]>>
@@ -729,6 +733,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   events,
   conversationId,
   client,
+  userInitial = 'V',
   defaultProvider,
   defaultModelId,
   models,
@@ -841,6 +846,19 @@ export const TurnTimeline = memo(function TurnTimeline({
             endedAt: lastEv.endedAt ?? lastEv.occurredAt,
           },
           group,
+        }
+      }
+      if (firstEv && isUserQueuedInputEvent(firstEv)) {
+        const queueId = typeof firstEv.payload?.queue_id === 'string' ? firstEv.payload.queue_id : undefined
+        const content = typeof firstEv.payload?.queued_text === 'string' ? firstEv.payload.queued_text.trim() : ''
+        const attachments = extractQueuedInputAttachments(firstEv)
+        return {
+          id: `user-msg:${queueId ?? firstEv.eventId}`,
+          kind: 'user_message' as const,
+          content,
+          attachments,
+          ...(queueId ? { queueId } : {}),
+          ...(firstEv.occurredAt ? { occurredAt: firstEv.occurredAt } : {}),
         }
       }
       return {
@@ -1257,6 +1275,32 @@ export const TurnTimeline = memo(function TurnTimeline({
 
     if (first.toolPermission) {
       return renderToolPermissionTimelineNode(first, group)
+    }
+
+    if (isUserQueuedInputEvent(first)) {
+      const content = typeof first.payload?.queued_text === 'string' ? first.payload.queued_text.trim() : ''
+      const attachments = extractQueuedInputAttachments(first)
+      const queueId = typeof first.payload?.queue_id === 'string' ? first.payload.queue_id : undefined
+      return (
+        <article
+          className="bubble bubble--user bubble--queued-delivered"
+          data-testid="queued-user-message"
+          data-queue-id={queueId}
+        >
+          <span className="chat__user-avatar" data-testid="user-message-avatar" aria-hidden="true">
+            {userInitial}
+          </span>
+          {content && <p>{content}</p>}
+          {attachments.length > 0 && conversationId && (
+            <MessageAttachments
+              conversationId={conversationId}
+              items={attachments}
+              client={client}
+              onPreview={onPreview}
+            />
+          )}
+        </article>
+      )
     }
 
     if (isFriendQueuedInputEvent(first)) {
@@ -1693,6 +1737,31 @@ export const TurnTimeline = memo(function TurnTimeline({
               }
             }
             idx = lookahead
+            continue
+          }
+          if (item.kind === 'user_message') {
+            timelineNodes.push(
+              <article
+                key={item.id}
+                className="bubble bubble--user bubble--queued-delivered"
+                data-testid="queued-user-message"
+                data-queue-id={item.queueId}
+              >
+                <span className="chat__user-avatar" data-testid="user-message-avatar" aria-hidden="true">
+                  {userInitial}
+                </span>
+                {item.content && <p>{item.content}</p>}
+                {item.attachments.length > 0 && conversationId && (
+                  <MessageAttachments
+                    conversationId={conversationId}
+                    items={item.attachments}
+                    client={client}
+                    onPreview={onPreview}
+                  />
+                )}
+              </article>,
+            )
+            idx += 1
             continue
           }
           if (item.kind === 'thought') {

@@ -297,16 +297,23 @@ export function Composer({
   function submit(event: FormEvent) {
     event.preventDefault()
     if (disabled || !canSend || (!value.trim() && attachments.length === 0)) return
-    if (running && !slashText) return
+    if (running) {
+      if (shellMode || slashText) {
+        onSubmit()
+      } else if (onQueue) {
+        onQueue()
+      }
+      return
+    }
     onSubmit()
   }
 
-  /** The Enter path: while a turn runs a `!command` or `/command` routes to submit and other text is queued; otherwise it is sent. */
+  /** The Enter path: while a turn runs a `!command` or `/command` routes to submit and other text/attachments are queued; otherwise it is sent. */
   function sendTyped() {
     if (running) {
       // W7: `!command` and `/command` (including `/btw <question>`) route to onSubmit instead of being dropped by the queue.
       if (shellMode || slashText) onSubmit()
-      else if (onQueue && value.trim()) onQueue()
+      else if (onQueue && canSend && (value.trim() || attachments.length > 0)) onQueue()
       return
     }
     if (!canSend) return
@@ -778,6 +785,34 @@ export function Composer({
                 aria-label="Enviar pergunta paralela /btw"
                 title="Enviar pergunta paralela /btw (Enter)"
                 disabled={disabled || !canSend}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  width="15"
+                  height="15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M14.5 1.5 7.2 8.8" />
+                  <path d="m14.5 1.5-4.6 13-2.7-5.7-5.7-2.7 13-4.6Z" />
+                </svg>
+              </button>
+            )}
+            {running && !btwMode && !slashText && !shellMode && onQueue && (value.trim().length > 0 || attachments.length > 0) && (
+              <button
+                type="button"
+                className="composer__action composer__action--send composer__action--queue"
+                data-testid="composer-queue-send"
+                aria-label="Enfileirar mensagem"
+                title="Enviar para a fila (Enter)"
+                disabled={disabled || !canSend}
+                onClick={() => {
+                  if (!disabled && canSend) onQueue()
+                }}
               >
                 <svg
                   aria-hidden="true"

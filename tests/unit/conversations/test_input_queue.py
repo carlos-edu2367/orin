@@ -349,3 +349,77 @@ def test_a_queued_text_a_hook_refused_is_not_kept_in_the_database() -> None:
     with store._engine.connect() as connection:
         rows = connection.execute(select(conversation_input_queue.c.state, conversation_input_queue.c.content)).all()
     assert [(state, content) for state, content in rows] == [("blocked", BLOCKED_PROMPT_PLACEHOLDER)]
+
+
+def test_queued_inputs_persist_claim_promote_and_defer_with_attachments() -> None:
+    from agentos.persistence.postgres.schema import conversation_message_attachments
+
+    store = _store()
+    turn = _running_turn(store)
+    conversation_id = str(turn["conversation_id"])
+    app = ChatApplication(store)
+
+    att_a = {
+        "path": ".orin/uploads/shot.png",
+        "original_name": "shot.png",
+        "media_type": "image/png",
+        "kind": "image",
+        "bytes": 1234,
+    }
+    att_b = {
+        "path": ".orin/uploads/spec.pdf",
+        "original_name": "spec.pdf",
+        "media_type": "application/pdf",
+        "kind": "pdf",
+        "bytes": 4567,
+    }
+
+    # Attachment-only queued message is allowed and listed with its attachments.
+    first = app.enqueue("u", conversation_id, "", "k-att-1", attachments=[att_a])
+    assert first["queued"] is True
+    assert first["attachments"] == [att_a]
+
+    # Text + attachment queued message is also persisted.
+    second = app.enqueue("u", conversation_id, "confira o pdf", "k-att-2", attachments=[att_b])
+    assert second["queued"] is True
+    assert second["attachments"] == [att_b]
+
+    listed = store.queued_inputs(conversation_id, "u")
+    assert len(listed) == 2
+    assert listed[0]["content"] == ""
+    assert listed[0]["attachments"] == [att_a]
+    assert listed[1]["content"] == "confira o pdf"
+    assert listed[1]["attachments"] == [att_b]
+
+    # Deferring the first item promotes it into a new turn with its attachment intact.
+    deferred = app.defer_queued_input_to_next_turn("u", conversation_id, str(first["queue_id"]))
+    assert deferred["deferred"] is True
+    with store._engine.connect() as conn:
+        deferred_user_msg = conn.execute(
+            select(conversation_turns.c.user_message_id).where(
+                conversation_turns.c.turn_id == deferred["turn_id"]
+            )
+        ).scalar_one()
+        deferred_atts = conn.execute(
+            select(conversation_message_attachments.c.original_name).where(
+                conversation_message_attachments.c.message_id == deferred_user_msg
+            )
+        ).scalars().all()
+    assert deferred_atts == ["shot.png"]
+
+    # Promoting remaining queued inputs after turn completion preserves attachments too.
+    store.finish(turn)
+    promoted = app.promote_queued_inputs(conversation_id, "u", source_turn_id=str(turn["turn_id"]))
+    assert promoted is not None
+    with store._engine.connect() as conn:
+        promoted_user_msg = conn.execute(
+            select(conversation_turns.c.user_message_id).where(
+                conversation_turns.c.turn_id == promoted.turn_id
+            )
+        ).scalar_one()
+        promoted_atts = conn.execute(
+            select(conversation_message_attachments.c.original_name).where(
+                conversation_message_attachments.c.message_id == promoted_user_msg
+            )
+        ).scalars().all()
+    assert promoted_atts == ["spec.pdf"]
