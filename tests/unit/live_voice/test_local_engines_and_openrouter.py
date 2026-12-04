@@ -219,10 +219,10 @@ def test_openrouter_speech_prefers_mp3_and_falls_back_to_pcm() -> None:
         return httpx.Response(200, content=b"ID3mp3", headers={"content-type": "audio/mpeg"})
 
     transport = httpx.MockTransport(handler)
-    audio, encoding, _ = synthesize_openrouter_speech(OPENROUTER, "Oi", model_id="elevenlabs/eleven-v3", voice="adam", instructions="calmo", speed=1.3, transport=transport)
+    audio, encoding, _ = synthesize_openrouter_speech(OPENROUTER, "Oi", model_id="elevenlabs/eleven-v3", voice="adam", language="pt-BR", instructions="calmo", speed=1.3, transport=transport)
     assert (audio, encoding) == (b"ID3mp3", "mp3")
     assert bodies[0]["model"] == "elevenlabs/eleven-v3" and bodies[0]["language_code"] == "pt" and "português do Brasil (pt-BR)" in bodies[0]["instructions"]
-    audio, encoding, rate = synthesize_openrouter_speech(OPENROUTER, "Oi", model_id="google/gemini-3.8-flash-tts", voice="Kore", instructions="calmo", transport=transport)
+    audio, encoding, rate = synthesize_openrouter_speech(OPENROUTER, "Oi", model_id="google/gemini-3.8-flash-tts", voice="Kore", language="pt-BR", instructions="calmo", transport=transport)
     assert (encoding, rate, len(audio)) == ("pcm16", 24000, 200)
     assert "calmo" in bodies[-1]["instructions"] and "português do Brasil (pt-BR)" in bodies[-1]["instructions"]
 
@@ -231,6 +231,7 @@ def test_openrouter_transcription_sends_base64_wav() -> None:
     seen: dict[str, Any] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
+        seen.clear()
         seen.update(json.loads(request.read()))
         return httpx.Response(200, json={"text": " Tudo certo! ", "usage": {"seconds": 1}})
 
@@ -240,6 +241,9 @@ def test_openrouter_transcription_sends_base64_wav() -> None:
     assert seen["model"] == "openai/whisper-large-v3-turbo"
     assert seen["input_audio"]["format"] == "wav"
     assert base64.b64decode(seen["input_audio"]["data"])[:4] == b"RIFF"
+    assert "language" not in seen
+
+    transcribe_openrouter(OPENROUTER, pcm, sample_rate=16000, language="pt-BR", transport=httpx.MockTransport(handler))
     assert seen["language"] == "pt"
 
 
@@ -325,6 +329,7 @@ def test_openrouter_speech_passes_previous_text_and_retries_unknown_fields() -> 
         "Claro!",
         model_id="elevenlabs/eleven-v3",
         voice="adam",
+        language="pt-BR",
         previous_text="Como posso ajudar você hoje?",
         transport=transport,
     )
@@ -388,6 +393,7 @@ def test_openrouter_speech_retry_cascade_preserves_instructions_when_extra_field
         "Claro, vou verificar isso agora.",
         model_id="elevenlabs/eleven-multilingual-v2",
         voice="sarah",
+        language="pt-BR",
         previous_text="Olá, como posso ajudar?",
         transport=transport,
     )

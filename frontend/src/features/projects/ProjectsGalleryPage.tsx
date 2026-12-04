@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { type ApiClient, createBrowserApiClient } from '../../api/client'
-import { ensureFriendConversation } from '../../api/conversations'
 import { createProject, listProjectSidebar, type ProjectSidebarItem } from '../../api/projects'
 import { OrinActivityCenter } from '../../components/OrinActivityCenter'
 import { useInsideWorkspaceShell, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
 import { WorkspaceNavigation } from './WorkspaceNavigation'
+import { usePulseLive } from '../pulse/PulseLiveContext'
+import { openPulseConversation } from '../pulse/pulseNavigation'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
 
 export type ProjectsGalleryPageProps = {
@@ -125,12 +126,14 @@ export function ProjectsGalleryPage({ client }: ProjectsGalleryPageProps) {
   }
 
   const inWorkspaceShell = useInsideWorkspaceShell()
+  const { primaryPulse } = usePulseLive()
   const startVoiceFromGallery = useCallback(() => {
     window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
-    void ensureFriendConversation(apiClient)
-      .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
-      .catch(() => navigate('/?mode=friend'))
-  }, [apiClient, navigate])
+    void openPulseConversation(apiClient, navigate, {
+      primaryPulseId: primaryPulse?.pulse_id,
+      liveVoice: true,
+    })
+  }, [apiClient, navigate, primaryPulse?.pulse_id])
   const galleryShellSlots = useMemo(
     () => (inWorkspaceShell ? { onStartVoice: startVoiceFromGallery } : null),
     [inWorkspaceShell, startVoiceFromGallery],

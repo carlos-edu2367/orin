@@ -1,0 +1,115 @@
+{
+  "schema_version": "1.0",
+  "name": "Orin Server",
+  "slug": "orin-server",
+  "version": "1.0.0",
+  "category": "AI Workspace",
+  "description": "Self-hosted multi-profile Orin AI workspace server with unified combined runtime, per-profile sandbox isolation, magic invite links, and Shared AI Pool.",
+  "documentation": "https://github.com/carlos-edu2367/orin/blob/main/docs/orin-1.0/02-SERVIDOR-VPS-E-SEGURANCA-MULTIPERFIL.md",
+  "tags": [
+    "ai",
+    "agents",
+    "workspace",
+    "self-hosted",
+    "multi-user"
+  ],
+  "ports": [
+    {
+      "container": 49200,
+      "protocol": "http",
+      "healthcheck": "/healthz"
+    }
+  ],
+  "volumes": [
+    {
+      "name": "orin_data",
+      "mount": "/var/lib/orin/data",
+      "description": "SQLite database, backups, master key, and per-profile workspaces"
+    },
+    {
+      "name": "orin_config",
+      "mount": "/var/lib/orin/config",
+      "description": "Server configuration (orin.env)"
+    }
+  ],
+  "environment": [
+    {
+      "key": "ORIN_PUBLIC_URL",
+      "description": "Public HTTPS URL assigned by Coolify (e.g. https://orin.yourdomain.com)",
+      "required": true,
+      "default": "${SERVICE_FQDN_ORIN}"
+    },
+    {
+      "key": "ORIN_MODE",
+      "description": "Enables multi-profile server authentication and isolation",
+      "required": true,
+      "default": "server"
+    },
+    {
+      "key": "AGENTOS_ENV",
+      "description": "Production runtime environment",
+      "required": true,
+      "default": "production"
+    },
+    {
+      "key": "LOCALHOST_TRUST_ENABLED",
+      "description": "Must always be false in server deployments",
+      "required": true,
+      "default": "false"
+    },
+    {
+      "key": "ORIN_BACKEND_HOST",
+      "description": "Internal container bind address",
+      "required": false,
+      "default": "0.0.0.0"
+    },
+    {
+      "key": "ORIN_BACKEND_PORT",
+      "description": "Internal HTTP/SSE/WS listen port",
+      "required": false,
+      "default": "49200"
+    },
+    {
+      "key": "ORIN_TRUSTED_PROXIES",
+      "description": "Trusted reverse-proxy CIDR ranges",
+      "required": false,
+      "default": "127.0.0.1,10.0.0.0/8,172.16.0.0/12"
+    },
+    {
+      "key": "ORIN_SANDBOX_MODE",
+      "description": "Per-profile sandbox backend (auto, bwrap, podman)",
+      "required": false,
+      "default": "auto"
+    },
+    {
+      "key": "ORIN_REQUIRE_SANDBOX",
+      "description": "Fail closed if sandbox isolation is unavailable",
+      "required": false,
+      "default": "1"
+    }
+  ],
+  "services": {
+    "orin": {
+      "image": "ghcr.io/carlos-edu2367/orin-server:latest",
+      "restart": "unless-stopped",
+      "ports": [
+        "49200"
+      ],
+      "volumes": [
+        "orin_data:/var/lib/orin/data",
+        "orin_config:/var/lib/orin/config"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "curl",
+          "-fsS",
+          "http://127.0.0.1:49200/healthz"
+        ],
+        "interval": "30s",
+        "timeout": "5s",
+        "retries": 3
+      }
+    }
+  }
+}

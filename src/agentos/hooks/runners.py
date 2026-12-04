@@ -56,30 +56,65 @@ class CallbackHookRunner:
 
 
 class CommandHookRunner:
-    def __init__(self, project_dir: Path, *, env_file: Path | None = None) -> None:
+    def __init__(self, project_dir: Path, *, env_file: Path | None = None, sandbox_runner: Any | None = None) -> None:
         self.project_dir = Path(project_dir)
         self.env_file = Path(env_file) if env_file is not None else None
+        self._sandbox_runner = sandbox_runner
+
+    def _sandbox_path_or_str(self, path: Path) -> str:
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        if sandbox_runner is not None:
+            map_fn = getattr(sandbox_runner, "host_to_sandbox_path", None)
+            if callable(map_fn):
+                try:
+                    return str(map_fn(path))
+                except Exception:
+                    pass
+        return str(path)
 
     def run(self, spec: HookSpec, payload: Mapping[str, Any]) -> HookRun:
         if spec.plugin_root:
             return self._run_plugin_hook(spec, payload)
-        env = dict(os.environ)
-        env["ORIN_PROJECT_DIR"] = str(self.project_dir)
-        env["CLAUDE_PROJECT_DIR"] = str(self.project_dir)
-        if spec.event is HookEvent.SESSION_START and self.env_file is not None:
-            try:
-                self.env_file.parent.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                pass
-            env["ORIN_ENV_FILE"] = str(self.env_file)
-            env["CLAUDE_ENV_FILE"] = str(self.env_file)
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        if sandbox_runner is not None:
+            project_dir_value = self._sandbox_path_or_str(self.project_dir)
+            env: dict[str, str] = {
+                "ORIN_PROJECT_DIR": project_dir_value,
+                "CLAUDE_PROJECT_DIR": project_dir_value,
+            }
+            if spec.event is HookEvent.SESSION_START and self.env_file is not None:
+                try:
+                    self.env_file.parent.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+                env_file_value = self._sandbox_path_or_str(self.env_file)
+                env["ORIN_ENV_FILE"] = env_file_value
+                env["CLAUDE_ENV_FILE"] = env_file_value
         else:
-            env.pop("ORIN_ENV_FILE", None)
-            env.pop("CLAUDE_ENV_FILE", None)
-        result = run_shell_command(
-            spec.command, cwd=str(self.project_dir), env=env,
-            stdin_text=_payload_text(payload), timeout_seconds=spec.timeout,
-        )
+            from agentos.agentic.tools.shell.env import sanitize_untrusted_child_env
+
+            env = sanitize_untrusted_child_env(os.environ, extra_allow=("ORIN_PROJECT_DIR",))
+            env["ORIN_PROJECT_DIR"] = str(self.project_dir)
+            env["CLAUDE_PROJECT_DIR"] = str(self.project_dir)
+            if spec.event is HookEvent.SESSION_START and self.env_file is not None:
+                try:
+                    self.env_file.parent.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    pass
+                env["ORIN_ENV_FILE"] = str(self.env_file)
+                env["CLAUDE_ENV_FILE"] = str(self.env_file)
+            else:
+                env.pop("ORIN_ENV_FILE", None)
+                env.pop("CLAUDE_ENV_FILE", None)
+        run_kwargs: dict[str, Any] = {
+            "cwd": str(self.project_dir),
+            "env": env,
+            "stdin_text": _payload_text(payload),
+            "timeout_seconds": spec.timeout,
+        }
+        if sandbox_runner is not None:
+            run_kwargs["sandbox_runner"] = sandbox_runner
+        result = run_shell_command(spec.command, **run_kwargs)
         return HookRun(result.exit_code, result.stdout, result.stderr, result.timed_out, result.error)
 
     def _run_plugin_hook(self, spec: HookSpec, payload: Mapping[str, Any]) -> HookRun:
@@ -90,13 +125,25 @@ class CommandHookRunner:
             argv = resolve_argv(spec.command, install_path=Path(spec.plugin_root))
         except HookRejected as error:
             return HookRun(None, "", "", error=f"plugin hook refused: {error}"[:500])
-        env = {name: os.environ[name] for name in ENVIRONMENT_ALLOWLIST if name in os.environ}
-        env.update(dict(spec.plugin_env))
-        env["ORIN_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(self.project_dir)
-        result = run_shell_command(
-            argv, shell=False, cwd=str(self.project_dir), env=env,
-            stdin_text=_payload_text(payload), timeout_seconds=spec.timeout,
-        )
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        if sandbox_runner is not None:
+            project_dir_value = self._sandbox_path_or_str(self.project_dir)
+            env = dict(spec.plugin_env)
+            env["ORIN_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = project_dir_value
+        else:
+            env = {name: os.environ[name] for name in ENVIRONMENT_ALLOWLIST if name in os.environ}
+            env.update(dict(spec.plugin_env))
+            env["ORIN_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(self.project_dir)
+        run_kwargs: dict[str, Any] = {
+            "shell": False,
+            "cwd": str(self.project_dir),
+            "env": env,
+            "stdin_text": _payload_text(payload),
+            "timeout_seconds": spec.timeout,
+        }
+        if sandbox_runner is not None:
+            run_kwargs["sandbox_runner"] = sandbox_runner
+        result = run_shell_command(argv, **run_kwargs)
         return HookRun(result.exit_code, result.stdout, result.stderr, result.timed_out, result.error)
 
 

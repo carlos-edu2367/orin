@@ -3,6 +3,9 @@ import { invalidResponseError } from './errors'
 
 export const PROVIDER_NAMES = ['openai', 'openai-codex', 'anthropic', 'google-antigravity', 'openrouter', 'nvidia', 'opencode', 'omniroute', 'ollama'] as const
 export type ProviderName = (typeof PROVIDER_NAMES)[number]
+export const AUTO_PROVIDER = 'auto' as const
+export const AUTO_MODEL_ID = 'auto' as const
+export type SelectionProvider = ProviderName | typeof AUTO_PROVIDER
 
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
 export type EffortLevel = (typeof EFFORT_LEVELS)[number]
@@ -447,6 +450,7 @@ export type OnboardingStatus = {
   has_configured_provider: boolean
   configured_providers: string[]
   available_clis: string[]
+  shared_pool_available?: boolean
 }
 
 export function getOnboardingStatus(client: ApiClient, signal?: AbortSignal): Promise<OnboardingStatus> {
@@ -464,6 +468,7 @@ export function getOnboardingStatus(client: ApiClient, signal?: AbortSignal): Pr
         available_clis: Array.isArray(data.available_clis)
           ? data.available_clis.filter((item): item is string => typeof item === 'string')
           : [],
+        shared_pool_available: data.shared_pool_available === true,
       }
     },
   })

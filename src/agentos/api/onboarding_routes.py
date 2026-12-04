@@ -15,6 +15,7 @@ _CLI_CACHE_LOCK = threading.Lock()
 _CLI_CACHE_TS: float = 0.0
 _CLI_CACHE_VALUE: list[str] = []
 _CLI_CACHE_TTL_SECONDS = 30.0
+_NON_CHAT_PROVIDERS = frozenset({"brave", "brave_search", "elevenlabs", "cartesia", "groq_stt"})
 
 
 def _reset_cli_cache_for_tests() -> None:
@@ -67,17 +68,26 @@ def _probe_available_clis(services: Any) -> list[str]:
     return probed
 
 
-def _configured_providers_for_user(services: Any, user_id: str) -> list[str]:
-    engine = None
-    for attr in ("provider_configuration", "conversation_application"):
+def _engine_from_services(services: Any) -> Any:
+    for attr in ("provider_configuration", "conversation_application", "projects", "events"):
         port = getattr(services, attr, None)
         if port is None:
             continue
         store = getattr(port, "store", port)
         eng = getattr(store, "_engine", None) or getattr(port, "_engine", None)
         if eng is not None:
-            engine = eng
-            break
+            return eng
+    accounts = getattr(services, "accounts", None)
+    if accounts is not None:
+        users = getattr(accounts, "users", None)
+        eng = getattr(users, "_engine", None)
+        if eng is not None:
+            return eng
+    return None
+
+
+def _configured_providers_for_user(services: Any, user_id: str) -> list[str]:
+    engine = _engine_from_services(services)
     if engine is None:
         return []
     try:
@@ -91,9 +101,28 @@ def _configured_providers_for_user(services: Any, user_id: str) -> list[str]:
                     provider_configurations.c.enabled.is_(True),
                 )
             ).scalars().all()
-            return sorted({str(r) for r in rows if r})
+            return sorted(
+                {
+                    str(r)
+                    for r in rows
+                    if r and str(r).strip().lower() not in _NON_CHAT_PROVIDERS
+                }
+            )
     except Exception:
         return []
+
+
+def _has_usable_shared_chat_pool(services: Any, user_id: str) -> bool:
+    engine = _engine_from_services(services)
+    if engine is None:
+        return False
+    try:
+        from agentos.shared_pool.budget import SharedPoolBudgetService
+
+        status = SharedPoolBudgetService(engine).member_status(user_id)
+        return bool(status.get("ready", False))
+    except Exception:
+        return False
 
 
 def register_onboarding_routes(
@@ -114,17 +143,22 @@ def register_onboarding_routes(
                 purpose="onboarding.status",
             )
             configured = _configured_providers_for_user(services, principal.user_id)
+            shared_pool_available = _has_usable_shared_chat_pool(services, principal.user_id)
             if configured:
                 return {
                     "has_configured_provider": True,
                     "configured_providers": configured,
                     "available_clis": [],
+                    "shared_pool_available": shared_pool_available,
                 }
             available_clis = _probe_available_clis(services)
             return {
-                "has_configured_provider": bool(available_clis),
+                "has_configured_provider": bool(
+                    configured or available_clis or shared_pool_available
+                ),
                 "configured_providers": configured,
                 "available_clis": available_clis,
+                "shared_pool_available": shared_pool_available,
             }
 
         payload = await run_in_threadpool(_sync)

@@ -93,6 +93,7 @@ from agentos.agentic.tools.web.fetch import FetchTools
 from agentos.agentic.tools.web.search import WebSearchTools
 from agentos.agentic.tools.orin.audit import ToolAuditMixin
 from agentos.agentic.tools.orin.memory import MemoryTools
+from agentos.agentic.tools.orin.pulse import PulseAgentTools
 from agentos.agentic.tools.orin.recall_results import RecallEarlierResultsTools
 from agentos.agentic.tools.orin.skills_admin import SkillTools
 from agentos.agentic.tools.orin.disk_skills import DiskSkillTools
@@ -190,6 +191,7 @@ class AgentToolset(
     MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
     TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,
+    PulseAgentTools,
 ):
     """Builds the tool schemas and executes the model's calls.
 
@@ -290,6 +292,7 @@ class AgentToolset(
         browser_handoff_store: Any | None = None,
         initial_turn_tainted: bool = False,
         taint_policy: str = "audit",
+        sandbox_runner: Any | None = None,
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
@@ -329,6 +332,7 @@ class AgentToolset(
         self.conversation_id = str(conversation_id) if conversation_id else None
         self._conversation_id = self.conversation_id
         self._user_id = str(user_id).strip() or None if user_id is not None else None
+        self._sandbox_runner = sandbox_runner
         self._tool_activity_sink = tool_activity_sink
         self._execution_id = str(execution_id).strip() or None if execution_id else None
         self._agent_id = str(agent_id).strip() or None if agent_id else None

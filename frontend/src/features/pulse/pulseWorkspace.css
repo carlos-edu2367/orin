@@ -1,0 +1,987 @@
+/* frontend/src/features/pulse/pulseWorkspace.css
+   Estilos Liquid Glass para os componentes core do Workspace /pulse (Orin 1.0.0).
+   Usa exclusivamente tokens canonicos (--orin-*) para garantir contraste WCAG AA
+   nos 5 temas (dark, carbon, midnight, forest, light). */
+
+.pulse-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px 24px 40px;
+  color: var(--orin-text-primary);
+}
+
+.pulse-workspace__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.95fr);
+  gap: 20px;
+  align-items: start;
+}
+
+/* ==========================================================================
+   1. PulseSelectorBar
+   ========================================================================== */
+
+.pulse-selector-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pulse-selector-bar__pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pulse-selector-bar__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 8px;
+  font-size: 0.875rem;
+  font-weight: var(--orin-font-weight-medium);
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.pulse-selector-bar__pill:hover {
+  border-color: var(--orin-border-strong);
+  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
+}
+
+.pulse-selector-bar__pill:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-selector-bar__pill--active {
+  border-color: var(--orin-accent-border);
+  background: linear-gradient(
+    145deg,
+    rgb(var(--orin-accent-rgb) / 0.22),
+    var(--orin-glass-fill-elevated)
+  );
+  color: var(--orin-text-primary);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.pulse-selector-bar__pill-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-selector-bar__pill-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--orin-radius-pill);
+  background: var(--orin-accent);
+  color: var(--orin-accent-ink);
+  font-size: 0.72rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1;
+}
+
+.pulse-selector-bar__new-btn {
+  padding: 6px 12px;
+  font-size: 0.85rem;
+}
+
+.pulse-selector-bar__autonomy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+}
+
+.pulse-selector-bar__autonomy-label {
+  font-size: 0.78rem;
+  color: var(--orin-text-secondary);
+  white-space: nowrap;
+}
+
+.pulse-selector-bar__autonomy-select {
+  appearance: auto;
+  border: 0;
+  background: transparent;
+  color: var(--orin-text-primary);
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 8px;
+}
+
+.pulse-selector-bar__autonomy-select:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-selector-bar__autonomy-select option {
+  background: var(--orin-surface-3);
+  color: var(--orin-text-primary);
+}
+
+/* ==========================================================================
+   2. PulseHeroBanner
+   ========================================================================== */
+
+.pulse-hero {
+  position: relative;
+  overflow: hidden;
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pulse-hero__halo {
+  position: absolute;
+  inset: -40% -10% auto;
+  height: 220px;
+  z-index: 0;
+}
+
+.pulse-hero__main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.pulse-hero__identity {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.pulse-hero__avatar-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pulse-hero__info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pulse-hero__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-hero__name {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: -0.02em;
+  color: var(--orin-text-primary);
+  line-height: 1.2;
+}
+
+.pulse-hero__role {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--orin-text-secondary);
+  line-height: 1.45;
+}
+
+.pulse-hero__summary {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--orin-text-primary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-hero__summary-sep {
+  color: var(--orin-text-muted);
+}
+
+.pulse-hero__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-hero__action-btn {
+  font-size: 0.85rem;
+  padding: 8px 14px;
+}
+
+.pulse-hero__dev-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--orin-glass-border);
+  font-family: var(--orin-font-mono);
+  font-size: 0.76rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-hero__dev-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Badges reutilizaveis */
+
+.pulse-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-secondary);
+  font-size: 0.74rem;
+  font-weight: var(--orin-font-weight-medium);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.pulse-badge--accent {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+}
+
+.pulse-badge--success {
+  border-color: var(--orin-success-border);
+  background: var(--orin-success-bg);
+  color: var(--orin-success);
+}
+
+.pulse-badge--warn {
+  border-color: var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+  color: var(--orin-warn);
+}
+
+.pulse-badge--danger {
+  border-color: var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.pulse-badge--info {
+  border-color: var(--orin-glass-border);
+  background: var(--orin-info-bg);
+  color: var(--orin-info);
+}
+
+[data-theme="light"] .pulse-badge--success,
+[data-theme="light"] .pulse-badge--warn,
+[data-theme="light"] .pulse-badge--danger,
+[data-theme="light"] .pulse-badge--info {
+  color: var(--orin-text-primary);
+}
+
+/* ==========================================================================
+   3. PulseInitiativeFeed & PulseInitiativeCard
+   ========================================================================== */
+
+.pulse-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pulse-feed__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-feed__filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  font-size: 0.82rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+}
+
+.pulse-feed__filter-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-feed__filter-pill--active {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.pulse-feed__filter-count {
+  font-size: 0.72rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-feed__list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pulse-feed__empty {
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--orin-text-secondary);
+  font-size: 0.9rem;
+}
+
+.pulse-feed__load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.pulse-initiative-card {
+  position: relative;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pulse-initiative-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pulse-initiative-card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pulse-initiative-card__tokens {
+  font-family: var(--orin-font-mono);
+  font-size: 0.74rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-initiative-card__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+  line-height: 1.35;
+}
+
+.pulse-initiative-card__taint {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+  color: var(--orin-text-primary);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.pulse-initiative-card__taint-icon {
+  flex-shrink: 0;
+  color: var(--orin-warn);
+  margin-top: 1px;
+}
+
+.pulse-initiative-card__summary {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--orin-text-primary);
+}
+
+.pulse-initiative-card__summary p {
+  margin: 0 0 8px;
+}
+
+.pulse-initiative-card__summary p:last-child {
+  margin-bottom: 0;
+}
+
+.pulse-initiative-card__summary ul,
+.pulse-initiative-card__summary ol {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.pulse-initiative-card__summary code {
+  font-family: var(--orin-font-mono);
+  font-size: 0.82rem;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--orin-surface-translucent-strong);
+  color: var(--orin-mono-readable);
+}
+
+.pulse-initiative-card__summary a {
+  color: var(--orin-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pulse-initiative-card__why-now {
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-border-subtle);
+  background: var(--orin-surface-translucent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pulse-initiative-card__why-now-label {
+  font-size: 0.74rem;
+  font-weight: var(--orin-font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-initiative-card__why-now-text {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--orin-text-primary);
+  line-height: 1.45;
+}
+
+.pulse-initiative-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-initiative-card__meta-label {
+  font-size: 0.76rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-initiative-card__branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+  font-size: 0.76rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-initiative-card__branch code {
+  font-family: var(--orin-font-mono);
+  color: var(--orin-mono-readable);
+}
+
+.pulse-initiative-card__error {
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-text-primary);
+  font-size: 0.83rem;
+}
+
+.pulse-initiative-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.pulse-initiative-card__action-btn {
+  padding: 6px 12px;
+  font-size: 0.82rem;
+}
+
+.pulse-initiative-card__snooze-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.pulse-initiative-card__snooze-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 170px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pulse-initiative-card__snooze-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--orin-text-primary);
+  font-size: 0.83rem;
+  cursor: pointer;
+}
+
+.pulse-initiative-card__snooze-item:hover {
+  background: var(--orin-surface-hover);
+}
+
+.pulse-initiative-card__snooze-item:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+/* ==========================================================================
+   4. PulseObjectivesPanel
+   ========================================================================== */
+
+.pulse-objectives {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pulse-objectives__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pulse-objectives__title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.pulse-objectives__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pulse-objectives__section--suggested {
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+}
+
+.pulse-objectives__section-title {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: var(--orin-font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-objectives__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pulse-objectives__item {
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pulse-objectives__item-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+  line-height: 1.35;
+}
+
+.pulse-objectives__item-desc {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--orin-text-secondary);
+  line-height: 1.4;
+}
+
+.pulse-objectives__target-date {
+  font-size: 0.76rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-objectives__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pulse-objectives__select {
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-pill);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-size: 0.78rem;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.pulse-objectives__select:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-objectives__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pulse-objectives__action-btn {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+}
+
+.pulse-objectives__empty {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-objectives__error {
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-text-primary);
+  font-size: 0.82rem;
+}
+
+.pulse-objectives__form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.pulse-objectives__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-3);
+  color: var(--orin-text-primary);
+  font-size: 0.86rem;
+}
+
+.pulse-objectives__input::placeholder {
+  color: var(--orin-text-muted);
+}
+
+.pulse-objectives__input:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-objectives__toggle-archived {
+  align-self: flex-start;
+  padding: 5px 12px;
+  font-size: 0.8rem;
+}
+
+/* ==========================================================================
+   5. CreatePulseModal
+   ========================================================================== */
+
+.pulse-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(var(--orin-ink-rgb) / 0.62);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.pulse-modal-sheet {
+  width: 100%;
+  max-width: 620px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.pulse-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pulse-modal__title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.pulse-modal__subtitle {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-modal__close-btn {
+  padding: 6px;
+  min-width: 34px;
+  min-height: 34px;
+}
+
+.pulse-modal__tabs {
+  display: flex;
+  gap: 8px;
+  padding: 4px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+}
+
+.pulse-modal__tab {
+  flex: 1 1 0;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--orin-radius-pill);
+  background: transparent;
+  color: var(--orin-text-secondary);
+  font-size: 0.85rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+}
+
+.pulse-modal__tab:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-modal__tab--active {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.pulse-modal__templates-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.pulse-modal__template-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  text-align: left;
+  padding: 12px;
+  border-radius: 18px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-primary);
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--orin-spring-snappy),
+    background-color 160ms var(--orin-spring-snappy);
+}
+
+.pulse-modal__template-card:hover {
+  border-color: var(--orin-border-strong);
+  background: var(--orin-surface-hover);
+}
+
+.pulse-modal__template-card:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-modal__template-card--selected {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+}
+
+.pulse-modal__template-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pulse-modal__template-name {
+  font-size: 0.9rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.pulse-modal__template-role {
+  font-size: 0.8rem;
+  color: var(--orin-text-secondary);
+  line-height: 1.4;
+}
+
+.pulse-modal__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pulse-modal__label {
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+}
+
+.pulse-modal__hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-modal__input,
+.pulse-modal__textarea,
+.pulse-modal__select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-3);
+  color: var(--orin-text-primary);
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+
+.pulse-modal__textarea {
+  resize: vertical;
+  min-height: 84px;
+}
+
+.pulse-modal__input::placeholder,
+.pulse-modal__textarea::placeholder {
+  color: var(--orin-text-muted);
+}
+
+.pulse-modal__input:focus-visible,
+.pulse-modal__textarea:focus-visible,
+.pulse-modal__select:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-modal__projects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pulse-modal__project-chip {
+  padding: 6px 12px;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.pulse-modal__project-chip--selected {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.pulse-modal__error {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+  color: var(--orin-text-primary);
+  font-size: 0.84rem;
+}
+
+.pulse-modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+/* ==========================================================================
+   6. Responsividade
+   ========================================================================== */
+
+@media (max-width: 960px) {
+  .pulse-workspace {
+    padding: 16px 16px 32px;
+  }
+
+  .pulse-workspace__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

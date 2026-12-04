@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     desc,
+    false,
     ForeignKeyConstraint,
     text,
 )
@@ -287,6 +288,10 @@ security_pats = Table(
     Column("scopes", JSON, nullable=False),
     Column("revoked", Boolean, nullable=False, server_default="false"),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("name", String(128), nullable=False, server_default="API Key"),
+    Column("token_prefix", String(24), nullable=False, server_default="orin_pat_"),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
     UniqueConstraint("credential_ref", name="uq_security_pats_credential_ref"),
     UniqueConstraint("token_digest", name="uq_security_pats_token_digest"),
 )
@@ -338,8 +343,12 @@ users = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     Column("password_changed_at", DateTime(timezone=True), nullable=False),
+    Column("ui_locale", String(16), nullable=False, server_default="en"),
+    Column("preferred_language", String(32), nullable=False, server_default="auto"),
+    Column("experience_mode", String(16), nullable=False, server_default="auto"),
     UniqueConstraint("username", name="uq_users_username"),
     CheckConstraint("role IN ('admin', 'member')", name="ck_users_role"),
+    CheckConstraint("experience_mode IN ('auto', 'standard', 'developer')", name="ck_users_experience_mode"),
 )
 
 # At most one row: the digest of the one-time token that creates the first admin.
@@ -648,6 +657,7 @@ conversation_turns = Table(
     Column("idempotency_key", String(255), nullable=False), Column("created_at", DateTime(timezone=True), nullable=False),
     Column("scheduled_by_schedule_id", String(255), nullable=True),
     Column("initiator_kind", String(32), nullable=False, server_default="person"),
+    Column("initial_turn_tainted", Boolean, nullable=False, server_default=false()),
     Column("code_mode", String(16), nullable=True),
     Column("turn_kind", String(16), nullable=True),
     # W6: the options `orin code` attached to the turn (agentos.code_mode.cli_options), as JSON; NULL otherwise.
@@ -1362,6 +1372,8 @@ friend_session_watches = Table(
     Column("last_prompt_fingerprint", String(64), nullable=True),
     Column("last_patched_at", DateTime(timezone=True), nullable=True),
     Column("notified_terminal", Boolean, nullable=False, server_default="false"),
+    Column("pulse_id", String(64), nullable=True),
+    Column("initiative_id", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("user_id", "target_conversation_id", "target_turn_id", name="uq_friend_session_watches_turn"),
@@ -1372,6 +1384,7 @@ friend_session_watches = Table(
 )
 Index("ix_friend_session_watches_user_status", friend_session_watches.c.user_id, friend_session_watches.c.status)
 Index("ix_friend_session_watches_target_conv", friend_session_watches.c.target_conversation_id)
+Index("ix_friend_session_watches_pulse", friend_session_watches.c.pulse_id)
 
 discord_interaction_bindings = Table(
     "discord_interaction_bindings",
@@ -1695,6 +1708,399 @@ discord_channel_routes = Table(
 )
 Index("ix_discord_channel_routes_conversation", discord_channel_routes.c.conversation_id)
 
+security_devices = Table(
+    "security_devices",
+    metadata,
+    Column("device_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("device_name", String(128), nullable=False),
+    Column("platform", String(32), nullable=False),
+    Column("public_key_pem", Text, nullable=True),
+    Column("token_family_id", String(64), nullable=False),
+    Column("current_refresh_digest", String(64), nullable=False),
+    Column("previous_refresh_digest", String(64), nullable=True),
+    Column("access_token_digest", String(64), nullable=False),
+    Column("access_expires_at", DateTime(timezone=True), nullable=False),
+    Column("refresh_expires_at", DateTime(timezone=True), nullable=False),
+    Column("scopes", JSON, nullable=False),
+    Column("push_token_ciphertext", Text, nullable=True),
+    Column("last_ip", String(64), nullable=True),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("revoked", Boolean, nullable=False, server_default="false"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("current_refresh_digest", name="uq_security_devices_refresh"),
+)
+Index("ix_security_devices_user", security_devices.c.user_id)
+Index("ix_security_devices_access", security_devices.c.access_token_digest)
+
+security_pairing_codes = Table(
+    "security_pairing_codes",
+    metadata,
+    Column("pairing_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("code_digest", String(64), nullable=False),
+    Column("scopes", JSON, nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("consumed_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("code_digest", name="uq_security_pairing_codes_digest"),
+)
+Index("ix_security_pairing_codes_user", security_pairing_codes.c.user_id)
+
+security_invites = Table(
+    "security_invites",
+    metadata,
+    Column("invite_id", String(64), primary_key=True),
+    Column("created_by_user_id", String(255), nullable=False),
+    Column("token_digest", String(64), nullable=False),
+    Column("suggested_display_name", String(128), nullable=True),
+    Column("role", String(16), nullable=False, server_default="member"),
+    Column("default_ui_locale", String(16), nullable=False, server_default="en"),
+    Column("default_preferred_language", String(32), nullable=False, server_default="auto"),
+    Column("use_shared_ai_pool", Boolean, nullable=False, server_default="true"),
+    Column("daily_budget_usd", Numeric(10, 4), nullable=True),
+    Column("max_uses", Integer, nullable=False, server_default="1"),
+    Column("uses_count", Integer, nullable=False, server_default="0"),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked", Boolean, nullable=False, server_default="false"),
+    Column("accepted_user_id", String(255), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("token_digest", name="uq_security_invites_token"),
+    CheckConstraint("role IN ('admin', 'member')", name="ck_security_invites_role"),
+)
+
+security_invite_acceptances = Table(
+    "security_invite_acceptances",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("invite_id", String(64), nullable=False),
+    Column("user_id", String(255), nullable=False),
+    Column("use_shared_ai_pool", Boolean, nullable=False, server_default="true"),
+    Column("daily_budget_usd", Numeric(10, 4), nullable=True),
+    Column("accepted_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("user_id", name="uq_security_invite_acceptances_user"),
+)
+Index("ix_security_invite_acceptances_invite", security_invite_acceptances.c.invite_id)
+
+security_stream_tickets = Table(
+    "security_stream_tickets",
+    metadata,
+    Column("ticket_digest", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("credential_ref", String(255), nullable=False),
+    Column("scopes", JSON, nullable=False),
+    Column("purpose", String(64), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("consumed_at", DateTime(timezone=True), nullable=True),
+)
+
+instance_shared_providers = Table(
+    "instance_shared_providers",
+    metadata,
+    Column("provider", String(32), primary_key=True),
+    Column("enabled", Boolean, nullable=False, server_default="false"),
+    Column("api_key_ciphertext", Text, nullable=True),
+    Column("base_url", String(512), nullable=True),
+    Column("default_fast_model", String(128), nullable=True),
+    Column("default_smart_model", String(128), nullable=True),
+    Column("default_vision_model", String(128), nullable=True),
+    Column("default_stt_model", String(128), nullable=True),
+    Column("default_tts_model", String(128), nullable=True),
+    Column("member_daily_token_limit", Integer, nullable=False, server_default="500000"),
+    Column("member_daily_cost_limit_usd", Numeric(10, 4), nullable=False, server_default="2.0000"),
+    Column("updated_by_user_id", String(255), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+instance_shared_usage_daily = Table(
+    "instance_shared_usage_daily",
+    metadata,
+    Column("user_id", String(255), nullable=False),
+    Column("usage_date", String(10), nullable=False),
+    Column("input_tokens", Integer, nullable=False, server_default="0"),
+    Column("output_tokens", Integer, nullable=False, server_default="0"),
+    Column("estimated_cost_usd", Numeric(12, 6), nullable=False, server_default="0"),
+    Column("request_count", Integer, nullable=False, server_default="0"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("user_id", "usage_date", name="pk_instance_shared_usage_daily"),
+)
+
+user_language_preferences = Table(
+    "user_language_preferences",
+    metadata,
+    Column("user_id", String(255), primary_key=True),
+    Column("ui_locale", String(16), nullable=False, server_default="en"),
+    Column("preferred_language", String(32), nullable=False, server_default="auto"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+pulse_instances = Table(
+    "pulse_instances",
+    metadata,
+    Column("pulse_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("slug", String(64), nullable=False),
+    Column("is_primary", Boolean, nullable=False, server_default=false()),
+    Column("display_name", String(80), nullable=False, server_default="Pulse"),
+    Column("user_nickname", String(80), nullable=True),
+    Column("response_language", String(32), nullable=True),
+    Column("template_id", String(48), nullable=True),
+    Column("role_summary", String(280), nullable=True),
+    Column("status", String(24), nullable=False, server_default="active"),
+    Column("autonomy_level", Integer, nullable=False, server_default="2"),
+    Column("mascot_family", String(24), nullable=False, server_default="orb"),
+    Column("mascot_preset", String(48), nullable=False, server_default="aura"),
+    Column("mascot_config_json", Text, nullable=False, server_default="{}"),
+    Column("traits_json", Text, nullable=False, server_default="{}"),
+    Column("bond_stage", String(32), nullable=False, server_default="buddy"),
+    Column("affinity_score", Float, nullable=False, server_default="25.0"),
+    Column("current_mood", String(32), nullable=False, server_default="calm"),
+    Column("style_notes_json", Text, nullable=False, server_default="[]"),
+    Column("compiled_rubric", Text, nullable=False, server_default=""),
+    Column("interaction_count", Integer, nullable=False, server_default="0"),
+    Column("soul_sha256", String(64), nullable=True),
+    Column("scoped_project_ids_json", Text, nullable=False, server_default="[]"),
+    Column("reflection_provider", String(64), nullable=True),
+    Column("reflection_model_id", String(128), nullable=True),
+    Column("daily_token_budget", Integer, nullable=False, server_default="250000"),
+    Column("tokens_used_today", Integer, nullable=False, server_default="0"),
+    Column("tokens_usage_date", String(10), nullable=True),
+    Column("check_interval_minutes", Integer, nullable=False, server_default="15"),
+    Column("deep_reflect_hours", Integer, nullable=False, server_default="6"),
+    Column("quiet_hours_json", Text, nullable=True),
+    Column("primary_conversation_id", String(255), nullable=True),
+    Column("cycle_lease_owner", String(64), nullable=True),
+    Column("cycle_lease_until", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("last_observed_at", DateTime(timezone=True), nullable=True),
+    Column("last_reflected_at", DateTime(timezone=True), nullable=True),
+    Column("last_deep_reflected_at", DateTime(timezone=True), nullable=True),
+    UniqueConstraint("user_id", "slug", name="uq_pulse_instances_user_slug"),
+    CheckConstraint(
+        "status IN ('active', 'paused', 'sleeping', 'quota_limited')",
+        name="ck_pulse_instances_status",
+    ),
+    CheckConstraint(
+        "autonomy_level >= 0 AND autonomy_level <= 4",
+        name="ck_pulse_instances_autonomy_level",
+    ),
+    CheckConstraint(
+        "mascot_family IN ('orb', 'mascot')",
+        name="ck_pulse_instances_mascot_family",
+    ),
+    CheckConstraint(
+        "daily_token_budget >= 0",
+        name="ck_pulse_instances_daily_token_budget",
+    ),
+    CheckConstraint(
+        "check_interval_minutes >= 15",
+        name="ck_pulse_instances_check_interval",
+    ),
+    CheckConstraint(
+        "deep_reflect_hours >= 1",
+        name="ck_pulse_instances_deep_reflect_hours",
+    ),
+)
+Index("ix_pulse_instances_user", pulse_instances.c.user_id)
+Index(
+    "uq_pulse_instances_one_primary_per_user",
+    pulse_instances.c.user_id,
+    unique=True,
+    sqlite_where=text("is_primary = 1"),
+    postgresql_where=text("is_primary = true"),
+)
+
+pulse_objectives = Table(
+    "pulse_objectives",
+    metadata,
+    Column("objective_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("project_id", String(255), nullable=True),
+    Column("title", String(160), nullable=False),
+    Column("description", Text, nullable=False, server_default=""),
+    Column("source_kind", String(24), nullable=False, server_default="declared"),
+    Column("source_conversation_id", String(255), nullable=True),
+    Column("tainted", Boolean, nullable=False, server_default=false()),
+    Column("status", String(24), nullable=False, server_default="active"),
+    Column("priority", String(16), nullable=False, server_default="normal"),
+    Column("horizon", String(24), nullable=False, server_default="mid_term"),
+    Column("autonomy_override", Integer, nullable=True),
+    Column("freshness_score", Float, nullable=False, server_default="1.0"),
+    Column("last_signal_at", DateTime(timezone=True), nullable=True),
+    Column("target_date", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_objectives_pulse_id",
+        ondelete="CASCADE",
+    ),
+    CheckConstraint(
+        "source_kind IN ('declared', 'inferred', 'goal_bridge')",
+        name="ck_pulse_objectives_source_kind",
+    ),
+    CheckConstraint(
+        "status IN ('suggested', 'active', 'paused', 'completed', 'archived')",
+        name="ck_pulse_objectives_status",
+    ),
+    CheckConstraint(
+        "priority IN ('critical', 'high', 'normal', 'low')",
+        name="ck_pulse_objectives_priority",
+    ),
+    CheckConstraint(
+        "horizon IN ('short_term', 'mid_term', 'long_term', 'ongoing')",
+        name="ck_pulse_objectives_horizon",
+    ),
+    CheckConstraint(
+        "autonomy_override IS NULL OR (autonomy_override >= 0 AND autonomy_override <= 4)",
+        name="ck_pulse_objectives_autonomy_override",
+    ),
+)
+Index(
+    "ix_pulse_objectives_user_pulse_status",
+    pulse_objectives.c.user_id,
+    pulse_objectives.c.pulse_id,
+    pulse_objectives.c.status,
+)
+
+pulse_initiatives = Table(
+    "pulse_initiatives",
+    metadata,
+    Column("initiative_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("objective_id", String(64), nullable=True),
+    Column("project_id", String(255), nullable=True),
+    Column("kind", String(32), nullable=False),
+    Column("state", String(32), nullable=False, server_default="evaluating"),
+    Column("urgency", String(16), nullable=False, server_default="normal"),
+    Column("title", String(180), nullable=False),
+    Column("summary_markdown", Text, nullable=False, server_default=""),
+    Column("why_now", String(400), nullable=False, server_default=""),
+    Column("dedupe_key", String(64), nullable=False),
+    Column("scores_json", Text, nullable=False, server_default="{}"),
+    Column("composite_score", Float, nullable=False, server_default="0.0"),
+    Column("orchestrated_conversation_id", String(255), nullable=True),
+    Column("worktree_branch", String(160), nullable=True),
+    Column("agents_involved_json", Text, nullable=False, server_default="[]"),
+    Column("topic_tags_json", Text, nullable=False, server_default="[]"),
+    Column("tokens_spent", Integer, nullable=False, server_default="0"),
+    Column("tainted", Boolean, nullable=False, server_default=false()),
+    Column("actions_schema_json", Text, nullable=False, server_default="[]"),
+    Column("resolved_via", String(24), nullable=True),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+    Column("snoozed_until", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_initiatives_pulse_id",
+        ondelete="CASCADE",
+    ),
+    CheckConstraint(
+        "kind IN ('discovery', 'proposal', 'investigation', 'code_preparation', "
+        "'blocked_followup', 'objective_suggestion', 'daily_digest')",
+        name="ck_pulse_initiatives_kind",
+    ),
+    CheckConstraint(
+        "state IN ('evaluating', 'running', 'awaiting_approval', 'ready', 'approved', "
+        "'rejected', 'snoozed', 'cancelled', 'failed')",
+        name="ck_pulse_initiatives_state",
+    ),
+    CheckConstraint(
+        "urgency IN ('immediate', 'normal', 'digest')",
+        name="ck_pulse_initiatives_urgency",
+    ),
+)
+Index("ix_pulse_initiatives_user_created", pulse_initiatives.c.user_id, pulse_initiatives.c.created_at)
+Index("ix_pulse_initiatives_pulse_state", pulse_initiatives.c.pulse_id, pulse_initiatives.c.state)
+Index(
+    "ix_pulse_initiatives_dedupe",
+    pulse_initiatives.c.pulse_id,
+    pulse_initiatives.c.dedupe_key,
+    pulse_initiatives.c.created_at,
+)
+
+pulse_observation_cursors = Table(
+    "pulse_observation_cursors",
+    metadata,
+    Column("pulse_id", String(64), nullable=False),
+    Column("collector_name", String(64), nullable=False),
+    Column("user_id", String(255), nullable=False),
+    Column("cursor_json", Text, nullable=False, server_default="{}"),
+    Column("last_delta_count", Integer, nullable=False, server_default="0"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("pulse_id", "collector_name", name="pk_pulse_observation_cursors"),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_observation_cursors_pulse_id",
+        ondelete="CASCADE",
+    ),
+)
+Index("ix_pulse_observation_cursors_user", pulse_observation_cursors.c.user_id)
+
+pulse_feedback_signals = Table(
+    "pulse_feedback_signals",
+    metadata,
+    Column("signal_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("initiative_id", String(64), nullable=True),
+    Column("signal_kind", String(32), nullable=False),
+    Column("topic_tags_json", Text, nullable=False, server_default="[]"),
+    Column("note", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_feedback_signals_pulse_id",
+        ondelete="CASCADE",
+    ),
+    CheckConstraint(
+        "signal_kind IN ('approve', 'helpful', 'not_relevant', 'too_frequent', "
+        "'snooze', 'reject', 'cancel', 'conversational')",
+        name="ck_pulse_feedback_signals_kind",
+    ),
+)
+Index("ix_pulse_feedback_signals_user", pulse_feedback_signals.c.user_id)
+
+pulse_preference_weights = Table(
+    "pulse_preference_weights",
+    metadata,
+    Column("pulse_id", String(64), nullable=False),
+    Column("topic_tag", String(80), nullable=False),
+    Column("user_id", String(255), nullable=False),
+    Column("weight", Float, nullable=False, server_default="0.0"),
+    Column("sample_count", Integer, nullable=False, server_default="0"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    PrimaryKeyConstraint("pulse_id", "topic_tag", name="pk_pulse_preference_weights"),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_preference_weights_pulse_id",
+        ondelete="CASCADE",
+    ),
+)
+Index("ix_pulse_preference_weights_user", pulse_preference_weights.c.user_id)
+
+pulse_events = Table(
+    "pulse_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("event_type", String(64), nullable=False),
+    Column("payload_json", Text, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("ix_pulse_events_user_id", pulse_events.c.user_id, pulse_events.c.id)
+Index("ix_pulse_events_created_at", pulse_events.c.created_at)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -1766,5 +2172,20 @@ __all__ = [
     "browser_handoff_requests",
     "browser_cdp_sessions",
     "discord_channel_routes",
+    "security_devices",
+    "security_pairing_codes",
+    "security_invites",
+    "security_invite_acceptances",
+    "security_stream_tickets",
+    "instance_shared_providers",
+    "instance_shared_usage_daily",
+    "user_language_preferences",
+    "pulse_instances",
+    "pulse_objectives",
+    "pulse_initiatives",
+    "pulse_observation_cursors",
+    "pulse_feedback_signals",
+    "pulse_preference_weights",
+    "pulse_events",
     "create_engine_for_tests",
 ]

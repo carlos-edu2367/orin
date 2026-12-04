@@ -49,6 +49,7 @@ def test_onboarding_status_without_provider_with_cli_and_with_api_provider(tmp_p
         "has_configured_provider": False,
         "configured_providers": [],
         "available_clis": [],
+        "shared_pool_available": False,
     }
 
     # 2) Authenticated native CLI present -> has_configured_provider = True
@@ -59,6 +60,7 @@ def test_onboarding_status_without_provider_with_cli_and_with_api_provider(tmp_p
         "has_configured_provider": True,
         "configured_providers": [],
         "available_clis": ["claude-cli"],
+        "shared_pool_available": False,
     }
 
     # 3) Enabled API provider in DB -> has_configured_provider = True without invoking CLI probe
@@ -96,5 +98,31 @@ def test_onboarding_status_without_provider_with_cli_and_with_api_provider(tmp_p
         "has_configured_provider": True,
         "configured_providers": ["openrouter"],
         "available_clis": [],
+        "shared_pool_available": False,
     }
     assert probe_called is False
+
+
+def test_onboarding_status_with_usable_shared_pool(tmp_path: Path) -> None:
+    _reset_cli_cache_for_tests()
+    from agentos.persistence.provider_secrets import ProviderSecretCipher
+    from agentos.shared_pool.store import SharedPoolStore
+
+    engine, client = _build_client(tmp_path, cli_probe=lambda: [])
+    cipher = ProviderSecretCipher("test-shared-pool-key")
+    SharedPoolStore(engine, cipher=cipher).upsert_provider(
+        "openrouter",
+        updated_by_user_id="admin-1",
+        api_key="sk-or-test-key-123456",
+        enabled=True,
+        default_smart_model="anthropic/claude-sonnet-4",
+    )
+
+    res = client.get("/v1/onboarding/status", headers=AUTH_U1)
+    assert res.status_code == 200
+    assert res.json() == {
+        "has_configured_provider": True,
+        "configured_providers": [],
+        "available_clis": [],
+        "shared_pool_available": True,
+    }

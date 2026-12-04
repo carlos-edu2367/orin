@@ -87,3 +87,99 @@ def test_settings_writer_and_loader_round_trip_when_initiator_rules(tmp_path: Pa
     loaded_deny = [raw for raw, _src in loaded.permission_rules("deny")]
     assert "Bash(git push*) when initiator != person" in loaded_deny
     assert "Write(.env*) when initiator == schedule" in loaded_deny
+
+
+def test_pulse_and_unknown_initiator_kinds_are_fail_closed(tmp_path: Path) -> None:
+    """B1: pulse is a first-class InitiatorKind and unknown initiators never fall back to person."""
+    parsed_pulse = parse_rule("Bash when initiator == pulse", kind="deny", source="user")
+    assert parsed_pulse is not None
+    assert parsed_pulse.tool == "run_command"
+    assert parsed_pulse.initiator_op == "=="
+    assert parsed_pulse.initiator_value == "pulse"
+
+    orin_user_dir().mkdir(parents=True, exist_ok=True)
+    (orin_user_dir() / "settings.json").write_text(
+        json.dumps(
+            {
+                "permissions": {
+                    "deny": [
+                        "Bash(git push*) when initiator != person",
+                        "Bash(rm -rf*) when initiator == pulse",
+                    ],
+                    "allow": [
+                        "Bash(echo*) when initiator == person",
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = load_effective_settings(tmp_path, trusted=False)
+    engine = PermissionEngine(tmp_path, settings, shell="posix")
+
+    # 1) deny Bash when initiator != person blocks both pulse and unknown_bot
+    for non_person in ("pulse", "unknown_bot"):
+        d_push = engine.decide(
+            "run_command",
+            {"command": "git push origin main"},
+            CodePermissionMode.FULL_AUTONOMY,
+            initiator_kind=non_person,
+        )
+        assert d_push.behavior == "deny", f"expected deny for {non_person}"
+        assert d_push.layer == "deny"
+
+    # 2) deny Bash when initiator == pulse specifically blocks pulse, not person or unknown_bot
+    d_rm_pulse = engine.decide(
+        "run_command",
+        {"command": "rm -rf build"},
+        CodePermissionMode.FULL_AUTONOMY,
+        initiator_kind="pulse",
+    )
+    assert d_rm_pulse.behavior == "deny"
+    assert d_rm_pulse.layer == "deny"
+
+    # 3) allow Bash when initiator == person matches person (and exempts taint under user source),
+    #    but NEVER matches pulse or unknown_bot (so tainted enforce hardens them to ask/deny).
+    d_person_tainted = engine.decide(
+        "run_command",
+        {"command": "echo hi"},
+        CodePermissionMode.FULL_AUTONOMY,
+        initiator_kind="person",
+        turn_tainted=True,
+        taint_policy="enforce",
+    )
+    assert d_person_tainted.behavior == "allow"
+    assert d_person_tainted.source == "user"
+
+    for non_person in ("pulse", "unknown_bot"):
+        d_ask_mode = engine.decide(
+            "run_command",
+            {"command": "echo hi"},
+            CodePermissionMode.ASK_PERMISSIONS,
+            initiator_kind=non_person,
+        )
+        assert d_ask_mode.behavior == "ask", f"allow when initiator == person must not match {non_person}"
+
+        d_tainted_full = engine.decide(
+            "run_command",
+            {"command": "echo hi"},
+            CodePermissionMode.FULL_AUTONOMY,
+            initiator_kind=non_person,
+            turn_tainted=True,
+            taint_policy="enforce",
+        )
+        assert d_tainted_full.behavior == "ask", f"tainted enforce must not exempt {non_person}"
+        assert d_tainted_full.taint_hardened is True
+        assert d_tainted_full.layer == "taint"
+
+        d_tainted_dont_ask = engine.decide(
+            "run_command",
+            {"command": "echo hi"},
+            CodePermissionMode.DONT_ASK,
+            initiator_kind=non_person,
+            turn_tainted=True,
+            taint_policy="enforce",
+        )
+        assert d_tainted_dont_ask.behavior == "deny"
+        assert d_tainted_dont_ask.source != "user"
+

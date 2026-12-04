@@ -73,6 +73,55 @@ def resolve_provider_base_url(provider: str, credential: Mapping[str, object]) -
     return PROVIDER_BASE_URLS.get(provider, PROVIDER_BASE_URLS["openrouter"])
 
 
+def _build_shared_pool_transport(
+    engine: Engine,
+    *,
+    user_id: str,
+    provider: str,
+    model_id: str,
+    num_ctx: int | None,
+    cipher: ProviderSecretCipher,
+    transport_factory_cls: type[HTTPProviderStreamTransport],
+) -> object | None:
+    from agentos.shared_pool.budget import SharedPoolBudgetService, SharedPoolMeteredTransport
+    from agentos.shared_pool.store import SharedPoolStore
+
+    store = SharedPoolStore(engine, cipher=cipher)
+    resolved = store.resolve_secret(provider, require_enabled=True)
+    if resolved is None:
+        return None
+    api_key, record = resolved
+
+    budget = SharedPoolBudgetService(engine, store=store)
+    budget.check_allowance(user_id, provider=provider)
+
+    effective_model = (
+        model_id
+        if (model_id and model_id.strip().lower() != "auto")
+        else (record.default_smart_model or record.default_fast_model or "")
+    )
+    base_url = resolve_provider_base_url(
+        provider,
+        {"base_url": record.base_url, "api_key": api_key},
+    )
+    effective_num_ctx = num_ctx if provider == "ollama" else None
+    inner = transport_factory_cls(
+        provider=provider,
+        base_url=base_url,
+        api_key=api_key,
+        model=effective_model,
+        num_ctx=effective_num_ctx,
+    )
+    return SharedPoolMeteredTransport(
+        inner=inner,
+        budget_service=budget,
+        user_id=user_id,
+        provider=provider,
+        model=effective_model,
+        base_url=base_url,
+    )
+
+
 def build_provider_transport(
     engine: Engine,
     *,
@@ -80,17 +129,54 @@ def build_provider_transport(
     provider: str,
     model_id: str,
     num_ctx: int | None = None,
+    task_tier: str = "smart",
     cipher_required: bool = True,
     require_existing_key: bool = True,
     require_model_id: bool = True,
+    force_shared_pool: bool = False,
     key_adapter_cls: type[PostgresProviderApiKeyAdapter] | None = None,
     http_transport_cls: type[HTTPProviderStreamTransport] | None = None,
 ) -> object:
-    """Build a streaming transport (HTTP multi-key or subscription CLI) for `(user_id, provider, model_id)`."""
+    """Build a streaming transport (HTTP multi-key, Shared Pool metered, or subscription CLI)."""
+    from agentos.shared_pool.auto_router import is_auto_selection, resolve_orin_auto
+
     resolved_provider = str(provider or "").strip().lower()
     resolved_model_id = str(model_id or "").strip()
     if not resolved_provider or (require_model_id and not resolved_model_id):
         raise ValueError("provider and model_id are required")
+
+    transport_factory_cls = http_transport_cls or HTTPProviderStreamTransport
+    cipher = ProviderSecretCipher.from_environment(
+        required=True if cipher_required is None else bool(cipher_required)
+    )
+
+    auto_source: str | None = None
+    if is_auto_selection(resolved_provider, resolved_model_id):
+        route = resolve_orin_auto(
+            engine,
+            user_id=user_id,
+            task_tier=task_tier,  # type: ignore[arg-type]
+            preferred_provider=None if resolved_provider == "auto" else resolved_provider,
+            cipher=cipher,
+            cipher_required=True if cipher_required is None else bool(cipher_required),
+        )
+        resolved_provider = route.provider
+        resolved_model_id = route.model_id
+        auto_source = route.source
+
+    if force_shared_pool or auto_source == "shared_pool":
+        shared_transport = _build_shared_pool_transport(
+            engine,
+            user_id=user_id,
+            provider=resolved_provider,
+            model_id=resolved_model_id,
+            num_ctx=num_ctx,
+            cipher=cipher,
+            transport_factory_cls=transport_factory_cls,
+        )
+        if shared_transport is None:
+            raise ValueError("provider unavailable")
+        return shared_transport
 
     with engine.connect() as conn:
         credential = conn.execute(
@@ -106,6 +192,17 @@ def build_provider_transport(
         ).mappings().first()
 
     if credential is None or not credential["enabled"]:
+        shared_fallback = _build_shared_pool_transport(
+            engine,
+            user_id=user_id,
+            provider=resolved_provider,
+            model_id=resolved_model_id,
+            num_ctx=num_ctx,
+            cipher=cipher,
+            transport_factory_cls=transport_factory_cls,
+        )
+        if shared_fallback is not None:
+            return shared_fallback
         raise ValueError("provider unavailable")
     if resolved_provider == "google-antigravity" and not credential.get("risk_acknowledged_at"):
         raise ValueError("provider unavailable")
@@ -130,11 +227,7 @@ def build_provider_transport(
         )
 
     adapter_factory = key_adapter_cls or PostgresProviderApiKeyAdapter
-    transport_factory_cls = http_transport_cls or HTTPProviderStreamTransport
-    keys = adapter_factory(
-        engine,
-        cipher=ProviderSecretCipher.from_environment(required=True if cipher_required is None else bool(cipher_required)),
-    )
+    keys = adapter_factory(engine, cipher=cipher)
     first_key = keys.next_available_key(user_id, resolved_provider)
     base_url = resolve_provider_base_url(
         resolved_provider,
@@ -164,9 +257,20 @@ def build_provider_transport(
 
     key_is_required = resolved_provider not in PROVIDERS_WITH_BASE_URL or (
         resolved_provider == "anthropic" and not is_claude_cli_bridge_url(base_url)
-    )
+    ) or resolved_provider == "nvidia"
     if first_key is None:
         if key_is_required:
+            shared_fallback = _build_shared_pool_transport(
+                engine,
+                user_id=user_id,
+                provider=resolved_provider,
+                model_id=resolved_model_id,
+                num_ctx=num_ctx,
+                cipher=cipher,
+                transport_factory_cls=transport_factory_cls,
+            )
+            if shared_fallback is not None:
+                return shared_fallback
             if require_existing_key:
                 raise ValueError("provider credential is missing")
             return MultiKeyProviderStreamTransport(

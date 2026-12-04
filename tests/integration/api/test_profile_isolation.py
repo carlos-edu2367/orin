@@ -54,6 +54,7 @@ OWNED = {
     ("DELETE", "/v1/conversations/{conversation_id}/workspace"),
     ("GET", "/v1/conversations/{conversation_id}/files/{path:path}"),
     ("POST", "/v1/conversations/{conversation_id}/files/{path:path}/open"),
+    ("GET", "/v1/conversations/{conversation_id}/preview-proxy/{path:path}"),
     ("GET", "/v1/conversations/{conversation_id}/workspace-files"),
     ("GET", "/v1/conversations/{conversation_id}/worktree"),
     ("POST", "/v1/conversations/{conversation_id}/worktree"),
@@ -126,6 +127,21 @@ OWNED = {
     ("GET", "/v1/pipelines/{pipeline_id}"), ("PUT", "/v1/pipelines/{pipeline_id}"), ("DELETE", "/v1/pipelines/{pipeline_id}"),
     ("POST", "/v1/pipelines/{pipeline_id}/approve"), ("POST", "/v1/pipelines/{pipeline_id}/revoke"),
     ("POST", "/v1/pipelines/{pipeline_id}/estimate"),
+    ("DELETE", "/v1/auth/devices/{device_id}"),
+    ("DELETE", "/v1/auth/pats/{credential_ref}"),
+    # Pulse (Onda 2 / WS2.5 & Onda 4 / WS4.1): every pulse, objective, initiative, soul, and memory belongs strictly to its owner.
+    ("PATCH", "/v1/pulses/objectives/{objective_id}"),
+    ("POST", "/v1/pulses/initiatives/{initiative_id}/decision"),
+    ("GET", "/v1/pulses/{pulse_id}"),
+    ("PATCH", "/v1/pulses/{pulse_id}"),
+    ("DELETE", "/v1/pulses/{pulse_id}"),
+    ("POST", "/v1/pulses/{pulse_id}/soul/sync"),
+    ("GET", "/v1/pulses/{pulse_id}/soul"),
+    ("PUT", "/v1/pulses/{pulse_id}/soul"),
+    ("GET", "/v1/pulses/{pulse_id}/memories"),
+    ("DELETE", "/v1/pulses/{pulse_id}/memories/{memory_id}"),
+    ("POST", "/v1/pulses/{pulse_id}/conversation/ensure"),
+    ("POST", "/v1/pulses/{pulse_id}/reflect-now"),
     *{("GET", f"/v1/{resource}/{{resource_id}}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 LISTING = {
@@ -137,6 +153,8 @@ LISTING = {
     ("GET", "/v1/scene/characters"),
     ("GET", "/v1/pipelines"), ("GET", "/v1/pipeline-runs"),
     ("GET", "/v1/activity"), ("GET", "/v1/activity/export.csv"),
+    ("GET", "/v1/auth/devices"), ("GET", "/v1/auth/pats"),
+    ("GET", "/v1/pulses"), ("GET", "/v1/pulses/feed"), ("GET", "/v1/pulses/objectives"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -175,6 +193,11 @@ SCOPED = {
     ("PUT", "/v1/settings/web-search"),
     ("DELETE", "/v1/settings/web-search/key"),
     ("POST", "/v1/pipelines/validate"),  # stateless: checks the YAML text it receives
+    ("GET", "/v1/auth/preferences"),
+    ("PATCH", "/v1/auth/preferences"),
+    ("POST", "/v1/auth/stream-ticket"),
+    ("POST", "/v1/auth/devices/pairing-code"),
+    ("GET", "/v1/shared-pool/status"),
 }
 CREATE = {
     ("POST", "/v1/executions"), ("POST", "/v1/uploads"), ("POST", "/v1/workspaces/inspect"), ("POST", "/v1/conversations"),
@@ -184,9 +207,13 @@ CREATE = {
     ("POST", "/v1/custom-agents"),
     ("POST", "/v1/scene/characters"),
     ("POST", "/v1/pipeline-runs"),
+    ("POST", "/v1/auth/pats"),
+    ("POST", "/v1/pulses"),
+    ("POST", "/v1/pulses/objectives"),
 }
 INSTANCE = {
     ("GET", "/v1/plugins/library"), ("GET", "/v1/mcp/catalog"), ("GET", "/v1/installation/status"), ("GET", "/v1/instance"),
+    ("GET", "/v1/pulses/templates"),
     ("GET", "/v1/live-voice/hardware"), ("GET", "/v1/live-voice/hardware-status"),
     # Local voice engines (and Chatterbox reference clips) are installed once per machine.
     ("GET", "/v1/live-voice/engines/{engine}/install"), ("POST", "/v1/live-voice/engines/{engine}/install"),
@@ -216,8 +243,29 @@ INSTANCE = {
     ("PUT", "/v1/settings/browser/profiles/mode"),
     ("DELETE", "/v1/settings/browser/profiles/{profile_id}"),
 }
-AUTH = {("GET", "/v1/auth/me"), ("POST", "/v1/auth/setup"), ("POST", "/v1/auth/login"), ("POST", "/v1/auth/logout"), ("POST", "/v1/auth/password")}
-ADMIN = {("GET", "/v1/admin/users"), ("POST", "/v1/admin/users"), ("PATCH", "/v1/admin/users/{user_id}"), ("POST", "/v1/admin/users/{user_id}/reset-password")}
+AUTH = {
+    ("GET", "/v1/auth/me"),
+    ("POST", "/v1/auth/setup"),
+    ("POST", "/v1/auth/login"),
+    ("POST", "/v1/auth/logout"),
+    ("POST", "/v1/auth/password"),
+    ("POST", "/v1/auth/devices/pair"),
+    ("POST", "/v1/auth/devices/refresh"),
+    ("GET", "/v1/auth/invites/{token}"),
+    ("POST", "/v1/auth/invites/{token}/accept"),
+}
+ADMIN = {
+    ("GET", "/v1/admin/users"),
+    ("POST", "/v1/admin/users"),
+    ("PATCH", "/v1/admin/users/{user_id}"),
+    ("POST", "/v1/admin/users/{user_id}/reset-password"),
+    ("GET", "/v1/admin/invites"),
+    ("POST", "/v1/admin/invites"),
+    ("DELETE", "/v1/admin/invites/{invite_id}"),
+    ("GET", "/v1/admin/shared-pool"),
+    ("PUT", "/v1/admin/shared-pool/{provider}"),
+    ("DELETE", "/v1/admin/shared-pool/{provider}"),
+}
 CLASSIFIED = OWNED | LISTING | SCOPED | CREATE | INSTANCE | AUTH | ADMIN
 
 
@@ -321,6 +369,48 @@ def _seed(world, a):
         },
         conversation_id=conversation.conversation_id,
     )
+    pairing = a.api.post("/v1/auth/devices/pairing-code", json={}, headers=a.headers())
+    assert pairing.status_code == 201, pairing.text
+    paired = world.client().post(
+        "/v1/auth/devices/pair",
+        json={
+            "pairing_code": pairing.json()["pairing_code"],
+            "device_name": f"{SECRET} celular",
+            "platform": "android",
+        },
+    )
+    assert paired.status_code == 201, paired.text
+    pat_a = a.api.post(
+        "/v1/auth/pats",
+        json={"name": f"{SECRET} key", "scopes": ["pulse:read"]},
+        headers=a.headers(),
+    )
+    assert pat_a.status_code == 201, pat_a.text
+    from agentos.pulse.store import PulseStore
+
+    pulse_a = a.api.post(
+        "/v1/pulses",
+        json={"display_name": f"{SECRET} Pulse", "template_id": "engineering"},
+        headers=a.headers(),
+    )
+    assert pulse_a.status_code == 201, pulse_a.text
+    pulse_a_id = pulse_a.json()["pulse_id"]
+    objective_a = a.api.post(
+        "/v1/pulses/objectives",
+        json={"pulse_id": pulse_a_id, "title": f"{SECRET} objetivo"},
+        headers=a.headers(),
+    )
+    assert objective_a.status_code == 201, objective_a.text
+    objective_a_id = objective_a.json()["objective_id"]
+    initiative_a = PulseStore(engine).create_initiative(
+        a.user_id,
+        pulse_a_id,
+        kind="proposal",
+        title=f"{SECRET} iniciativa",
+        summary_markdown=f"{SECRET} resumo",
+        dedupe_key="seed-init-a",
+        state="awaiting_approval",
+    )
     return {
         "project_id": project.project_id,
         "conversation_id": conversation.conversation_id,
@@ -337,10 +427,15 @@ def _seed(world, a):
         "character_id": character.json()["character"]["id"],
         "pose": "idle",
         "event_id": "tae_seed_a",
+        "device_id": paired.json()["device"]["device_id"],
+        "credential_ref": pat_a.json()["credential_ref"],
+        "pulse_id": pulse_a_id,
+        "objective_id": objective_a_id,
+        "initiative_id": initiative_a.initiative_id,
     }
 
 
-SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id"}
+SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id"}
 
 
 def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:
@@ -358,7 +453,8 @@ def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:
 def _snapshot(a, seeds):
     paths = [f"/v1/projects/{seeds['project_id']}", f"/v1/conversations/{seeds['conversation_id']}",
              f"/v1/skills/{seeds['skill_id']}", "/v1/skill-proposals", f"/v1/mcp/servers/{seeds['server_id']}", "/v1/memories", "/v1/schedules",
-             "/v1/custom-agents"]
+             "/v1/custom-agents", "/v1/auth/devices", "/v1/auth/pats",
+             f"/v1/pulses/{seeds['pulse_id']}", "/v1/pulses/objectives", "/v1/pulses/feed"]
     snapshot = {}
     for path in paths:
         response = a.api.get(path)
@@ -402,7 +498,7 @@ def test_profile_b_cannot_reach_profile_a(world):
 
     for method, template in sorted(LISTING):
         response = b.api.request(method, template, params={"path": ""} if template == "/v1/files" else None)
-        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id"}):
+        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id"}):
             leaks.append(f"{method} {template} lists A's data")
         if template == "/v1/files" and "segredo-a" in response.text:
             leaks.append("B sees A's file area")

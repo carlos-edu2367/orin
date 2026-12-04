@@ -1326,7 +1326,7 @@ class PostgresChatStore:
         # Stable across turns so the conversation-level graph keeps one root node.
         return f"agent:{turn['conversation_id']}:main"
 
-    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False) -> ChatReceipt:
+    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, initiator_kind: str | None = None, initial_turn_tainted: bool = False, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False) -> ChatReceipt:
         message = message.strip()
         attachments = list(attachments)
         if turn_kind not in (None, "compact", "shell", "pipeline"):
@@ -1337,8 +1337,15 @@ class PostgresChatStore:
         if not message and not attachments: raise ValueError("message must be a bounded non-blank string")
         title_source = message or str(attachments[0].get("original_name") or "Arquivo enviado")
         requested_code_mode = str(code_mode or "chat")
-        if requested_code_mode not in {"auto", "code", "chat", "friend"}:
+        if requested_code_mode not in {"auto", "code", "chat", "friend", "pulse"}:
             raise ValueError("code_mode is invalid")
+        resolved_initiator_kind = (
+            str(initiator_kind).strip().lower()
+            if initiator_kind is not None and str(initiator_kind).strip()
+            else ("schedule" if scheduled_by_schedule_id else "person")
+        )
+        if resolved_initiator_kind not in {"person", "schedule", "pulse", "subagent"}:
+            raise ValueError("initiator_kind is invalid")
         now = datetime.now(UTC)
         with self._engine.begin() as c:
             previous = c.execute(select(conversation_turns).where(conversation_turns.c.user_id == user_id, conversation_turns.c.idempotency_key == idempotency_key)).mappings().first()
@@ -1358,7 +1365,7 @@ class PostgresChatStore:
                 conv_mode = (
                     "code"
                     if requested_code_mode == "code"
-                    else ("friend" if requested_code_mode == "friend" else "chat")
+                    else (requested_code_mode if requested_code_mode in {"friend", "pulse"} else "chat")
                 )
                 default_perm = "accept_edits" if conv_mode == "code" else "ask_permissions"
                 conv_perm = known_permission_mode(permission_mode) or default_perm
@@ -1380,7 +1387,7 @@ class PostgresChatStore:
                 row = c.execute(select(conversations).where(conversations.c.conversation_id == conversation_id, conversations.c.user_id == user_id)).mappings().first()
                 if row is None: raise ApplicationNotFoundError(conversation_id)
                 raw_conv_mode = str(row.get("mode") or "chat").strip().lower()
-                conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend"} else "chat"
+                conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend", "pulse"} else "chat"
                 conv_perm = str(row.get("permission_mode") or ("accept_edits" if conv_mode == "code" else "ask_permissions"))
                 permission_mode = known_permission_mode(permission_mode)
                 if permission_mode and permission_mode in _VALID_PERMISSION_MODES and permission_mode != conv_perm:
@@ -1407,7 +1414,7 @@ class PostgresChatStore:
                 # last structured prompt. Close it before queuing the next
                 # turn so reloading the chat never presents stale forms again.
                 # A scheduled run is not such an answer (W4-R7): it leaves the prompt open.
-                waiting = () if scheduled_by_schedule_id else c.execute(select(conversation_turns.c.assistant_message_id).where(
+                waiting = () if (scheduled_by_schedule_id or resolved_initiator_kind != "person") else c.execute(select(conversation_turns.c.assistant_message_id).where(
                     conversation_turns.c.conversation_id == conversation_id,
                     conversation_turns.c.user_id == user_id,
                     conversation_turns.c.state == "waiting_user",
@@ -1451,7 +1458,7 @@ class PostgresChatStore:
                 from agentos.agentic import cli_lease
 
                 cli_lease.renew(turn_id)
-            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, initiator_kind=("schedule" if scheduled_by_schedule_id else "person"), code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
+            c.execute(insert(conversation_turns).values(turn_id=turn_id, conversation_id=conversation_id, user_id=user_id, execution_id=execution_id, user_message_id=user_message_id, assistant_message_id=assistant_message_id, provider=provider, model_id=model_id, state="queued", idempotency_key=idempotency_key, scheduled_by_schedule_id=scheduled_by_schedule_id, initiator_kind=resolved_initiator_kind, initial_turn_tainted=bool(initial_turn_tainted), code_mode="code" if code_active else None, turn_kind=turn_kind, cli_options=cli_options, effort=effort, created_at=now, updated_at=now))
             if code_active:
                 work_kind = detect_code_request(message)
                 autonomy_map = {
@@ -1471,7 +1478,7 @@ class PostgresChatStore:
                     plan_path=None, plan_versioned=None, completion_kind=None, caveats=None,
                     created_at=now, updated_at=now,
                 ))
-            effective_live_mode = bool(live_mode) or (conv_mode == "friend")
+            effective_live_mode = bool(live_mode) or (conv_mode in {"friend", "pulse"} and resolved_initiator_kind != "pulse")
             if effective_live_mode:
                 if len(self._live_mode_turns) >= 1024:
                     oldest_key = next(iter(self._live_mode_turns), None)
@@ -1915,7 +1922,7 @@ class PostgresChatStore:
                         conversations.c.user_id == clean_user_id,
                     )
                 ).scalar_one_or_none()
-                if str(caller_mode or "").strip().lower() == "friend":
+                if str(caller_mode or "").strip().lower() in {"friend", "pulse"}:
                     effective_include_friend = True
 
             stmt = select(conversations).where(conversations.c.user_id == clean_user_id)
@@ -1924,7 +1931,7 @@ class PostgresChatStore:
             if clean_mode is not None:
                 stmt = stmt.where(conversations.c.mode == clean_mode)
             elif not effective_include_friend:
-                stmt = stmt.where(conversations.c.mode.is_(None) | (conversations.c.mode != "friend"))
+                stmt = stmt.where(conversations.c.mode.is_(None) | (~conversations.c.mode.in_(("friend", "pulse"))))
             if clean_exclude is not None:
                 stmt = stmt.where(conversations.c.conversation_id != clean_exclude)
             stmt = stmt.order_by(conversations.c.updated_at.desc()).limit(500)
@@ -2152,6 +2159,109 @@ class PostgresChatStore:
             "permission_mode": "ask_permissions",
             "provider": provider,
             "model_id": model_id,
+            "updated_at": now.isoformat(),
+        }
+
+    def ensure_pulse_conversation(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        title: str = "Pulse",
+        mode: str = "pulse",
+        provider: str = "auto",
+        model_id: str = "auto",
+    ) -> dict[str, object]:
+        """Return or create the primary conversation linked to ``pulse_instances.primary_conversation_id``."""
+        from agentos.persistence.postgres.schema import pulse_instances
+
+        clean_mode = str(mode or "pulse").strip().lower()
+        if clean_mode not in {"pulse", "friend"}:
+            clean_mode = "pulse"
+        clean_title = str(title or "Pulse").strip()[:160] or "Pulse"
+        now = datetime.now(UTC)
+
+        with self._engine.begin() as c:
+            pulse_row = (
+                c.execute(
+                    select(
+                        pulse_instances.c.pulse_id,
+                        pulse_instances.c.display_name,
+                        pulse_instances.c.primary_conversation_id,
+                    ).where(
+                        pulse_instances.c.pulse_id == pulse_id,
+                        pulse_instances.c.user_id == user_id,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if pulse_row is None:
+                raise ApplicationNotFoundError(pulse_id)
+
+            existing_cid = str(pulse_row.get("primary_conversation_id") or "").strip()
+            if existing_cid:
+                existing_conv = (
+                    c.execute(
+                        select(conversations).where(
+                            conversations.c.conversation_id == existing_cid,
+                            conversations.c.user_id == user_id,
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if existing_conv is not None:
+                    return {
+                        "conversation_id": str(existing_conv["conversation_id"]),
+                        "title": str(existing_conv["title"]),
+                        "state": str(existing_conv["state"]),
+                        "mode": str(existing_conv.get("mode") or clean_mode),
+                        "permission_mode": str(existing_conv.get("permission_mode") or "ask_permissions"),
+                        "provider": str(existing_conv["provider"]),
+                        "model_id": str(existing_conv["model_id"]),
+                        "pulse_id": pulse_id,
+                        "updated_at": (
+                            existing_conv["updated_at"].isoformat()
+                            if isinstance(existing_conv.get("updated_at"), datetime)
+                            else str(existing_conv.get("updated_at") or "")
+                        ),
+                    }
+
+            resolved_title = str(pulse_row.get("display_name") or clean_title).strip()[:160] or clean_title
+            conversation_id = _id("chat")
+            c.execute(
+                insert(conversations).values(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    title=resolved_title,
+                    provider=provider,
+                    model_id=model_id,
+                    project_id=None,
+                    mode=clean_mode,
+                    permission_mode="ask_permissions",
+                    state="completed",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            c.execute(
+                update(pulse_instances)
+                .where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    pulse_instances.c.user_id == user_id,
+                )
+                .values(primary_conversation_id=conversation_id, updated_at=now)
+            )
+        return {
+            "conversation_id": conversation_id,
+            "title": resolved_title,
+            "state": "completed",
+            "mode": clean_mode,
+            "permission_mode": "ask_permissions",
+            "provider": provider,
+            "model_id": model_id,
+            "pulse_id": pulse_id,
             "updated_at": now.isoformat(),
         }
 
@@ -2511,7 +2621,10 @@ class PostgresChatStore:
                 is_live_mode = (
                     bool(self._live_mode_turns.get(turn_id))
                     or bool(isinstance(queued_evt_payload, Mapping) and queued_evt_payload.get("live_mode"))
-                    or str(turn.get("conversation_mode") or "").strip().lower() == "friend"
+                    or (
+                        str(turn.get("conversation_mode") or "").strip().lower() in {"friend", "pulse"}
+                        and str(turn.get("initiator_kind") or "person").strip().lower() != "pulse"
+                    )
                 )
                 is_effort_boost = (
                     bool(self._effort_boost_turns.get(turn_id))
@@ -2881,7 +2994,7 @@ class PostgresChatStore:
             ).values(state="pending", updated_at=datetime.now(UTC)))
 
     def confirm_queued_input_injected(self, turn: Mapping[str, object], item: Mapping[str, object]) -> None:
-        if str(item.get("origin") or "user").strip().lower() != "friend":
+        if str(item.get("origin") or "user").strip().lower() not in {"friend", "pulse"}:
             return
         try:
             from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_injected
@@ -2949,7 +3062,7 @@ class PostgresChatStore:
             c.execute(update(conversation_input_queue).where(conversation_input_queue.c.queue_id == str(queue_id)).values(
                 state="blocked", content=BLOCKED_PROMPT_PLACEHOLDER, updated_at=datetime.now(UTC),
             ))
-        if meta is not None and str(meta.get("origin") or "user").strip().lower() == "friend":
+        if meta is not None and str(meta.get("origin") or "user").strip().lower() in {"friend", "pulse"}:
             try:
                 from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_blocked
 
@@ -4445,7 +4558,7 @@ class ChatApplication:
         self.store = store
     def allocate_conversation_id(self) -> str:
         return _id("chat")
-    def create(self, context=None, *, user_id: str | None = None, message: str, provider: str, model_id: str, workspace_id: str | None = None, idempotency_key: str, project_id: str | None = None, attachments=(), new_conversation_id: str | None = None, code_mode: str = "chat", permission_mode: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False):
+    def create(self, context=None, *, user_id: str | None = None, message: str, provider: str, model_id: str, workspace_id: str | None = None, idempotency_key: str, project_id: str | None = None, attachments=(), new_conversation_id: str | None = None, code_mode: str = "chat", permission_mode: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, initiator_kind: str | None = None, initial_turn_tainted: bool = False):
         resolved_user_id = str(user_id or getattr(context, "user_id", "") or "")
         store_kwargs: dict[str, object] = {}
         if live_mode:
@@ -4454,8 +4567,12 @@ class ChatApplication:
             store_kwargs["effort"] = effort
         if boost:
             store_kwargs["boost"] = True
+        if initiator_kind is not None:
+            store_kwargs["initiator_kind"] = initiator_kind
+        if initial_turn_tainted:
+            store_kwargs["initial_turn_tainted"] = True
         return self.store.create(user_id=resolved_user_id, message=message, provider=provider, model_id=model_id, idempotency_key=idempotency_key, project_id=project_id, workspace_id=workspace_id, attachments=attachments, new_conversation_id=new_conversation_id, code_mode=code_mode, permission_mode=permission_mode, cli_options=cli_options, **store_kwargs)
-    def send(self, user_id: str, conversation_id: str, message: str, idempotency_key: str, attachments=(), provider: str = "", model_id: str = "", code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False):
+    def send(self, user_id: str, conversation_id: str, message: str, idempotency_key: str, attachments=(), provider: str = "", model_id: str = "", code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, initiator_kind: str | None = None, initial_turn_tainted: bool = False):
         waiting = self.store.waiting_execution_ids(conversation_id, user_id)
         store_kwargs: dict[str, object] = {}
         if live_mode:
@@ -4464,6 +4581,10 @@ class ChatApplication:
             store_kwargs["effort"] = effort
         if boost:
             store_kwargs["boost"] = True
+        if initiator_kind is not None:
+            store_kwargs["initiator_kind"] = initiator_kind
+        if initial_turn_tainted:
+            store_kwargs["initial_turn_tainted"] = True
         receipt = self.store.create(user_id=user_id, message=message, provider=provider, model_id=model_id, idempotency_key=idempotency_key, conversation_id=conversation_id, attachments=attachments, code_mode=code_mode, permission_mode=permission_mode, turn_kind=turn_kind, cli_options=cli_options, **store_kwargs)
         # A normal follow-up is the durable answer to an ask_user effect. The
         # old execution is resumed through its canonical input command before
@@ -4578,6 +4699,8 @@ class ChatApplication:
         return self.store.list_completed_conversations_since(user_id, since, limit=limit)
     def ensure_friend_conversation(self, user_id: str, **kwargs):
         return self.store.ensure_friend_conversation(user_id, **kwargs)
+    def ensure_pulse_conversation(self, user_id: str, pulse_id: str, **kwargs):
+        return self.store.ensure_pulse_conversation(user_id, pulse_id, **kwargs)
     def list(self, user_id: str, *, mode: str | None = None):
         return self.store.list(user_id, mode=mode)
     def quality_summary(self, user_id: str, *, days: int = 30): return {"items": self.store.quality_summary(user_id, days=days), "window_days": days}
@@ -4792,7 +4915,7 @@ class ChatApplication:
                 from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_promoted
 
                 for item in lookup_by_ids(ids):
-                    if str(item.get("origin") or "user").strip().lower() == "friend":
+                    if str(item.get("origin") or "user").strip().lower() in {"friend", "pulse"}:
                         notify_friend_delivery_promoted(
                             user_id=user_id,
                             target_conversation_id=conversation_id,
@@ -4824,7 +4947,7 @@ class ChatApplication:
                 except Exception:  # noqa: BLE001
                     pass
             raise
-        if str(cancelled.get("origin") or "user").strip().lower() == "friend":
+        if str(cancelled.get("origin") or "user").strip().lower() in {"friend", "pulse"}:
             try:
                 from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_promoted
 
@@ -5078,7 +5201,10 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
             ):
                 is_live_mode = bool(queued_evt_payload.get("live_mode"))
             else:
-                is_live_mode = str(turn.get("conversation_mode") or "").strip().lower() == "friend"
+                is_live_mode = (
+                    str(turn.get("conversation_mode") or "").strip().lower() in {"friend", "pulse"}
+                    and str(turn.get("initiator_kind") or "person").strip().lower() != "pulse"
+                )
             is_effort_boost = (
                 bool(self._effort_boost_turns.get(turn_id))
                 or bool(isinstance(queued_evt_payload, Mapping) and queued_evt_payload.get("effort_boost"))
@@ -5133,6 +5259,8 @@ def _store_create_with_optional_live_mode(
     attachments: Sequence[Mapping[str, object]] = (),
     new_conversation_id: str | None = None,
     scheduled_by_schedule_id: str | None = None,
+    initiator_kind: str | None = None,
+    initial_turn_tainted: bool = False,
     code_mode: str = "chat",
     permission_mode: str | None = None,
     turn_kind: str | None = None,
@@ -5154,6 +5282,8 @@ def _store_create_with_optional_live_mode(
         attachments=attachments,
         new_conversation_id=new_conversation_id,
         scheduled_by_schedule_id=scheduled_by_schedule_id,
+        initiator_kind=initiator_kind,
+        initial_turn_tainted=initial_turn_tainted,
         code_mode=code_mode,
         permission_mode=permission_mode,
         turn_kind=turn_kind,
@@ -5199,6 +5329,8 @@ def _app_create_with_optional_live_mode(
     live_mode: bool | None = None,
     effort: str | None = None,
     boost: bool = False,
+    initiator_kind: str | None = None,
+    initial_turn_tainted: bool = False,
 ):
     resolved_user_id = str(user_id or getattr(context, "user_id", "") or "")
     store_kwargs: dict[str, object] = {}
@@ -5208,6 +5340,10 @@ def _app_create_with_optional_live_mode(
         store_kwargs["effort"] = effort
     if boost:
         store_kwargs["boost"] = True
+    if initiator_kind is not None:
+        store_kwargs["initiator_kind"] = initiator_kind
+    if initial_turn_tainted:
+        store_kwargs["initial_turn_tainted"] = True
     return self.store.create(
         user_id=resolved_user_id,
         message=message,
@@ -5241,6 +5377,8 @@ def _app_send_with_optional_live_mode(
     live_mode: bool | None = None,
     effort: str | None = None,
     boost: bool = False,
+    initiator_kind: str | None = None,
+    initial_turn_tainted: bool = False,
 ):
     waiting = self.store.waiting_execution_ids(conversation_id, user_id)
     store_kwargs: dict[str, object] = {}
@@ -5250,6 +5388,10 @@ def _app_send_with_optional_live_mode(
         store_kwargs["effort"] = effort
     if boost:
         store_kwargs["boost"] = True
+    if initiator_kind is not None:
+        store_kwargs["initiator_kind"] = initiator_kind
+    if initial_turn_tainted:
+        store_kwargs["initial_turn_tainted"] = True
     receipt = self.store.create(
         user_id=user_id,
         message=message,
@@ -5308,6 +5450,8 @@ def _store_create_with_optional_live_mode_v2(
     attachments: Sequence[Mapping[str, object]] = (),
     new_conversation_id: str | None = None,
     scheduled_by_schedule_id: str | None = None,
+    initiator_kind: str | None = None,
+    initial_turn_tainted: bool = False,
     code_mode: str = "chat",
     permission_mode: str | None = None,
     turn_kind: str | None = None,
@@ -5329,6 +5473,8 @@ def _store_create_with_optional_live_mode_v2(
         attachments=attachments,
         new_conversation_id=new_conversation_id,
         scheduled_by_schedule_id=scheduled_by_schedule_id,
+        initiator_kind=initiator_kind,
+        initial_turn_tainted=initial_turn_tainted,
         code_mode=code_mode,
         permission_mode=permission_mode,
         turn_kind=turn_kind,

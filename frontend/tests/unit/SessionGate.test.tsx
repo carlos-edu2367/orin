@@ -6,6 +6,7 @@ import { ApiClient } from '../../src/api/client'
 import { getSessionCsrf, notifyUnauthenticated, setSessionCsrf } from '../../src/api/session'
 import { SessionGate } from '../../src/app/SessionGate'
 import { useSession } from '../../src/app/useSession'
+import { I18nProvider, type UiLocale } from '../../src/i18n'
 
 const USER = { user_id: 'local-user', username: 'carla', display_name: 'Carla', role: 'admin', active: true, must_change_password: false, created_at: 'x', updated_at: 'x', password_changed_at: 'x' }
 const CAPS = { shell: false, mcp_stdio: false, plugin_hooks: false, omniroute: false, host_folders: false, profile_files: true, open_in_desktop_app: false, ui_updater: false, user_admin: true }
@@ -22,19 +23,30 @@ function Home() {
   return <p>app de {session.user?.displayName}</p>
 }
 
-function renderGate(fetchImpl: typeof fetch, path = '/') {
+function renderGate(fetchImpl: typeof fetch, path = '/', initialLocale: UiLocale = 'en') {
   const client = new ApiClient({ fetchImpl, maxAttempts: 1, csrfToken: getSessionCsrf })
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <SessionGate client={client}>
-        <Routes><Route path="*" element={<Home />} /></Routes>
-      </SessionGate>
-    </MemoryRouter>,
+    <I18nProvider initialLocale={initialLocale}>
+      <MemoryRouter initialEntries={[path]}>
+        <SessionGate client={client}>
+          <Routes><Route path="*" element={<Home />} /></Routes>
+        </SessionGate>
+      </MemoryRouter>
+    </I18nProvider>,
   )
 }
 
-beforeEach(() => { document.head.innerHTML = '<meta name="agentos-auth-mode" content="session">' })
-afterEach(() => { document.head.innerHTML = ''; setSessionCsrf(undefined) })
+beforeEach(() => {
+  window.localStorage.clear()
+  document.documentElement.lang = ''
+  document.head.innerHTML = '<meta name="agentos-auth-mode" content="session">'
+})
+afterEach(() => {
+  document.head.innerHTML = ''
+  document.documentElement.lang = ''
+  window.localStorage.clear()
+  setSessionCsrf(undefined)
+})
 
 describe('SessionGate', () => {
   it('renders the app directly in local mode', async () => {
@@ -56,9 +68,9 @@ describe('SessionGate', () => {
       .mockResolvedValueOnce(apiError('authentication_required', 401))
       .mockResolvedValueOnce(json({ user: USER, csrf_token: 'tok', capabilities: CAPS }))
     renderGate(fetchImpl)
-    await userEvent.type(await screen.findByLabelText('Usuário'), 'carla')
-    await userEvent.type(screen.getByLabelText('Senha'), 'a long password')
-    await userEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    await userEvent.type(await screen.findByLabelText('Username'), 'carla')
+    await userEvent.type(screen.getByLabelText('Password'), 'a long password')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByText('app de Carla')).toBeInTheDocument()
   })
 
@@ -68,12 +80,12 @@ describe('SessionGate', () => {
       .mockResolvedValueOnce(apiError('invalid_credentials', 401))
       .mockResolvedValueOnce(apiError('login_locked', 429, 600))
     renderGate(fetchImpl)
-    await userEvent.type(await screen.findByLabelText('Usuário'), 'carla')
-    await userEvent.type(screen.getByLabelText('Senha'), 'wrong password')
-    await userEvent.click(screen.getByRole('button', { name: 'Entrar' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Usuário ou senha incorretos.')
-    await userEvent.click(screen.getByRole('button', { name: 'Entrar' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Tente de novo em 10 min.')
+    await userEvent.type(await screen.findByLabelText('Username'), 'carla')
+    await userEvent.type(screen.getByLabelText('Password'), 'wrong password')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid username or password. Please try again.')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many attempts. Try again in 10 min.')
   })
 
   it('asks for the setup token on a fresh instance', async () => {
@@ -81,11 +93,11 @@ describe('SessionGate', () => {
       .mockResolvedValueOnce(apiError('setup_required', 409))
       .mockResolvedValueOnce(json({ user: USER, csrf_token: 'tok', capabilities: CAPS }, 201))
     renderGate(fetchImpl)
-    await userEvent.type(await screen.findByLabelText('Token de setup'), 'the-token')
-    await userEvent.type(screen.getByLabelText('Usuário'), 'carla')
-    await userEvent.type(screen.getByLabelText('Senha'), 'a long password')
-    await userEvent.type(screen.getByLabelText('Confirmar senha'), 'a long password')
-    await userEvent.click(screen.getByRole('button', { name: 'Criar admin' }))
+    await userEvent.type(await screen.findByLabelText('Setup token'), 'the-token')
+    await userEvent.type(screen.getByLabelText('Username'), 'carla')
+    await userEvent.type(screen.getByLabelText('Password'), 'a long password')
+    await userEvent.type(screen.getByLabelText('Confirm new password'), 'a long password')
+    await userEvent.click(screen.getByRole('button', { name: 'Create administrator' }))
     expect(await screen.findByText('app de Carla')).toBeInTheDocument()
     expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({ token: 'the-token', username: 'carla', password: 'a long password' })
   })
@@ -93,12 +105,12 @@ describe('SessionGate', () => {
   it('refuses mismatched setup passwords without calling the api', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(apiError('setup_required', 409))
     renderGate(fetchImpl)
-    await userEvent.type(await screen.findByLabelText('Token de setup'), 't')
-    await userEvent.type(screen.getByLabelText('Usuário'), 'carla')
-    await userEvent.type(screen.getByLabelText('Senha'), 'a long password')
-    await userEvent.type(screen.getByLabelText('Confirmar senha'), 'another password')
-    await userEvent.click(screen.getByRole('button', { name: 'Criar admin' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('As senhas não conferem.')
+    await userEvent.type(await screen.findByLabelText('Setup token'), 't')
+    await userEvent.type(screen.getByLabelText('Username'), 'carla')
+    await userEvent.type(screen.getByLabelText('Password'), 'a long password')
+    await userEvent.type(screen.getByLabelText('Confirm new password'), 'another password')
+    await userEvent.click(screen.getByRole('button', { name: 'Create administrator' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The new passwords do not match.')
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
@@ -108,10 +120,10 @@ describe('SessionGate', () => {
       .mockResolvedValueOnce(json({ user: pending, csrf_token: 'tok', capabilities: CAPS }))
       .mockResolvedValueOnce(json({ user: USER, csrf_token: 'tok', capabilities: CAPS }))
     renderGate(fetchImpl)
-    await userEvent.type(await screen.findByLabelText('Senha atual'), 'Tmp-123456789012')
-    await userEvent.type(screen.getByLabelText('Nova senha'), 'my own password')
-    await userEvent.type(screen.getByLabelText('Confirmar nova senha'), 'my own password')
-    await userEvent.click(screen.getByRole('button', { name: 'Trocar senha' }))
+    await userEvent.type(await screen.findByLabelText('Current password'), 'Tmp-123456789012')
+    await userEvent.type(screen.getByLabelText('New password'), 'my own password')
+    await userEvent.type(screen.getByLabelText('Confirm new password'), 'my own password')
+    await userEvent.click(screen.getByRole('button', { name: 'Update password' }))
     expect(await screen.findByText('app de Carla')).toBeInTheDocument()
   })
 
@@ -119,7 +131,21 @@ describe('SessionGate', () => {
     renderGate(vi.fn<typeof fetch>(() => Promise.resolve(json({ user: USER, csrf_token: 'tok', capabilities: CAPS }))))
     await screen.findByText('app de Carla')
     notifyUnauthenticated()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Entrar' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument())
     expect(getSessionCsrf()).toBeUndefined()
+  })
+
+  it('renders localized Portuguese labels and auth lock errors when locale is pt-BR', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(apiError('authentication_required', 401))
+      .mockResolvedValueOnce(apiError('login_locked', 429, 600))
+    renderGate(fetchImpl, '/', 'pt-BR')
+    expect(await screen.findByRole('heading', { name: 'Entrar no Orin' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Usuário')).toBeInTheDocument()
+    expect(screen.getByLabelText('Senha')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('Usuário'), 'carla')
+    await userEvent.type(screen.getByLabelText('Senha'), 'senha incorreta')
+    await userEvent.click(screen.getByRole('button', { name: 'Entrar' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Muitas tentativas. Tente de novo em 10 min.')
   })
 })

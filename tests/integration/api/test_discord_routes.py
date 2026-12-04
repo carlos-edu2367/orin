@@ -197,7 +197,7 @@ def test_discord_routes_get_put_encryption_masking_and_preserve_token(world):
     assert put_data["runtime"]["status"] == "connected"
     assert put_data["runtime"]["bot_username"] == "OrinFriendBot"
 
-    # Verify DB row stores `enc:v1:...` ciphertext and never plaintext
+    # Verify DB row stores `enc:v2:...` ciphertext and never plaintext
     with world.engine.connect() as conn:
         row = (
             conn.execute(
@@ -206,7 +206,7 @@ def test_discord_routes_get_put_encryption_masking_and_preserve_token(world):
             .mappings()
             .one()
         )
-    assert str(row["bot_token_ciphertext"]).startswith("enc:v1:")
+    assert str(row["bot_token_ciphertext"]).startswith("enc:v2:")
     assert raw_token not in str(row["bot_token_ciphertext"])
     assert row["bot_token_hint"] == "...a9Xz"
 

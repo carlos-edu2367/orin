@@ -2,8 +2,54 @@ import AxeBuilder from '@axe-core/playwright'
 import { Buffer } from 'node:buffer'
 import { expect, test, type Page, type Route } from '@playwright/test'
 
+const PRIMARY_PULSE_ID = 'pulse-orin-primary'
 const FRIEND_CONVERSATION_ID = 'conv-orin-friend-pinned'
 const CODE_CONVERSATION_ID = 'conv-orin-code-delegated'
+
+const SAMPLE_PULSE = {
+  pulse_id: PRIMARY_PULSE_ID,
+  user_id: 'local-user',
+  slug: 'primary',
+  is_primary: true,
+  display_name: 'Orin',
+  user_nickname: 'Carlos',
+  response_language: 'pt-BR',
+  template_id: null,
+  role_summary: 'Companheiro principal de engenharia',
+  status: 'active',
+  autonomy_level: 2,
+  mascot_family: 'orb',
+  mascot_preset: 'aura',
+  mascot_config: {},
+  traits: {
+    warmth: 0.72,
+    humor: 0.58,
+    sarcasm: 0.25,
+    formality: 0.30,
+    verbosity: 0.40,
+    candor: 0.75,
+    energy: 0.60,
+  },
+  bond_stage: 'close_friend',
+  affinity_score: 68.5,
+  current_mood: 'focado e bem-humorado',
+  style_notes: ['Gosta de respostas diretas'],
+  interaction_count: 14,
+  scoped_project_ids: [],
+  reflection_provider: null,
+  reflection_model_id: null,
+  daily_token_budget: 250_000,
+  tokens_used_today: 8_500,
+  check_interval_minutes: 30,
+  deep_reflect_hours: 6,
+  quiet_hours: null,
+  primary_conversation_id: FRIEND_CONVERSATION_ID,
+  pending_initiatives_count: 1,
+  active_objectives_count: 1,
+  suggested_objectives_count: 0,
+  created_at: '2026-10-20T12:00:00Z',
+  updated_at: '2026-10-27T15:00:00Z',
+}
 
 async function fulfillJson(route: Route, body: unknown, status = 200) {
   await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -53,13 +99,114 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
         return
       }
 
+      if (path === '/v1/pulses' && method === 'GET') {
+        await fulfillJson(route, { items: [SAMPLE_PULSE] })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}` && method === 'GET') {
+        await fulfillJson(route, {
+          pulse: SAMPLE_PULSE,
+          objectives: [],
+          budget: null,
+          soul_sync: null,
+          audit_events: [],
+        })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}` && method === 'PATCH') {
+        await fulfillJson(route, { pulse: SAMPLE_PULSE })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}/conversation/ensure` && method === 'POST') {
+        await fulfillJson(route, {
+          conversation_id: FRIEND_CONVERSATION_ID,
+          title: 'Orin',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          state: 'completed',
+          pulse: SAMPLE_PULSE,
+          conversation: {
+            conversation_id: FRIEND_CONVERSATION_ID,
+            title: 'Orin',
+            mode: 'pulse',
+            permission_mode: 'ask_permissions',
+            state: 'completed',
+          },
+        })
+        return
+      }
+
+      if (path === '/v1/pulses/feed' && method === 'GET') {
+        await fulfillJson(route, { items: [], next_cursor: null })
+        return
+      }
+
+      if (path === '/v1/pulses/objectives' && method === 'GET') {
+        await fulfillJson(route, { items: [] })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}/soul` && method === 'GET') {
+        await fulfillJson(route, {
+          pulse_id: PRIMARY_PULSE_ID,
+          path: 'C:/Users/User/.orin/friend/SOUL.md',
+          sha256: 'e2e-soul-sha',
+          content: '# SOUL\nOrin',
+        })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}/soul` && method === 'PUT') {
+        await fulfillJson(route, {
+          pulse: SAMPLE_PULSE,
+          soul: {
+            pulse_id: PRIMARY_PULSE_ID,
+            path: 'C:/Users/User/.orin/friend/SOUL.md',
+            sha256: 'e2e-soul-sha-updated',
+            content: '# SOUL\nOrin',
+            clamped: false,
+          },
+        })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}/soul/sync` && method === 'POST') {
+        await fulfillJson(route, { pulse: SAMPLE_PULSE })
+        return
+      }
+
+      if (path === `/v1/pulses/${PRIMARY_PULSE_ID}/memories` && method === 'GET') {
+        const memories = [
+          {
+            id: 'mem-1',
+            memory_id: 'mem-1',
+            kind: 'inside_joke',
+            fact: 'Nunca confie num regex escrito às 3h da manhã',
+            content: 'Nunca confie num regex escrito às 3h da manhã',
+            salience: 0.9,
+            importance: 0.9,
+            emotion_tag: 'humor',
+            created_at: '2026-10-25T10:00:00Z',
+          },
+        ]
+        await fulfillJson(route, {
+          pulse_id: PRIMARY_PULSE_ID,
+          items: memories,
+          memories,
+        })
+        return
+      }
+
       if (path === '/v1/conversations' && method === 'GET') {
         await fulfillJson(route, {
           items: [
             {
               conversation_id: FRIEND_CONVERSATION_ID,
-              title: 'Orin Friend',
-              mode: 'friend',
+              title: 'Orin',
+              mode: 'pulse',
               permission_mode: 'ask_permissions',
               state: 'completed',
               updated_at: '2026-10-27T12:05:00Z',
@@ -130,11 +277,11 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
       if (path === `/v1/conversations/${FRIEND_CONVERSATION_ID}` && method === 'GET') {
         await fulfillJson(route, {
           conversation_id: FRIEND_CONVERSATION_ID,
-          title: 'Orin Friend',
+          title: 'Orin',
           state: 'completed',
           provider: 'openai',
           model_id: 'gpt-4o',
-          mode: 'friend',
+          mode: 'pulse',
           permission_mode: 'ask_permissions',
           project_id: null,
           project_name: null,
@@ -295,32 +442,40 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     })
   })
 
-  test('abre Orin Friend fixado, inspeciona SOUL.md & Memórias, exibe CodeSessionLiveCard e ativa LiveVoiceStage', async ({ page }) => {
+  test('abre /pulse pela sidebar, entra na conversa do Pulse, inspeciona PulseStudioDrawer (SOUL.md & Memórias), exibe CodeSessionLiveCard e ativa LiveVoiceStage com PulseAvatar', async ({ page }) => {
     await page.goto('/')
 
-    const friendSidebarBtn = page.getByTestId('sidebar-orin-friend-button')
-    await expect(friendSidebarBtn).toBeVisible()
-    await friendSidebarBtn.click()
+    const pulseSidebarLink = page.getByTestId('sidebar-pulse-link')
+    await expect(pulseSidebarLink).toBeVisible()
+    await pulseSidebarLink.click()
+    await expect(page).toHaveURL(/\/pulse$/)
+    await expect(page.getByTestId('pulse-workspace-page')).toBeVisible()
 
-    // Verifica o CodeSessionLiveCard embutido na conversa do Orin Friend
+    // Abre a conversa principal do Pulse a partir do hero
+    await page.getByTestId('pulse-hero-chat-button').click()
+    await expect(page).toHaveURL(new RegExp(`/chats/${FRIEND_CONVERSATION_ID}$`))
+
+    // Verifica o CodeSessionLiveCard embutido na conversa do Pulse
     const codeLiveCard = page.getByTestId('code-session-live-card')
     await expect(codeLiveCard).toBeVisible()
     await expect(codeLiveCard).toContainText('3/4 concluídas — Reta final!')
 
-    // Abre o FriendSoulDrawer ("Caixa de Vidro")
-    const soulBtn = page.getByTestId('open-friend-soul-drawer-button')
-    await expect(soulBtn).toBeVisible()
-    await soulBtn.click()
+    // Abre o PulseStudioDrawer pelo menu overflow do cabeçalho
+    await page.getByTestId('chat-header-more-button').click()
+    const studioBtn = page.getByTestId('open-pulse-studio-button')
+    await expect(studioBtn).toBeVisible()
+    await studioBtn.click()
 
-    const soulDrawer = page.getByTestId('friend-soul-drawer')
-    await expect(soulDrawer).toBeVisible()
-    await expect(soulDrawer).toContainText('Nunca confie num regex escrito às 3h da manhã')
+    const studioDrawer = page.getByTestId('pulse-studio-drawer')
+    await expect(studioDrawer).toBeVisible()
+    await expect(studioDrawer.getByTestId('pulse-studio-name-input')).toHaveValue('Orin')
 
-    await expect(soulDrawer.getByTestId('friend-name-input')).toHaveValue('Orin')
-    await page.screenshot({ path: test.info().outputPath('friend-personalize.png') })
+    await studioDrawer.getByTestId('pulse-studio-tab-soul').click()
+    await expect(studioDrawer).toContainText('Nunca confie num regex escrito às 3h da manhã')
+    await page.screenshot({ path: test.info().outputPath('pulse-studio.png') })
 
-    // Fecha o drawer e abre o LiveVoiceStage
-    await page.getByTestId('close-friend-soul-drawer').click()
+    // Fecha o drawer e abre o LiveVoiceStage com PulseAvatar
+    await page.getByTestId('close-pulse-studio-drawer').click()
 
     const liveToggle = page.getByTestId('composer-live-voice-toggle')
     await expect(liveToggle).toBeVisible()
@@ -328,6 +483,7 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
 
     const liveStage = page.getByTestId('live-voice-stage')
     await expect(liveStage).toBeVisible()
+    await expect(liveStage.getByTestId('live-voice-pulse-avatar')).toBeVisible()
     // The fake capture device plays a tone: the meter must show the microphone is alive.
     await expect(page.getByTestId('live-mic-meter')).not.toHaveAttribute('aria-valuenow', '0', { timeout: 10_000 })
     await expect(page.getByTestId('live-voice-active-profile-pill')).toContainText('Whisper local')
@@ -372,10 +528,13 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     })
 
     await page.goto('/')
-    await page.getByTestId('sidebar-orin-friend-button').click()
+    await page.getByTestId('sidebar-pulse-link').click()
+    await expect(page).toHaveURL(/\/pulse$/)
+    await page.getByTestId('pulse-hero-chat-button').click()
     const sent = page.waitForRequest((request) => request.method() === 'POST' && /\/v1\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname))
     await page.getByTestId('composer-live-voice-toggle').click()
     await expect(page.getByTestId('live-voice-stage')).toBeVisible()
+    await expect(page.getByTestId('live-voice-pulse-avatar')).toBeVisible()
 
     const request = await sent
     expect(JSON.stringify(request.postDataJSON())).toContain('Oi Orin, tudo bem?')
@@ -473,8 +632,11 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     })
 
     await page.goto('/')
-    await page.getByTestId('sidebar-orin-friend-button').click()
+    await page.getByTestId('sidebar-pulse-link').click()
+    await expect(page).toHaveURL(/\/pulse$/)
+    await page.getByTestId('pulse-hero-chat-button').click()
     await page.getByTestId('composer-live-voice-toggle').click()
+    await expect(page.getByTestId('live-voice-pulse-avatar')).toBeVisible()
     await expect(page.getByTestId('live-voice-active-profile-pill')).toContainText('OpenRouter · Bella')
 
     await expect.poll(() => spoken.length, { timeout: 20_000 }).toBeGreaterThan(0)
@@ -527,9 +689,10 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
       )
     })
 
-    // Deve abrir automaticamente a conversa do Orin Friend direto no LiveVoiceStage
+    // Deve abrir automaticamente a conversa do Pulse direto no LiveVoiceStage com PulseAvatar
     const liveStage = page.getByTestId('live-voice-stage')
     await expect(liveStage).toBeVisible()
+    await expect(liveStage.getByTestId('live-voice-pulse-avatar')).toBeVisible()
     await expect(page).toHaveURL(new RegExp(`/chats/${FRIEND_CONVERSATION_ID}$`))
 
     const wakeCalls = await page.evaluate(() => (window as unknown as { __wakeCalls?: number }).__wakeCalls ?? 0)

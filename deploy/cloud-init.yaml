@@ -1,0 +1,35 @@
+#cloud-config
+# Orin 1.0.0 — Cloud-Init bootstrap for Hetzner, DigitalOcean, AWS, and Oracle Cloud
+# Replace ORIN_DOMAIN below (or leave empty to configure later via `orin server init`).
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - curl
+  - ca-certificates
+  - bubblewrap
+  - slirp4netns
+  - uidmap
+  - sqlite3
+  - python3
+  - python3-venv
+
+write_files:
+  - path: /etc/orin-bootstrap.env
+    permissions: "0600"
+    content: |
+      ORIN_DOMAIN=
+      ORIN_PORT=49200
+
+runcmd:
+  - |
+    set -euo pipefail
+    . /etc/orin-bootstrap.env
+    ARGS="--non-interactive --port ${ORIN_PORT:-49200}"
+    if [ -n "${ORIN_DOMAIN:-}" ]; then
+      ARGS="$ARGS --domain ${ORIN_DOMAIN}"
+    else
+      ARGS="$ARGS --no-caddy"
+    fi
+    curl -fsSL https://orin.sh/install-server.sh | bash -s -- $ARGS

@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../app/useSession'
+import { useI18n } from '../../i18n'
 
 const LOCAL_DISPLAY_NAME_KEY = 'orin.user.displayName'
 
-export function readLocalDisplayName(): string {
+export function readLocalDisplayName(fallback = 'You'): string {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return 'Você'
+    if (typeof window === 'undefined' || !window.localStorage) return fallback
     const stored = window.localStorage.getItem(LOCAL_DISPLAY_NAME_KEY)?.trim()
-    return stored && stored.length > 0 ? stored.slice(0, 60) : 'Você'
+    return stored && stored.length > 0 ? stored.slice(0, 60) : fallback
   } catch {
-    return 'Você'
+    return fallback
   }
 }
 
@@ -21,6 +22,7 @@ export type ProfileMenuProps = {
 
 export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: ProfileMenuProps = {}) {
   const session = useSession()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -50,8 +52,10 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
   const isSessionUser = session.mode === 'session' && Boolean(session.user)
   if (!isSessionUser && !showLocalFallback) return null
 
-  const name = isSessionUser && session.user ? session.user.displayName : readLocalDisplayName()
-  const initial = (name.trim().slice(0, 1) || 'V').toUpperCase()
+  const name = isSessionUser && session.user
+    ? session.user.displayName
+    : readLocalDisplayName(t('common.auth.you'))
+  const initial = (name.trim().slice(0, 1) || 'O').toUpperCase()
 
   return (
     <div ref={containerRef} className="profile-menu" data-testid="sidebar-profile-menu">
@@ -61,7 +65,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
         data-testid="sidebar-profile-trigger"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`Perfil: ${name}`}
+        aria-label={t('common.auth.profileTrigger', { name })}
         onClick={() => setOpen((value) => !value)}
       >
         <span className="profile-menu__avatar" aria-hidden="true">{initial}</span>
@@ -69,7 +73,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
         <span className="profile-menu__chevron project-navigation__rail-hide" aria-hidden="true">›</span>
       </button>
       {open && (
-        <div className="profile-menu__list" role="menu" aria-label="Conta">
+        <div className="profile-menu__list" role="menu" aria-label={t('common.auth.accountMenu')}>
           {onOpenPreferences && (
             <button
               type="button"
@@ -79,7 +83,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
                 onOpenPreferences()
               }}
             >
-              Aparência e temas
+              {t('common.auth.appearanceAndThemes')}
             </button>
           )}
           {isSessionUser ? (
@@ -92,7 +96,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
                   navigate('/change-password')
                 }}
               >
-                Trocar senha
+                {t('common.auth.changePasswordTitle')}
               </button>
               <button
                 type="button"
@@ -102,7 +106,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
                   void session.signOut()
                 }}
               >
-                Sair
+                {t('common.auth.signOut')}
               </button>
             </>
           ) : (
@@ -114,7 +118,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
                 navigate('/settings/general')
               }}
             >
-              Configurações
+              {t('common.nav.settings')}
             </button>
           )}
         </div>

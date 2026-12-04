@@ -171,44 +171,52 @@ describe('ChatPage ref-03 and SceneView integration', () => {
     const header = container.querySelector('.canvas-header') as HTMLElement
     expect(header).toBeTruthy()
 
-    const openInCodeBtn = within(header).getByTestId('chat-open-in-code-button')
-    expect(openInCodeBtn).toHaveTextContent('Abrir no Code')
-
     const voiceBtn = within(header).getByTestId('chat-voice-button')
-    expect(voiceBtn).toHaveTextContent('Conversar por voz')
+    expect(voiceBtn).toHaveTextContent('Voice')
 
     const headerMascot = within(header).getByTestId('orin-mascot')
     expect(headerMascot).toBeInTheDocument()
     expect(within(header).getByTestId('orin-activity-center-trigger')).toBeInTheDocument()
     expect(within(header).queryByTestId('orin-mascot-status-dot')).not.toBeInTheDocument()
 
+    await user.click(within(header).getByTestId('chat-header-more-button'))
+    const openInCodeBtn = within(header).getByTestId('chat-open-in-code-button')
+    expect(openInCodeBtn).toHaveTextContent('Open in Orin Code')
+
     const viewSwitch = within(header).getByTestId('chat-view-switch')
     const chatBtn = within(viewSwitch).getByTestId('chat-view-chat')
     const sceneBtn = within(viewSwitch).getByTestId('chat-view-scene')
     expect(chatBtn).toHaveTextContent('Chat')
-    expect(sceneBtn).toHaveTextContent('Cena')
+    expect(sceneBtn).toHaveTextContent('Scene')
     expect(chatBtn).toHaveAttribute('aria-pressed', 'true')
     expect(sceneBtn).toHaveAttribute('aria-pressed', 'false')
 
-    // Switch to SceneView: it opens at its top even when the chat was scrolled down.
+    // Switch to SceneView: it opens at its top even when the chat was scrolled down and closes the overflow popover.
     const scrollEl = container.querySelector('.chat__scroll') as HTMLElement
     scrollEl.scrollTop = 480
     await user.click(sceneBtn)
     expect(await screen.findByTestId('scene-view')).toBeInTheDocument()
+    expect(within(header).queryByTestId('chat-header-overflow-menu')).not.toBeInTheDocument()
     expect(scrollEl.scrollTop).toBe(0)
-    expect(chatBtn).toHaveAttribute('aria-pressed', 'false')
-    expect(sceneBtn).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(within(header).getByTestId('chat-header-more-button'))
+    expect(within(header).getByTestId('chat-view-chat')).toHaveAttribute('aria-pressed', 'false')
+    expect(within(header).getByTestId('chat-view-scene')).toHaveAttribute('aria-pressed', 'true')
 
     // Return to conversation via "Voltar à conversa" button inside SceneView
     await user.click(screen.getByTestId('scene-back-to-chat-button'))
     expect(screen.queryByTestId('scene-view')).not.toBeInTheDocument()
     expect(screen.getByText('Monte um estudo de precificação')).toBeInTheDocument()
 
-    // Reopen Cena and return via header "Chat" button
-    await user.click(sceneBtn)
+    // Reopen Scene and return via overflow "Chat" button
+    await user.click(within(header).getByTestId('chat-header-more-button'))
+    await user.click(within(header).getByTestId('chat-view-scene'))
     expect(await screen.findByTestId('scene-view')).toBeInTheDocument()
-    await user.click(chatBtn)
+    expect(within(header).queryByTestId('chat-header-overflow-menu')).not.toBeInTheDocument()
+    await user.click(within(header).getByTestId('chat-header-more-button'))
+    await user.click(within(header).getByTestId('chat-view-chat'))
     expect(screen.queryByTestId('scene-view')).not.toBeInTheDocument()
+    expect(within(header).queryByTestId('chat-header-overflow-menu')).not.toBeInTheDocument()
   })
 
   it('renders user circular avatar, assistant OrinMascot, and Live Work Progress Card with "Ver detalhes ›" and "Parar" when running', async () => {
@@ -254,6 +262,7 @@ describe('ChatPage ref-03 and SceneView integration', () => {
 
     expect(screen.queryByTestId('live-work-progress-card')).toBeNull()
 
+    await user.click(screen.getByTestId('chat-header-more-button'))
     const sceneBtn = screen.getByTestId('chat-view-scene')
     await user.click(sceneBtn)
 
@@ -432,6 +441,7 @@ describe('ChatPage ref-03 and SceneView integration', () => {
     renderChat()
 
     expect(await screen.findByText('Inspecione o modo code')).toBeInTheDocument()
+    await user.click(screen.getByTestId('chat-header-more-button'))
     const viewSwitch = screen.getByTestId('chat-view-switch')
     const chatBtn = within(viewSwitch).getByTestId('chat-view-chat')
     const sceneBtn = within(viewSwitch).getByTestId('chat-view-scene')
@@ -440,7 +450,9 @@ describe('ChatPage ref-03 and SceneView integration', () => {
 
     await user.click(sceneBtn)
     expect(await screen.findByTestId('scene-view')).toBeInTheDocument()
-    expect(sceneBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('chat-header-overflow-menu')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('chat-header-more-button'))
+    expect(screen.getByTestId('chat-view-scene')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('enqueues message to Orin from Cena while a turn is running without clearing the Composer draft', async () => {
@@ -482,6 +494,7 @@ describe('ChatPage ref-03 and SceneView integration', () => {
     expect(composerInput.value).toBe('Rascunho preservado no composer')
 
     // Abra a Cena e envie mensagem para o Orin
+    await user.click(screen.getByTestId('chat-header-more-button'))
     await user.click(screen.getByTestId('chat-view-scene'))
     expect(await screen.findByTestId('scene-view')).toBeInTheDocument()
 

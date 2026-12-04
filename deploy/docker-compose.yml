@@ -1,0 +1,74 @@
+services:
+  orin:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.server
+    image: ghcr.io/carlos-edu2367/orin-server:latest
+    container_name: orin-server
+    restart: unless-stopped
+    # Bubblewrap (bwrap) needs unprivileged user namespaces inside the container;
+    # Docker's default AppArmor/seccomp profiles block unshare(CLONE_NEWUSER),
+    # which would fail the mandatory startup sandbox self-test and crash-loop.
+    security_opt:
+      - apparmor:unconfined
+      - seccomp:unconfined
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      # Required: public URL opened by browsers and the Orin Pulse mobile app.
+      ORIN_PUBLIC_URL: ${ORIN_PUBLIC_URL:-https://orin.example.com}
+      ORIN_MODE: server
+      AGENTOS_ENV: production
+      LOCALHOST_TRUST_ENABLED: "false"
+      ORIN_BACKEND_HOST: 0.0.0.0
+      ORIN_BACKEND_PORT: ${ORIN_BACKEND_PORT:-49200}
+      # Trust forwarded headers from the bundled Caddy proxy on the internal bridge network.
+      ORIN_TRUSTED_PROXIES: ${ORIN_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12,10.0.0.0/8}
+      # Per-profile execution sandbox (bwrap using container user namespaces enabled above).
+      ORIN_SANDBOX_MODE: ${ORIN_SANDBOX_MODE:-bwrap}
+      ORIN_REQUIRE_SANDBOX: ${ORIN_REQUIRE_SANDBOX:-1}
+      # Optional: set ORIN_LOCAL_VOICE=1 only if you want local CPU/GPU STT/TTS sidecar inside VPS.
+      ORIN_LOCAL_VOICE: ${ORIN_LOCAL_VOICE:-0}
+    volumes:
+      - orin_data:/var/lib/orin/data
+      - orin_config:/var/lib/orin/config
+    expose:
+      - "49200"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:49200/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - orin_net
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: orin-caddy
+    restart: unless-stopped
+    depends_on:
+      orin:
+        condition: service_healthy
+    environment:
+      ORIN_DOMAIN: ${ORIN_DOMAIN:-orin.example.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - orin_net
+
+volumes:
+  orin_data:
+  orin_config:
+  caddy_data:
+  caddy_config:
+
+networks:
+  orin_net:
+    driver: bridge

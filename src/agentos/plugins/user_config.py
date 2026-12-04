@@ -64,7 +64,7 @@ class PluginConfigStore:
             )).first()
         if row is None or not row[0]:
             return {}
-        loaded = json.loads(_cipher().decrypt(str(row[0])))
+        loaded = json.loads(_cipher().for_user(user_id).decrypt(str(row[0])))
         return {str(key): str(value) for key, value in loaded.items()} if isinstance(loaded, dict) else {}
 
     def update(self, user_id: str, plugin_id: str, changes: Mapping[str, Any], options: Mapping[str, Any]) -> dict[str, str]:
@@ -86,7 +86,7 @@ class PluginConfigStore:
         payload = json.dumps(current)
         if len(payload) > MAX_STORED_CHARS:
             raise PluginConfigError("the plugin's options are too large to store together; shorten a value")
-        ciphertext = _cipher().encrypt(payload, allow_empty=True)
+        ciphertext = _cipher().for_user(user_id).encrypt(payload, allow_empty=True)
         with self._engine.begin() as connection:
             connection.execute(delete(plugin_settings).where(plugin_settings.c.user_id == user_id, plugin_settings.c.plugin_id == plugin_id))
             connection.execute(insert(plugin_settings).values(

@@ -50,7 +50,7 @@ class OAuthTokenStore:
         self._engine = engine
 
     def save(self, *, user_id: str, provider_id: str, tokens: OAuthTokens) -> None:
-        cipher = _cipher()
+        cipher = _cipher().for_user(user_id)
         now = _now()
         expires_at = now + timedelta(seconds=tokens.expires_in) if tokens.expires_in is not None else None
         values = {
@@ -83,7 +83,7 @@ class OAuthTokenStore:
             ).mappings().one_or_none()
         if row is None:
             return None
-        cipher = _cipher()
+        cipher = _cipher().for_user(user_id)
         return StoredOAuthTokens(
             access_token=cipher.decrypt(row["access_token_ciphertext"]),
             refresh_token=cipher.decrypt(row["refresh_token_ciphertext"]) if row["refresh_token_ciphertext"] else None,

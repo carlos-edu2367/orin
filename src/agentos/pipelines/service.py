@@ -783,7 +783,17 @@ class PipelineService:
         """
         status = self.goals(root).clear(conversation_id, user_id)
         if status is None:
-            raise GoalError("GOAL_NOT_FOUND", "Não há objetivo ativo ou parado nesta conversa.", 404)
+            from agentos.i18n.messages import translate
+            from agentos.i18n.store import UserLanguageStore
+
+            locale = "en"
+            engine = getattr(self.store, "engine", None) or getattr(self.store, "_engine", None)
+            if engine is not None:
+                try:
+                    locale = UserLanguageStore(engine).get(user_id).ui_locale
+                except Exception:  # noqa: BLE001 - fallback to canonical English
+                    locale = "en"
+            raise GoalError("GOAL_NOT_FOUND", translate("GOAL_NOT_FOUND", locale=locale), 404)
         if cancel_turn:
             self.chat.cancel(conversation_id, user_id)
         return {"goal": status.to_dict(), "turn_cancelled": bool(cancel_turn)}

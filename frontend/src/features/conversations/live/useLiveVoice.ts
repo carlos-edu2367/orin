@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ApiClient } from '../../../api/client'
 import { connectLiveVoiceSession, type LiveVoiceServerEvent, type LiveVoiceSocketHandle } from '../../../api/conversations'
 import { UNAVAILABLE_CAPABILITIES, type LiveVoiceCapabilities } from '../../../api/liveVoice'
+import { translate, useI18n, type UiLocale } from '../../../i18n'
 import type { LiveVoicePhase } from '../activityTypes'
 import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
 import { isEchoOfRecentTts } from './echo'
@@ -34,6 +35,8 @@ export type UseLiveVoiceOptions = {
   assistantBusy: boolean
   onUtterance: (text: string) => void
   voiceInstructions?: string
+  responseLanguage?: string | null
+  uiLocale?: UiLocale
   pushToTalk?: boolean
 }
 
@@ -63,8 +66,53 @@ const INTERRUPTED_FLASH_MS = 900
 const AWAIT_REPLY_TIMEOUT_MS = 90_000
 const TRANSCRIBE_TIMEOUT_MS = 25_000
 
+const SHORT_LANG_TO_BCP47: Readonly<Record<string, string>> = {
+  en: 'en-US',
+  pt: 'pt-BR',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  de: 'de-DE',
+  it: 'it-IT',
+  ja: 'ja-JP',
+  ko: 'ko-KR',
+  zh: 'zh-CN',
+  ar: 'ar-SA',
+  hi: 'hi-IN',
+  ru: 'ru-RU',
+  nl: 'nl-NL',
+  pl: 'pl-PL',
+  tr: 'tr-TR',
+  sv: 'sv-SE',
+  uk: 'uk-UA',
+  vi: 'vi-VN',
+  id: 'id-ID',
+}
+
+export function resolveVoiceSocketLanguage(responseLanguage?: string | null): string {
+  const cleaned = (responseLanguage ?? '').replace(/[\r\n\t<>`{}]/g, '').trim()
+  if (!cleaned || cleaned.toLowerCase() === 'auto') return 'auto'
+  return cleaned
+}
+
+export function resolveBrowserRecognitionLocale(responseLanguage?: string | null): string {
+  const cleaned = (responseLanguage ?? '').replace(/[\r\n\t<>`{}]/g, '').trim()
+  if (cleaned && cleaned.toLowerCase() !== 'auto') {
+    const lower = cleaned.toLowerCase()
+    if (SHORT_LANG_TO_BCP47[lower]) return SHORT_LANG_TO_BCP47[lower]
+    if (/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})+$/.test(cleaned)) return cleaned
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.trim()) {
+    return navigator.language.trim()
+  }
+  return 'en-US'
+}
+
 export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController {
-  const { active, conversationId, client, prefs, capabilities, assistantSpeech, assistantBusy } = options
+  const { active, conversationId, client, prefs, capabilities, assistantSpeech, assistantBusy, responseLanguage } = options
+  const { locale: contextLocale } = useI18n()
+  const uiLocale: UiLocale = options.uiLocale ?? contextLocale
+  const resolvedSocketLanguage = resolveVoiceSocketLanguage(responseLanguage)
+  const resolvedBrowserLocale = resolveBrowserRecognitionLocale(responseLanguage)
   const caps = capabilities ?? UNAVAILABLE_CAPABILITIES
   const browserSupported = useMemo(() => browserRecognitionSupported(), [])
   // Until the server says what can run, nothing is started: a guess would open the wrong engine.
@@ -111,9 +159,9 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   const pttHeldRef = useRef(false)
 
   // Latest values for callbacks living inside long-lived audio handlers.
-  const latest = useRef({ options, sttEngine, ttsEngine, prefs })
+  const latest = useRef({ options, sttEngine, ttsEngine, prefs, uiLocale, resolvedBrowserLocale })
   useLayoutEffect(() => {
-    latest.current = { options, sttEngine, ttsEngine, prefs }
+    latest.current = { options, sttEngine, ttsEngine, prefs, uiLocale, resolvedBrowserLocale }
   })
 
   const clearEouTimer = () => {
@@ -320,7 +368,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         pendingTtsCountRef.current = Math.max(0, pendingTtsCountRef.current - 1)
         setIssue({ code: event.code, message: event.message, hint: event.hint })
         if (event.text && !manualInterruptRef.current && !vadCandidateSuppressRef.current) {
-          speechRef.current?.speakSystem(event.text)
+          speechRef.current?.speakSystem(event.text, latest.current.resolvedBrowserLocale)
         }
         if (!speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
           vadRef.current?.setDucking(false)
@@ -351,7 +399,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       csrfToken: client.socketCsrfToken(),
       onStatus: (status) => {
         if (status === 'unauthorized') {
-          setIssue({ code: 'unauthorized', message: 'Sua sessão expirou. Recarregue a página para voltar a conversar por voz.' })
+          setIssue({
+            code: 'unauthorized',
+            message: translate(latest.current.uiLocale, 'pulse.liveVoice.issues.unauthorized'),
+          })
         }
         if (status === 'closed' || status === 'unauthorized') {
           pendingTtsCountRef.current = 0
@@ -395,6 +446,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
 
     void MicCapture.open({
       deviceId: prefs.micDeviceId,
+      locale: latest.current.uiLocale,
       onFrame: (frame, rms) => {
         if (mutedRef.current) return
         if (latest.current.options.pushToTalk && !pttHeldRef.current) return
@@ -414,7 +466,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         setMicState('error')
         setIssue({
           code: error instanceof MicAccessError ? `mic_${error.state}` : 'mic_error',
-          message: error instanceof Error ? error.message : 'Não foi possível abrir o microfone.',
+          message:
+            error instanceof Error
+              ? error.message
+              : translate(latest.current.uiLocale, 'pulse.liveVoice.issues.micOpenFailed'),
         })
       })
 
@@ -462,37 +517,41 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       tts_provider: ttsEngine === 'system' ? 'local_sidecar' : ttsEngine,
       ...(ttsEngine !== 'system' ? { tts_model: ttsModelId, voice_id: ttsVoice } : {}),
       speed: prefs.rate,
-      language: 'pt-BR',
+      language: resolvedSocketLanguage,
     })
-  }, [active, conversationId, sttEngine, sttModel, ttsEngine, ttsModelId, ttsVoice, prefs.rate])
+  }, [active, conversationId, sttEngine, sttModel, ttsEngine, ttsModelId, ttsVoice, prefs.rate, resolvedSocketLanguage])
 
   // Browser recognition runs alongside the microphone (which still drives the meter and barge-in).
   useEffect(() => {
     if (!active || sttEngine !== 'browser') return
-    const recognition = new BrowserRecognition({
-      onInterim: (text) => {
-        setUserText(text)
-        setUserSpeaking(true)
+    const recognition = new BrowserRecognition(
+      {
+        onInterim: (text) => {
+          setUserText(text)
+          setUserSpeaking(true)
+        },
+        onFinal: (text) => {
+          setUserSpeaking(false)
+          deliverTranscript(text)
+        },
+        onError: (code, message) => setIssue({ code: `browser_${code}`, message }),
       },
-      onFinal: (text) => {
-        setUserSpeaking(false)
-        deliverTranscript(text)
-      },
-      onError: (code, message) => setIssue({ code: `browser_${code}`, message }),
-    })
+      resolvedBrowserLocale,
+      uiLocale,
+    )
     recognitionRef.current = recognition
     recognition.start()
     return () => {
       recognition.stop()
       if (recognitionRef.current === recognition) recognitionRef.current = null
     }
-  }, [active, sttEngine, deliverTranscript])
+  }, [active, sttEngine, deliverTranscript, resolvedBrowserLocale, uiLocale])
 
   // Capabilities arrive after the socket opens, so "nothing can hear you" is only claimed once they did.
   const missingStt: LiveVoiceIssue | null = micState === 'ready' && capabilities !== null && sttEngine === null
     ? {
         code: 'no_stt',
-        message: 'Nenhum jeito de te ouvir está pronto ainda. Abra a configuração de voz para instalar o Whisper local ou usar sua chave OpenAI.',
+        message: translate(uiLocale, 'pulse.liveVoice.issues.noStt'),
       }
     : null
 
@@ -573,7 +632,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           vadRef.current?.setDucking(true)
         }
       } else {
-        speechRef.current?.speakSystem(item.text)
+        speechRef.current?.speakSystem(item.text, latest.current.resolvedBrowserLocale)
       }
     }
   }, [active, assistantBusy, assistantSpeech, recordItemSeen, unsuppressSeq, userSpeaking, transcribing])

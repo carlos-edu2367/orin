@@ -96,7 +96,7 @@ def test_openai_speech_requests_raw_pcm_and_sanitises_voice() -> None:
         seen.update(json.loads(request.read()))
         return httpx.Response(200, content=b"\x00\x01" * 1200)
 
-    pcm = synthesize_openai_speech(CRED, "Olá!", voice="not-a-voice", speed=9, instructions="calmo", transport=httpx.MockTransport(handler))
+    pcm = synthesize_openai_speech(CRED, "Olá!", voice="not-a-voice", speed=9, language="pt-BR", instructions="calmo", transport=httpx.MockTransport(handler))
     assert len(pcm) == 2400
     assert seen["response_format"] == "pcm"
     assert seen["voice"] == "coral"
@@ -191,7 +191,7 @@ def test_voice_config_defaults_to_pt_br_and_normalizes_instructions() -> None:
     from agentos.live_voice.providers import VoiceConfig
 
     cfg = VoiceConfig()
-    assert cfg.language == "pt-BR"
+    assert cfg.language == "auto"
 
     assert "Speak strictly in native Brazilian Portuguese (pt-BR, Brazilian accent)" in engines.PTBR_DEFAULT_TTS_INSTRUCTIONS
     assert "NEVER use European Portuguese (pt-PT), Spanish (es), or Italian (it) pronunciation" in engines.PTBR_DEFAULT_TTS_INSTRUCTIONS
@@ -234,6 +234,7 @@ def test_openai_speech_upgrades_tts1_to_gpt4o_mini_tts_and_enforces_ptbr() -> No
         "Sim!",
         model_id="tts-1",
         voice="coral",
+        language="pt-BR",
         transport=httpx.MockTransport(handler),
     )
     assert seen["model"] == "gpt-4o-mini-tts"

@@ -1,51 +1,30 @@
 import type { ReactNode } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { useMemo } from 'react'
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../api/client'
-import { collaborationFixtureEvents, fixtureExecutions } from '../features/executions/fixtures'
+import { PROVIDER_NAMES, type ProviderName } from '../api/providers'
+import { ChatPage } from '../features/conversations/ChatPage'
 import { ExecutionPage } from '../features/executions/ExecutionPage'
 import { ExecutionRoute } from '../features/executions/ExecutionRoute'
-import { PipelinesPage } from '../features/pipelines/PipelinesPage'
+import { collaborationFixtureEvents, fixtureExecutions } from '../features/executions/fixtures'
+import { MemoryPage } from '../features/memory/MemoryPage'
+import { OnboardingWizard } from '../features/onboarding/OnboardingWizard'
 import { PipelineRunPage } from '../features/pipelines/PipelineRunView'
-import { ProvidersSection } from '../features/providers/ProvidersSection'
-import { ProviderDetail } from '../features/providers/ProviderDetail'
-import { MediaModelsSetting } from '../features/providers/MediaModelsSetting'
-import { VisionModelSetting } from '../features/providers/VisionModelSetting'
-import { PROVIDER_NAMES, type ProviderName } from '../api/providers'
-import { Home } from './Home'
-import { ChatPage } from '../features/conversations/ChatPage'
-import { SkillsSection } from '../features/skills/SkillsSection'
+import { PipelinesPage } from '../features/pipelines/PipelinesPage'
 import { ProjectPage } from '../features/projects/ProjectPage'
 import { ProjectsGalleryPage } from '../features/projects/ProjectsGalleryPage'
-import { RuntimeSettingsPage } from '../features/settings/RuntimeSettingsPage'
-import { SettingsShell } from '../features/settings/SettingsShell'
-import { SettingsSection } from '../features/settings/SettingsSection'
-import { useSettingsBadges } from '../features/settings/useSettingsBadges'
-import { AboutSection } from '../features/settings/AboutSection'
-import { BackgroundSection } from '../features/settings/BackgroundSection'
-import { BrowserSection } from '../features/settings/BrowserSection'
-import { WebSearchSection } from '../features/settings/WebSearchSection'
-import { CharactersSection } from '../features/settings/CharactersSection'
-import { QuotaAndEffortSection } from '../features/settings/QuotaAndEffortSection'
-import { OrchestrationSection } from '../features/settings/OrchestrationSection'
-import { VoiceSettingsSection } from '../features/settings/VoiceSettingsSection'
-import { WorkspaceSection } from '../features/settings/WorkspaceSection'
-import { MemoryPage } from '../features/memory/MemoryPage'
+import { PulseWorkspacePage } from '../features/pulse/PulseWorkspacePage'
+import { ProviderDetail } from '../features/providers/ProviderDetail'
+import { ProvidersSection } from '../features/providers/ProvidersSection'
 import { SchedulesPage } from '../features/schedules/SchedulesPage'
-import { McpSection } from '../features/mcp/McpSection'
-import { PluginsSection } from '../features/plugins/PluginsSection'
-import { UsersSection } from '../features/users/UsersSection'
-import { LibraryHubPage } from '../features/settings/LibraryHubPage'
 import { IntegrationsHubPage } from '../features/settings/IntegrationsHubPage'
+import { LibraryHubPage } from '../features/settings/LibraryHubPage'
+import { SettingsShell } from '../features/settings/SettingsShell'
+import { UnifiedSettingsCenter } from '../features/settings/UnifiedSettingsCenter'
+import { SETTINGS_HUBS, type SettingsHubId } from '../features/settings/hubs'
+import { useSettingsBadges } from '../features/settings/useSettingsBadges'
+import { Home } from './Home'
 import { WorkspaceShell } from './WorkspaceShell'
-import { AgentsSection } from '../features/codeSettings/AgentsSection'
-import { HooksSection } from '../features/codeSettings/HooksSection'
-import { KeybindingsSection } from '../features/codeSettings/KeybindingsSection'
-import { McpScopesSection } from '../features/codeSettings/McpScopesSection'
-import { OutputStylesSection } from '../features/codeSettings/OutputStylesSection'
-import { PermissionsSection } from '../features/codeSettings/PermissionsSection'
-import { TrustedFoldersSection } from '../features/codeSettings/TrustedFoldersSection'
-import { OnboardingWizard } from '../features/onboarding/OnboardingWizard'
 import { useSession } from './useSession'
 
 export type RouteDefinition =
@@ -71,6 +50,9 @@ export const routes: RouteDefinition[] = [
     element: <WorkspaceShell />,
     children: [
       { path: '/', element: <Home /> },
+      { path: '/pulse', element: <PulseWorkspacePage /> },
+      { path: '/pulse/:pulseId', element: <PulseWorkspacePage /> },
+      { path: '/friend', element: <Navigate to="/pulse" replace /> },
       { path: '/projects', element: <ProjectsGalleryPage /> },
       { path: '/projects/:projectId/new', element: <Home /> },
       { path: '/chats/:conversationId', element: <ConversationRoute /> },
@@ -94,42 +76,75 @@ export const routes: RouteDefinition[] = [
       { path: '/schedules', element: <SchedulesPage embedded /> },
     ],
   },
-  // Standalone routes outside WorkspaceShell (onboarding, settings shell, legacy redirects, execution fixtures)
+  // Standalone routes outside WorkspaceShell (onboarding, 6 canonical Settings Hubs, legacy redirects, execution fixtures)
   { path: '/onboarding', element: <OnboardingWizard /> },
-  { path: '/settings', element: <Navigate to="/settings/general" replace /> },
-  { path: '/settings/general', element: <SettingsRoute><RuntimeSettingsPage embedded /></SettingsRoute> },
-  { path: '/settings/characters', element: <SettingsRoute><CharactersSection /></SettingsRoute> },
-  { path: '/settings/memory', element: <SettingsRoute><MemoryPage embedded /></SettingsRoute> },
-  { path: '/settings/providers', element: <ProviderSettingsRoute /> },
+
+  // 6 Canonical Settings Hubs (Orin 1.0.0)
+  { path: '/settings/general', element: <SettingsHubRoute hub="general" /> },
+  { path: '/settings/pulse-voice', element: <SettingsHubRoute hub="pulse-voice" /> },
+  { path: '/settings/ai-models', element: <SettingsHubRoute hub="ai-models" /> },
+  { path: '/settings/channels-mobile', element: <SettingsHubRoute hub="channels-mobile" /> },
+  { path: '/settings/capabilities', element: <SettingsHubRoute hub="capabilities" /> },
+  { path: '/settings/privacy-server', element: <SettingsHubRoute hub="privacy-server" /> },
+
+  // Dedicated provider detail drawer preserved intact
   { path: '/settings/providers/:provider', element: <ProviderSettingsRoute /> },
-  { path: '/settings/omniroute', element: <Navigate to="/settings/providers/omniroute" replace /> },
-  { path: '/settings/skills', element: <SettingsRoute><SkillsSection /></SettingsRoute> },
-  { path: '/settings/skills/:skillId', element: <SettingsRoute><SkillsSection /></SettingsRoute> },
-  { path: '/settings/vision', element: <VisionSettingsRoute /> },
-  { path: '/settings/media', element: <MediaSettingsRoute /> },
-  { path: '/settings/quota-effort', element: <SettingsRoute><QuotaAndEffortSection /></SettingsRoute> },
-  { path: '/settings/orchestration', element: <SettingsRoute><OrchestrationSection /></SettingsRoute> },
-  { path: '/settings/mcp', element: <SettingsRoute><McpSection /></SettingsRoute> },
-  { path: '/settings/web-search', element: <SettingsRoute><WebSearchSection /></SettingsRoute> },
-  { path: '/settings/plugins', element: <SettingsRoute><PluginsSection /></SettingsRoute> },
-  { path: '/settings/voice', element: <SettingsRoute><VoiceSettingsSection /></SettingsRoute> },
-  { path: '/settings/security', element: <SettingsRoute><PermissionsSection /></SettingsRoute> },
-  { path: '/settings/permissions', element: <SettingsRoute><PermissionsSection /></SettingsRoute> },
-  { path: '/settings/hooks', element: <SettingsRoute><HooksSection /></SettingsRoute> },
-  { path: '/settings/mcp-scopes', element: <SettingsRoute><McpScopesSection /></SettingsRoute> },
-  { path: '/settings/agents', element: <SettingsRoute><AgentsSection /></SettingsRoute> },
-  { path: '/settings/output-styles', element: <SettingsRoute><OutputStylesSection /></SettingsRoute> },
-  { path: '/settings/keybindings', element: <SettingsRoute><KeybindingsSection /></SettingsRoute> },
-  { path: '/settings/trusted-folders', element: <SettingsRoute><TrustedFoldersSection /></SettingsRoute> },
-  { path: '/settings/workspace', element: <SettingsRoute><WorkspaceSection /></SettingsRoute> },
-  { path: '/settings/background', element: <SettingsRoute><BackgroundSection /></SettingsRoute> },
-  { path: '/settings/browser', element: <SettingsRoute><BrowserSection /></SettingsRoute> },
-  { path: '/settings/schedules', element: <SettingsRoute><SchedulesPage embedded /></SettingsRoute> },
-  { path: '/settings/about', element: <SettingsRoute><AboutSection /></SettingsRoute> },
-  { path: '/settings/users', element: <AdminSettingsRoute><UsersSection /></AdminSettingsRoute> },
+
+  // Legacy Settings redirects preserving query params & :skillId
+  { path: '/settings', element: <LegacySettingsRedirect hub="general" /> },
+  { path: '/settings/background', element: <LegacySettingsRedirect hub="general" anchor="background" /> },
+  { path: '/settings/about', element: <LegacySettingsRedirect hub="general" anchor="about" /> },
+
+  { path: '/settings/characters', element: <LegacySettingsRedirect hub="pulse-voice" anchor="characters" /> },
+  { path: '/settings/voice', element: <LegacySettingsRedirect hub="pulse-voice" anchor="voice" /> },
+  { path: '/settings/memory', element: <LegacySettingsRedirect hub="pulse-voice" anchor="memory" /> },
+
+  { path: '/settings/providers', element: <LegacySettingsRedirect hub="ai-models" anchor="providers" /> },
+  { path: '/settings/omniroute', element: <LegacySettingsRedirect hub="ai-models" anchor="providers" /> },
+  { path: '/settings/vision', element: <LegacySettingsRedirect hub="ai-models" anchor="vision" /> },
+  { path: '/settings/media', element: <LegacySettingsRedirect hub="ai-models" anchor="media" /> },
+  { path: '/settings/quota-effort', element: <LegacySettingsRedirect hub="ai-models" anchor="quota-effort" /> },
+  { path: '/settings/web-search', element: <LegacySettingsRedirect hub="ai-models" anchor="web-search" /> },
+
+  {
+    path: '/settings/devices-access',
+    element: (
+      <ServerSessionSettingsRoute>
+        <LegacySettingsRedirect hub="channels-mobile" anchor="mobile-devices" />
+      </ServerSessionSettingsRoute>
+    ),
+  },
+
+  { path: '/settings/skills', element: <LegacySettingsRedirect hub="capabilities" anchor="skills" /> },
+  { path: '/settings/skills/:skillId', element: <LegacySettingsRedirect hub="capabilities" anchor="skills" skillParam /> },
+  { path: '/settings/mcp', element: <LegacySettingsRedirect hub="capabilities" anchor="mcp" /> },
+  { path: '/settings/plugins', element: <LegacySettingsRedirect hub="capabilities" anchor="plugins" /> },
+  { path: '/settings/schedules', element: <LegacySettingsRedirect hub="capabilities" anchor="schedules" /> },
+  { path: '/settings/orchestration', element: <LegacySettingsRedirect hub="capabilities" anchor="orchestration" /> },
+  { path: '/settings/agents', element: <LegacySettingsRedirect hub="capabilities" anchor="agents" /> },
+  { path: '/settings/hooks', element: <LegacySettingsRedirect hub="capabilities" anchor="hooks" /> },
+  { path: '/settings/mcp-scopes', element: <LegacySettingsRedirect hub="capabilities" anchor="mcp-scopes" /> },
+  { path: '/settings/output-styles', element: <LegacySettingsRedirect hub="capabilities" anchor="output-styles" /> },
+  { path: '/settings/keybindings', element: <LegacySettingsRedirect hub="capabilities" anchor="keybindings" /> },
+
+  { path: '/settings/permissions', element: <LegacySettingsRedirect hub="privacy-server" anchor="permissions" /> },
+  { path: '/settings/security', element: <LegacySettingsRedirect hub="privacy-server" anchor="security" /> },
+  { path: '/settings/workspace', element: <LegacySettingsRedirect hub="privacy-server" anchor="workspace" /> },
+  { path: '/settings/trusted-folders', element: <LegacySettingsRedirect hub="privacy-server" anchor="trusted-folders" /> },
+  { path: '/settings/browser', element: <LegacySettingsRedirect hub="privacy-server" anchor="browser" /> },
+  {
+    path: '/settings/users',
+    element: (
+      <AdminSettingsRoute>
+        <LegacySettingsRedirect hub="privacy-server" anchor="people-pool" />
+      </AdminSettingsRoute>
+    ),
+  },
+
   { path: '/providers', element: <Navigate to="/integrations/providers" replace /> },
   { path: '/skills', element: <Navigate to="/library/skills" replace /> },
   { path: '/skills/:skillId', element: <Navigate to="/library/skills" replace /> },
+
   // Deterministic execution fixtures. They render the legacy execution surface
   // without a backend and exist for visual/a11y regression runs only.
   { path: '/execution/fixture-running', element: <ExecutionPage execution={fixtureExecutions.running} /> },
@@ -155,43 +170,82 @@ function ConversationRoute() {
   return <ChatPage key={`${projectId}:${conversationId}`} />
 }
 
-function SettingsRoute({ children }: { children: ReactNode }) {
+function SettingsHubRoute({ hub }: { hub: SettingsHubId }) {
   const badges = useSettingsBadges()
-  return <SettingsShell badges={badges}>{children}</SettingsShell>
+  return (
+    <SettingsShell badges={badges}>
+      <UnifiedSettingsCenter mode="page" activeHub={hub} badges={badges} hideRail />
+    </SettingsShell>
+  )
+}
+
+export function LegacySettingsRedirect({
+  hub,
+  anchor,
+  skillParam = false,
+}: {
+  hub: SettingsHubId
+  anchor?: string
+  skillParam?: boolean
+}) {
+  const location = useLocation()
+  const { skillId } = useParams()
+  const hubDef = SETTINGS_HUBS.find((item) => item.id === hub) ?? SETTINGS_HUBS[0]
+  const params = new URLSearchParams(location.search)
+
+  if (skillParam && skillId) {
+    params.set('skill', skillId)
+  }
+
+  const search = params.toString()
+  const hash = anchor ? `#${anchor}` : location.hash
+  const target = `${hubDef.path}${search ? `?${search}` : ''}${hash}`
+  return <Navigate to={target} replace />
 }
 
 function AdminSettingsRoute({ children }: { children: ReactNode }) {
   const session = useSession()
-  if (!session.isAdmin || !session.capabilities.user_admin) return <Navigate to="/settings/general" replace />
-  return <SettingsRoute>{children}</SettingsRoute>
+  if (!session.isAdmin || !session.capabilities.user_admin) {
+    return <Navigate to="/settings/general" replace />
+  }
+  return <>{children}</>
+}
+
+function ServerSessionSettingsRoute({ children }: { children: ReactNode }) {
+  const session = useSession()
+  if (!session.capabilities.user_admin) {
+    return <Navigate to="/settings/general" replace />
+  }
+  return <>{children}</>
 }
 
 function ProviderSettingsRoute() {
   const { provider: rawProvider } = useParams()
   const navigate = useNavigate()
   const client = useMemo(() => createBrowserApiClient(), [])
-  const provider = PROVIDER_NAMES.includes(rawProvider as ProviderName) ? rawProvider as ProviderName : null
+  const provider = PROVIDER_NAMES.includes(rawProvider as ProviderName)
+    ? (rawProvider as ProviderName)
+    : null
   const badges = useSettingsBadges()
   const { capabilities } = useSession()
-  if (rawProvider && !provider) return <Navigate to="/settings/providers" replace />
-  if (provider === 'omniroute' && !capabilities.omniroute) return <Navigate to="/settings/providers" replace />
-  return <SettingsShell badges={badges} drawer={provider ? <ProviderDetail provider={provider} client={client} onClose={() => navigate('/settings/providers')} /> : undefined}><ProvidersSection client={client} /></SettingsShell>
-}
-
-function VisionSettingsRoute() {
-  return <SettingsRoute><SettingsSection eyebrow="INTELIGÊNCIA / LEITURA VISUAL"><VisionModelSettingRouteContent /></SettingsSection></SettingsRoute>
-}
-
-function VisionModelSettingRouteContent() {
-  const client = useMemo(() => createBrowserApiClient(), [])
-  return <VisionModelSetting client={client} />
-}
-
-function MediaSettingsRoute() {
-  return <SettingsRoute><SettingsSection eyebrow="INTELIGÊNCIA / GERAÇÃO DE MÍDIA"><MediaModelsSettingRouteContent /></SettingsSection></SettingsRoute>
-}
-
-function MediaModelsSettingRouteContent() {
-  const client = useMemo(() => createBrowserApiClient(), [])
-  return <MediaModelsSetting client={client} />
+  if (rawProvider && !provider) return <Navigate to="/settings/ai-models#providers" replace />
+  if (provider === 'omniroute' && !capabilities.omniroute) {
+    return <Navigate to="/settings/ai-models#providers" replace />
+  }
+  return (
+    <SettingsShell
+      badges={badges}
+      drawer={
+        provider ? (
+          <ProviderDetail
+            provider={provider}
+            client={client}
+            onClose={() => navigate('/settings/ai-models#providers')}
+          />
+        ) : undefined
+      }
+    >
+      <ProvidersSection client={client} />
+    </SettingsShell>
+  )
 }

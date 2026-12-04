@@ -418,6 +418,259 @@ class NativeTurnRequest:
     # Subagent access mode ('prompt_only' | 'read_only' | 'full') and exact media files allowed for prompt_only agy.
     access_mode: str = "full"
     allowed_media_files: tuple[str | Path, ...] = ()
+    # Per-profile server sandbox context (WS1.5). None in local mode preserves host behavior.
+    user_id: str | None = None
+    sandbox_runner: Any | None = None
+
+
+_SANDBOX_MCP_LOOPBACK_PORT: int = 49291
+
+_SANDBOX_MCP_WRAPPER_SCRIPT = """
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+
+args = sys.argv[1:]
+sep = args.index("--")
+fwd_args = args[:sep]
+cli_argv = args[sep + 1:]
+
+uds_path = None
+target_tcp = None
+port = 49291
+idx = 0
+while idx < len(fwd_args):
+    flag = fwd_args[idx]
+    if flag == "--uds":
+        uds_path = fwd_args[idx + 1]
+        idx += 2
+    elif flag == "--target-tcp":
+        host, port_s = fwd_args[idx + 1].rsplit(":", 1)
+        target_tcp = (host, int(port_s))
+        idx += 2
+    elif flag == "--port":
+        port = int(fwd_args[idx + 1])
+        idx += 2
+    else:
+        idx += 1
+
+stop_event = threading.Event()
+lock = threading.Lock()
+active = set()
+
+listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", port))
+listener.listen(32)
+listener.settimeout(0.25)
+
+
+def _close_quiet(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+def _pump(src, dst):
+    try:
+        while not stop_event.is_set():
+            data = src.recv(65536)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    finally:
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+
+def _handle(client):
+    upstream = None
+    try:
+        if uds_path is not None:
+            upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            upstream.settimeout(5.0)
+            upstream.connect(uds_path)
+            upstream.settimeout(None)
+        elif target_tcp is not None:
+            upstream = socket.create_connection(target_tcp, timeout=5.0)
+            upstream.settimeout(None)
+        else:
+            return
+        client.settimeout(None)
+        with lock:
+            active.add(client)
+            active.add(upstream)
+        t1 = threading.Thread(target=_pump, args=(client, upstream), daemon=True)
+        t2 = threading.Thread(target=_pump, args=(upstream, client), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+    except OSError:
+        pass
+    finally:
+        with lock:
+            active.discard(client)
+            if upstream is not None:
+                active.discard(upstream)
+        _close_quiet(client)
+        if upstream is not None:
+            _close_quiet(upstream)
+
+
+def _accept_loop():
+    while not stop_event.is_set():
+        try:
+            client, _ = listener.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        threading.Thread(target=_handle, args=(client,), daemon=True).start()
+
+
+server_thread = threading.Thread(target=_accept_loop, daemon=True)
+server_thread.start()
+
+child = subprocess.Popen(cli_argv)
+
+
+def _forward_signal(_signum, _frame):
+    try:
+        child.terminate()
+    except OSError:
+        pass
+
+
+for _sig_name in ("SIGTERM", "SIGINT"):
+    _sig = getattr(signal, _sig_name, None)
+    if _sig is not None:
+        try:
+            signal.signal(_sig, _forward_signal)
+        except (OSError, ValueError):
+            pass
+
+try:
+    rc = child.wait()
+    raise SystemExit(rc)
+finally:
+    stop_event.set()
+    _close_quiet(listener)
+    with lock:
+        sockets_to_close = list(active)
+        active.clear()
+    for _sock in sockets_to_close:
+        _close_quiet(_sock)
+""".strip()
+
+
+class _SandboxedToolServerHandle:
+    """Proxy for TurnToolServerHandle exposing the in-sandbox loopback forwarder URL."""
+
+    def __init__(self, inner: Any, *, sandbox_url: str) -> None:
+        self._inner = inner
+        self.url = sandbox_url
+        self.token = inner.token
+        self.server_name = inner.server_name
+
+    def mcp_config_json(self) -> str:
+        payload = {
+            "mcpServers": {
+                self.server_name: {
+                    "type": "http",
+                    "url": self.url,
+                    "headers": {
+                        "Authorization": f"Bearer {self.token}",
+                    },
+                }
+            }
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _translate_host_path_if_in_sandbox(value: str, sandbox_runner: Any) -> str:
+    map_fn = getattr(sandbox_runner, "host_to_sandbox_path", None)
+    if not callable(map_fn) or not value:
+        return value
+    # Support flag=path arguments (e.g., --settings=/host/path or -c key="/host/path")
+    if "=" in value and not os.path.isabs(value) and not value.startswith(("/", "\\")):
+        prefix, rest = value.split("=", 1)
+        if rest and (os.path.isabs(rest) or Path(rest).is_absolute()):
+            try:
+                return f"{prefix}={map_fn(rest)}"
+            except Exception:
+                return value
+        return value
+    if os.path.isabs(value) or Path(value).is_absolute():
+        try:
+            return str(map_fn(value))
+        except Exception:
+            return value
+    return value
+
+
+def _build_sandboxed_cli_env(
+    adapter_name: str,
+    *,
+    sandbox_home: str,
+    max_output_tokens: int | None,
+    mcp_tool_timeout_ms: int | None,
+) -> dict[str, str]:
+    slug = str(adapter_name or "claude").strip().lower()
+    if slug == "codex":
+        from agentos.providers.codex_cli.command import build_isolated_codex_env
+
+        return build_isolated_codex_env(None, sandbox_home=sandbox_home)
+    if slug == "antigravity":
+        from agentos.providers.antigravity_cli.command import build_isolated_antigravity_env
+
+        return build_isolated_antigravity_env(None, sandbox_home=sandbox_home)
+    return build_isolated_claude_env(
+        None,
+        max_output_tokens=max_output_tokens,
+        mcp_tool_timeout_ms=mcp_tool_timeout_ms,
+        sandbox_home=sandbox_home,
+    )
+
+
+def _build_sandbox_cli_wrapper_argv(
+    mcp_bridge: Any,
+    inner_argv: Sequence[str],
+    *,
+    sandbox_port: int = _SANDBOX_MCP_LOOPBACK_PORT,
+) -> list[str]:
+    from agentos.sandbox.layout import SANDBOX_MCP_SOCKET
+
+    target_flags = (
+        ["--uds", SANDBOX_MCP_SOCKET]
+        if mcp_bridge.uses_uds
+        else ["--target-tcp", f"127.0.0.1:{mcp_bridge.listen_port}"]
+    )
+    return [
+        "python3",
+        "-c",
+        _SANDBOX_MCP_WRAPPER_SCRIPT,
+        *target_flags,
+        "--port",
+        str(int(sandbox_port)),
+        "--",
+        *[str(arg) for arg in inner_argv],
+    ]
 
 
 class NativeTurnSink(Protocol):
@@ -518,12 +771,14 @@ class NativeTurnHandle:
         media_policy: Any | None = None,
         win_job: Any | None = None,
         first_message_bytes: int = 0,
+        mcp_bridge: Any | None = None,
     ) -> None:
         self._process_cwd = process_cwd
         self._allowed_media_root = allowed_media_root
         self._media_policy = media_policy
         self._win_job = win_job
         self._first_message_bytes = max(0, int(first_message_bytes))
+        self._mcp_bridge = mcp_bridge
         self._adapter: CliAgentAdapter = (
             adapter if adapter is not None else ClaudeCliAdapter()
         )
@@ -1307,6 +1562,12 @@ class NativeTurnHandle:
             except Exception:
                 pass
 
+            if self._mcp_bridge is not None:
+                try:
+                    self._mcp_bridge.stop()
+                except Exception:
+                    pass
+
             if self._bg_server is not None:
                 try:
                     self._bg_server.close(timeout=2.0)
@@ -1409,9 +1670,16 @@ def start_native_turn_for_provider(
         )
 
     adapter: CliAgentAdapter = getattr(provider, "adapter", None) or ClaudeCliAdapter()
+    sandbox_runner = request.sandbox_runner or getattr(provider, "sandbox_runner", None)
+    effective_user_id = (
+        request.user_id
+        or getattr(sandbox_runner, "user_id", None)
+        or getattr(provider, "user_id", None)
+        or "unknown"
+    )
     effective_base_env = merge_with_system_env(provider._env)
 
-    if provider._popen_factory is None:
+    if provider._popen_factory is None and sandbox_runner is None:
         if getattr(adapter, "name", "claude") == "claude":
             ver: Any = claude_cli_version(resolved_binary, env=effective_base_env)
         else:
@@ -1585,12 +1853,41 @@ def start_native_turn_for_provider(
                     allowed_media_root = workspace_root.absolute()
 
     bg_server: BackgroundTurnToolServer | None = None
+    mcp_bridge: Any | None = None
     temp_files: list[Path] = []
     proc: Any | None = None
     process_cwd: Path | None = None
     win_job: Any | None = None
+    sandbox_layout: Any | None = None
 
     try:
+        if sandbox_runner is not None:
+            from agentos.sandbox import provision_profile_layout
+
+            sandbox_layout = getattr(sandbox_runner, "layout", None) or provision_profile_layout(
+                str(effective_user_id)
+            )
+            process_cwd = create_process_cwd(sandbox_layout.cli_cwd)
+            run_cwd = process_cwd
+        else:
+            ensure_isolated_cwd(request.cwd)
+            # agy reads `.agents/mcp_config.json` (this turn's tool-server URL and token) from its working folder
+            # when it starts. In a shared folder a process started a moment later overwrote it, and the first
+            # one sent its tool calls to the other turn's server: each process gets a folder of its own.
+            uses_cwd_wiring = bool(
+                getattr(getattr(adapter, "capabilities", None), "per_process_cwd", False)
+                or getattr(adapter, "name", "") == "antigravity"
+            )
+            if uses_cwd_wiring:
+                process_cwd = create_process_cwd(request.cwd)
+            run_cwd = process_cwd if process_cwd is not None else request.cwd
+
+        uses_cwd_wiring = bool(
+            sandbox_runner is not None
+            or getattr(getattr(adapter, "capabilities", None), "per_process_cwd", False)
+            or getattr(adapter, "name", "") == "antigravity"
+        )
+
         system_text = with_isolated_cli_note(
             request.system_prompt or "You are a helpful assistant.",
             request.server_name,
@@ -1608,20 +1905,9 @@ def start_native_turn_for_provider(
             system_text,
             prefix="orin-claude-sys-",
             suffix=".txt",
+            directory=run_cwd if sandbox_runner is not None else None,
         )
         temp_files.append(prompt_path)
-
-        ensure_isolated_cwd(request.cwd)
-        # agy reads `.agents/mcp_config.json` (this turn's tool-server URL and token) from its working folder
-        # when it starts. In a shared folder a process started a moment later overwrote it, and the first
-        # one sent its tool calls to the other turn's server: each process gets a folder of its own.
-        uses_cwd_wiring = bool(
-            getattr(getattr(adapter, "capabilities", None), "per_process_cwd", False)
-            or getattr(adapter, "name", "") == "antigravity"
-        )
-        if uses_cwd_wiring:
-            process_cwd = create_process_cwd(request.cwd)
-        run_cwd = process_cwd if process_cwd is not None else request.cwd
 
         if is_prompt_only and getattr(adapter, "name", "") == "antigravity":
             wiring_dir = run_cwd if uses_cwd_wiring else Path(tempfile.gettempdir())
@@ -1645,6 +1931,24 @@ def start_native_turn_for_provider(
             bg_server = BackgroundTurnToolServer.start(
                 TurnToolServer(wrapped_executor, server_name=request.server_name)
             )
+            effective_tool_handle: Any = bg_server.handle
+            if sandbox_runner is not None and sandbox_layout is not None:
+                from urllib.parse import urlsplit
+                from uuid import uuid4
+                from agentos.sandbox import SandboxMcpBridge
+
+                parsed_mcp = urlsplit(bg_server.handle.url)
+                host_mcp_port = int(parsed_mcp.port or 0)
+                turn_slug = f"{getattr(adapter, 'name', 'cli')}-{uuid4().hex[:10]}"
+                mcp_bridge = SandboxMcpBridge(
+                    host_port=host_mcp_port,
+                    socket_path=sandbox_layout.run / f"mcp-{turn_slug}.sock",
+                ).start()
+                sandbox_mcp_url = f"http://127.0.0.1:{_SANDBOX_MCP_LOOPBACK_PORT}{parsed_mcp.path or '/mcp'}"
+                effective_tool_handle = _SandboxedToolServerHandle(
+                    bg_server.handle,
+                    sandbox_url=sandbox_mcp_url,
+                )
             wire_fn = getattr(adapter, "wire_tool_server", None)
             if callable(wire_fn):
                 wiring_dir = run_cwd if uses_cwd_wiring else Path(tempfile.gettempdir())
@@ -1658,24 +1962,24 @@ def start_native_turn_for_provider(
                         wire_kwargs["unrestricted"] = media_unrestricted
                     try:
                         wiring = wire_fn(
-                            bg_server.handle,
+                            effective_tool_handle,
                             wiring_dir,
                             **wire_kwargs,
                         )
                     except TypeError:
                         wiring = wire_fn(
-                            bg_server.handle,
+                            effective_tool_handle,
                             wiring_dir,
                         )
                 else:
                     wiring = wire_fn(
-                        bg_server.handle,
+                        effective_tool_handle,
                         wiring_dir,
                     )
             else:
                 mcp_cfg = adapter.write_tool_server_config(
-                    bg_server.handle,
-                    Path(tempfile.gettempdir()),
+                    effective_tool_handle,
+                    run_cwd if sandbox_runner is not None else Path(tempfile.gettempdir()),
                 )
                 wiring = ToolServerWiring(
                     argv=("--mcp-config", str(mcp_cfg)),
@@ -1695,15 +1999,33 @@ def start_native_turn_for_provider(
             for bind_cap in cap_targets:
                 bind_cap(mcp_tool_timeout_ms / 1000)
 
-        isolated_env = dict(
-            adapter.environment(
-                effective_base_env,
+        if sandbox_runner is not None:
+            from agentos.sandbox.layout import SANDBOX_HOME
+
+            isolated_env = _build_sandboxed_cli_env(
+                str(getattr(adapter, "name", "claude") or "claude"),
+                sandbox_home=SANDBOX_HOME,
                 max_output_tokens=request.max_output_tokens,
-                tool_timeout_ms=mcp_tool_timeout_ms,
+                mcp_tool_timeout_ms=mcp_tool_timeout_ms,
             )
-        )
-        if wiring.env:
-            isolated_env.update(wiring.env)
+            if wiring.env:
+                for env_k, env_v in wiring.env.items():
+                    if str(env_k).upper() == "HOME":
+                        continue
+                    isolated_env[str(env_k)] = _translate_host_path_if_in_sandbox(
+                        str(env_v), sandbox_runner
+                    )
+            isolated_env["HOME"] = SANDBOX_HOME
+        else:
+            isolated_env = dict(
+                adapter.environment(
+                    effective_base_env,
+                    max_output_tokens=request.max_output_tokens,
+                    tool_timeout_ms=mcp_tool_timeout_ms,
+                )
+            )
+            if wiring.env:
+                isolated_env.update(wiring.env)
 
         session_kwargs: dict[str, Any] = {}
         if request.session is not None and hasattr(request.session, "cli_flags"):
@@ -1806,21 +2128,60 @@ def start_native_turn_for_provider(
             initial_payload = user_event_line(request.user_content)
 
         t0 = provider._clock()
-        proc = popen_fn(
-            popen_cmd,
-            cwd=str(run_cwd),
-            env=isolated_env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            creationflags=creationflags,
-        )
+        if sandbox_runner is not None:
+            from agentos.sandbox import SandboxSpawnSpec
+
+            sandbox_cmd = [
+                _translate_host_path_if_in_sandbox(str(part), sandbox_runner)
+                for part in cmd
+            ]
+            spawn_argv = (
+                _build_sandbox_cli_wrapper_argv(
+                    mcp_bridge,
+                    sandbox_cmd,
+                    sandbox_port=_SANDBOX_MCP_LOOPBACK_PORT,
+                )
+                if mcp_bridge is not None
+                else sandbox_cmd
+            )
+            sbx_spec = SandboxSpawnSpec(
+                user_id=str(effective_user_id),
+                argv=tuple(spawn_argv),
+                cwd_host=run_cwd,
+                env=isolated_env,
+                mount_mcp_socket_host=(
+                    mcp_bridge.socket_path
+                    if mcp_bridge is not None and mcp_bridge.uses_uds
+                    else None
+                ),
+            )
+            proc = sandbox_runner.spawn(
+                sbx_spec,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        else:
+            proc = popen_fn(
+                popen_cmd,
+                cwd=str(run_cwd),
+                env=isolated_env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
         if (
             os.name == "nt"
+            and sandbox_runner is None
             and provider._popen_factory is None
             and isinstance(getattr(proc, "pid", None), int)
             and proc.pid > 0
@@ -1910,11 +2271,17 @@ def start_native_turn_for_provider(
             media_policy=media_policy,
             win_job=win_job,
             first_message_bytes=len(initial_payload.encode("utf-8")),
+            mcp_bridge=mcp_bridge,
         )
         wrapped_executor.handle = handle
         return handle
 
     except Exception as exc:
+        if mcp_bridge is not None:
+            try:
+                mcp_bridge.stop()
+            except Exception:
+                pass
         if win_job is not None:
             try:
                 win_job.terminate()

@@ -3,7 +3,7 @@
 // sidebar, so this lives outside React and is read with useSyncExternalStore.
 import { useSyncExternalStore } from 'react'
 import type { ApiClient } from '../../api/client'
-import type { ConversationMode } from '../../api/conversations'
+import { isPulseOrFriendMode, type ConversationMode } from '../../api/conversations'
 import { renameConversation } from '../../api/sessionTools'
 
 export type SessionRef = {
@@ -49,7 +49,7 @@ function readPinned(): SessionRef[] {
       out.push({
         id: raw.id,
         title: typeof raw.title === 'string' && raw.title ? raw.title : 'Conversa',
-        mode: raw.mode === 'code' || raw.mode === 'friend' ? raw.mode : 'chat',
+        mode: raw.mode === 'code' || raw.mode === 'friend' || raw.mode === 'pulse' ? raw.mode : 'chat',
         projectId: typeof raw.projectId === 'string' && raw.projectId ? raw.projectId : null,
       })
     }
@@ -253,7 +253,7 @@ export async function commitRename(client: ApiClient, ref: SessionRef, value: st
 // ---------- Delete ----------
 
 export function requestDelete(ref: SessionRef): void {
-  if (ref.mode === 'friend') {
+  if (isPulseOrFriendMode(ref.mode)) {
     showSessionToast('O Orin Friend não pode ser apagado.', { tone: 'error' })
     return
   }

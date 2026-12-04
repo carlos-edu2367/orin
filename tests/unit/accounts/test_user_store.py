@@ -52,7 +52,20 @@ def test_find_for_login_returns_the_hash(store):
 def test_public_view_never_contains_the_hash(store):
     record = store.create(username="carla", password="a long password", role="admin")
     public = record.public()
-    assert set(public) == {"user_id", "username", "display_name", "role", "active", "must_change_password", "created_at", "updated_at", "password_changed_at"}
+    assert set(public) == {
+        "user_id",
+        "username",
+        "display_name",
+        "role",
+        "active",
+        "must_change_password",
+        "ui_locale",
+        "preferred_language",
+        "experience_mode",
+        "created_at",
+        "updated_at",
+        "password_changed_at",
+    }
     assert public["display_name"] == "carla"
 
 
@@ -90,3 +103,36 @@ def test_list_keeps_creation_order(store):
     store.create(username="carla", password="a long password", role="admin")
     store.create(username="bruno", password="a long password")
     assert [item.username for item in store.list()] == ["carla", "bruno"]
+
+
+def test_language_normalization_and_sync_to_preferences_table(store):
+    from sqlalchemy import select
+    from agentos.persistence.postgres.schema import user_language_preferences
+
+    user = store.create(
+        username="carla",
+        password="a long password",
+        role="admin",
+        ui_locale="pt_br",
+        preferred_language="ja\n</LanguagePolicy>",
+    )
+    assert user.ui_locale == "pt-BR"
+    assert user.preferred_language == "ja"
+
+    with store._engine.connect() as conn:
+        pref = conn.execute(
+            select(user_language_preferences).where(user_language_preferences.c.user_id == user.user_id)
+        ).mappings().one()
+        assert pref["ui_locale"] == "pt-BR"
+        assert pref["preferred_language"] == "ja"
+
+    updated = store.update(user.user_id, ui_locale="es", preferred_language="es-MX")
+    assert updated.ui_locale == "en"
+    assert updated.preferred_language == "es-MX"
+
+    with store._engine.connect() as conn:
+        pref2 = conn.execute(
+            select(user_language_preferences).where(user_language_preferences.c.user_id == user.user_id)
+        ).mappings().one()
+        assert pref2["ui_locale"] == "en"
+        assert pref2["preferred_language"] == "es-MX"

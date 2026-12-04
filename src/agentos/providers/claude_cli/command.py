@@ -108,22 +108,38 @@ def build_isolated_claude_env(
     *,
     max_output_tokens: int | None = None,
     mcp_tool_timeout_ms: int | None = None,
+    sandbox_home: str | None = None,
 ) -> dict[str, str]:
-    """Return an environment stripped of API keys and shell variables that override OAuth."""
-    source = os.environ if base_env is None else base_env
-    isolated: dict[str, str] = {}
-    for key, val in source.items():
-        upper_key = str(key).upper()
-        if upper_key in STRIPPED_ENV_EXACT:
-            continue
-        if any(upper_key.startswith(prefix) for prefix in STRIPPED_ENV_PREFIXES):
-            continue
-        isolated[str(key)] = str(val)
+    """Return an environment stripped of API keys, daemon secrets and shell variables that override OAuth."""
+    if sandbox_home is not None:
+        from agentos.sandbox.layout import build_sandbox_env
+
+        isolated = build_sandbox_env({}, host_env=None)
+        home_clean = str(sandbox_home).rstrip("/") or "/home/orin"
+        isolated["HOME"] = home_clean
+        isolated["XDG_CONFIG_HOME"] = f"{home_clean}/.config"
+        isolated["XDG_DATA_HOME"] = f"{home_clean}/.local/share"
+        isolated["XDG_CACHE_HOME"] = f"{home_clean}/.cache"
+        source_for_flags: Mapping[str, str] = base_env or {}
+    else:
+        from agentos.agentic.tools.shell.env import sanitize_untrusted_child_env
+
+        source = os.environ if base_env is None else base_env
+        sanitized = sanitize_untrusted_child_env(source)
+        isolated = {}
+        for key, val in sanitized.items():
+            upper_key = str(key).upper()
+            if upper_key in STRIPPED_ENV_EXACT:
+                continue
+            if any(upper_key.startswith(prefix) for prefix in STRIPPED_ENV_PREFIXES):
+                continue
+            isolated[str(key)] = str(val)
+        source_for_flags = source
 
     isolated["PYTHONIOENCODING"] = "utf-8"
     isolated["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     isolated["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1"
-    if should_enable_tool_search(source):
+    if should_enable_tool_search(source_for_flags):
         isolated["ENABLE_TOOL_SEARCH"] = "1"
     else:
         isolated.pop("ENABLE_TOOL_SEARCH", None)

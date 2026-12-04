@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import json
 from typing import Any
 
 from sqlalchemy import func, select
@@ -20,6 +21,7 @@ from sqlalchemy.engine import Engine
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
     instruction_lint_reports,
+    pulse_events,
     scheduled_chat_tasks,
 )
 
@@ -48,6 +50,7 @@ class GlobalEventCursors:
     last_activity_id: int = 0
     last_schedule_updated_at: datetime | None = None
     last_lint_report_id: int = 0
+    last_pulse_event_id: int = 0
 
 
 def initial_global_cursors(
@@ -57,6 +60,7 @@ def initial_global_cursors(
     last_activity_id: int | None = None,
     last_schedule_updated_at: datetime | None = None,
     last_lint_report_id: int | None = None,
+    last_pulse_event_id: int | None = None,
 ) -> GlobalEventCursors:
     """Resolve starting high-water cursors for ``user_id`` without scanning full tables."""
     with engine.connect() as conn:
@@ -89,10 +93,21 @@ def initial_global_cursors(
         else:
             lint_id = max(0, int(last_lint_report_id))
 
+        if last_pulse_event_id is None:
+            pulse_row = conn.execute(
+                select(func.max(pulse_events.c.id)).where(
+                    pulse_events.c.user_id == user_id
+                )
+            ).scalar()
+            pulse_ev_id = int(pulse_row or 0)
+        else:
+            pulse_ev_id = max(0, int(last_pulse_event_id))
+
     return GlobalEventCursors(
         last_activity_id=act_id,
         last_schedule_updated_at=_aware_or_none(sched_ts),
         last_lint_report_id=lint_id,
+        last_pulse_event_id=pulse_ev_id,
     )
 
 
@@ -131,6 +146,7 @@ def poll_global_events_batch(
     activity_limit: int = 50,
     schedule_limit: int = 25,
     lint_limit: int = 10,
+    pulse_limit: int = 100,
 ) -> list[dict[str, Any]]:
     """Fetch new user-scoped global events strictly beyond the high-water cursors."""
     emitted: list[dict[str, Any]] = []
@@ -240,6 +256,52 @@ def poll_global_events_batch(
                     "lint_report_id": lint_id,
                     "workspace_key": str(row["workspace_key"] or ""),
                     "contradiction_count": int(row["contradiction_count"] or 0),
+                    "created_at": _iso(row["created_at"]),
+                },
+            })
+
+        # 4. Indexed high-water query on pulse_events.id (user-scoped; exclude audit-only pulse.cycle.skipped)
+        pulse_rows = conn.execute(
+            select(
+                pulse_events.c.id,
+                pulse_events.c.pulse_id,
+                pulse_events.c.event_type,
+                pulse_events.c.payload_json,
+                pulse_events.c.created_at,
+            )
+            .where(
+                pulse_events.c.user_id == user_id,
+                pulse_events.c.id > cursors.last_pulse_event_id,
+                pulse_events.c.event_type != "pulse.cycle.skipped",
+            )
+            .order_by(pulse_events.c.id.asc())
+            .limit(max(1, min(pulse_limit, 100)))
+        ).mappings().all()
+        for row in pulse_rows:
+            pulse_ev_id = int(row["id"])
+            if pulse_ev_id > cursors.last_pulse_event_id:
+                cursors.last_pulse_event_id = pulse_ev_id
+            ev_type = str(row["event_type"] or "pulse.status.changed")
+            raw_payload = row.get("payload_json")
+            payload_data: dict[str, Any] = {}
+            if isinstance(raw_payload, dict):
+                payload_data = dict(raw_payload)
+            elif isinstance(raw_payload, str) and raw_payload.strip():
+                try:
+                    loaded = json.loads(raw_payload)
+                    if isinstance(loaded, dict):
+                        payload_data = loaded
+                except ValueError:
+                    payload_data = {}
+            emitted.append({
+                "id": f"pulse:{pulse_ev_id}",
+                "event": ev_type,
+                "data": {
+                    "kind": ev_type,
+                    "pulse_event_id": pulse_ev_id,
+                    "pulse_id": str(row["pulse_id"] or ""),
+                    "event_type": ev_type,
+                    "payload": payload_data,
                     "created_at": _iso(row["created_at"]),
                 },
             })

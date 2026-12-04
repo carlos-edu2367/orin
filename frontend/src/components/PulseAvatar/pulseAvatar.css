@@ -1,0 +1,222 @@
+/* Unified PulseAvatar — Liquid Glass Luminous Orbs & Figurative Mascots */
+
+.pulse-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  user-select: none;
+  contain: layout style;
+}
+
+.pulse-avatar--interactive {
+  cursor: pointer;
+}
+
+.pulse-avatar > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.orin-mascot--pulse-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Shared SVG transform origins for GPU-composited motion */
+.pulse-orb__halo,
+.pulse-orb__sphere,
+.pulse-orb__core,
+.pulse-orb__swirl,
+.pulse-orb__scan,
+.pulse-orb__reflect-rings,
+.pulse-orb__satellites,
+.pulse-orb__voice-waves,
+.pulse-orb__approval,
+.pulse-orb__sparks,
+.pulse-avatar__eyes-blink,
+.pulse-mascot__halo,
+.pulse-mascot__body-group,
+.pulse-mascot__scan,
+.pulse-mascot__reflect,
+.pulse-mascot__satellites,
+.pulse-mascot__voice-waves,
+.pulse-mascot__approval,
+.pulse-mascot__sparks {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes pulse-avatar-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.12);
+  }
+}
+
+/* Keyframes (strictly transform & opacity for 60fps GPU compositing) */
+@keyframes pulse-avatar-breathe {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+
+@keyframes pulse-avatar-drift {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes pulse-avatar-rotate-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse-avatar-rotate-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes pulse-avatar-voice-wave {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.07);
+    opacity: 1;
+  }
+}
+
+@keyframes pulse-avatar-approval-pulse {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.68;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+
+@keyframes pulse-avatar-celebrate-pop {
+  0% {
+    transform: scale(0.84);
+    opacity: 0.2;
+  }
+  45% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0.98);
+    opacity: 0.85;
+  }
+}
+
+/* State-driven animations when active */
+.pulse-avatar--animated.pulse-avatar--state-idle .pulse-orb__halo,
+.pulse-avatar--animated.pulse-avatar--state-idle .pulse-mascot__halo {
+  animation: pulse-avatar-breathe 5s ease-in-out infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-idle .pulse-orb__swirl {
+  animation: pulse-avatar-rotate-slow 16s linear infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-idle .pulse-orb__sphere,
+.pulse-avatar--animated.pulse-avatar--state-idle .pulse-mascot__body-group {
+  animation: pulse-avatar-drift 4.6s ease-in-out infinite;
+}
+
+.pulse-avatar--animated .pulse-avatar__eyes-blink {
+  animation: pulse-avatar-blink 5.4s ease-in-out infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-observing .pulse-orb__scan,
+.pulse-avatar--animated.pulse-avatar--state-observing .pulse-mascot__scan {
+  animation: pulse-avatar-rotate-slow 3.4s linear infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-reflecting .pulse-orb__reflect-rings,
+.pulse-avatar--animated.pulse-avatar--state-reflecting .pulse-mascot__reflect {
+  animation: pulse-avatar-rotate-reverse 6.5s linear infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-reflecting .pulse-orb__swirl {
+  animation: pulse-avatar-rotate-slow 5.5s linear infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-orchestrating .pulse-orb__satellites,
+.pulse-avatar--animated.pulse-avatar--state-orchestrating .pulse-mascot__satellites {
+  animation: pulse-avatar-rotate-slow 4.2s linear infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-listening .pulse-orb__voice-waves,
+.pulse-avatar--animated.pulse-avatar--state-listening .pulse-mascot__voice-waves,
+.pulse-avatar--animated.pulse-avatar--state-speaking .pulse-orb__voice-waves,
+.pulse-avatar--animated.pulse-avatar--state-speaking .pulse-mascot__voice-waves {
+  animation: pulse-avatar-voice-wave 1.5s ease-in-out infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-needs_approval .pulse-orb__approval,
+.pulse-avatar--animated.pulse-avatar--state-needs_approval .pulse-mascot__approval {
+  animation: pulse-avatar-approval-pulse 2.2s ease-in-out infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-celebrating .pulse-orb__sparks,
+.pulse-avatar--animated.pulse-avatar--state-celebrating .pulse-mascot__sparks {
+  animation: pulse-avatar-celebrate-pop 1.1s ease-out infinite;
+}
+
+.pulse-avatar--animated.pulse-avatar--state-celebrating .pulse-mascot__body-group {
+  animation: pulse-avatar-drift 1.2s ease-in-out infinite;
+}
+
+/* Reduced motion & static guards */
+.pulse-avatar--static *,
+html[data-reduce-motion="true"] .pulse-avatar *,
+body.reduce-motion .pulse-avatar * {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-avatar * {
+    animation: none !important;
+  }
+}
+
+/* Background window GPU conservation (pause decorative animations without breaking transitions) */
+html[data-window-active="false"] .pulse-avatar * {
+  animation-play-state: paused !important;
+}

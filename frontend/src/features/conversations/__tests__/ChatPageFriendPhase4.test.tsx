@@ -28,6 +28,43 @@ const SAMPLE_PERSONA = {
   orb_theme: 'aurora',
 }
 
+const SAMPLE_PULSE = {
+  pulse_id: 'pulse_primary',
+  user_id: 'local-user',
+  slug: 'primary',
+  is_primary: true,
+  display_name: 'Orin',
+  user_nickname: 'Carlos',
+  response_language: 'pt-BR',
+  template_id: null,
+  role_summary: 'Companheiro principal de engenharia',
+  status: 'active',
+  autonomy_level: 2,
+  mascot_family: 'orb',
+  mascot_preset: 'aura',
+  mascot_config: {},
+  traits: SAMPLE_PERSONA.traits,
+  bond_stage: 'close_friend',
+  affinity_score: 68.5,
+  current_mood: 'focado',
+  style_notes: ['Prefere respostas diretas'],
+  interaction_count: 12,
+  scoped_project_ids: [],
+  reflection_provider: null,
+  reflection_model_id: null,
+  daily_token_budget: 250_000,
+  tokens_used_today: 12_000,
+  check_interval_minutes: 30,
+  deep_reflect_hours: 6,
+  quiet_hours: null,
+  primary_conversation_id: CONVERSATION_ID,
+  pending_initiatives_count: 0,
+  active_objectives_count: 1,
+  suggested_objectives_count: 0,
+  created_at: '2026-10-20T12:00:00Z',
+  updated_at: '2026-10-27T15:00:00Z',
+}
+
 function activity(sequence: number, type: string, summary: string, payload: Record<string, unknown> = {}) {
   return {
     event_id: `activity:turn-1:${sequence}`,
@@ -44,7 +81,7 @@ function activity(sequence: number, type: string, summary: string, payload: Reco
   }
 }
 
-function stubFetch(mode: 'friend' | 'chat' = 'friend') {
+function stubFetch(mode: 'pulse' | 'friend' | 'chat' = 'pulse') {
   return vi.fn<typeof fetch>().mockImplementation(async (input) => {
     const url = typeof input === 'string' ? input : String(input)
 
@@ -53,12 +90,50 @@ function stubFetch(mode: 'friend' | 'chat' = 'friend') {
         headers: { 'Content-Type': 'text/event-stream' },
       })
     }
+    if (url.endsWith('/v1/pulses')) {
+      return new Response(JSON.stringify({ items: [SAMPLE_PULSE] }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (/\/v1\/pulses\/[^/]+\/memories$/.test(url)) {
+      return new Response(JSON.stringify({ items: [] }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (/\/v1\/pulses\/[^/]+\/soul$/.test(url)) {
+      return new Response(
+        JSON.stringify({
+          pulse_id: SAMPLE_PULSE.pulse_id,
+          path: SAMPLE_PERSONA.soul_markdown_path,
+          sha256: 'sha-phase4',
+          content: '# SOUL\nOrin',
+        }),
+        { headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (/\/v1\/pulses\/[^/]+$/.test(url)) {
+      return new Response(
+        JSON.stringify({
+          pulse: SAMPLE_PULSE,
+          objectives: [],
+          budget: null,
+          soul_sync: null,
+          audit_events: [],
+        }),
+        { headers: { 'Content-Type': 'application/json' } },
+      )
+    }
     if (url.endsWith('/v1/friend/persona')) {
       return new Response(JSON.stringify(SAMPLE_PERSONA), {
         headers: { 'Content-Type': 'application/json' },
       })
     }
     if (url.endsWith('/v1/friend/memories')) {
+      return new Response(JSON.stringify({ items: [] }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    if (url.endsWith('/v1/projects')) {
       return new Response(JSON.stringify({ items: [] }), {
         headers: { 'Content-Type': 'application/json' },
       })
@@ -160,10 +235,11 @@ function renderChat(initialEntry = `/chats/${CONVERSATION_ID}`) {
   )
 }
 
-describe('ChatPage — Fase 4 (Integração LiveVoiceStage ref-04 + FriendSoulDrawer ref-06)', () => {
+describe('ChatPage — Onda 4 (Integração LiveVoiceStage + PulseStudioDrawer)', () => {
   const originalFetch = globalThis.fetch
 
   beforeEach(() => {
+    window.localStorage.clear()
     document.head.innerHTML = '<meta name="agentos-auth-mode" content="loopback">'
     vi.spyOn(MicCapture, 'open').mockResolvedValue({
       level: 0,
@@ -178,7 +254,7 @@ describe('ChatPage — Fase 4 (Integração LiveVoiceStage ref-04 + FriendSoulDr
     vi.restoreAllMocks()
   })
 
-  it('passa transcriptItems, todos, delegatedCodeSession, onOpenCodeSession e userNickname para LiveVoiceStage ao abrir o modo de voz', async () => {
+  it('passa transcriptItems, todos, delegatedCodeSession, onOpenCodeSession e userNickname para LiveVoiceStage com PulseAvatar ao abrir o modo de voz', async () => {
     const user = userEvent.setup()
     globalThis.fetch = stubFetch('chat')
 
@@ -190,13 +266,14 @@ describe('ChatPage — Fase 4 (Integração LiveVoiceStage ref-04 + FriendSoulDr
 
     const stage = await screen.findByTestId('live-voice-stage')
     expect(stage).toBeInTheDocument()
+    expect(within(stage).getByTestId('live-voice-pulse-avatar')).toBeInTheDocument()
 
-    // Mesmo em conversa de modo 'chat', userNickname de friendPersona é exibido quando carregado
+    // Mesmo em conversa de modo 'chat', userNickname do Pulse/persona é exibido quando carregado
     await waitFor(() => {
-      expect(within(stage).getByTestId('live-voice-state-label')).toHaveTextContent('Estou ouvindo, Carlos.')
+      expect(within(stage).getByTestId('live-voice-state-label')).toHaveTextContent('I am listening, Carlos.')
     })
 
-    // Mensagens reais da conversa aparecem sanitizadas na coluna "Nesta conversa"
+    // Mensagens reais da conversa aparecem sanitizadas na coluna de transcrição
     const transcriptList = within(stage).getByTestId('live-voice-transcript-list')
     expect(transcriptList).toHaveTextContent('Como está o redesign do checkout?')
     expect(transcriptList).toHaveTextContent('O fluxo de pagamento já foi validado. Quer abrir no Code?')
@@ -205,35 +282,43 @@ describe('ChatPage — Fase 4 (Integração LiveVoiceStage ref-04 + FriendSoulDr
     // Card de tarefa ativa mostra dados reais de delegatedCodeSession e todos
     const taskCard = within(stage).getByTestId('live-voice-task-card')
     expect(taskCard).toHaveTextContent('Redesign do Checkout')
-    expect(taskCard).toHaveTextContent('2 de 3 etapas concluídas')
+    expect(taskCard).toHaveTextContent('2/3')
     expect(taskCard).toHaveTextContent('Mapear jornada de compra')
     expect(taskCard).toHaveTextContent('Refinar tela de cartão')
     expect(taskCard).toHaveTextContent('Publicar pacote final')
 
-    // Clicar em "Abrir no Code" fecha o palco de voz e navega para a sessão do Code
+    // Clicar em "Open in Orin Code" fecha o palco de voz e navega para a sessão do Code
     await user.click(within(taskCard).getByTestId('live-voice-open-in-code'))
-    expect(screen.queryByTestId('live-voice-stage')).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByTestId('live-voice-stage')).not.toBeInTheDocument()
+    })
     expect(screen.getByTestId('current-path')).toHaveTextContent('/chats/code-checkout-88')
   })
 
-  it('ao abrir FriendSoulDrawer e clicar em "Conversar por voz", fecha a personalização e abre LiveVoiceStage', async () => {
-    const user = userEvent.setup()
-    globalThis.fetch = stubFetch('friend')
+  it.each(['pulse', 'friend'] as const)(
+    'em conversa mode="%s", abre PulseStudioDrawer pelo menu overflow e inicia LiveVoiceStage com PulseAvatar ao clicar em pulse-studio-voice-button',
+    async (mode) => {
+      const user = userEvent.setup()
+      globalThis.fetch = stubFetch(mode)
 
-    renderChat()
+      renderChat()
 
-    expect(await screen.findByText('Como está o redesign do checkout?')).toBeInTheDocument()
+      expect(await screen.findByText('Como está o redesign do checkout?')).toBeInTheDocument()
 
-    const personalizeBtn = screen.getByTestId('open-friend-soul-drawer-button')
-    await user.click(personalizeBtn)
+      await user.click(screen.getByTestId('chat-header-more-button'))
+      const studioBtn = screen.getByTestId('open-pulse-studio-button')
+      await user.click(studioBtn)
 
-    const drawer = await screen.findByTestId('friend-soul-drawer')
-    expect(drawer).toBeInTheDocument()
+      const drawer = await screen.findByTestId('pulse-studio-drawer')
+      expect(drawer).toBeInTheDocument()
 
-    const startVoiceBtn = within(drawer).getByTestId('friend-start-voice-button')
-    await user.click(startVoiceBtn)
+      const startVoiceBtn = within(drawer).getByTestId('pulse-studio-voice-button')
+      await user.click(startVoiceBtn)
 
-    expect(screen.queryByTestId('friend-soul-drawer')).not.toBeInTheDocument()
-    expect(await screen.findByTestId('live-voice-stage')).toBeInTheDocument()
-  })
+      expect(screen.queryByTestId('pulse-studio-drawer')).not.toBeInTheDocument()
+      const stage = await screen.findByTestId('live-voice-stage')
+      expect(stage).toBeInTheDocument()
+      expect(within(stage).getByTestId('live-voice-pulse-avatar')).toBeInTheDocument()
+    },
+  )
 })

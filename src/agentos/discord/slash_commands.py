@@ -8,6 +8,8 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from agentos.i18n.messages import translate
+
 from .rest_client import DiscordRestClient
 
 _LOGGER = logging.getLogger("agentos.discord.slash_commands")
@@ -133,6 +135,9 @@ async def handle_slash_command(
         except Exception:
             _LOGGER.warning("Could not send deferred ACK for /%s", command_name, exc_info=True)
 
+    locale_fn = getattr(bridge, "_ui_locale_for", None)
+    ui_locale = await asyncio.to_thread(locale_fn, user_id) if callable(locale_fn) else "en"
+
     if command_name == "status":
         provider, model_id = await asyncio.to_thread(bridge._resolve_configured_friend_model, user_id)
         watches = await asyncio.to_thread(bridge.discord_store.list_open_watches, user_id=user_id)
@@ -147,14 +152,16 @@ async def handle_slash_command(
             else None
         )
         lines = [
-            "**Status do Orin**",
-            f"- Modelo padrão: `{provider}/{model_id}`",
-            f"- Sessões acompanhadas ativas: **{len(watches)}**",
+            translate("discord.slash.status_header", locale=ui_locale),
+            translate("discord.slash.status_default_model", locale=ui_locale, provider=provider, model_id=model_id),
+            translate("discord.slash.status_active_watches", locale=ui_locale, count=len(watches)),
         ]
         if route is not None:
-            lines.append(f"- Conversa vinculada a este canal: `{route.conversation_id}`")
+            lines.append(
+                translate("discord.slash.status_linked_conversation", locale=ui_locale, conversation_id=route.conversation_id)
+            )
         else:
-            lines.append("- Roteamento atual: conversa **Orin Friend** (DM)")
+            lines.append(translate("discord.slash.status_friend_routing", locale=ui_locale))
         content = "\n".join(lines)
         await _reply_deferred(
             rest_client=rest_client,
@@ -170,7 +177,12 @@ async def handle_slash_command(
         requested = _extract_option_value(interaction_data, "modelo")
         cur_provider, cur_model = await asyncio.to_thread(bridge._resolve_configured_friend_model, user_id)
         if not requested:
-            content = f"Modelo atual configurado: `{cur_provider}/{cur_model}`."
+            content = translate(
+                "discord.slash.model_current",
+                locale=ui_locale,
+                provider=cur_provider,
+                model_id=cur_model,
+            )
         else:
             if "/" in requested:
                 new_provider, new_model = requested.split("/", 1)
@@ -188,7 +200,7 @@ async def handle_slash_command(
             cid = str(conv.get("conversation_id") or "").strip()
             set_model_fn = getattr(bridge.chat_store, "set_model", None)
             if not cid or not callable(set_model_fn):
-                content = "Troca de modelo não disponível para esta conversa no momento."
+                content = translate("discord.slash.model_unavailable", locale=ui_locale)
                 await _reply_deferred(
                     rest_client=rest_client,
                     application_id=app_id,
@@ -202,7 +214,12 @@ async def handle_slash_command(
                 await asyncio.to_thread(set_model_fn, cid, user_id, new_provider, new_model)
             except Exception:
                 _LOGGER.debug("chat_store.set_model failed for %s", cid, exc_info=True)
-                content = f"Não foi possível alterar o modelo para `{new_provider}/{new_model}` (troca não disponível)."
+                content = translate(
+                    "discord.slash.model_change_failed",
+                    locale=ui_locale,
+                    provider=new_provider,
+                    model_id=new_model,
+                )
                 await _reply_deferred(
                     rest_client=rest_client,
                     application_id=app_id,
@@ -212,7 +229,12 @@ async def handle_slash_command(
                     ephemeral=True,
                 )
                 return {"status": "unavailable", "command": "model", "requested": f"{new_provider}/{new_model}"}
-            content = f"Modelo selecionado para esta conversa: `{new_provider}/{new_model}`."
+            content = translate(
+                "discord.slash.model_selected",
+                locale=ui_locale,
+                provider=new_provider,
+                model_id=new_model,
+            )
         await _reply_deferred(
             rest_client=rest_client,
             application_id=app_id,
@@ -231,7 +253,7 @@ async def handle_slash_command(
                 application_id=app_id,
                 interaction_id=interaction_id,
                 interaction_token=interaction_token,
-                content="Informe um prompt para iniciar a sessão Code (`/code prompt:...`).",
+                content=translate("discord.slash.code_prompt_required", locale=ui_locale),
                 ephemeral=True,
             )
             return {"status": "invalid_input", "command": "code"}
@@ -259,9 +281,13 @@ async def handle_slash_command(
                 )
             except Exception:
                 _LOGGER.debug("Could not register watch for /code interaction %s", interaction_id, exc_info=True)
-        content = (
-            f"Sessão Code iniciada (`{receipt.conversation_id}` · turno `{receipt.turn_id}`)\n"
-            f"Modelo: `{provider}/{model_id}`"
+        content = translate(
+            "discord.slash.code_started",
+            locale=ui_locale,
+            conversation_id=receipt.conversation_id,
+            turn_id=receipt.turn_id,
+            provider=provider,
+            model_id=model_id,
         )
         await _reply_deferred(
             rest_client=rest_client,
@@ -283,7 +309,7 @@ async def handle_slash_command(
         application_id=app_id,
         interaction_id=interaction_id,
         interaction_token=interaction_token,
-        content=f"Comando desconhecido: `/{command_name}`.",
+        content=translate("discord.slash.unknown_command", locale=ui_locale, command_name=command_name),
         ephemeral=True,
     )
     return {"status": "unknown_command", "command": command_name}

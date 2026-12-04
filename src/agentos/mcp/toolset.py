@@ -327,7 +327,8 @@ Connector = Callable[[McpServerConfig, Mapping[str, str]], tuple[str, tuple[McpT
 
 
 def build_client(config: McpServerConfig, secrets: Mapping[str, str], *,
-                 token_source: "TokenSource | None" = None) -> "McpClient":
+                 token_source: "TokenSource | None" = None,
+                 sandbox_runner: Any | None = None) -> "McpClient":
     # Imported here so building a tool set never imports a transport it will not
     # use, and so the client module stays free of a cycle back into this one.
     from .client import McpClient
@@ -353,7 +354,7 @@ def build_client(config: McpServerConfig, secrets: Mapping[str, str], *,
     if config.transport is McpTransport.STDIO:
         stdio_timeout = BROWSER_TIMEOUT_SECONDS if _is_browser_server(config) else DEFAULT_TIMEOUT_SECONDS
         transport = StdioTransport(command=str(config.command), args=config.args, env=dict(secrets), cwd=config.cwd,
-                                   timeout=stdio_timeout, allow_any_command=from_file)
+                                   timeout=stdio_timeout, allow_any_command=from_file, sandbox_runner=sandbox_runner)
     elif config.transport is McpTransport.SSE:
         transport = SseTransport(url=str(config.url), headers=custom_headers if from_file else {}, allow_local=from_file)
     elif config.transport is McpTransport.WEBSOCKET:
@@ -377,7 +378,8 @@ def build_client(config: McpServerConfig, secrets: Mapping[str, str], *,
 
 
 def discover(config: McpServerConfig, secrets: Mapping[str, str], *,
-             token_source: "TokenSource | None" = None) -> tuple[str, tuple[McpToolDescriptor, ...]]:
+             token_source: "TokenSource | None" = None,
+             sandbox_runner: Any | None = None) -> tuple[str, tuple[McpToolDescriptor, ...]]:
     """Open a short-lived session, list its tools, and close.
 
     This is the one place a proposed or already-approved server gets turned
@@ -385,7 +387,12 @@ def discover(config: McpServerConfig, secrets: Mapping[str, str], *,
     both take this as their `connect` callable, so there is exactly one
     implementation of "what a live connection attempt means" in the codebase.
     """
-    client = build_client(config, secrets, token_source=token_source) if token_source is not None else build_client(config, secrets)
+    build_kwargs: dict[str, Any] = {}
+    if token_source is not None:
+        build_kwargs["token_source"] = token_source
+    if sandbox_runner is not None:
+        build_kwargs["sandbox_runner"] = sandbox_runner
+    client = build_client(config, secrets, **build_kwargs) if build_kwargs else build_client(config, secrets)
     try:
         negotiation = client.initialize()
         tools = client.list_tools()
@@ -394,7 +401,7 @@ def discover(config: McpServerConfig, secrets: Mapping[str, str], *,
     return negotiation.protocol_version, tools
 
 
-def connector_for(oauth: "McpOAuth | None") -> Connector:
+def connector_for(oauth: "McpOAuth | None", *, sandbox_runner: Any | None = None) -> Connector:
     """The approve/test/activate connector: an OAuth-signed server connects with its token source.
 
     A server that asked for sign-in but has none yet connects bare, so its
@@ -403,6 +410,8 @@ def connector_for(oauth: "McpOAuth | None") -> Connector:
     def connect(config: McpServerConfig, secrets: Mapping[str, str]) -> tuple[str, tuple[McpToolDescriptor, ...]]:
         signed_in = oauth is not None and config.auth_kind is McpAuthKind.OAUTH and oauth.has_sign_in(config)
         source = oauth.token_source(config) if signed_in else None
+        if sandbox_runner is not None:
+            return discover(config, secrets, token_source=source, sandbox_runner=sandbox_runner)
         return discover(config, secrets, token_source=source)
     return connect
 
@@ -435,6 +444,7 @@ class McpToolProvider:
         conversation_id: str | None = None,
         handoff_store: Any | None = None,
         snapshot_registry: Any | None = None,
+        sandbox_runner: Any | None = None,
     ) -> None:
         from agentos.browser.secret_filler import BrowserSnapshotRegistry
 
@@ -455,6 +465,7 @@ class McpToolProvider:
         ]
         self._client_factory = client_factory
         self._oauth = oauth
+        self._sandbox_runner = sandbox_runner
         self._sessions: dict[SessionKey, Any] = {}
         self._session_profile_locks: dict[SessionKey, tuple[str, str]] = {}
         self._session_cdp_managers: dict[SessionKey, Any] = {}
@@ -556,18 +567,21 @@ class McpToolProvider:
             return (key[0], key[1], None)
         return key  # type: ignore[return-value]
 
+    def _create_client(self, effective_config: McpServerConfig, secrets: Mapping[str, str]) -> Any:
+        kwargs: dict[str, Any] = {}
+        if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
+            kwargs["token_source"] = self._oauth.token_source(effective_config)
+        if self._sandbox_runner is not None:
+            kwargs["sandbox_runner"] = self._sandbox_runner
+        return self._client_factory(effective_config, secrets, **kwargs)
+
     def _build_and_init_client(
         self,
         effective_config: McpServerConfig,
         secrets: Mapping[str, str],
         elicit_cb: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
     ) -> Any:
-        if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
-            client = self._client_factory(
-                effective_config, secrets, token_source=self._oauth.token_source(effective_config)
-            )
-        else:
-            client = self._client_factory(effective_config, secrets)
+        client = self._create_client(effective_config, secrets)
         setter = getattr(client, "set_elicitation_handler", None)
         if callable(setter) and elicit_cb is not None:
             setter(elicit_cb)
@@ -837,12 +851,7 @@ class McpToolProvider:
                             self._release_browser_slot(resolved_key)
                             raise
             try:
-                if self._oauth is not None and effective_config.auth_kind is McpAuthKind.OAUTH:
-                    client = self._client_factory(
-                        effective_config, secrets, token_source=self._oauth.token_source(effective_config)
-                    )
-                else:
-                    client = self._client_factory(effective_config, secrets)
+                client = self._create_client(effective_config, secrets)
                 setter = getattr(client, "set_elicitation_handler", None)
                 if callable(setter) and self.elicitation_handler is not None:
                     handler = self.elicitation_handler

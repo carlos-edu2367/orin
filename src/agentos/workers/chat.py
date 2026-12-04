@@ -16,7 +16,7 @@ import time
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
-from typing import Callable
+from typing import Any, Callable
 
 from sqlalchemy import select, update
 
@@ -509,6 +509,7 @@ class ChatWorker:
         capabilities: InstanceCapabilities | None = None,
         quota_service: object | None = None,
         mcp_pool: McpSessionPool | None = None,
+        sandbox_manager: Any | None = None,
     ) -> None:
         self.store, self._executions, self._queries = store, ExecutionApplicationAdapter(store._engine), ExecutionQueryAdapter(store._engine)
         if (
@@ -540,6 +541,15 @@ class ChatWorker:
         # which are cheap DB-backed rebuilds per turn): registrations here are an
         # in-process index, and are refreshed per-user before each turn below.
         self._capabilities = capabilities or InstanceCapabilities.for_mode(current_mode())
+        if sandbox_manager is not None:
+            self._sandbox_manager: Any | None = sandbox_manager
+        elif self._capabilities.shell and self._capabilities.profile_files:
+            from agentos.installation import orin_paths
+            from agentos.sandbox import ProfileSandboxManager
+
+            self._sandbox_manager = ProfileSandboxManager(paths=orin_paths())
+        else:
+            self._sandbox_manager = None
         self._hook_engine = HookEngine(enabled=self._capabilities.plugin_hooks)
         self._state_lock = threading.Lock()
         self._last_heartbeat_mono: float | None = None
@@ -846,6 +856,16 @@ class ChatWorker:
             else:
                 result = runtime.run(str(turn_id))
         except Exception as exc:
+            from agentos.shared_pool.budget import SharedPoolDailyLimitReached
+
+            if isinstance(exc, SharedPoolDailyLimitReached):
+                _LOGGER.info("chat turn %s stopped by shared pool fair-use budget", turn_id)
+                try:
+                    self._project(turn, "FAILED", exc.code)
+                except Exception:
+                    _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
+                self._finish_store(turn, failed=True, code=exc.code, error_message=str(exc)[:512])
+                return
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
             # local install: the UI shows "failed" with no way to learn why.
@@ -1702,49 +1722,107 @@ class ChatWorker:
     def _base_url_for(self, provider: str, credential) -> str:
         return resolve_provider_base_url(provider, credential)
 
+    def _detect_task_tier(self, turn: Mapping[str, object]) -> str:
+        raw_attachments = turn.get("attachments")
+        if isinstance(raw_attachments, (list, tuple)):
+            for att in raw_attachments:
+                if isinstance(att, Mapping) and str(att.get("kind") or "").strip().lower() in {"image", "pdf"}:
+                    return "vision"
+        user_message_id = str(turn.get("user_message_id") or "").strip()
+        engine = getattr(self.store, "_engine", None)
+        if user_message_id and engine is not None:
+            try:
+                from agentos.persistence.postgres.schema import conversation_message_attachments
+
+                with engine.connect() as conn:
+                    has_visual = conn.execute(
+                        select(conversation_message_attachments.c.kind)
+                        .where(
+                            conversation_message_attachments.c.message_id == user_message_id,
+                            conversation_message_attachments.c.kind.in_(("image", "pdf")),
+                        )
+                        .limit(1)
+                    ).first()
+                if has_visual is not None:
+                    return "vision"
+            except Exception:
+                pass
+        return "smart"
+
+    def _sandbox_runner_for(self, user_id: str) -> Any | None:
+        """Resolve the per-profile sandbox runner in server mode with verified sandbox; None in local mode."""
+        capabilities = getattr(self, "_capabilities", None)
+        if capabilities is None or not (capabilities.profile_files and capabilities.shell):
+            return None
+        manager = getattr(self, "_sandbox_manager", None)
+        if manager is None:
+            return None
+        return manager.for_user(str(user_id))
+
+    def _bind_transport_sandbox(self, transport: Any, user_id: str) -> Any:
+        sandbox_runner = self._sandbox_runner_for(user_id)
+        if transport is None or sandbox_runner is None:
+            return transport
+        try:
+            transport.sandbox_runner = sandbox_runner
+            if not getattr(transport, "user_id", None):
+                transport.user_id = str(user_id)
+        except Exception:
+            pass
+        return transport
+
     def _transport_for(
         self,
         user_id: str | Mapping[str, object],
         provider: str,
         model_id: str = "",
         num_ctx: int | None = None,
+        *,
+        task_tier: str = "smart",
     ) -> object:
-        """Build a multi-key rotating transport for any (user, provider, model), including vision and subagents."""
+        """Build a multi-key rotating or shared-pool metered transport for any (user, provider, model)."""
         if isinstance(user_id, Mapping):
             resolved_model_id = str(model_id or user_id.get("model_id") or "")
             resolved_user_id = str(user_id["user_id"])
+            effective_tier = task_tier if task_tier != "smart" else self._detect_task_tier(user_id)
         else:
             resolved_user_id = str(user_id)
             resolved_model_id = str(model_id or "")
-        return build_provider_transport(
+            effective_tier = task_tier
+        transport = build_provider_transport(
             self.store._engine,
             user_id=resolved_user_id,
             provider=provider,
             model_id=resolved_model_id,
             num_ctx=num_ctx,
+            task_tier=effective_tier,
             cipher_required=True,
             require_existing_key=True,
             require_model_id=False,
             key_adapter_cls=PostgresProviderApiKeyAdapter,
             http_transport_cls=HTTPProviderStreamTransport,
         )
+        return self._bind_transport_sandbox(transport, resolved_user_id)
 
     def _provider_transport(self, turn: dict[str, object]) -> object:
         provider = str(turn["provider"])
         user_id = str(turn["user_id"])
         num_ctx = self._num_ctx_for(turn) if provider == "ollama" else None
         model_id = str(turn["model_id"])
-        return build_provider_transport(
+        task_tier = self._detect_task_tier(turn)
+        transport = build_provider_transport(
             self.store._engine,
             user_id=user_id,
             provider=provider,
             model_id=model_id,
             num_ctx=num_ctx,
+            task_tier=task_tier,
             cipher_required=True,
             require_existing_key=False,
             key_adapter_cls=PostgresProviderApiKeyAdapter,
             http_transport_cls=HTTPProviderStreamTransport,
         )
+        return self._bind_transport_sandbox(transport, user_id)
 
     def _allowed_child_providers(self, connection, turn: dict[str, object]) -> set[str]:
         allowed = {str(turn.get("provider") or "")}
@@ -1766,7 +1844,23 @@ class ChatWorker:
                     allowed.add(prov)
         except Exception:
             pass
+        try:
+            from agentos.persistence.postgres.schema import instance_shared_providers
+            from agentos.shared_pool.store import SHARED_CHAT_PROVIDERS
+
+            shared_rows = connection.execute(
+                select(instance_shared_providers.c.provider).where(
+                    instance_shared_providers.c.enabled.is_(True)
+                )
+            ).scalars().all()
+            for prov in shared_rows:
+                clean = str(prov or "").strip().lower()
+                if clean in SHARED_CHAT_PROVIDERS:
+                    allowed.add(clean)
+        except Exception:
+            pass
         allowed.discard("")
+        allowed.discard("auto")
         return allowed
 
     def _child_routing_catalog(self, turn: dict[str, object]) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
@@ -2133,6 +2227,7 @@ class ChatWorker:
         configured_limits = self._runtime_settings.get(str(turn["user_id"]))
         turn = self._hydrate_scheduled_turn(turn)
         turn = self._hydrate_code_mode(turn)
+        turn = self._hydrate_language_and_pulse(turn)
         local_root = turn.get("workspace_root_path")
         try:
             retrieval_bundle = self._retrieval_registry.acquire(
@@ -2167,6 +2262,7 @@ class ChatWorker:
         except Exception:
             _LOGGER.debug("could not create browser handoff store for %s", turn.get("conversation_id"), exc_info=True)
             browser_handoff_store = None
+        sandbox_runner = self._sandbox_runner_for(str(turn["user_id"]))
         mcp_provider = (
             McpToolProvider(
                 mcp_bundles,
@@ -2175,6 +2271,7 @@ class ChatWorker:
                 conversation_id=str(turn["conversation_id"]),
                 handoff_store=browser_handoff_store,
                 session_pool=self._mcp_pool,
+                sandbox_runner=sandbox_runner,
             )
             if mcp_bundles
             else None
@@ -2211,10 +2308,13 @@ class ChatWorker:
             ),
             friend_persona_store=FriendPersonaStore(engine),
             conversation_mode=str(turn.get("conversation_mode") or "chat"),
+            effective_response_language=str(turn.get("effective_response_language") or "auto"),
+            response_language_auto_match=bool(turn.get("response_language_auto_match", True)),
             provider_factory=lambda: self._provider_transport(turn),
             workspace_root=self._workspace_root,
             enable_terminal=self._capabilities.shell,
             host_folders=self._capabilities.host_folders,
+            sandbox_runner=sandbox_runner,
             cancelled=self._is_turn_cancelled,
             file_history_root=orin_paths().data / "file-history",
             reconciliation_required=self._reconciliation_required,
@@ -2611,11 +2711,100 @@ class ChatWorker:
         except Exception:
             _LOGGER.debug("could not record session watch for %s", target_conversation_id, exc_info=True)
 
+    def _hydrate_language_and_pulse(self, turn: dict[str, object]) -> dict[str, object]:
+        """Resolve effective response language for all modes and attach Pulse persona metadata when applicable."""
+        engine = self.store._engine
+        uid = str(turn.get("user_id") or "").strip()
+        conv_id = str(turn.get("conversation_id") or "").strip()
+        conv_mode = str(turn.get("conversation_mode") or turn.get("mode") or "chat").strip().lower()
+        initiator = str(turn.get("initiator_kind") or "person").strip().lower()
+        is_background = bool(turn.get("scheduled_by_schedule_id")) or initiator != "person"
+
+        pulse_instance = None
+        pulse_language: str | None = None
+        if uid and conv_mode in {"pulse", "friend"}:
+            try:
+                from agentos.pulse.store import PulseStore
+
+                pstore = PulseStore(engine)
+                if conv_id:
+                    pulse_instance = pstore.get_pulse_by_conversation(uid, conv_id)
+                if pulse_instance is None:
+                    pulse_instance = pstore.get_primary(uid)
+                if pulse_instance is not None:
+                    pulse_language = pulse_instance.response_language
+            except Exception:
+                _LOGGER.debug("could not load pulse instance for conversation %s", conv_id, exc_info=True)
+
+        user_pref_lang: str | None = None
+        if uid:
+            try:
+                from agentos.i18n.store import UserLanguageStore
+
+                prefs = UserLanguageStore(engine).get(uid)
+                user_pref_lang = prefs.preferred_language
+            except Exception:
+                _LOGGER.debug("could not load user language preferences for %s", uid, exc_info=True)
+
+        from agentos.i18n.language import resolve_effective_response_language
+
+        eff_lang, auto_match = resolve_effective_response_language(
+            pulse_language=pulse_language,
+            user_preferred_language=user_pref_lang,
+            background=is_background,
+        )
+        enriched = dict(turn)
+        enriched["effective_response_language"] = eff_lang
+        enriched["response_language_auto_match"] = auto_match
+        if pulse_instance is not None:
+            enriched["pulse_id"] = pulse_instance.pulse_id
+            if pulse_instance.compiled_rubric:
+                enriched["pulse_compiled_rubric"] = pulse_instance.compiled_rubric
+            if pulse_instance.current_mood:
+                enriched["pulse_current_mood"] = pulse_instance.current_mood
+        return enriched
+
     def _hydrate_scheduled_turn(self, turn: dict[str, object]) -> dict[str, object]:
-        """Attach schedule source and goal-pipeline marker for scheduled turns (Chat and Code)."""
+        """Attach schedule/pulse initiator security policy, taint defense-in-depth, and goal marker."""
         schedule_id = turn.get("scheduled_by_schedule_id")
+        raw_initiator = str(turn.get("initiator_kind") or "").strip().lower()
+        effective_initiator = raw_initiator or ("schedule" if schedule_id else "person")
+        is_non_person = bool(schedule_id) or effective_initiator != "person"
+        tainted = bool(turn.get("initial_turn_tainted"))
+
+        # Defense in depth: verify pulse_initiatives.tainted for Pulse-orchestrated conversations.
+        if effective_initiator == "pulse" and not tainted and turn.get("conversation_id") and turn.get("user_id"):
+            try:
+                from agentos.persistence.postgres.schema import pulse_initiatives
+
+                with self.store._engine.connect() as connection:
+                    init_tainted = connection.execute(
+                        select(pulse_initiatives.c.tainted)
+                        .where(
+                            pulse_initiatives.c.user_id == str(turn["user_id"]),
+                            pulse_initiatives.c.orchestrated_conversation_id == str(turn["conversation_id"]),
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if init_tainted:
+                        tainted = True
+            except Exception:
+                _LOGGER.debug("could not verify pulse initiative taint for %s", turn.get("conversation_id"), exc_info=True)
+
         if not schedule_id:
-            return turn
+            if not is_non_person and tainted == bool(turn.get("initial_turn_tainted")):
+                return {**turn, "initial_turn_tainted": tainted}
+            updated = {
+                **turn,
+                "initiator_kind": effective_initiator,
+                "initial_turn_tainted": tainted,
+            }
+            if is_non_person:
+                updated["interactive_permissions"] = False
+                updated["code_mode_push_authorized"] = False
+                updated["code_mode_permits_pr"] = False
+            return updated
+
         schedule_source = "user"
         is_goal_turn = False
         try:
@@ -2644,7 +2833,10 @@ class ChatWorker:
         return {
             **turn,
             "initiator_kind": "schedule",
+            "initial_turn_tainted": tainted,
             "interactive_permissions": False,
+            "code_mode_push_authorized": False,
+            "code_mode_permits_pr": False,
             "scheduled_source": schedule_source,
             "is_goal_turn": is_goal_turn,
         }
@@ -2660,10 +2852,15 @@ class ChatWorker:
                     code_mode_runs.c.user_id == turn["user_id"],
                 )).mappings().first()
                 is_scheduled = bool(turn.get("scheduled_by_schedule_id"))
+                is_non_person = is_scheduled or (
+                    str(turn.get("initiator_kind") or "person").strip().lower() != "person"
+                )
                 if run is None:
                     return {
                         **turn,
-                        "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
+                        "interactive_permissions": False if is_non_person else bool(turn.get("interactive_permissions", True)),
+                        "code_mode_push_authorized": False if is_non_person else bool(turn.get("code_mode_push_authorized", False)),
+                        "code_mode_permits_pr": False if is_non_person else bool(turn.get("code_mode_permits_pr", False)),
                     }
                 schedule_row = None
                 if is_scheduled:
@@ -2681,6 +2878,12 @@ class ChatWorker:
                         or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
                     )
                     raw_perm = explicit_mode or CodePermissionMode.ASK_PERMISSIONS.value
+                elif is_non_person:
+                    raw_perm = (
+                        turn.get("permission_mode")
+                        or turn.get("code_mode_permission_mode")
+                        or CodePermissionMode.ASK_PERMISSIONS.value
+                    )
                 else:
                     raw_perm = (
                         turn.get("permission_mode")
@@ -2692,10 +2895,8 @@ class ChatWorker:
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
-                push_authorized = explicitly_authorizes_git_push(request_text)
-                if push_authorized and is_scheduled:
-                    # A scheduled run's message is the person's words only when they wrote the schedule; one a tool
-                    # made (CronCreate, ScheduleWakeup, a Monitor wake) was written by the model and authorizes nothing.
+                push_authorized = False if is_non_person else explicitly_authorizes_git_push(request_text)
+                if not is_non_person and push_authorized and is_scheduled:
                     rule = schedule_row.get("rule") if schedule_row is not None else None
                     if not isinstance(rule, dict) or str(rule.get("source") or "user") != "user":
                         push_authorized = False
@@ -2722,7 +2923,7 @@ class ChatWorker:
                     if resolved_perm is CodePermissionMode.PLAN_MODE or plan_path is not None
                     else CodeStage.IMPLEMENTING
                 )
-                if not is_scheduled:
+                if not is_non_person:
                     connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
                         autonomy=resolved_autonomy.value,
                         stage=stage.value,
@@ -2735,12 +2936,13 @@ class ChatWorker:
                 "code_mode_permission_mode": resolved_perm.value,
                 "code_mode_work_kind": str(run["work_kind"]),
                 "code_mode_autonomy": resolved_autonomy.value,
-                "code_mode_push_authorized": push_authorized,
+                "code_mode_push_authorized": False if is_non_person else push_authorized,
+                "code_mode_permits_pr": False if is_non_person else bool(turn.get("code_mode_permits_pr", False)),
                 "code_mode_plan_path": plan_path,
-                "interactive_permissions": False if is_scheduled else bool(turn.get("interactive_permissions", True)),
+                "interactive_permissions": False if is_non_person else bool(turn.get("interactive_permissions", True)),
             })
             if stage is CodeStage.PLANNING:
-                self.store._activity(enriched, AgentActivityEventType.CODE_MODE_STAGE_CHANGED, "Planejando entrega de código", {
+                self.store._activity(enriched, AgentActivityEventType.CODE_MODE_STAGE_CHANGED, "Planning code delivery", {
                     "stage": CodeStage.PLANNING.value, "work_kind": str(run["work_kind"]),
                     "autonomy": resolved_autonomy.value, "push_authorized": push_authorized,
                 })

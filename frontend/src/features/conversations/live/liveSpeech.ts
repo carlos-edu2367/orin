@@ -14,9 +14,22 @@ export function speechSynthesisSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function'
 }
 
-/** Portuguese voices first (pt-BR before pt-PT), then everything else. */
-export function listSystemVoices(): SystemVoice[] {
+function normalizeLangTag(lang: string): string {
+  return lang.trim().replace(/_/g, '-').toLowerCase()
+}
+
+function defaultSystemLang(): string {
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.trim()) {
+    return navigator.language.trim()
+  }
+  return 'en-US'
+}
+
+/** Voices matching the requested language first, then everything else. */
+export function listSystemVoices(preferredLang?: string): SystemVoice[] {
   if (!speechSynthesisSupported()) return []
+  const target = normalizeLangTag(preferredLang || defaultSystemLang())
+  const targetPrimary = target.split('-')[0] || ''
   const voices = window.speechSynthesis.getVoices().map((voice) => ({
     uri: voice.voiceURI,
     name: voice.name,
@@ -24,9 +37,9 @@ export function listSystemVoices(): SystemVoice[] {
     local: voice.localService,
   }))
   const rank = (voice: SystemVoice) => {
-    const lang = voice.lang.toLowerCase()
-    if (lang.startsWith('pt-br') || lang.startsWith('pt_br')) return 0
-    if (lang.startsWith('pt')) return 1
+    const lang = normalizeLangTag(voice.lang)
+    if (target && (lang === target || lang.startsWith(`${target}-`))) return 0
+    if (targetPrimary && (lang === targetPrimary || lang.startsWith(`${targetPrimary}-`))) return 1
     return 2
   }
   return voices.sort((a, b) => rank(a) - rank(b) || Number(b.local) - Number(a.local) || a.name.localeCompare(b.name))
@@ -66,7 +79,7 @@ export type SpeechOutputEvents = {
 export type SystemVoiceSettings = { voiceUri: string | null; rate: number; pitch: number }
 
 type QueueItem =
-  | { kind: 'system'; text: string }
+  | { kind: 'system'; text: string; lang?: string }
   | { kind: 'pcm'; text: string; pcm: Int16Array; sampleRate: number; chunkSeq: number }
   | { kind: 'encoded'; text: string; data: ArrayBuffer; chunkSeq: number }
 
@@ -265,11 +278,11 @@ export class SpeechOutput {
     return { chunkSeq: this.current.chunkSeq, playedMs: Math.max(0, Math.round((this.context.currentTime - this.startedAt) * 1000)) }
   }
 
-  speakSystem(text: string): void {
+  speakSystem(text: string, lang?: string): void {
     this.stopThinking()
     const clean = textForSpeech(text)
     if (!clean) return
-    this.queue.push({ kind: 'system', text: clean })
+    this.queue.push({ kind: 'system', text: clean, lang })
     this.pump()
   }
 
@@ -336,12 +349,12 @@ export class SpeechOutput {
       }
       this.pump()
     }
-    if (item.kind === 'system') this.playSystem(item.text, finish)
+    if (item.kind === 'system') this.playSystem(item.text, finish, item.lang)
     else if (item.kind === 'pcm') this.playBuffer(item, finish)
     else this.playEncodedItem(item, finish)
   }
 
-  private playSystem(text: string, done: () => void): void {
+  private playSystem(text: string, done: () => void, lang?: string): void {
     if (!speechSynthesisSupported()) {
       done()
       return
@@ -352,19 +365,26 @@ export class SpeechOutput {
     }
     const utterance = new window.SpeechSynthesisUtterance(text)
     const voices = synth.getVoices()
-    const isPtBr = (lang: string) => {
-      const lower = lang.toLowerCase()
-      return lower.startsWith('pt-br') || lower.startsWith('pt_br')
+    const requestedLang = lang?.trim() || defaultSystemLang()
+    const targetNorm = normalizeLangTag(requestedLang)
+    const targetPrimary = targetNorm.split('-')[0] || ''
+    const matchesExact = (candidateLang: string) => {
+      const norm = normalizeLangTag(candidateLang)
+      return norm === targetNorm || norm.startsWith(`${targetNorm}-`)
     }
-    const rankedBestUri = listSystemVoices()[0]?.uri
+    const matchesPrimary = (candidateLang: string) => {
+      if (!targetPrimary) return false
+      const norm = normalizeLangTag(candidateLang)
+      return norm === targetPrimary || norm.startsWith(`${targetPrimary}-`)
+    }
     const voice =
       (this.system.voiceUri ? voices.find((candidate) => candidate.voiceURI === this.system.voiceUri) : undefined)
-      ?? voices.find((candidate) => isPtBr(candidate.lang) && candidate.localService)
-      ?? voices.find((candidate) => isPtBr(candidate.lang))
-      ?? (rankedBestUri ? voices.find((candidate) => candidate.voiceURI === rankedBestUri) : undefined)
-      ?? voices.find((candidate) => candidate.lang.toLowerCase().startsWith('pt'))
+      ?? voices.find((candidate) => matchesExact(candidate.lang) && candidate.localService)
+      ?? voices.find((candidate) => matchesExact(candidate.lang))
+      ?? voices.find((candidate) => matchesPrimary(candidate.lang) && candidate.localService)
+      ?? voices.find((candidate) => matchesPrimary(candidate.lang))
     if (voice) utterance.voice = voice
-    utterance.lang = voice && isPtBr(voice.lang) ? voice.lang : 'pt-BR'
+    utterance.lang = voice?.lang || requestedLang
     utterance.rate = this.system.rate
     utterance.pitch = this.system.pitch
     this.activeUtterance = utterance

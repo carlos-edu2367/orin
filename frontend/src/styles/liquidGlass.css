@@ -1,0 +1,376 @@
+/* frontend/src/styles/liquidGlass.css — Design System "Orin Liquid Glass" (Orin 1.0.0)
+   Tokens translucidos em camadas, bordas especulares 1px, fallback WCAG AA sem backdrop-filter
+   e pausa segura de GPU para os 5 temas (dark, carbon, midnight, forest, light). */
+
+/* ==========================================================================
+   1. Tokens Canonicos Liquid Glass — Tema Padrao (Dark)
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  --orin-glass-blur-sm: 14px;
+  --orin-glass-blur-md: 28px;
+  --orin-glass-blur-lg: 44px;
+  --orin-glass-saturate: 160%;
+
+  --orin-glass-fill-subtle: rgb(var(--orin-surface-rgb) / 0.44);
+  --orin-glass-fill-elevated: rgb(var(--orin-surface-rgb) / 0.72);
+  --orin-glass-fill-sheet: rgb(var(--orin-surface-rgb) / 0.90);
+  --orin-glass-fill-pill: rgb(var(--orin-surface-rgb) / 0.56);
+  --orin-glass-fill-top: rgb(var(--orin-text-rgb) / 0.08);
+  --orin-glass-fill-bottom: rgb(var(--orin-surface-rgb) / 0.54);
+
+  --orin-glass-border: rgb(var(--orin-text-rgb) / 0.10);
+  --orin-glass-highlight: rgb(var(--orin-text-rgb) / 0.18);
+  --orin-glass-shadow:
+    0 20px 50px rgb(var(--orin-ink-rgb) / 0.48),
+    inset 0 1px 0 var(--orin-glass-highlight);
+  --orin-glass-shadow-sm:
+    0 8px 24px rgb(var(--orin-ink-rgb) / 0.34),
+    inset 0 1px 0 var(--orin-glass-highlight);
+
+  --orin-radius-pill: 9999px;
+  --orin-radius-card: 24px;
+  --orin-radius-sheet: 32px;
+  --orin-spring-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ==========================================================================
+   2. Sobrescritas Otimizadas por Tema (Carbon, Midnight, Forest, Light Warm Frosted)
+   ========================================================================== */
+
+[data-theme="carbon"] {
+  --orin-glass-fill-subtle: rgb(var(--orin-surface-rgb) / 0.52);
+  --orin-glass-fill-elevated: rgb(var(--orin-surface-rgb) / 0.78);
+  --orin-glass-fill-sheet: rgb(var(--orin-surface-rgb) / 0.94);
+  --orin-glass-fill-pill: rgb(var(--orin-surface-rgb) / 0.64);
+  --orin-glass-fill-top: rgb(var(--orin-text-rgb) / 0.07);
+  --orin-glass-fill-bottom: rgb(var(--orin-surface-rgb) / 0.64);
+
+  --orin-glass-border: rgb(var(--orin-text-rgb) / 0.11);
+  --orin-glass-highlight: rgb(var(--orin-text-rgb) / 0.20);
+  --orin-glass-shadow:
+    0 22px 54px rgb(var(--orin-ink-rgb) / 0.64),
+    inset 0 1px 0 var(--orin-glass-highlight);
+  --orin-glass-shadow-sm:
+    0 10px 26px rgb(var(--orin-ink-rgb) / 0.46),
+    inset 0 1px 0 var(--orin-glass-highlight);
+}
+
+[data-theme="midnight"] {
+  --orin-glass-fill-subtle: rgb(var(--orin-surface-rgb) / 0.48);
+  --orin-glass-fill-elevated: rgb(var(--orin-surface-rgb) / 0.74);
+  --orin-glass-fill-sheet: rgb(var(--orin-surface-rgb) / 0.92);
+  --orin-glass-fill-pill: rgb(var(--orin-surface-rgb) / 0.60);
+  --orin-glass-fill-top: rgb(var(--orin-text-rgb) / 0.085);
+  --orin-glass-fill-bottom: rgb(var(--orin-surface-rgb) / 0.58);
+
+  --orin-glass-border: rgb(var(--orin-text-rgb) / 0.11);
+  --orin-glass-highlight: rgb(var(--orin-text-rgb) / 0.19);
+  --orin-glass-shadow:
+    0 20px 52px rgb(var(--orin-ink-rgb) / 0.54),
+    inset 0 1px 0 var(--orin-glass-highlight);
+  --orin-glass-shadow-sm:
+    0 8px 24px rgb(var(--orin-ink-rgb) / 0.38),
+    inset 0 1px 0 var(--orin-glass-highlight);
+}
+
+[data-theme="forest"] {
+  --orin-glass-fill-subtle: rgb(var(--orin-surface-rgb) / 0.48);
+  --orin-glass-fill-elevated: rgb(var(--orin-surface-rgb) / 0.74);
+  --orin-glass-fill-sheet: rgb(var(--orin-surface-rgb) / 0.92);
+  --orin-glass-fill-pill: rgb(var(--orin-surface-rgb) / 0.60);
+  --orin-glass-fill-top: rgb(var(--orin-text-rgb) / 0.08);
+  --orin-glass-fill-bottom: rgb(var(--orin-surface-rgb) / 0.58);
+
+  --orin-glass-border: rgb(var(--orin-text-rgb) / 0.11);
+  --orin-glass-highlight: rgb(var(--orin-text-rgb) / 0.18);
+  --orin-glass-shadow:
+    0 20px 50px rgb(var(--orin-ink-rgb) / 0.52),
+    inset 0 1px 0 var(--orin-glass-highlight);
+  --orin-glass-shadow-sm:
+    0 8px 24px rgb(var(--orin-ink-rgb) / 0.36),
+    inset 0 1px 0 var(--orin-glass-highlight);
+}
+
+/* Variante Clara: Warm Frosted */
+[data-theme="light"] {
+  --orin-glass-fill-subtle: rgb(var(--orin-surface-rgb) / 0.70);
+  --orin-glass-fill-elevated: rgb(var(--orin-surface-rgb) / 0.88);
+  --orin-glass-fill-sheet: rgb(var(--orin-surface-rgb) / 0.95);
+  --orin-glass-fill-pill: rgb(var(--orin-surface-rgb) / 0.80);
+  --orin-glass-fill-top: rgb(var(--orin-surface-rgb) / 0.94);
+  --orin-glass-fill-bottom: rgb(var(--orin-ink-rgb) / 0.74);
+
+  --orin-glass-border: rgb(var(--orin-text-rgb) / 0.11);
+  --orin-glass-highlight: rgb(var(--orin-surface-rgb) / 0.96);
+  --orin-glass-shadow:
+    0 18px 44px rgb(var(--orin-text-rgb) / 0.11),
+    inset 0 1px 0 var(--orin-glass-highlight);
+  --orin-glass-shadow-sm:
+    0 6px 20px rgb(var(--orin-text-rgb) / 0.08),
+    inset 0 1px 0 var(--orin-glass-highlight);
+}
+
+/* ==========================================================================
+   3. Modificadores de Intensidade de Vidro (html[data-glass])
+   ========================================================================== */
+
+html[data-glass="subtle"] {
+  --orin-glass-blur-sm: 8px;
+  --orin-glass-blur-md: 16px;
+  --orin-glass-blur-lg: 24px;
+  --orin-glass-saturate: 130%;
+}
+
+html[data-glass="standard"] {
+  --orin-glass-blur-sm: 14px;
+  --orin-glass-blur-md: 28px;
+  --orin-glass-blur-lg: 44px;
+  --orin-glass-saturate: 160%;
+}
+
+html[data-glass="vivid"] {
+  --orin-glass-blur-sm: 18px;
+  --orin-glass-blur-md: 36px;
+  --orin-glass-blur-lg: 54px;
+  --orin-glass-saturate: 185%;
+}
+
+/* ==========================================================================
+   4. Classes Utilitarias Semanticas Liquid Glass
+   ========================================================================== */
+
+.orin-glass-pill {
+  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill));
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-pill);
+  box-shadow: var(--orin-glass-shadow-sm);
+  backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+  transition:
+    background-color 180ms var(--orin-spring-snappy),
+    border-color 180ms var(--orin-spring-snappy),
+    box-shadow 180ms var(--orin-spring-snappy),
+    transform 180ms var(--orin-spring-snappy);
+}
+
+.orin-glass-card {
+  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-subtle));
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-card);
+  box-shadow: var(--orin-glass-shadow-sm);
+  backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+}
+
+.orin-glass-sheet {
+  background:
+    linear-gradient(160deg, var(--orin-glass-fill-top) 0%, transparent 42%),
+    var(--orin-glass-fill-sheet);
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-sheet);
+  box-shadow: var(--orin-glass-shadow);
+  backdrop-filter: blur(var(--orin-glass-blur-lg)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-lg)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+}
+
+.orin-glass-popover {
+  background:
+    linear-gradient(155deg, var(--orin-glass-fill-top) 0%, transparent 45%),
+    var(--orin-glass-fill-sheet);
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-card);
+  box-shadow: var(--orin-glass-shadow);
+  backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+}
+
+.orin-glass-composer {
+  background: linear-gradient(150deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
+  border: 1px solid var(--orin-glass-border);
+  border-radius: var(--orin-radius-card);
+  box-shadow: var(--orin-glass-shadow);
+  backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+  transition:
+    border-color 180ms var(--orin-spring-snappy),
+    box-shadow 180ms var(--orin-spring-snappy);
+}
+
+.orin-glass-composer:focus-within {
+  border-color: var(--orin-accent-border);
+  box-shadow:
+    var(--orin-glass-shadow),
+    0 0 0 1px rgb(var(--orin-accent-rgb) / 0.24);
+}
+
+@keyframes orin-ambient-halo-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(0, -6px, 0) scale(1.04);
+    opacity: 0.92;
+  }
+}
+
+.orin-ambient-halo {
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    rgb(var(--orin-accent-rgb) / 0.16) 0%,
+    rgb(var(--orin-accent-rgb) / 0.05) 42%,
+    transparent 74%
+  );
+  animation: orin-ambient-halo-drift 12s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+[data-ambient="off"] .orin-ambient-halo {
+  display: none;
+}
+
+.orin-glass-divider {
+  height: 1px;
+  border: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--orin-glass-border) 18%,
+    var(--orin-glass-border) 82%,
+    transparent 100%
+  );
+}
+
+.orin-glass-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill));
+  color: var(--orin-text-primary);
+  box-shadow: var(--orin-glass-shadow-sm);
+  backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--orin-spring-snappy),
+    border-color 160ms var(--orin-spring-snappy),
+    box-shadow 160ms var(--orin-spring-snappy),
+    transform 160ms var(--orin-spring-snappy);
+}
+
+.orin-glass-button:hover:not(:disabled) {
+  border-color: var(--orin-border-strong);
+  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
+}
+
+.orin-glass-button:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.orin-glass-button:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.orin-glass-button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.orin-glass-button--primary {
+  background: var(--orin-accent);
+  border-color: var(--orin-accent-border);
+  color: var(--orin-accent-ink);
+  box-shadow:
+    0 10px 26px rgb(var(--orin-accent-rgb) / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.26);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.orin-glass-button--primary:hover:not(:disabled) {
+  background: var(--orin-accent-hover);
+  border-color: var(--orin-accent);
+}
+
+.orin-glass-button--primary:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+/* ==========================================================================
+   5. Fallback WCAG AA sem suporte a backdrop-filter
+   ========================================================================== */
+
+@supports not (backdrop-filter: blur(1px)) {
+  .orin-glass-pill,
+  .orin-glass-button {
+    background: rgb(var(--orin-surface-rgb) / 0.94);
+    border-color: var(--orin-border-strong);
+  }
+
+  .orin-glass-card {
+    background: rgb(var(--orin-surface-rgb) / 0.95);
+    border-color: var(--orin-border-strong);
+  }
+
+  .orin-glass-sheet,
+  .orin-glass-popover,
+  .orin-glass-composer {
+    background: var(--orin-surface-2);
+    border-color: var(--orin-border-strong);
+  }
+
+  [data-theme="light"] .orin-glass-pill,
+  [data-theme="light"] .orin-glass-button,
+  [data-theme="light"] .orin-glass-card,
+  [data-theme="light"] .orin-glass-sheet,
+  [data-theme="light"] .orin-glass-popover,
+  [data-theme="light"] .orin-glass-composer {
+    background: rgb(var(--orin-surface-rgb) / 0.98);
+    border-color: var(--orin-border-strong);
+  }
+
+  .orin-glass-button--primary {
+    background: var(--orin-accent);
+    color: var(--orin-accent-ink);
+  }
+}
+
+/* ==========================================================================
+   6. Acessibilidade (Reduce Motion) e Pausa Segura de GPU em Background
+   ========================================================================== */
+
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after,
+body.reduce-motion *,
+body.reduce-motion *::before,
+body.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+/* Pausa exclusivamente animacoes decorativas continuas quando a janela esta inativa,
+   preservando transicoes de UI ao interagir com iframes ou retomar foco. */
+html[data-window-active="false"] .orin-ambient-halo,
+html[data-window-active="false"] .pulse-avatar--animated,
+html[data-window-active="false"] .pulse-avatar__ring,
+html[data-window-active="false"] .pulse-avatar__orbit {
+  animation-play-state: paused !important;
+}

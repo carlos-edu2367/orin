@@ -4,6 +4,8 @@
  * on start is reported as "unsupported here" rather than a transient failure.
  */
 
+import { detectBrowserUiLocale, readStoredUiLocale, translate, type UiLocale } from '../../../i18n'
+
 type RecognitionResultList = ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>
 
 type RecognitionLike = {
@@ -26,6 +28,13 @@ function recognitionCtor(): RecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null
 }
 
+function defaultRecognitionLang(): string {
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.trim()) {
+    return navigator.language.trim()
+  }
+  return 'en-US'
+}
+
 export function isElectron(): boolean {
   return typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent)
 }
@@ -45,12 +54,21 @@ export class BrowserRecognition {
   private running = false
   private paused = false
 
-  constructor(private readonly events: BrowserRecognitionEvents, private readonly lang = 'pt-BR') {}
+  constructor(
+    private readonly events: BrowserRecognitionEvents,
+    private readonly lang = defaultRecognitionLang(),
+    private readonly uiLocale?: UiLocale,
+  ) {}
+
+  private resolveUiLocale(): UiLocale {
+    return this.uiLocale ?? readStoredUiLocale() ?? detectBrowserUiLocale()
+  }
 
   start(): void {
+    const locale = this.resolveUiLocale()
     const Ctor = recognitionCtor()
     if (!Ctor) {
-      this.events.onError('unsupported', 'Este navegador não reconhece fala sozinho.')
+      this.events.onError('unsupported', translate(locale, 'pulse.liveVoice.issues.browserUnsupported'))
       return
     }
     const recognition = new Ctor()
@@ -70,17 +88,21 @@ export class BrowserRecognition {
     recognition.onerror = (event) => {
       if (!this.running || this.recognition !== recognition) return
       if (event.error === 'no-speech' || event.error === 'aborted') return
+      const currentLocale = this.resolveUiLocale()
       if (event.error === 'network') {
         this.running = false
-        this.events.onError('network', 'O reconhecimento do navegador não está disponível aqui. Escolha o Whisper local ou a OpenAI.')
+        this.events.onError('network', translate(currentLocale, 'pulse.liveVoice.issues.browserNetwork'))
         return
       }
       if (event.error === 'not-allowed') {
         this.running = false
-        this.events.onError('denied', 'O navegador bloqueou o microfone para o reconhecimento de fala.')
+        this.events.onError('denied', translate(currentLocale, 'pulse.liveVoice.issues.browserPermissionDenied'))
         return
       }
-      this.events.onError(event.error, `Reconhecimento de fala falhou (${event.error}).`)
+      this.events.onError(
+        event.error,
+        translate(currentLocale, 'pulse.liveVoice.issues.browserRecognitionError', { reason: event.error }),
+      )
     }
     // Chrome ends continuous recognition after a pause; keep it alive while wanted.
     recognition.onend = () => {
@@ -97,7 +119,7 @@ export class BrowserRecognition {
     try {
       recognition.start()
     } catch {
-      this.events.onError('start', 'Não consegui iniciar o reconhecimento de fala.')
+      this.events.onError('start', translate(locale, 'pulse.liveVoice.issues.browserStartFailed'))
     }
   }
 

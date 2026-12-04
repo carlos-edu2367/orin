@@ -37,33 +37,51 @@ def _run_verification_step(
     cwd: Path,
     timeout: int,
     cancelled: Callable[[], bool],
+    sandbox_runner: Any | None = None,
 ) -> tuple[bool, str]:
     if cancelled():
         raise AgentToolError(
             "Interrupted by user: the verification was stopped.",
             error_code="INTERRUPTED_BY_USER",
         )
-    popen_kwargs: dict[str, Any] = {}
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    if sandbox_runner is not None:
+        from agentos.sandbox import SandboxLimits, SandboxSpawnSpec
+
+        spec = SandboxSpawnSpec(
+            user_id=str(getattr(sandbox_runner, "user_id", None) or "unknown"),
+            argv=("/bin/sh", "-lc", command),
+            cwd_host=Path(cwd),
+            env={"CI": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"},
+            limits=SandboxLimits(timeout_seconds=float(timeout)),
+        )
+        process = sandbox_runner.spawn(
+            spec,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
         )
     else:
-        popen_kwargs["start_new_session"] = True
+        popen_kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
 
-    from agentos.agentic.tools.shell.env import agent_process_environment
+        from agentos.agentic.tools.shell.env import agent_process_environment
 
-    process = subprocess.Popen(
-        command,
-        shell=True,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        env=agent_process_environment(extra_env={"CI": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"}),
-        **popen_kwargs,
-    )
+        process = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=str(cwd),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=agent_process_environment(extra_env={"CI": "1", "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"}),
+            **popen_kwargs,
+        )
     started_at = time.monotonic()
     deadline = started_at + timeout
     try:
@@ -159,12 +177,15 @@ class VerifyTools:
             if command is None:
                 step_results.append({"step": step, "command": None, "ran": False, "passed": None})
                 continue
-            passed, raw_output = _run_verification_step(
-                command,
-                cwd=self.workspace.root,
-                timeout=VERIFY_STEP_TIMEOUT_SECONDS,
-                cancelled=self._cancel_requested,
-            )
+            sandbox_runner = getattr(self, "_sandbox_runner", None)
+            step_kwargs: dict[str, Any] = {
+                "cwd": self.workspace.root,
+                "timeout": VERIFY_STEP_TIMEOUT_SECONDS,
+                "cancelled": self._cancel_requested,
+            }
+            if sandbox_runner is not None:
+                step_kwargs["sandbox_runner"] = sandbox_runner
+            passed, raw_output = _run_verification_step(command, **step_kwargs)
             output, _ = _bounded_output(raw_output.strip() or "[no output]", MAX_VERIFY_STEP_CHARS)
             step_results.append({"step": step, "command": command, "ran": True, "passed": passed, "output": output})
             if step == "install" and not passed:

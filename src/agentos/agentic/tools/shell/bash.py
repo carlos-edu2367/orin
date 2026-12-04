@@ -346,6 +346,25 @@ class BashTools:
         *,
         auto_background: bool = True,
     ) -> dict[str, Any]:
+        if getattr(self, "_sandbox_runner", None) is not None:
+            leading = None if background else _leading_sleep(command, "posix") if isinstance(command, str) else None
+            if leading is not None and leading[0] >= LONG_SLEEP_SECONDS:
+                return self._sleep_then_run(
+                    command, leading[0], timeout_seconds, description, "run_command",
+                    lambda rest=leading[1]: self.run_command(
+                        rest, False, timeout_seconds, cwd, description, auto_background=auto_background,
+                    ),
+                )
+            return self._run_shell(
+                command,
+                background,
+                timeout_seconds,
+                cwd,
+                description,
+                argv=None,
+                dialect="posix",
+                auto_background=auto_background,
+            )
         shell = current_host_shell()
         leading = None if background else _leading_sleep(command, shell.dialect) if isinstance(command, str) else None
         if leading is not None and leading[0] >= LONG_SLEEP_SECONDS:
@@ -403,29 +422,38 @@ class BashTools:
                 raise AgentToolError(f"'{cwd}' is not a directory in this workspace")
             self._current_cwd = working_directory
             self._remember_session_cwd()
-        effective_dialect = dialect or (
-            "powershell" if tool_name == "powershell" else ("cmd" if os.name == "nt" else "posix")
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        effective_dialect = (
+            "posix"
+            if sandbox_runner is not None
+            else (
+                dialect
+                or ("powershell" if tool_name == "powershell" else ("cmd" if os.name == "nt" else "posix"))
+            )
         )
         self._resolve_cwd_after_command(command, working_directory, precheck=True, dialect=effective_dialect)
         tracking_since = time.monotonic()
         change_baseline = self.workspace.begin_change_tracking()
         from agentos.agentic.tools.shell.env import agent_process_environment
 
-        environment = agent_process_environment(
-            extra_env={
-                **self._extra_env,
-                "PYTHONIOENCODING": "utf-8",
-                "NO_COLOR": "1",
-                # A model cannot answer an interactive prompt, so an installer or
-                # scaffolding tool that would ask one must instead fail fast (with
-                # stdin closed below) or take its non-interactive default.
-                "CI": "1",
-                "npm_config_yes": "true",
-                "npm_config_fund": "false",
-                "npm_config_audit": "false",
-                "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-                "DEBIAN_FRONTEND": "noninteractive",
-            }
+        base_extra_env = {
+            **self._extra_env,
+            "PYTHONIOENCODING": "utf-8",
+            "NO_COLOR": "1",
+            # A model cannot answer an interactive prompt, so an installer or
+            # scaffolding tool that would ask one must instead fail fast (with
+            # stdin closed below) or take its non-interactive default.
+            "CI": "1",
+            "npm_config_yes": "true",
+            "npm_config_fund": "false",
+            "npm_config_audit": "false",
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "DEBIAN_FRONTEND": "noninteractive",
+        }
+        environment = (
+            {str(k): str(v) for k, v in base_extra_env.items()}
+            if sandbox_runner is not None
+            else agent_process_environment(extra_env=base_extra_env)
         )
         process_options: dict[str, Any] = {
             "shell": argv is None,
@@ -479,7 +507,30 @@ class BashTools:
 
         try:
             try:
-                process = subprocess.Popen(argv if argv is not None else command, **process_options)  # noqa: S602 - a local agent shell is the feature
+                if sandbox_runner is not None:
+                    from agentos.sandbox import SandboxLimits, SandboxSpawnSpec
+
+                    sandbox_argv = tuple(argv) if argv is not None else ("/bin/sh", "-lc", command)
+                    sandbox_user_id = str(
+                        getattr(sandbox_runner, "user_id", None)
+                        or getattr(self, "_user_id", None)
+                        or "unknown"
+                    )
+                    spec = SandboxSpawnSpec(
+                        user_id=sandbox_user_id,
+                        argv=sandbox_argv,
+                        cwd_host=working_directory,
+                        env=environment,
+                        limits=SandboxLimits(timeout_seconds=float(timeout)),
+                    )
+                    process = sandbox_runner.spawn(
+                        spec,
+                        stdin=process_options["stdin"],
+                        stdout=process_options["stdout"],
+                        stderr=process_options["stderr"],
+                    )
+                else:
+                    process = subprocess.Popen(argv if argv is not None else command, **process_options)  # noqa: S602 - a local agent shell is the feature
             finally:
                 if log_handle is not None:
                     log_handle.close()

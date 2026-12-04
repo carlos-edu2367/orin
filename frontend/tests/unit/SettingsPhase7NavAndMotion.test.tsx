@@ -118,44 +118,44 @@ describe('Phase 7 Task 1: SettingsNav, VoiceSettingsSection, and Reduce Motion',
     })
   })
 
-  describe('SettingsNav 6 human primary categories', () => {
-    it('renders the 6 primary categories at the top of SettingsNav and highlights matching routes', () => {
+  describe('SettingsNav 6 unified hubs', () => {
+    it('renders the 6 unified settings hubs in native en locale and highlights matching routes', () => {
       const { unmount } = render(
-        <MemoryRouter initialEntries={['/settings/security']}>
+        <MemoryRouter initialEntries={['/settings/privacy-server']}>
           <SettingsNav badges={{}} />
         </MemoryRouter>,
       )
 
-      const primaryGroup = screen.getByTestId('settings-primary-categories')
-      expect(primaryGroup).toHaveAttribute('role', 'group')
-      expect(primaryGroup).toHaveAttribute('aria-label', 'Categorias principais')
+      const nav = screen.getByRole('navigation', { name: 'Settings' })
+      expect(nav).toBeInTheDocument()
 
+      const primaryGroup = screen.getByTestId('settings-primary-categories')
       const links = within(primaryGroup).getAllByRole('link')
       expect(links.map((link) => link.textContent?.trim())).toEqual([
-        'Geral',
-        'Modelos e provedores',
-        'Voz',
-        'Memória',
-        'Segurança',
-        'Atualizações',
+        'General & Appearance',
+        'Pulse & Voice',
+        'AI & Models',
+        'Channels & Mobile',
+        'Capabilities & Workspace',
+        'Privacy, Access & Server',
       ])
 
-      const securityLink = within(primaryGroup).getByRole('link', { name: 'Segurança' })
-      expect(securityLink).toHaveAttribute('aria-current', 'page')
-      expect(securityLink.className).toContain('is-active')
+      const privacyLink = within(primaryGroup).getByRole('link', { name: 'Privacy, Access & Server' })
+      expect(privacyLink).toHaveAttribute('aria-current', 'page')
+      expect(privacyLink.className).toContain('is-active')
 
-      const generalLink = within(primaryGroup).getByRole('link', { name: 'Geral' })
+      const generalLink = within(primaryGroup).getByRole('link', { name: 'General & Appearance' })
       expect(generalLink).not.toHaveAttribute('aria-current')
 
       unmount()
 
       render(
-        <MemoryRouter initialEntries={['/settings/voice']}>
+        <MemoryRouter initialEntries={['/settings/pulse-voice']}>
           <SettingsNav badges={{}} />
         </MemoryRouter>,
       )
       expect(
-        within(screen.getByTestId('settings-primary-categories')).getByRole('link', { name: 'Voz' }),
+        within(screen.getByTestId('settings-primary-categories')).getByRole('link', { name: 'Pulse & Voice' }),
       ).toHaveAttribute('aria-current', 'page')
     })
   })
@@ -215,6 +215,11 @@ describe('Phase 7 Task 1: SettingsNav, VoiceSettingsSection, and Reduce Motion',
           </ThemeProvider>
         </MemoryRouter>,
       )
+
+      const dialog = screen.getByRole('dialog', { name: 'Settings' })
+      expect(dialog).toBeInTheDocument()
+      expect(within(dialog).getByTestId('settings-hub-tab-general')).toBeInTheDocument()
+      expect(within(dialog).getByTestId('settings-hub-tab-pulse-voice')).toBeInTheDocument()
 
       const modalToggle = screen.getByTestId('theme-reduce-motion-toggle')
       expect(modalToggle).toHaveAttribute('role', 'switch')

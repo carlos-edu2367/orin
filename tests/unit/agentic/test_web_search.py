@@ -113,7 +113,7 @@ def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
         raw = conn.execute(
             sa.select(web_search_settings.c.api_key_ciphertext).where(web_search_settings.c.user_id == "u1")
         ).scalar_one()
-    assert raw.startswith("enc:v1:")
+    assert raw.startswith("enc:v2:")
     assert "bsa-super-secret" not in raw
 
     client = create_search_client_for_user(engine, "u1", env={}, cipher=cipher)

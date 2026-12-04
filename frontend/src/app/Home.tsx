@@ -7,11 +7,19 @@ import {
   getCodeModeSettings, normalizeCodePermissionMode, permissionModeToAutonomy, setCodeModeSettings,
   type CodePermissionMode,
 } from '../api/codeMode'
-import { createConversation, ensureFriendConversation, type ConversationMode } from '../api/conversations'
+import { createConversation, type ConversationMode } from '../api/conversations'
 import { listProjectSidebar } from '../api/projects'
 import { ApiError, isAuthenticationError, isCsrfAuthorizationError } from '../api/errors'
 import { listPluginCommands, type PluginCommand } from '../api/plugins'
-import { PROVIDER_NAMES, listProviderModels, type ProviderModel, type ProviderName } from '../api/providers'
+import {
+  AUTO_MODEL_ID,
+  AUTO_PROVIDER,
+  PROVIDER_NAMES,
+  listProviderModels,
+  type ProviderModel,
+  type SelectionProvider,
+} from '../api/providers'
+import { getSharedPoolStatus } from '../api/sharedPool'
 import { deleteUpload, uploadFile } from '../api/uploads'
 import { listSkills, type SkillSummary } from '../api/skills'
 import { AmbientField } from '../components/three/AmbientField'
@@ -27,6 +35,8 @@ import { useEffortSelection } from '../features/conversations/useEffortSelection
 import { useSubscriptionQuota } from '../features/conversations/useSubscriptionQuota'
 import { inspectNewWorkspaceFolder, type WorkspaceState } from '../api/workspace'
 import { WorkspaceNavigation, type WorkspaceNavigationConversationSummary } from '../features/projects/WorkspaceNavigation'
+import { usePulseLive } from '../features/pulse/PulseLiveContext'
+import { openPulseConversation } from '../features/pulse/pulseNavigation'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { PreferencesModal } from '../features/settings/PreferencesModal'
 import { useTheme } from './ThemeContext'
@@ -115,11 +125,12 @@ export function Home({ client, bootstrap }: HomeProps) {
   const [codeNotifyCompletion, setCodeNotifyCompletion] = useState(true)
   const [codeNotificationSound, setCodeNotificationSound] = useState(true)
   const { attachments, onAttach, onRemoveAttachment, canSend: attachmentsReady, readyUploadIds, reset: resetAttachments } = useComposerAttachments(apiClient)
-  const [provider, setProvider] = useState<ProviderName>(() => readStored(PROVIDER_STORAGE_KEY, 'openrouter') as ProviderName)
+  const [provider, setProvider] = useState<SelectionProvider>(() => readStored(PROVIDER_STORAGE_KEY, 'openrouter') as SelectionProvider)
   const [models, setModels] = useState<ProviderModel[]>([])
-  const [modelId, setModelId] = useState('')
-  const [loadingModels, setLoadingModels] = useState(true)
+  const [modelId, setModelId] = useState(() => (readStored(PROVIDER_STORAGE_KEY, '') === AUTO_PROVIDER ? AUTO_MODEL_ID : ''))
+  const [loadingModels, setLoadingModels] = useState(() => readStored(PROVIDER_STORAGE_KEY, '') !== AUTO_PROVIDER)
   const [catalogFailed, setCatalogFailed] = useState(false)
+  const [sharedPoolReady, setSharedPoolReady] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [focusSignal, setFocusSignal] = useState(0)
@@ -194,6 +205,7 @@ export function Home({ client, bootstrap }: HomeProps) {
   }, [apiClient, projectId])
 
   useEffect(() => {
+    if (provider === AUTO_PROVIDER) return
     const controller = new AbortController()
     listProviderModels(apiClient, provider, controller.signal)
       .then((items) => {
@@ -217,10 +229,22 @@ export function Home({ client, bootstrap }: HomeProps) {
       listPluginCommands(apiClient, controller.signal),
       listSkills(apiClient, { limit: 100 }, controller.signal),
       getCodeModeSettings(apiClient, controller.signal),
-    ]).then(([commands, availableSkills, codeSettings]) => {
+      getSharedPoolStatus(apiClient, controller.signal),
+    ]).then(([commands, availableSkills, codeSettings, poolStatus]) => {
       if (controller.signal.aborted) return
       setPluginCommands(commands.status === 'fulfilled' ? commands.value : [])
       setSkills(availableSkills.status === 'fulfilled' ? availableSkills.value.items : [])
+      if (poolStatus.status === 'fulfilled') {
+        const isReady = poolStatus.value.ready
+        setSharedPoolReady(isReady)
+        if (isReady && !readStored(PROVIDER_STORAGE_KEY, '')) {
+          setProvider(AUTO_PROVIDER)
+          setModelId(AUTO_MODEL_ID)
+          setModels([])
+          setLoadingModels(false)
+          setCatalogFailed(false)
+        }
+      }
       if (codeSettings.status === 'fulfilled') {
         const resolved = normalizeCodePermissionMode(codeSettings.value.autonomy)
         setServerPermissionMode(resolved)
@@ -250,14 +274,26 @@ export function Home({ client, bootstrap }: HomeProps) {
     }).catch(() => undefined)
   }, [apiClient, codeMonitoringEnabled, codeNotificationSound, codeNotifyCompletion, codeNotifyPermissions, codeSystemNotifications])
 
-  const changeProvider = useCallback((next: ProviderName) => {
+  const selectAuto = useCallback(() => {
+    setProvider(AUTO_PROVIDER)
+    setModels([])
+    setModelId(AUTO_MODEL_ID)
+    setLoadingModels(false)
+    setCatalogFailed(false)
+  }, [])
+
+  const changeProvider = useCallback((next: SelectionProvider) => {
+    if (next === AUTO_PROVIDER) {
+      selectAuto()
+      return
+    }
     if (next === provider) return
     setProvider(next)
     setModels([])
     setModelId('')
     setLoadingModels(true)
     setCatalogFailed(false)
-  }, [provider])
+  }, [provider, selectAuto])
 
   const sessionReady = session.status !== 'missing_csrf'
   const selectedModel = useMemo(() => models.find((item) => item.model_id === modelId) ?? null, [models, modelId])
@@ -351,12 +387,14 @@ export function Home({ client, bootstrap }: HomeProps) {
   }
 
   const inWorkspaceShell = useInsideWorkspaceShell()
+  const { primaryPulse } = usePulseLive()
   const startVoiceFromHome = useCallback(() => {
     window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
-    void ensureFriendConversation(apiClient)
-      .then((conv) => navigate(`/chats/${encodeURIComponent(conv.conversation_id)}`))
-      .catch(() => navigate('/?mode=friend'))
-  }, [apiClient, navigate])
+    void openPulseConversation(apiClient, navigate, {
+      primaryPulseId: primaryPulse?.pulse_id,
+      liveVoice: true,
+    })
+  }, [apiClient, navigate, primaryPulse?.pulse_id])
 
   const homeBackdrop = useMemo(
     () => (
@@ -386,13 +424,15 @@ export function Home({ client, bootstrap }: HomeProps) {
           models={models}
           modelId={modelId}
           onModelChange={setModelId}
+          onSelectAuto={selectAuto}
+          sharedPoolReady={sharedPoolReady}
           loading={loadingModels}
           failed={catalogFailed}
           disabled={submitting}
         />
       </>
     ),
-    [catalogFailed, changeProvider, loadingModels, modelId, models, provider, submitting],
+    [catalogFailed, changeProvider, loadingModels, modelId, models, provider, selectAuto, sharedPoolReady, submitting],
   )
 
   const homeShellSlots = useMemo(

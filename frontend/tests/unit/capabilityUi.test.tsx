@@ -56,8 +56,8 @@ describe('capability-driven interface', () => {
   it('shows the profile menu with sign-out only in session mode', async () => {
     const signOut = vi.fn(async () => undefined)
     withSession(server(false, signOut), <ProfileMenu />)
-    await userEvent.click(screen.getByRole('button', { name: 'Perfil: Bruno' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Sair' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Profile: Bruno' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }))
     expect(signOut).toHaveBeenCalledOnce()
   })
 

@@ -298,16 +298,67 @@ class ToolAuditMixin:
         from agentos.agentic.tools.shell.env import agent_process_environment
 
         fmt = getattr(spec, "format", "ruff_json")
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        stdout_text = ""
         try:
-            completed = run_fn(
-                cmd_arg, shell=False, cwd=str(self.workspace.root), capture_output=True, text=True,
-                timeout=DIAGNOSTIC_TIMEOUT_SECONDS, encoding="utf-8", errors="replace",
-                env=agent_process_environment(),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
-            )
+            if sandbox_runner is not None:
+                from agentos.sandbox import SandboxLimits, SandboxSpawnSpec
+
+                mapped_argv: list[str] = []
+                map_fn = getattr(sandbox_runner, "host_to_sandbox_path", None)
+                for part in cmd_arg:
+                    if callable(map_fn) and isinstance(part, str) and (os.path.isabs(part) or Path(part).is_absolute()):
+                        try:
+                            mapped_argv.append(map_fn(part))
+                            continue
+                        except Exception:
+                            pass
+                    mapped_argv.append(str(part))
+                sbx_spec = SandboxSpawnSpec(
+                    user_id=str(
+                        getattr(sandbox_runner, "user_id", None)
+                        or getattr(self, "_user_id", None)
+                        or "unknown"
+                    ),
+                    argv=tuple(mapped_argv) if mapped_argv else ("/bin/sh", "-lc", str(spec)),
+                    cwd_host=Path(self.workspace.root),
+                    env={"PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"},
+                    limits=SandboxLimits(timeout_seconds=float(DIAGNOSTIC_TIMEOUT_SECONDS)),
+                )
+                proc = sandbox_runner.spawn(
+                    sbx_spec,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                try:
+                    out_raw, _ = proc.communicate(timeout=DIAGNOSTIC_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.communicate(timeout=1)
+                    except Exception:
+                        pass
+                    return outcome
+                stdout_text = (
+                    out_raw.decode("utf-8", errors="replace")
+                    if isinstance(out_raw, bytes)
+                    else str(out_raw or "")
+                )
+            else:
+                completed = run_fn(
+                    cmd_arg, shell=False, cwd=str(self.workspace.root), capture_output=True, text=True,
+                    timeout=DIAGNOSTIC_TIMEOUT_SECONDS, encoding="utf-8", errors="replace",
+                    env=agent_process_environment(),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+                stdout_text = completed.stdout or ""
         except (OSError, subprocess.SubprocessError):
             return outcome
-        diags = parse_file_diagnostics(fmt, completed.stdout or "")
+        diags = parse_file_diagnostics(fmt, stdout_text)
         if diags is None:
             return outcome
         summary = summarize_diagnostics(diags, changed_line_ranges(outcome.payload))

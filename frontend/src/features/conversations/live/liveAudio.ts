@@ -7,6 +7,8 @@
  * VAD. Nothing here knows about the server: callers decide where frames go.
  */
 
+import { detectBrowserUiLocale, readStoredUiLocale, translate, type UiLocale } from '../../../i18n'
+
 export const LIVE_SAMPLE_RATE = 16000
 export const LIVE_FRAME_SAMPLES = 512
 export const LIVE_FRAME_MS = (LIVE_FRAME_SAMPLES / LIVE_SAMPLE_RATE) * 1000
@@ -231,8 +233,13 @@ registerProcessor('orin-mic-tap', OrinMicTap)
 export type MicCaptureOptions = {
   deviceId?: string
   headphoneMode?: boolean
+  locale?: UiLocale
   /** 16 kHz PCM16 frames of `LIVE_FRAME_SAMPLES`, with their RMS. */
   onFrame?: (frame: Int16Array, rms: number) => void
+}
+
+function resolveMicLocale(explicit?: UiLocale): UiLocale {
+  return explicit ?? readStoredUiLocale() ?? detectBrowserUiLocale()
 }
 
 type AudioContextCtor = typeof AudioContext
@@ -247,12 +254,16 @@ export function microphoneSupported(): boolean {
   return typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && audioContextCtor() !== null
 }
 
-export async function listMicrophones(): Promise<Array<{ deviceId: string; label: string }>> {
+export async function listMicrophones(locale?: UiLocale): Promise<Array<{ deviceId: string; label: string }>> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return []
+  const activeLocale = resolveMicLocale(locale)
   const devices = await navigator.mediaDevices.enumerateDevices()
   return devices
     .filter((device) => device.kind === 'audioinput')
-    .map((device, index) => ({ deviceId: device.deviceId || `mic-${index}`, label: device.label || `Microfone ${index + 1}` }))
+    .map((device, index) => ({
+      deviceId: device.deviceId || `mic-${index}`,
+      label: device.label || translate(activeLocale, 'pulse.liveVoice.meter.deviceFallback', { index: index + 1 }),
+    }))
 }
 
 export class MicCapture {
@@ -275,9 +286,10 @@ export class MicCapture {
   }
 
   static async open(options: MicCaptureOptions = {}): Promise<MicCapture> {
+    const activeLocale = resolveMicLocale(options.locale)
     const Ctor = audioContextCtor()
     if (!microphoneSupported() || !Ctor) {
-      throw new MicAccessError('unavailable', 'Este ambiente não oferece acesso ao microfone.')
+      throw new MicAccessError('unavailable', translate(activeLocale, 'pulse.liveVoice.issues.micInsecureContext'))
     }
     let stream: MediaStream
     try {
@@ -293,12 +305,15 @@ export class MicCapture {
     } catch (error) {
       const name = error instanceof DOMException ? error.name : ''
       if (name === 'NotAllowedError' || name === 'SecurityError') {
-        throw new MicAccessError('denied', 'O acesso ao microfone foi bloqueado. Libere a permissão e tente de novo.')
+        throw new MicAccessError('denied', translate(activeLocale, 'pulse.liveVoice.issues.micPermissionDenied'))
       }
       if (name === 'NotFoundError' || name === 'OverconstrainedError') {
-        throw new MicAccessError('unavailable', 'Nenhum microfone encontrado com essa configuração.')
+        throw new MicAccessError('unavailable', translate(activeLocale, 'pulse.liveVoice.issues.micNotFound'))
       }
-      throw new MicAccessError('error', 'Não foi possível abrir o microfone.')
+      if (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError') {
+        throw new MicAccessError('error', translate(activeLocale, 'pulse.liveVoice.issues.micBusy'))
+      }
+      throw new MicAccessError('error', translate(activeLocale, 'pulse.liveVoice.issues.micOpenFailed'))
     }
     const context = new Ctor()
     const capture = new MicCapture(context, stream, options)

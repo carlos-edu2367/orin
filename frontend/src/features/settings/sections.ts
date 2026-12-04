@@ -9,8 +9,8 @@ export type SettingsItem = {
   path: string
   lede: string
   badge?: SettingsBadge
-  /** `admin`: an administrator of a shared server; `host_folders`: a local Orin (the person's own files). */
-  requires?: 'admin' | 'host_folders'
+  /** `admin`: an administrator of a shared server; `server_session`: any authenticated server profile; `host_folders`: a local Orin. */
+  requires?: 'admin' | 'host_folders' | 'server_session'
 }
 
 export type SettingsGroup = { title: string; items: SettingsItem[] }
@@ -62,6 +62,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { id: 'background', label: 'Segundo plano', path: '/settings/background', lede: 'Iniciar com o computador e o que acontece ao fechar a janela.' },
       { id: 'browser', label: 'Navegador', path: '/settings/browser', lede: 'O Chromium que o agente usa para abrir páginas. É um download opcional.' },
       { id: 'schedules', label: 'Agendamentos', path: '/settings/schedules', lede: 'Conversas que começam sozinhas em um horário.', badge: 'schedules' },
+      { id: 'devices-access', label: 'Dispositivos e chaves', path: '/settings/devices-access', lede: 'Pareie o aplicativo mobile via QR Code, revogue dispositivos conectados e gere API Keys (PAT).', requires: 'server_session' },
       { id: 'users', label: 'Perfis', path: '/settings/users', lede: 'Quem acessa esta instância e com qual papel.', requires: 'admin' },
       { id: 'about', label: 'Sobre', path: '/settings/about', lede: 'Versão instalada, atualização e remoção.', badge: 'version' },
     ],
@@ -79,6 +80,7 @@ export function visibleSettingsGroups(audience: SettingsAudience): SettingsGroup
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => (item.requires !== 'admin' || (audience.isAdmin && audience.capabilities.user_admin))
+        && (item.requires !== 'server_session' || audience.capabilities.user_admin)
         && (item.requires !== 'host_folders' || audience.capabilities.host_folders)),
     }))
     .filter((group) => group.items.length > 0)

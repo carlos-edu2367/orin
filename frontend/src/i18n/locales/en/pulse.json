@@ -1,0 +1,457 @@
+{
+  "family": {
+    "orb": "Cute Shapes",
+    "orbDescription": "Plush Dots-inspired shapes you can personalize with eyes, glasses, accessories, and soft colors.",
+    "mascot": "Figurative Mascots",
+    "mascotDescription": "Expressive characters inspired by Orin with distinct silhouettes and moods."
+  },
+  "orbs": {
+    "aura": {
+      "name": "Cloud",
+      "description": "Fluffy pearl cloud with classic curious eyes."
+    },
+    "prism": {
+      "name": "Onigiri",
+      "description": "Cozy butter triangle with round glasses and bow tie."
+    },
+    "solar": {
+      "name": "Sprout",
+      "description": "Friendly matcha frog-ears buddy with bright eyes."
+    },
+    "nebula": {
+      "name": "Bunny",
+      "description": "Soft blush bunny ears with cozy headphones."
+    },
+    "monolith": {
+      "name": "Pebble",
+      "description": "Calm sky-blue pebble wearing a classic beret."
+    }
+  },
+  "mascots": {
+    "orin_glass": {
+      "name": "Orin Glass",
+      "description": "Translucent liquid-glass Orin with soft expressive eyes."
+    },
+    "orin_soft_3d": {
+      "name": "Orin Soft",
+      "description": "Warm rounded Orin companion with gentle depth."
+    },
+    "spark_spirit": {
+      "name": "Dewdrop",
+      "description": "Cheerful pastel water-drop buddy for fresh ideas."
+    },
+    "pixel_companion": {
+      "name": "Pixel Bot",
+      "description": "Retro-cute mini robot with antenna and glowing visor."
+    }
+  },
+  "customizer": {
+    "title": "Customize look",
+    "tabs": {
+      "shape": "Shape",
+      "eyes": "Eyes",
+      "eyewear": "Glasses",
+      "accessory": "Accessories"
+    },
+    "colorLabel": "Color",
+    "shapes": {
+      "cloud": "Cloud",
+      "round": "Round",
+      "triangle": "Triangle",
+      "pill": "Mochi",
+      "frog": "Frog",
+      "heart": "Heart",
+      "clover": "Clover",
+      "bunny": "Bunny",
+      "scallop": "Cookie",
+      "pebble": "Pebble",
+      "diamond": "Diamond",
+      "orin": "Orin"
+    },
+    "eyes": {
+      "classic": "Classic",
+      "wide": "Bright",
+      "happy": "Happy",
+      "calm": "Calm",
+      "sparkle": "Sparkle"
+    },
+    "eyewear": {
+      "none": "None",
+      "round": "Round",
+      "shades": "Shades",
+      "monocle": "Monocle",
+      "tinted": "Tinted"
+    },
+    "accessories": {
+      "none": "None",
+      "bowtie": "Bow tie",
+      "headphones": "Headphones",
+      "beret": "Beret",
+      "sprout": "Sprout",
+      "halo": "Pompom"
+    },
+    "colors": {
+      "pearl": "Pearl",
+      "blush": "Blush",
+      "lilac": "Lilac",
+      "lavender": "Lavender",
+      "sky": "Sky",
+      "cyan": "Cyan",
+      "mint": "Mint",
+      "matcha": "Matcha",
+      "butter": "Butter",
+      "peach": "Peach"
+    }
+  },
+  "states": {
+    "idle": "Calm and ready",
+    "observing": "Observing quietly",
+    "reflecting": "Reflecting",
+    "orchestrating": "Working on a task",
+    "listening": "Listening",
+    "speaking": "Speaking",
+    "needs_approval": "Waiting for your approval",
+    "celebrating": "Task complete",
+    "paused": "Paused"
+  },
+  "aria": {
+    "avatarLabel": "{{name}} — {{state}}",
+    "defaultName": "Pulse"
+  },
+  "autonomy": {
+    "label": "How proactive should Pulse be?",
+    "description": "Control when Pulse checks in, prepares drafts, or waits for you to ask.",
+    "level0": {
+      "name": "Only when asked",
+      "description": "Stays silent until you start a conversation."
+    },
+    "level1": {
+      "name": "Gentle observer",
+      "description": "Notices patterns and suggests ideas for your review."
+    },
+    "level2": {
+      "name": "Prepared helper",
+      "description": "Prepares summaries and drafts in advance, always asking before acting."
+    },
+    "level3": {
+      "name": "Trusted partner",
+      "description": "Handles safe routine follow-ups automatically and flags important decisions."
+    },
+    "level4": {
+      "name": "Full autonomy",
+      "description": "Coordinates across your active projects within your daily budget and rules."
+    }
+  },
+  "voice": {
+    "previewVoice": "Preview voice",
+    "playingPreview": "Playing preview...",
+    "voiceReady": "Voice ready",
+    "voiceSetupNeeded": "Set up voice in Settings anytime",
+    "wakeWordLabel": "Hands-free wake word",
+    "wakeWordDescription": "Say Hey Orin to start talking without touching the keyboard.",
+    "liveVoiceLabel": "Live voice conversation",
+    "liveVoiceDescription": "Speak naturally with real-time replies and interruptions."
+  },
+  "objectives": {
+    "title": "Current goals",
+    "addObjective": "Add a goal",
+    "placeholder": "What would you like Pulse to keep track of?",
+    "empty": "No active goals yet.",
+    "activeCount": "{{count}} active",
+    "suggestedTitle": "Suggested goals",
+    "activeTitle": "Active goals",
+    "archivedTitle": "Completed & archived",
+    "confirm": "Confirm goal",
+    "dismiss": "Dismiss",
+    "complete": "Mark complete",
+    "pause": "Pause",
+    "resume": "Resume",
+    "archive": "Archive",
+    "priorityLabel": "Priority",
+    "priorities": {
+      "critical": "Critical",
+      "high": "High",
+      "normal": "Normal",
+      "low": "Low"
+    },
+    "horizonLabel": "Time horizon",
+    "horizons": {
+      "short_term": "Short term",
+      "mid_term": "Mid term",
+      "long_term": "Long term",
+      "ongoing": "Ongoing"
+    },
+    "autonomyOverrideLabel": "Autonomy for this goal",
+    "inheritAutonomy": "Follow Pulse default",
+    "targetDateLabel": "Target date",
+    "projectLabel": "Project",
+    "noProject": "No project linked",
+    "showCompleted": "Show completed goals",
+    "hideCompleted": "Hide completed goals"
+  },
+  "workspace": {
+    "title": "Pulse",
+    "subtitle": "Your proactive companions keeping watch across your goals and projects.",
+    "heroSummarySingular": "{{count}} update waiting for your review",
+    "heroSummaryPlural": "{{count}} updates waiting for your review",
+    "heroSummaryEmpty": "Everything is calm and up to date.",
+    "filters": {
+      "needsAttention": "Needs attention",
+      "inProgress": "In progress",
+      "discoveries": "Discoveries",
+      "completed": "Completed",
+      "all": "All"
+    },
+    "emptyStates": {
+      "needsAttention": "Nothing is waiting for your approval right now.",
+      "inProgress": "No background tasks are running at the moment.",
+      "discoveries": "No fresh discoveries yet. Run a check-in anytime.",
+      "completed": "Completed updates will appear here.",
+      "all": "Your Pulse feed is quiet. Run a check-in or add a goal to get started."
+    },
+    "checkInNow": "Check in now",
+    "checkingIn": "Checking in...",
+    "talkByVoice": "Talk by voice",
+    "openChat": "Open chat",
+    "customize": "Customize",
+    "pause": "Pause",
+    "resume": "Resume",
+    "newPulse": "New Pulse",
+    "primaryBadge": "Primary",
+    "specialistBadge": "Specialist",
+    "loadMore": "Load more updates",
+    "dailyBudgetSummary": "{{used}} of {{total}} daily tokens used",
+    "scopedProjectsCount": "{{count}} linked project(s)",
+    "noDeltasNotice": "Nothing new needed attention since the last check-in.",
+    "cycleCompletedNotice": "Check-in complete.",
+    "statusActive": "Active",
+    "statusPaused": "Paused",
+    "statusSleeping": "Quiet hours",
+    "statusQuotaLimited": "Daily budget reached"
+  },
+  "initiatives": {
+    "kinds": {
+      "discovery": "Discovery",
+      "proposal": "Proposal",
+      "investigation": "Investigation",
+      "code_preparation": "Prepared change",
+      "blocked_followup": "Blocked follow-up",
+      "objective_suggestion": "Suggested goal",
+      "daily_digest": "Daily digest"
+    },
+    "states": {
+      "evaluating": "Evaluating",
+      "running": "In progress",
+      "awaiting_approval": "Waiting for approval",
+      "ready": "Ready",
+      "approved": "Approved",
+      "rejected": "Dismissed",
+      "snoozed": "Snoozed",
+      "cancelled": "Cancelled",
+      "failed": "Needs attention"
+    },
+    "whyNowLabel": "Why now",
+    "agentsLabel": "Helpers involved",
+    "worktreeLabel": "Prepared branch",
+    "tokensLabel": "{{count}} tokens",
+    "taintedWarning": "This item was triggered by external content. Review carefully before approving.",
+    "approve": "Approve",
+    "approveAndRun": "Approve & run",
+    "openInCode": "Open in Orin Code",
+    "talkAboutThis": "Talk about this",
+    "snooze": "Snooze",
+    "snooze1h": "In 1 hour",
+    "snooze4h": "In 4 hours",
+    "snoozeTomorrow": "Tomorrow morning",
+    "helpful": "Helpful",
+    "notRelevant": "Not relevant",
+    "dismiss": "Dismiss",
+    "resolvedNotice": "Updated.",
+    "conflictError": "This item was already updated elsewhere.",
+    "taintBlockedError": "Approval was blocked for safety because the item came from untrusted external input.",
+    "talkPrefill": "Let's talk about \"{{title}}\"."
+  },
+  "create": {
+    "title": "Create a new Pulse",
+    "subtitle": "Add a dedicated companion focused on a specific area, project, or routine.",
+    "tabTemplates": "Start from a template",
+    "tabPrompt": "Describe in one sentence",
+    "promptLabel": "What should this Pulse watch over?",
+    "promptPlaceholder": "e.g. Keep track of my weekly budget and flag unusual subscriptions",
+    "promptHint": "Orin will pick a matching personality, cadence, and starting goal for you.",
+    "nameLabel": "Pulse name",
+    "namePlaceholder": "e.g. Research Partner",
+    "languageLabel": "Reply language",
+    "inheritLanguage": "Follow my account default",
+    "projectsLabel": "Focus projects",
+    "allProjectsHint": "Leave unselected to watch across all your projects.",
+    "createButton": "Create Pulse",
+    "creating": "Creating...",
+    "error": "Could not create this Pulse. Please check the fields and try again."
+  },
+  "studio": {
+    "title": "Customize Pulse",
+    "subtitle": "Shape how {{name}} looks, communicates, and works with you.",
+    "tabIdentity": "Identity",
+    "tabPersonality": "Personality",
+    "tabSoul": "SOUL.md & Memory",
+    "displayNameLabel": "Companion name",
+    "nicknameLabel": "What Pulse calls you",
+    "roleSummaryLabel": "Role & focus",
+    "languageLabel": "Reply language",
+    "inheritLanguage": "Follow my account default",
+    "accentLabel": "Visual accent",
+    "scopedProjectsLabel": "Linked projects",
+    "deletePulse": "Delete this Pulse",
+    "deleteConfirmTitle": "Delete {{name}}?",
+    "deleteConfirmBody": "This permanently removes this specialist Pulse, its goals, and its SOUL.md file.",
+    "deleteConfirmButton": "Delete permanently",
+    "primaryCannotDelete": "Your primary Pulse cannot be deleted.",
+    "presetsLabel": "Personality presets",
+    "presets": {
+      "balanced": "Balanced",
+      "warm": "Warm",
+      "analytical": "Analytical",
+      "direct": "Direct",
+      "playful": "Playful"
+    },
+    "traitsLabel": "Communication traits",
+    "traits": {
+      "warmth": {
+        "name": "Warmth",
+        "description": "How encouraging, empathetic, and personable responses feel."
+      },
+      "humor": {
+        "name": "Humor",
+        "description": "How often Pulse brings light wit and playful observations."
+      },
+      "sarcasm": {
+        "name": "Sarcasm",
+        "description": "Dry banter and playful teasing when the moment fits."
+      },
+      "formality": {
+        "name": "Formality",
+        "description": "Shifts tone from casual conversation to polished executive phrasing."
+      },
+      "verbosity": {
+        "name": "Detail level",
+        "description": "Balances crisp short answers with thorough explanations."
+      },
+      "candor": {
+        "name": "Candor",
+        "description": "Honest, grounded pushback instead of empty agreement."
+      },
+      "energy": {
+        "name": "Energy",
+        "description": "Pacing and enthusiasm from calm steadiness to lively momentum."
+      }
+    },
+    "candorFloorNote": "Candor always stays at 50% or higher so Pulse stays honest with you.",
+    "styleNotesLabel": "Style & collaboration notes",
+    "styleNotesPlaceholder": "Add a preference (e.g. Keep morning summaries under 5 bullets)",
+    "addNote": "Add note",
+    "removeNote": "Remove note",
+    "rhythmTitle": "Proactivity & quiet hours",
+    "discordShortcutTitle": "Discord notifications",
+    "discordShortcutDescription": "Receive Pulse check-ins and reply directly from Discord.",
+    "discordShortcutButton": "Configure in Settings",
+    "soulTitle": "Glass-box SOUL.md",
+    "soulDescription": "Inspect or edit the plain Markdown file that defines this Pulse's persona.",
+    "soulEditorLabel": "SOUL.md content",
+    "saveSoul": "Save SOUL.md",
+    "savingSoul": "Saving SOUL.md...",
+    "syncFromDisk": "Sync from disk",
+    "syncingFromDisk": "Syncing...",
+    "soulSaved": "SOUL.md saved and applied.",
+    "soulClampedNotice": "Candor was adjusted to the 0.50 honesty floor while keeping all of your Markdown intact.",
+    "soulSynced": "Synced latest SOUL.md changes from disk.",
+    "memoriesTitle": "Remembered context",
+    "memoriesEmpty": "No personal memories saved yet.",
+    "forgetMemory": "Forget memory",
+    "auditTitle": "Skipped cycle log",
+    "auditEmpty": "No skipped cycles recorded.",
+    "saveChanges": "Save changes",
+    "saving": "Saving...",
+    "saved": "Changes saved.",
+    "talkByVoice": "Talk by voice",
+    "bondStages": {
+      "new": "Just met",
+      "acquaintance": "Acquaintance",
+      "buddy": "Everyday partner",
+      "close_friend": "Close friend",
+      "confidant": "Trusted confidant",
+      "partner": "Long-term partner"
+    }
+  },
+  "liveVoice": {
+    "dialogLabel": "Voice conversation with {{name}}",
+    "liveChip": "Live",
+    "hearingLabel": "Hearing",
+    "speakingLabel": "Voice",
+    "profileTooltip": "Change how {{name}} hears you and which voice it uses",
+    "micActive": "Microphone active",
+    "micMuted": "Microphone muted",
+    "personalizeTooltip": "Customize {{name}}",
+    "settingsTooltip": "Configure voice and microphone",
+    "closeTooltip": "End voice conversation (Esc)",
+    "hintSpeakNaturally": "Speak naturally — no need to press a button.",
+    "greetingNamed": "Hi {{nickname}}, I am listening.",
+    "greetingDefault": "Speak naturally whenever you are ready.",
+    "resolveInSettings": "Fix in settings",
+    "muteMic": "Mute microphone",
+    "unmuteMic": "Unmute microphone",
+    "captionsOn": "Hide live captions",
+    "captionsOff": "Show live captions",
+    "speakersDefault": "Speakers (Default)",
+    "speakersLabel": "Audio output",
+    "endCall": "End call",
+    "bargeIn": "Interrupt",
+    "pushToTalk": "Hold to talk (Space)",
+    "pushToTalkRelease": "Release to send",
+    "transcriptTitle": "In this conversation",
+    "transcriptEmpty": "Your conversation transcript will appear here as you speak.",
+    "tasksTitle": "Active tasks",
+    "taskInProgress": "In progress",
+    "openInCode": "Open in Orin Code",
+    "you": "You",
+    "youInitial": "Y",
+    "now": "Now",
+    "noTranscript": "No transcript yet.",
+    "states": {
+      "connecting": "Turning on microphone...",
+      "listening": "I am listening",
+      "listeningNamed": "I am listening, {{nickname}}.",
+      "hearing": "Hearing you...",
+      "transcribing": "Understanding what you said...",
+      "thinking": "Thinking...",
+      "working": "Working on it...",
+      "speaking": "{{name}} is speaking",
+      "interrupted": "Stopped — go ahead!",
+      "muted": "Microphone muted",
+      "error": "Could not access the microphone"
+    },
+    "issues": {
+      "unauthorized": "Your session expired. Sign in again to continue voice chat.",
+      "micOpenFailed": "Could not open the microphone.",
+      "micInsecureContext": "Microphone access is not available in this environment.",
+      "micPermissionDenied": "Microphone access was blocked. Allow microphone permission and try again.",
+      "micNotFound": "No microphone was found with this configuration.",
+      "micBusy": "The microphone is currently in use by another app. Close it and try again.",
+      "noStt": "No speech recognition engine is ready yet. Open voice settings to install local Whisper or add your OpenAI key.",
+      "browserUnsupported": "This browser does not support built-in speech recognition.",
+      "browserNetwork": "Browser speech recognition is unavailable here. Choose local Whisper or OpenAI.",
+      "browserPermissionDenied": "The browser blocked the microphone for speech recognition.",
+      "browserStartFailed": "Could not start speech recognition.",
+      "browserRecognitionError": "Speech recognition failed ({{reason}})."
+    },
+    "meter": {
+      "title": "Microphone level",
+      "active": "Capturing your voice",
+      "muted": "Microphone muted",
+      "silent": "No sound detected — check the selected microphone",
+      "low": "Low signal — speak a little closer",
+      "loud": "Strong signal",
+      "deviceFallback": "Microphone {{index}}"
+    }
+  }
+}

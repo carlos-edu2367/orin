@@ -42,6 +42,6 @@ describe('UsersSection', () => {
     renderSection(fetchImpl)
     const row = (await screen.findByText('Carla')).closest('tr') as HTMLElement
     await userEvent.click(within(row).getByRole('button', { name: 'Tornar membro' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('A instância precisa de pelo menos um admin ativo.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This instance needs at least one active administrator.')
   })
 })

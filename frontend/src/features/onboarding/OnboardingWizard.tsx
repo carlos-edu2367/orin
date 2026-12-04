@@ -1,50 +1,186 @@
-import { useEffect, useId, useMemo, useRef, useState, type JSX } from 'react'
+import { motion } from 'motion/react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type JSX } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { saveUserPreferences, type ExperienceMode } from '../../api/auth'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { updateFriendPersona } from '../../api/conversations'
+import { ApiError } from '../../api/errors'
 import {
   configureProvider,
   getAntigravityCliStatus,
   getClaudeCliStatus,
   getCodexCliStatus,
+  getOnboardingStatus,
   testOllamaConnection,
+  type OnboardingStatus,
   type ProviderName,
 } from '../../api/providers'
+import { createPulseObjective, listPulses, updatePulse } from '../../api/pulses'
+import { useTheme } from '../../app/ThemeContext'
+import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { Brand } from '../../components/Brand'
-import { OrinMascot } from '../../components/OrinMascot'
+import {
+  DEFAULT_MASCOT_PRESET,
+  DEFAULT_ORB_PRESET,
+  PULSE_MASCOT_PRESETS,
+  PULSE_ORB_PRESETS,
+  PulseAvatar,
+  isMascotPreset,
+  isOrbPreset,
+  type MascotPreset,
+  type OrbPreset,
+  type PulseAvatarFamily,
+  type PulseAvatarPreset,
+} from '../../components/PulseAvatar'
+import {
+  LANGUAGE_PRESETS,
+  detectBrowserPreferredLanguage,
+  sanitizePreferredLanguage,
+  useI18n,
+  type TranslationKey,
+  type UiLocale,
+} from '../../i18n'
+import { ORIN_FADE_BLUR, motionTransition } from '../../styles/motion'
 import { afterOnboarding } from './destination'
 import './onboarding.css'
 
-export type OnboardingStepId = 1 | 2 | 3 | 4
-type ConnectionMethod = 'provider' | 'ollama' | 'existing'
-type FriendTone = 'Amigável' | 'Direto' | 'Criativo' | 'Analítico'
+export type OnboardingStepId = 1 | 2 | 3
 
 export const ONBOARDING_DISPLAY_NAME_KEY = 'orin.user.displayName'
 export const ONBOARDING_COMPLETED_KEY = 'orin.onboarding.completed'
 export const ONBOARDING_FRIEND_NAME_KEY = 'orin.friend.name'
 export const ONBOARDING_FRIEND_TONE_KEY = 'orin.friend.tone'
 
-const PROVIDER_OPTIONS: ReadonlyArray<{ value: ProviderName; label: string }> = [
-  { value: 'openrouter', label: 'OpenRouter' },
-  { value: 'openai', label: 'OpenAI' },
-  { value: 'anthropic', label: 'Anthropic' },
-  { value: 'nvidia', label: 'NVIDIA' },
-  { value: 'omniroute', label: 'OmniRoute' },
-  { value: 'opencode', label: 'OpenCode' },
-]
+type CloudProviderId = 'openrouter' | 'openai' | 'anthropic' | 'nvidia'
+type AdvancedProviderId = 'ollama' | 'omniroute' | 'opencode'
+type CliProviderId = 'claude-cli' | 'openai-codex' | 'google-antigravity'
+type GoalId = 'organize' | 'research' | 'business' | 'create' | 'code'
 
-const FRIEND_TONES: ReadonlyArray<FriendTone> = ['Amigável', 'Direto', 'Criativo', 'Analítico']
+const CUSTOM_LANGUAGE_SENTINEL = '__custom__'
+const VOICE_PREVIEW_DURATION_MS = 1800
 
-const STEPS: ReadonlyArray<{
-  id: OnboardingStepId
-  title: string
-  subtitle: string
+const CLOUD_PROVIDERS: ReadonlyArray<{
+  value: CloudProviderId
+  label: string
+  descriptionKey: TranslationKey
+  keyUrl: string
 }> = [
-  { id: 1, title: 'Boas-vindas', subtitle: 'Conheça o Orin' },
-  { id: 2, title: 'Conectar IA', subtitle: 'Escolha como começar' },
-  { id: 3, title: 'Seu Friend', subtitle: 'Personalize seu companheiro' },
-  { id: 4, title: 'Tudo pronto', subtitle: 'Hora de começar' },
+  {
+    value: 'openrouter',
+    label: 'OpenRouter',
+    descriptionKey: 'onboarding.step2.providers.openrouter',
+    keyUrl: 'https://openrouter.ai/keys',
+  },
+  {
+    value: 'openai',
+    label: 'OpenAI',
+    descriptionKey: 'onboarding.step2.providers.openai',
+    keyUrl: 'https://platform.openai.com/api-keys',
+  },
+  {
+    value: 'anthropic',
+    label: 'Anthropic',
+    descriptionKey: 'onboarding.step2.providers.anthropic',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+  },
+  {
+    value: 'nvidia',
+    label: 'NVIDIA',
+    descriptionKey: 'onboarding.step2.providers.nvidia',
+    keyUrl: 'https://build.nvidia.com/settings/api-keys',
+  },
 ]
+
+const ADVANCED_PROVIDERS: ReadonlyArray<{
+  value: AdvancedProviderId
+  label: string
+  descriptionKey: TranslationKey
+  defaultUrl: string
+  requiresKey: boolean
+}> = [
+  {
+    value: 'ollama',
+    label: 'Ollama',
+    descriptionKey: 'onboarding.step2.providers.ollama',
+    defaultUrl: 'http://localhost:11434',
+    requiresKey: false,
+  },
+  {
+    value: 'omniroute',
+    label: 'OmniRoute',
+    descriptionKey: 'onboarding.step2.providers.omniroute',
+    defaultUrl: 'http://127.0.0.1:20128/v1',
+    requiresKey: false,
+  },
+  {
+    value: 'opencode',
+    label: 'OpenCode',
+    descriptionKey: 'onboarding.step2.providers.opencode',
+    defaultUrl: 'http://127.0.0.1:4096',
+    requiresKey: false,
+  },
+]
+
+const CLI_PROVIDERS: ReadonlyArray<{
+  id: CliProviderId
+  label: string
+}> = [
+  { id: 'claude-cli', label: 'Claude CLI' },
+  { id: 'openai-codex', label: 'OpenAI Codex CLI' },
+  { id: 'google-antigravity', label: 'Antigravity CLI' },
+]
+
+const GOAL_CHIPS: ReadonlyArray<{
+  id: GoalId
+  labelKey: TranslationKey
+}> = [
+  { id: 'organize', labelKey: 'onboarding.step3.goals.organizeDay' },
+  { id: 'research', labelKey: 'onboarding.step3.goals.researchLearn' },
+  { id: 'business', labelKey: 'onboarding.step3.goals.manageProjects' },
+  { id: 'create', labelKey: 'onboarding.step3.goals.writeCreate' },
+  { id: 'code', labelKey: 'onboarding.step3.goals.buildSoftware' },
+]
+
+const ORB_NAME_KEYS: Record<OrbPreset, TranslationKey> = {
+  aura: 'pulse.orbs.aura.name',
+  prism: 'pulse.orbs.prism.name',
+  solar: 'pulse.orbs.solar.name',
+  nebula: 'pulse.orbs.nebula.name',
+  monolith: 'pulse.orbs.monolith.name',
+}
+
+const ORB_DESC_KEYS: Record<OrbPreset, TranslationKey> = {
+  aura: 'pulse.orbs.aura.description',
+  prism: 'pulse.orbs.prism.description',
+  solar: 'pulse.orbs.solar.description',
+  nebula: 'pulse.orbs.nebula.description',
+  monolith: 'pulse.orbs.monolith.description',
+}
+
+const MASCOT_NAME_KEYS: Record<MascotPreset, TranslationKey> = {
+  orin_glass: 'pulse.mascots.orin_glass.name',
+  orin_soft_3d: 'pulse.mascots.orin_soft_3d.name',
+  spark_spirit: 'pulse.mascots.spark_spirit.name',
+  pixel_companion: 'pulse.mascots.pixel_companion.name',
+}
+
+const MASCOT_DESC_KEYS: Record<MascotPreset, TranslationKey> = {
+  orin_glass: 'pulse.mascots.orin_glass.description',
+  orin_soft_3d: 'pulse.mascots.orin_soft_3d.description',
+  spark_spirit: 'pulse.mascots.spark_spirit.description',
+  pixel_companion: 'pulse.mascots.pixel_companion.description',
+}
+
+const STEP_TITLE_KEYS: Record<OnboardingStepId, TranslationKey> = {
+  1: 'onboarding.step1.title',
+  2: 'onboarding.step2.title',
+  3: 'onboarding.step3.title',
+}
+
+type CliStatusSnapshot = {
+  installed: boolean
+  authenticated: boolean
+}
 
 export function sanitizeOnboardingDisplayName(rawName?: string | null): string {
   if (typeof rawName !== 'string') return ''
@@ -82,9 +218,25 @@ function writeStoredString(key: string, value: string): void {
 function parseStepParam(raw: string | null, fallback: OnboardingStepId): OnboardingStepId {
   if (raw === '1') return 1
   if (raw === '2') return 2
-  if (raw === '3') return 3
-  if (raw === '4') return 4
+  if (raw === '3' || raw === '4') return 3
   return fallback
+}
+
+function isKnownLanguagePreset(code: string): boolean {
+  return LANGUAGE_PRESETS.some((preset) => preset.code === code)
+}
+
+function resolveInitialPreferredLanguage(contextLang: string): {
+  selectValue: string
+  customValue: string
+} {
+  const stored = readStoredString('orin.user.preferredLanguage', '')
+  const candidate = stored || (contextLang && contextLang !== 'auto' ? contextLang : detectBrowserPreferredLanguage())
+  const sanitized = sanitizePreferredLanguage(candidate)
+  if (isKnownLanguagePreset(sanitized)) {
+    return { selectValue: sanitized, customValue: '' }
+  }
+  return { selectValue: CUSTOM_LANGUAGE_SENTINEL, customValue: sanitized }
 }
 
 export type OnboardingWizardProps = {
@@ -99,14 +251,22 @@ export function OnboardingWizard({
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const { locale, setLocale, t } = useI18n()
+  const { reduceMotion } = useTheme()
+  const userPrefs = useUserPreferences()
+
+  const displayNameInputId = useId()
+  const responseLanguageSelectId = useId()
+  const customLanguageInputId = useId()
   const apiKeyInputId = useId()
-  const providerSelectId = useId()
-  const ollamaUrlInputId = useId()
+  const advancedUrlInputId = useId()
+  const advancedKeyInputId = useId()
+  const pulseNameInputId = useId()
+  const customGoalInputId = useId()
 
-  const resolvedInitialStep =
-    initialStep ?? parseStepParam(searchParams.get('step'), 1)
-
+  const resolvedInitialStep = initialStep ?? parseStepParam(searchParams.get('step'), 1)
   const [currentStep, setCurrentStep] = useState<OnboardingStepId>(resolvedInitialStep)
+
   const headingRef = useRef<HTMLHeadingElement | null>(null)
   const isFirstStepRenderRef = useRef(true)
   useEffect(() => {
@@ -117,126 +277,206 @@ export function OnboardingWizard({
     headingRef.current?.focus()
   }, [currentStep])
 
-  const [cliStatuses, setCliStatuses] = useState<
-    Record<'claude-cli' | 'openai-codex' | 'google-antigravity', { installed: boolean; authenticated: boolean; label: string } | null>
-  >({
+  // Step 1 state
+  const [displayName, setDisplayName] = useState<string>(() =>
+    readStoredString(ONBOARDING_DISPLAY_NAME_KEY, userPrefs.displayName || ''),
+  )
+  const initialLang = useMemo(
+    () => resolveInitialPreferredLanguage(userPrefs.preferredLanguage),
+    // Initialize once on mount so user edits are never clobbered
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+  const [languageSelect, setLanguageSelect] = useState<string>(initialLang.selectValue)
+  const [customLanguage, setCustomLanguage] = useState<string>(initialLang.customValue)
+
+  // Step 2 state
+  const [statusChecked, setStatusChecked] = useState<boolean>(false)
+  const [onboardingStatus, setOnboardingStatus] = useState<OnboardingStatus | null>(null)
+  const [cliStatuses, setCliStatuses] = useState<Record<CliProviderId, CliStatusSnapshot | null>>({
     'claude-cli': null,
     'openai-codex': null,
     'google-antigravity': null,
   })
-  const [selectedCli, setSelectedCli] = useState<'claude-cli' | 'openai-codex' | 'google-antigravity' | null>(null)
-  const [cliProbing, setCliProbing] = useState(false)
-  const [displayName, setDisplayName] = useState<string>(() =>
-    readStoredString(ONBOARDING_DISPLAY_NAME_KEY, ''),
-  )
-  const [connectionMethod, setConnectionMethod] = useState<ConnectionMethod>('provider')
-  const [selectedProvider, setSelectedProvider] = useState<ProviderName>('openrouter')
+  const [showManualConnection, setShowManualConnection] = useState<boolean>(false)
+  const [selectedProvider, setSelectedProvider] = useState<CloudProviderId>('openrouter')
   const [apiKey, setApiKey] = useState<string>('')
   const [showKey, setShowKey] = useState<boolean>(false)
-  const [ollamaUrl, setOllamaUrl] = useState<string>('http://localhost:11434')
+  const [selectedCli, setSelectedCli] = useState<CliProviderId | null>(null)
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(false)
+  const [advancedProvider, setAdvancedProvider] = useState<AdvancedProviderId>('ollama')
+  const [advancedBaseUrl, setAdvancedBaseUrl] = useState<string>('http://localhost:11434')
+  const [advancedApiKey, setAdvancedApiKey] = useState<string>('')
   const [testingConnection, setTestingConnection] = useState<boolean>(false)
   const [connectionVerified, setConnectionVerified] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const [friendName, setFriendName] = useState<string>(() =>
-    readStoredString(ONBOARDING_FRIEND_NAME_KEY, 'Orin'),
+  // Step 3 state
+  const [mascotFamily, setMascotFamily] = useState<PulseAvatarFamily>('orb')
+  const [mascotPreset, setMascotPreset] = useState<PulseAvatarPreset>(DEFAULT_ORB_PRESET)
+  const [lastOrbPreset, setLastOrbPreset] = useState<OrbPreset>(DEFAULT_ORB_PRESET)
+  const [lastMascotPreset, setLastMascotPreset] = useState<MascotPreset>(DEFAULT_MASCOT_PRESET)
+  const [pulseName, setPulseName] = useState<string>(() =>
+    readStoredString(ONBOARDING_FRIEND_NAME_KEY, 'Pulse'),
   )
-  const [friendTone, setFriendTone] = useState<FriendTone>('Amigável')
+  const [selectedGoals, setSelectedGoals] = useState<GoalId[]>([])
+  const [customGoal, setCustomGoal] = useState<string>('')
+  const [previewingVoice, setPreviewingVoice] = useState<boolean>(false)
+  const [finishing, setFinishing] = useState<boolean>(false)
+  const voicePreviewTimerRef = useRef<number | null>(null)
 
-  function persistCurrentStepState(step: OnboardingStepId) {
-    if (step === 1) {
-      const safeName = sanitizeOnboardingDisplayName(displayName)
-      setDisplayName(safeName)
+  const clearVoicePreview = useCallback(() => {
+    if (voicePreviewTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(voicePreviewTimerRef.current)
+      voicePreviewTimerRef.current = null
+    }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis?.cancel()
+      }
+    } catch {
+      // Ignore speech synthesis errors on unsupported platforms
+    }
+    setPreviewingVoice(false)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (voicePreviewTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(voicePreviewTimerRef.current)
+        voicePreviewTimerRef.current = null
+      }
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis?.cancel()
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }, [])
+
+  // Probe onboarding status + local CLIs when entering Step 2
+  useEffect(() => {
+    if (currentStep !== 2) return
+    let active = true
+    const controller = new AbortController()
+
+    void Promise.allSettled([
+      getOnboardingStatus(apiClient, controller.signal),
+      getClaudeCliStatus(apiClient, controller.signal),
+      getCodexCliStatus(apiClient, controller.signal),
+      getAntigravityCliStatus(apiClient, controller.signal),
+    ])
+      .then(([statusRes, claudeRes, codexRes, agyRes]) => {
+        if (!active) return
+        if (statusRes.status === 'fulfilled') {
+          setOnboardingStatus(statusRes.value)
+        }
+        setCliStatuses({
+          'claude-cli':
+            claudeRes.status === 'fulfilled'
+              ? {
+                  installed: claudeRes.value.installed,
+                  authenticated: claudeRes.value.authenticated,
+                }
+              : { installed: false, authenticated: false },
+          'openai-codex':
+            codexRes.status === 'fulfilled'
+              ? {
+                  installed: codexRes.value.installed,
+                  authenticated: codexRes.value.authenticated,
+                }
+              : { installed: false, authenticated: false },
+          'google-antigravity':
+            agyRes.status === 'fulfilled'
+              ? {
+                  installed: agyRes.value.installed,
+                  authenticated: agyRes.value.authenticated,
+                }
+              : { installed: false, authenticated: false },
+        })
+      })
+      .finally(() => {
+        if (active) setStatusChecked(true)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [apiClient, currentStep])
+
+  const statusLoading = currentStep === 2 && !statusChecked
+
+  const effectivePreferredLanguage = useMemo(() => {
+    if (languageSelect === CUSTOM_LANGUAGE_SENTINEL) {
+      return sanitizePreferredLanguage(customLanguage)
+    }
+    return sanitizePreferredLanguage(languageSelect)
+  }, [languageSelect, customLanguage])
+
+  const authenticatedClis = useMemo(() => {
+    const statusAvailable = new Set(onboardingStatus?.available_clis ?? [])
+    return CLI_PROVIDERS.filter((cli) => {
+      const probed = cliStatuses[cli.id]
+      return probed?.authenticated === true || statusAvailable.has(cli.id)
+    })
+  }, [cliStatuses, onboardingStatus])
+
+  const sharedPoolReady = onboardingStatus?.shared_pool_available === true
+  const personalProvidersReady = (onboardingStatus?.configured_providers.length ?? 0) > 0
+  const cliReady = authenticatedClis.length > 0
+  const isAutoReady = sharedPoolReady || personalProvidersReady || cliReady
+
+  const selectedCloudMeta = useMemo(
+    () => CLOUD_PROVIDERS.find((p) => p.value === selectedProvider) ?? CLOUD_PROVIDERS[0],
+    [selectedProvider],
+  )
+
+  const selectedAdvancedMeta = useMemo(
+    () => ADVANCED_PROVIDERS.find((p) => p.value === advancedProvider) ?? ADVANCED_PROVIDERS[0],
+    [advancedProvider],
+  )
+
+  function handleLocaleChange(nextLocale: UiLocale) {
+    setLocale(nextLocale, { persist: true })
+  }
+
+  function persistStepOneLocal() {
+    const safeName = sanitizeOnboardingDisplayName(displayName)
+    setDisplayName(safeName)
+    if (safeName) {
       writeStoredString(ONBOARDING_DISPLAY_NAME_KEY, safeName)
-    } else if (step === 3) {
-      const safeFriend = sanitizeOnboardingDisplayName(friendName) || 'Orin'
-      setFriendName(safeFriend)
-      writeStoredString(ONBOARDING_FRIEND_NAME_KEY, safeFriend)
-      writeStoredString(ONBOARDING_FRIEND_TONE_KEY, friendTone)
     }
   }
 
-  function handleStepSelect(step: OnboardingStepId) {
-    persistCurrentStepState(currentStep)
+  function goToStep(step: OnboardingStepId) {
+    if (currentStep === 1) {
+      persistStepOneLocal()
+    }
+    if (currentStep === 3 && step !== 3) {
+      clearVoicePreview()
+    }
     setErrorMessage(null)
     setCurrentStep(step)
   }
 
   function handleBack() {
-    persistCurrentStepState(currentStep)
-    setErrorMessage(null)
-    if (currentStep > 1) {
-      setCurrentStep((prev) => (prev - 1) as OnboardingStepId)
-    }
+    if (currentStep === 2) goToStep(1)
+    else if (currentStep === 3) goToStep(2)
   }
 
-  function handleContinue() {
-    persistCurrentStepState(currentStep)
-    setErrorMessage(null)
-    if (currentStep < 4) {
-      setCurrentStep((prev) => (prev + 1) as OnboardingStepId)
-    }
+  function handleNext() {
+    if (currentStep === 1) goToStep(2)
+    else if (currentStep === 2) goToStep(3)
   }
 
-  useEffect(() => {
-    if (currentStep !== 2 || connectionMethod !== 'existing') return
-    let active = true
-    const controller = new AbortController()
-    void Promise.allSettled([
-      getClaudeCliStatus(apiClient, controller.signal),
-      getCodexCliStatus(apiClient, controller.signal),
-      getAntigravityCliStatus(apiClient, controller.signal),
-    ])
-      .then(([claudeRes, codexRes, agyRes]) => {
-        if (!active) return
-        setCliStatuses({
-          'claude-cli':
-            claudeRes.status === 'fulfilled'
-              ? { installed: claudeRes.value.installed, authenticated: claudeRes.value.authenticated, label: 'Claude Code CLI' }
-              : { installed: false, authenticated: false, label: 'Claude Code CLI' },
-          'openai-codex':
-            codexRes.status === 'fulfilled'
-              ? { installed: codexRes.value.installed, authenticated: codexRes.value.authenticated, label: 'OpenAI Codex CLI' }
-              : { installed: false, authenticated: false, label: 'OpenAI Codex CLI' },
-          'google-antigravity':
-            agyRes.status === 'fulfilled'
-              ? { installed: agyRes.value.installed, authenticated: agyRes.value.authenticated, label: 'Google Antigravity CLI' }
-              : { installed: false, authenticated: false, label: 'Google Antigravity CLI' },
-        })
-      })
-      .finally(() => {
-        if (active) setCliProbing(false)
-      })
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [apiClient, connectionMethod, currentStep])
-
-  async function handleFinishOnboarding() {
-    const safeName = sanitizeOnboardingDisplayName(displayName)
-    const safeFriend = sanitizeOnboardingDisplayName(friendName) || 'Orin'
-    writeStoredString(ONBOARDING_DISPLAY_NAME_KEY, safeName)
-    writeStoredString(ONBOARDING_FRIEND_NAME_KEY, safeFriend)
-    writeStoredString(ONBOARDING_FRIEND_TONE_KEY, friendTone)
-    try {
-      await updateFriendPersona(apiClient, {
-        display_name: safeFriend,
-        ...(safeName ? { user_nickname: safeName } : {}),
-        style_notes: [`Tom preferido: ${friendTone}`],
-      })
-    } catch {
-      // Best-effort persistence: never trap the user on the last onboarding step
-    }
-    writeStoredString(ONBOARDING_COMPLETED_KEY, 'true')
-    navigate(afterOnboarding(searchParams.get('next')))
-  }
-
-  async function handleTestProviderConnection() {
+  async function handleConnectCloudProvider() {
     const trimmedKey = apiKey.trim()
     if (!trimmedKey) {
       setConnectionVerified(false)
-      setErrorMessage('Informe uma chave de API válida.')
+      setErrorMessage(t('onboarding.errors.emptyApiKey'))
       return
     }
 
@@ -245,26 +485,40 @@ export function OnboardingWizard({
     setConnectionVerified(false)
 
     try {
-      await configureProvider(apiClient, selectedProvider, {
+      await configureProvider(apiClient, selectedProvider as ProviderName, {
         apiKey: trimmedKey,
         enabled: true,
       })
       setConnectionVerified(true)
-    } catch {
+    } catch (error) {
       setConnectionVerified(false)
-      setErrorMessage(
-        'Não foi possível verificar a conexão com o provedor. Confira a chave informada e tente novamente.',
-      )
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+        setErrorMessage(t('onboarding.errors.invalidApiKey'))
+      } else if (error instanceof ApiError && error.status === 0) {
+        setErrorMessage(t('onboarding.errors.providerUnreachable'))
+      } else {
+        setErrorMessage(t('onboarding.errors.connectionFailed'))
+      }
     } finally {
       setTestingConnection(false)
     }
   }
 
-  async function handleTestOllama() {
-    const trimmedUrl = ollamaUrl.trim()
+  function handleSelectAdvancedProvider(next: AdvancedProviderId) {
+    setAdvancedProvider(next)
+    const meta = ADVANCED_PROVIDERS.find((item) => item.value === next)
+    if (meta) {
+      setAdvancedBaseUrl(meta.defaultUrl)
+    }
+    setErrorMessage(null)
+    setConnectionVerified(false)
+  }
+
+  async function handleTestAdvancedProvider() {
+    const trimmedUrl = advancedBaseUrl.trim()
     if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
       setConnectionVerified(false)
-      setErrorMessage('Informe um endereço local válido do Ollama (ex.: http://localhost:11434).')
+      setErrorMessage(t('onboarding.errors.providerUnreachable'))
       return
     }
 
@@ -273,579 +527,996 @@ export function OnboardingWizard({
     setConnectionVerified(false)
 
     try {
-      await testOllamaConnection(apiClient, { apiKey: '', baseUrl: trimmedUrl })
+      const trimmedKey = advancedApiKey.trim()
+      if (advancedProvider === 'ollama') {
+        await testOllamaConnection(apiClient, {
+          apiKey: trimmedKey,
+          baseUrl: trimmedUrl,
+        })
+        await configureProvider(apiClient, 'ollama', {
+          apiKey: trimmedKey,
+          baseUrl: trimmedUrl,
+          enabled: true,
+        })
+      } else {
+        await configureProvider(apiClient, advancedProvider as ProviderName, {
+          apiKey: trimmedKey,
+          baseUrl: trimmedUrl,
+          enabled: true,
+        })
+      }
       setConnectionVerified(true)
     } catch {
       setConnectionVerified(false)
-      setErrorMessage('Não foi possível conectar ao Ollama local. Verifique se o serviço está ativo.')
+      setErrorMessage(t('onboarding.errors.providerUnreachable'))
     } finally {
       setTestingConnection(false)
     }
   }
 
+  function handleSelectFamily(family: PulseAvatarFamily) {
+    setMascotFamily(family)
+    if (family === 'orb') {
+      setMascotPreset(isOrbPreset(lastOrbPreset) ? lastOrbPreset : DEFAULT_ORB_PRESET)
+    } else {
+      setMascotPreset(isMascotPreset(lastMascotPreset) ? lastMascotPreset : DEFAULT_MASCOT_PRESET)
+    }
+  }
+
+  function handleSelectAvatarPreset(family: PulseAvatarFamily, preset: PulseAvatarPreset) {
+    setMascotFamily(family)
+    setMascotPreset(preset)
+    if (family === 'orb' && isOrbPreset(preset)) {
+      setLastOrbPreset(preset)
+    } else if (family === 'mascot' && isMascotPreset(preset)) {
+      setLastMascotPreset(preset)
+    }
+  }
+
+  function handleToggleGoal(goalId: GoalId) {
+    const exists = selectedGoals.includes(goalId)
+    setSelectedGoals((prev) =>
+      prev.includes(goalId) ? prev.filter((item) => item !== goalId) : [...prev, goalId],
+    )
+    if (!exists && goalId === 'code') {
+      userPrefs.markDeveloperSignal()
+    }
+  }
+
+  function handlePreviewVoice() {
+    clearVoicePreview()
+    setPreviewingVoice(true)
+
+    if (typeof window !== 'undefined') {
+      voicePreviewTimerRef.current = window.setTimeout(() => {
+        voicePreviewTimerRef.current = null
+        setPreviewingVoice(false)
+      }, VOICE_PREVIEW_DURATION_MS)
+
+      try {
+        if ('speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function') {
+          const utterance = new window.SpeechSynthesisUtterance(t('onboarding.title'))
+          utterance.lang = effectivePreferredLanguage === 'auto' ? locale : effectivePreferredLanguage
+          utterance.onend = () => {
+            if (voicePreviewTimerRef.current !== null) {
+              window.clearTimeout(voicePreviewTimerRef.current)
+              voicePreviewTimerRef.current = null
+            }
+            setPreviewingVoice(false)
+          }
+          utterance.onerror = () => {
+            // Keep timed visual fallback active until VOICE_PREVIEW_DURATION_MS completes
+          }
+          window.speechSynthesis.speak(utterance)
+        }
+      } catch {
+        // Fallback visual speaking state runs cleanly via timeout
+      }
+    }
+  }
+
+  async function handleFinishOnboarding() {
+    if (finishing) return
+    setFinishing(true)
+    clearVoicePreview()
+
+    const safeName = sanitizeOnboardingDisplayName(displayName)
+    const safePulseName = sanitizeOnboardingDisplayName(pulseName) || t('pulse.aria.defaultName')
+    const wantsDeveloper = selectedGoals.includes('code')
+    const experienceMode: ExperienceMode = wantsDeveloper ? 'developer' : 'auto'
+
+    if (wantsDeveloper) {
+      userPrefs.markDeveloperSignal()
+    }
+
+    const prefPayload = {
+      ...(safeName ? { displayName: safeName } : {}),
+      uiLocale: locale,
+      preferredLanguage: effectivePreferredLanguage,
+      experienceMode,
+    }
+
+    try {
+      await saveUserPreferences(apiClient, prefPayload)
+    } catch {
+      // Fail-open: never block onboarding completion on backend preference errors
+    }
+
+    try {
+      await userPrefs.updateUserPreferences(prefPayload, { skipRemote: true })
+    } catch {
+      // Fail-open context sync
+    }
+
+    let primaryPulseId: string | null = null
+    try {
+      const pulseList = await listPulses(apiClient)
+      const primary = pulseList.items.find((item) => item.is_primary) ?? pulseList.items[0] ?? null
+      if (!primary) {
+        throw new Error('primary_pulse_missing')
+      }
+      await updatePulse(apiClient, primary.pulse_id, {
+        display_name: safePulseName,
+        user_nickname: safeName || null,
+        mascot_family: mascotFamily,
+        mascot_preset: mascotPreset,
+        response_language: effectivePreferredLanguage === 'auto' ? null : effectivePreferredLanguage,
+      })
+      primaryPulseId = primary.pulse_id
+    } catch {
+      try {
+        await updateFriendPersona(apiClient, {
+          display_name: safePulseName,
+          ...(safeName ? { user_nickname: safeName } : {}),
+        })
+      } catch {
+        // Tolerant fallback: never trap the user on the final onboarding step
+      }
+    }
+
+    const objectiveTitles: string[] = selectedGoals.map((goalId) => {
+      const chip = GOAL_CHIPS.find((item) => item.id === goalId)
+      return chip ? t(chip.labelKey) : ''
+    }).filter((title) => title.length > 0)
+
+    const trimmedCustomGoal = customGoal.trim()
+    if (trimmedCustomGoal) {
+      objectiveTitles.push(trimmedCustomGoal)
+    }
+
+    if (primaryPulseId && objectiveTitles.length > 0) {
+      for (const title of objectiveTitles) {
+        try {
+          await createPulseObjective(apiClient, {
+            pulse_id: primaryPulseId,
+            title,
+            priority: 'high',
+          })
+        } catch {
+          // Fail-open objective creation
+        }
+      }
+    }
+
+    writeStoredString(ONBOARDING_COMPLETED_KEY, 'true')
+    if (safeName) {
+      writeStoredString(ONBOARDING_DISPLAY_NAME_KEY, safeName)
+    }
+    writeStoredString(ONBOARDING_FRIEND_NAME_KEY, safePulseName)
+    setFinishing(false)
+    navigate(afterOnboarding(searchParams.get('next')))
+  }
+
+  const stepTransition = motionTransition(ORIN_FADE_BLUR, reduceMotion)
+  const previewPulseName = sanitizeOnboardingDisplayName(pulseName) || t('pulse.aria.defaultName')
+
   return (
-    <div className="onboarding-wizard" data-testid="onboarding-wizard">
-      {/* Coluna 1: Stepper Lateral Esquerdo */}
-      <aside
-        className="onboarding-wizard__stepper"
-        data-testid="onboarding-stepper"
-        aria-label="Etapas de configuração inicial"
-      >
-        <div className="onboarding-wizard__brand">
-          <Brand to="/" />
+    <div className="onboarding-shell" data-testid="onboarding-wizard">
+      <div className="onboarding-shell__ambient orin-ambient-halo" aria-hidden="true" />
+
+      <header className="onboarding-topbar">
+        <div className="onboarding-topbar__brand">
+          <Brand to="/" ariaLabel={t('common.app.name')} />
         </div>
 
-        <ol className="onboarding-wizard__steps">
-          {STEPS.map((step) => {
-            const isCompleted = step.id < currentStep
-            const isActive = step.id === currentStep
-            const stateClass = isCompleted
-              ? 'onboarding-step--completed'
-              : isActive
-                ? 'onboarding-step--active'
-                : 'onboarding-step--upcoming'
-
-            return (
-              <li key={step.id} className={`onboarding-step ${stateClass}`}>
-                <button
-                  type="button"
-                  className="onboarding-step__button"
-                  onClick={() => handleStepSelect(step.id)}
-                  aria-current={isActive ? 'step' : undefined}
+        <nav
+          className="onboarding-progress"
+          aria-label={t('onboarding.progressLabel')}
+          data-testid="onboarding-stepper"
+        >
+          <ol className="onboarding-progress__list">
+            {([1, 2, 3] as const).map((stepId) => {
+              const isActive = currentStep === stepId
+              const isCompleted = stepId < currentStep
+              return (
+                <li
+                  key={stepId}
+                  className={`onboarding-progress__item${isActive ? ' is-active' : ''}${isCompleted ? ' is-completed' : ''}`}
                 >
-                  <span className="onboarding-step__badge" aria-hidden="true">
-                    {isCompleted ? (
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                        <path
-                          d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    ) : (
-                      step.id
-                    )}
-                  </span>
-                  <span className="onboarding-step__text">
-                    <span className="onboarding-step__title">{step.title}</span>
-                    <span className="onboarding-step__subtitle">{step.subtitle}</span>
-                  </span>
-                </button>
-              </li>
-            )
-          })}
-        </ol>
-      </aside>
+                  <button
+                    type="button"
+                    className="onboarding-progress__btn"
+                    aria-current={isActive ? 'step' : undefined}
+                    onClick={() => goToStep(stepId)}
+                    data-testid={`onboarding-step-nav-${stepId}`}
+                  >
+                    <span className="onboarding-progress__dot" aria-hidden="true">
+                      {isCompleted ? (
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                          <path
+                            d="M2.5 6.2L4.9 8.6L9.5 3.6"
+                            stroke="currentColor"
+                            strokeWidth="1.75"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ) : (
+                        stepId
+                      )}
+                    </span>
+                    <span className="onboarding-progress__label">{t(STEP_TITLE_KEYS[stepId])}</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ol>
+        </nav>
 
-      {/* Coluna 2: Palco Central */}
-      <main className="onboarding-wizard__stage" data-testid="onboarding-stage">
-        <div className="onboarding-wizard__stage-inner">
+        <div
+          className="onboarding-locale-pill orin-glass-pill"
+          role="group"
+          aria-label={t('onboarding.step1.uiLanguageLabel')}
+          data-testid="onboarding-locale-toggle"
+        >
+          <button
+            type="button"
+            className={`onboarding-locale-pill__btn${locale === 'en' ? ' is-active' : ''}`}
+            aria-pressed={locale === 'en'}
+            data-testid="onboarding-locale-en"
+            onClick={() => handleLocaleChange('en')}
+          >
+            English
+          </button>
+          <button
+            type="button"
+            className={`onboarding-locale-pill__btn${locale === 'pt-BR' ? ' is-active' : ''}`}
+            aria-pressed={locale === 'pt-BR'}
+            data-testid="onboarding-locale-pt-BR"
+            onClick={() => handleLocaleChange('pt-BR')}
+          >
+            Português
+          </button>
+        </div>
+      </header>
+
+      <main className="onboarding-main" data-testid="onboarding-stage">
+        <motion.section
+          key={currentStep}
+          className="onboarding-sheet orin-glass-sheet"
+          initial={reduceMotion ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={stepTransition}
+        >
+          <div className="onboarding-sheet__eyebrow">
+            <span className="onboarding-step-counter">
+              {t('onboarding.stepCounter', { current: currentStep, total: 3 })}
+            </span>
+          </div>
+
           {currentStep === 1 && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Bem-vindo ao Orin</h1>
-              <p className="onboarding-wizard__subtitle">
-                Vamos personalizar seu espaço para que o Orin trabalhe do seu jeito.
-              </p>
+            <div className="onboarding-step-body" data-testid="onboarding-step-1">
+              <div className="onboarding-hero">
+                <PulseAvatar family="orb" preset="aura" state="idle" size={76} />
+                <h1 ref={headingRef} tabIndex={-1} className="onboarding-heading">
+                  {t('onboarding.step1.title')}
+                </h1>
+                <p className="onboarding-subtitle">{t('onboarding.step1.subtitle')}</p>
+              </div>
 
-              <div className="onboarding-card onboarding-card--active">
-                <div className="onboarding-field-group">
-                  <label className="onboarding-field-label" htmlFor="onboarding-display-name-input">
-                    Como podemos chamar você?
+              <div className="onboarding-card orin-glass-card">
+                <div className="onboarding-field">
+                  <label className="onboarding-label" htmlFor={displayNameInputId}>
+                    {t('onboarding.step1.nameLabel')}
                   </label>
                   <input
-                    id="onboarding-display-name-input"
+                    id={displayNameInputId}
                     data-testid="onboarding-display-name"
                     type="text"
-                    className="onboarding-key-input"
+                    className="onboarding-input"
                     value={displayName}
                     maxLength={60}
+                    placeholder={t('onboarding.step1.namePlaceholder')}
                     onChange={(event) => setDisplayName(event.target.value)}
-                    placeholder="Seu nome"
                   />
+                  <span className="onboarding-hint">{t('onboarding.step1.nameHint')}</span>
                 </div>
+
+                <div className="onboarding-field">
+                  <label className="onboarding-label" htmlFor={responseLanguageSelectId}>
+                    {t('onboarding.step1.responseLanguageLabel')}
+                  </label>
+                  <select
+                    id={responseLanguageSelectId}
+                    data-testid="onboarding-response-language"
+                    className="onboarding-select"
+                    value={languageSelect}
+                    onChange={(event) => setLanguageSelect(event.target.value)}
+                  >
+                    {LANGUAGE_PRESETS.map((preset) => (
+                      <option key={preset.code} value={preset.code}>
+                        {preset.code === 'auto'
+                          ? t('common.language.autoMatch')
+                          : preset.nativeLabel === preset.englishLabel
+                            ? preset.nativeLabel
+                            : `${preset.nativeLabel} — ${preset.englishLabel}`}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_LANGUAGE_SENTINEL}>{t('common.status.custom')}</option>
+                  </select>
+                  <span className="onboarding-hint">
+                    {t('onboarding.step1.responseLanguageHint')}
+                  </span>
+                </div>
+
+                {languageSelect === CUSTOM_LANGUAGE_SENTINEL && (
+                  <div className="onboarding-field">
+                    <label className="onboarding-label" htmlFor={customLanguageInputId}>
+                      {t('common.language.responseLabel')}
+                    </label>
+                    <input
+                      id={customLanguageInputId}
+                      data-testid="onboarding-custom-language"
+                      type="text"
+                      className="onboarding-input"
+                      value={customLanguage}
+                      maxLength={32}
+                      placeholder={t('common.language.customPlaceholder')}
+                      onChange={(event) => setCustomLanguage(event.target.value)}
+                    />
+                    <span className="onboarding-hint">{t('common.language.customHint')}</span>
+                  </div>
+                )}
               </div>
-            </>
+
+              <footer className="onboarding-footer onboarding-footer--single">
+                <button
+                  type="button"
+                  className="orin-glass-button orin-glass-button--primary onboarding-cta"
+                  data-testid="onboarding-next"
+                  onClick={handleNext}
+                >
+                  {t('onboarding.step1.continueButton')}
+                </button>
+              </footer>
+            </div>
           )}
 
           {currentStep === 2 && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Escolha como começar</h1>
-              <p className="onboarding-wizard__subtitle">Você pode mudar isso depois.</p>
-
-              <div className="onboarding-wizard__cards" role="radiogroup" aria-label="Opções de conexão de IA">
-                {/* Card 1: Conectar um provedor */}
-                <div
-                  className={`onboarding-card${connectionMethod === 'provider' ? ' onboarding-card--active' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="onboarding-card__header"
-                    role="radio"
-                    aria-checked={connectionMethod === 'provider'}
-                    onClick={() => {
-                      setConnectionMethod('provider')
-                      setConnectionVerified(false)
-                      setErrorMessage(null)
-                    }}
-                  >
-                    <span className="onboarding-card__header-left">
-                      <span className="onboarding-card__radio" aria-hidden="true">
-                        {connectionMethod === 'provider' && (
-                          <span className="onboarding-card__radio-dot" />
-                        )}
-                      </span>
-                      <span className="onboarding-card__icon" aria-hidden="true">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                          <path
-                            d="M6.5 18H17.5C19.9853 18 22 15.9853 22 13.5C22 11.1965 20.2683 9.29699 18.0315 9.0311C17.4063 5.60336 14.4071 3 10.8 3C6.71309 3 3.4 6.31309 3.4 10.4C3.4 10.7155 3.41975 11.0263 3.45804 11.3311C2.5679 12.0119 2 13.088 2 14.3C2 16.3435 3.65655 18 5.7 18H6.5Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                      <span className="onboarding-card__titles">
-                        <span className="onboarding-card__title">Conectar um provedor</span>
-                        <span className="onboarding-card__desc">
-                          Use uma chave de API do seu serviço.
-                        </span>
-                      </span>
-                    </span>
-
-                    {connectionVerified && connectionMethod === 'provider' ? (
-                      <span
-                        className="onboarding-verified-badge"
-                        data-testid="onboarding-connection-verified"
-                      >
-                        <span className="onboarding-verified-badge__dot" aria-hidden="true" />
-                        Conexão verificada
-                      </span>
-                    ) : (
-                      connectionMethod !== 'provider' && (
-                        <span className="onboarding-card__chevron" aria-hidden="true">
-                          ›
-                        </span>
-                      )
-                    )}
-                  </button>
-
-                  {connectionMethod === 'provider' && (
-                    <div className="onboarding-card__body">
-                      <div className="onboarding-select-wrap">
-                        <span className="onboarding-select-wrap__icon" aria-hidden="true">
-                          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                            <path
-                              d="M5 12H19M19 12L14 7M19 12L14 17"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        </span>
-                        <select
-                          id={providerSelectId}
-                          aria-label="Provedor de IA"
-                          className="onboarding-select"
-                          value={selectedProvider}
-                          onChange={(event) => {
-                            setSelectedProvider(event.target.value as ProviderName)
-                            setConnectionVerified(false)
-                            setErrorMessage(null)
-                          }}
-                        >
-                          {PROVIDER_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                        <span className="onboarding-select-wrap__chevron" aria-hidden="true">
-                          ▾
-                        </span>
-                      </div>
-
-                      <div className="onboarding-field-group">
-                        <label className="onboarding-field-label" htmlFor={apiKeyInputId}>
-                          Chave de API
-                        </label>
-                        <div className="onboarding-key-row">
-                          <div className="onboarding-key-input-wrap">
-                            <span className="onboarding-key-input-wrap__icon" aria-hidden="true">
-                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-                                <circle
-                                  cx="7.5"
-                                  cy="15.5"
-                                  r="4.5"
-                                  stroke="currentColor"
-                                  strokeWidth="1.7"
-                                />
-                                <path
-                                  d="M10.8 12.2L20 3M16 7L19 10"
-                                  stroke="currentColor"
-                                  strokeWidth="1.7"
-                                  strokeLinecap="round"
-                                />
-                              </svg>
-                            </span>
-                            <input
-                              id={apiKeyInputId}
-                              type={showKey ? 'text' : 'password'}
-                              autoComplete="off"
-                              spellCheck={false}
-                              className="onboarding-key-input"
-                              value={apiKey}
-                              onChange={(event) => {
-                                setApiKey(event.target.value)
-                                if (connectionVerified) setConnectionVerified(false)
-                                if (errorMessage) setErrorMessage(null)
-                              }}
-                              placeholder="sk-..."
-                            />
-                            <button
-                              type="button"
-                              className="onboarding-key-toggle"
-                              data-testid="onboarding-toggle-key-visibility"
-                              aria-label={showKey ? 'Ocultar chave de API' : 'Mostrar chave de API'}
-                              onClick={() => setShowKey((prev) => !prev)}
-                            >
-                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                                <path
-                                  d="M2 12C3.8 7.5 7.5 5 12 5C16.5 5 20.2 7.5 22 12C20.2 16.5 16.5 19 12 19C7.5 19 3.8 16.5 2 12Z"
-                                  stroke="currentColor"
-                                  strokeWidth="1.7"
-                                />
-                                <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.7" />
-                              </svg>
-                            </button>
-                          </div>
-
-                          <button
-                            type="button"
-                            className="onboarding-btn-primary"
-                            data-testid="onboarding-test-connection"
-                            disabled={testingConnection}
-                            onClick={() => void handleTestProviderConnection()}
-                          >
-                            {testingConnection ? 'Testando...' : 'Testar conexão'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {errorMessage && (
-                        <div className="onboarding-alert" role="alert">
-                          {errorMessage}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Card 2: Usar IA no computador */}
-                <div
-                  className={`onboarding-card${connectionMethod === 'ollama' ? ' onboarding-card--active' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="onboarding-card__header"
-                    role="radio"
-                    aria-checked={connectionMethod === 'ollama'}
-                    onClick={() => {
-                      setConnectionMethod('ollama')
-                      setConnectionVerified(false)
-                      setErrorMessage(null)
-                    }}
-                  >
-                    <span className="onboarding-card__header-left">
-                      <span className="onboarding-card__radio" aria-hidden="true">
-                        {connectionMethod === 'ollama' && (
-                          <span className="onboarding-card__radio-dot" />
-                        )}
-                      </span>
-                      <span className="onboarding-card__icon" aria-hidden="true">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                          <rect
-                            x="3"
-                            y="4"
-                            width="18"
-                            height="12"
-                            rx="2"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                          />
-                          <path
-                            d="M2 19H22"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                          />
-                        </svg>
-                      </span>
-                      <span className="onboarding-card__titles">
-                        <span className="onboarding-card__title">Usar IA no computador</span>
-                        <span className="onboarding-card__desc">
-                          Conecte um modelo local pelo Ollama.
-                        </span>
-                      </span>
-                    </span>
-
-                    {connectionVerified && connectionMethod === 'ollama' ? (
-                      <span
-                        className="onboarding-verified-badge"
-                        data-testid="onboarding-connection-verified"
-                      >
-                        <span className="onboarding-verified-badge__dot" aria-hidden="true" />
-                        Conexão verificada
-                      </span>
-                    ) : (
-                      <span className="onboarding-card__chevron" aria-hidden="true">
-                        ›
-                      </span>
-                    )}
-                  </button>
-
-                  {connectionMethod === 'ollama' && (
-                    <div className="onboarding-card__body">
-                      <div className="onboarding-field-group">
-                        <label className="onboarding-field-label" htmlFor={ollamaUrlInputId}>
-                          Endereço do Ollama
-                        </label>
-                        <div className="onboarding-key-row">
-                          <input
-                            id={ollamaUrlInputId}
-                            type="url"
-                            className="onboarding-key-input"
-                            value={ollamaUrl}
-                            onChange={(event) => setOllamaUrl(event.target.value)}
-                          />
-                          <button
-                            type="button"
-                            className="onboarding-btn-primary"
-                            onClick={() => void handleTestOllama()}
-                          >
-                            Testar Ollama
-                          </button>
-                        </div>
-                      </div>
-                      {errorMessage && (
-                        <div className="onboarding-alert" role="alert">
-                          {errorMessage}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Card 3: Já tenho uma conexão */}
-                <div
-                  className={`onboarding-card${connectionMethod === 'existing' ? ' onboarding-card--active' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="onboarding-card__header"
-                    role="radio"
-                    aria-checked={connectionMethod === 'existing'}
-                    onClick={() => {
-                      setConnectionMethod('existing')
-                      setCliProbing(true)
-                      setErrorMessage(null)
-                    }}
-                  >
-                    <span className="onboarding-card__header-left">
-                      <span className="onboarding-card__radio" aria-hidden="true">
-                        {connectionMethod === 'existing' && (
-                          <span className="onboarding-card__radio-dot" />
-                        )}
-                      </span>
-                      <span className="onboarding-card__icon" aria-hidden="true">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                          <path
-                            d="M14 3H7C5.89543 3 5 3.89543 5 5V19C5 20.1046 5.89543 21 7 21H17C18.1046 21 19 20.1046 19 19V8L14 3Z"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                          <path
-                            d="M14 3V8H19"
-                            stroke="currentColor"
-                            strokeWidth="1.7"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </span>
-                      <span className="onboarding-card__titles">
-                        <span className="onboarding-card__title">Já tenho uma conexão</span>
-                        <span className="onboarding-card__desc">Importar configurações.</span>
-                      </span>
-                    </span>
-
-                    <span className="onboarding-card__chevron" aria-hidden="true">
-                      ›
-                    </span>
-                  </button>
-
-                  {connectionMethod === 'existing' && (
-                    <div className="onboarding-card__body" data-testid="onboarding-native-clis">
-                      <p className="onboarding-card__desc">
-                        Suas credenciais ou CLIs nativos instalados serão detectados automaticamente:
-                      </p>
-                      {cliProbing && (
-                        <p className="onboarding-card__desc">Verificando CLIs instalados…</p>
-                      )}
-                      <div className="onboarding-tone-grid" role="group" aria-label="CLIs nativos">
-                        {(['claude-cli', 'openai-codex', 'google-antigravity'] as const).map((cliId) => {
-                          const st = cliStatuses[cliId]
-                          const label =
-                            cliId === 'claude-cli'
-                              ? 'Claude Code'
-                              : cliId === 'openai-codex'
-                                ? 'Codex'
-                                : 'Antigravity'
-                          const statusText = !st
-                            ? 'Verificando...'
-                            : st.installed && st.authenticated
-                              ? 'Pronto'
-                              : st.installed
-                                ? 'Instalado (fazer login)'
-                                : 'Não instalado'
-                          const isSelected = selectedCli === cliId
-                          return (
-                            <button
-                              key={cliId}
-                              type="button"
-                              className={`onboarding-tone-pill${isSelected ? ' onboarding-tone-pill--active' : ''}`}
-                              data-testid={`onboarding-cli-${cliId}`}
-                              onClick={() => {
-                                setSelectedCli(cliId)
-                                if (st?.installed && st?.authenticated) {
-                                  setConnectionVerified(true)
-                                }
-                              }}
-                            >
-                              {label} · {statusText}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
+            <div className="onboarding-step-body" data-testid="onboarding-step-2">
+              <div className="onboarding-hero onboarding-hero--compact">
+                <h1 ref={headingRef} tabIndex={-1} className="onboarding-heading">
+                  {t('onboarding.step2.title')}
+                </h1>
+                <p className="onboarding-subtitle">{t('onboarding.step2.subtitle')}</p>
               </div>
-            </>
+
+              {isAutoReady && !showManualConnection ? (
+                <div
+                  className="onboarding-card onboarding-ready-card orin-glass-card"
+                  data-testid="onboarding-auto-ready-card"
+                >
+                  <div className="onboarding-ready-card__badges">
+                    <span className="onboarding-pill-badge onboarding-pill-badge--accent">
+                      {sharedPoolReady
+                        ? t('onboarding.step2.sharedPoolReadyBadge')
+                        : cliReady && !personalProvidersReady
+                          ? t('common.status.ready')
+                          : t('common.status.connected')}
+                    </span>
+                    <span className="onboarding-pill-badge">
+                      {t('header.modelPill.orinAuto')}
+                    </span>
+                  </div>
+
+                  <h2 className="onboarding-card-title">
+                    {sharedPoolReady
+                      ? t('onboarding.step2.sharedPoolReadyTitle')
+                      : cliReady && !personalProvidersReady
+                        ? t('onboarding.step2.cliReadyTitle')
+                        : t('onboarding.step2.personalReadyTitle')}
+                  </h2>
+                  <p className="onboarding-card-desc">
+                    {sharedPoolReady
+                      ? t('onboarding.step2.sharedPoolReadyDescription')
+                      : cliReady && !personalProvidersReady
+                        ? t('onboarding.step2.cliReadyDescription')
+                        : t('onboarding.step2.personalReadyDescription')}
+                  </p>
+
+                  {cliReady && !sharedPoolReady && (
+                    <p className="onboarding-ready-card__meta" data-testid="onboarding-cli-summary">
+                      {t('onboarding.step2.cliDetectedList', {
+                        clis: authenticatedClis.map((cli) => cli.label).join(', '),
+                      })}
+                    </p>
+                  )}
+
+                  <div className="onboarding-ready-card__actions">
+                    <button
+                      type="button"
+                      className="orin-glass-button orin-glass-button--primary onboarding-cta"
+                      data-testid="onboarding-next"
+                      onClick={handleNext}
+                    >
+                      {t('onboarding.step2.instantContinue')}
+                    </button>
+                    <button
+                      type="button"
+                      className="onboarding-link-btn"
+                      data-testid="onboarding-change-connection"
+                      onClick={() => {
+                        setShowManualConnection(true)
+                        setErrorMessage(null)
+                      }}
+                    >
+                      {t('common.actions.change')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="onboarding-connection-stack">
+                  {/* Card 1: Paste one API Key */}
+                  <div
+                    className="onboarding-card orin-glass-card"
+                    data-testid="onboarding-api-key-card"
+                  >
+                    <div className="onboarding-card__head">
+                      <div>
+                        <h2 className="onboarding-card-title">
+                          {t('onboarding.step2.providerPickerTitle')}
+                        </h2>
+                        <p className="onboarding-card-desc">
+                          {t('onboarding.step2.providerPickerSubtitle')}
+                        </p>
+                      </div>
+                      <a
+                        className="onboarding-ext-link"
+                        href={selectedCloudMeta.keyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="onboarding-provider-key-link"
+                      >
+                        {t('common.actions.open')}
+                      </a>
+                    </div>
+
+                    <div
+                      className="onboarding-provider-grid"
+                      role="group"
+                      aria-label={t('onboarding.step2.providerPickerTitle')}
+                    >
+                      {CLOUD_PROVIDERS.map((provider) => {
+                        const selected = selectedProvider === provider.value
+                        return (
+                          <button
+                            key={provider.value}
+                            type="button"
+                            className={`onboarding-provider-chip${selected ? ' is-selected' : ''}`}
+                            aria-pressed={selected}
+                            data-testid={`onboarding-provider-${provider.value}`}
+                            onClick={() => {
+                              setSelectedProvider(provider.value)
+                              setErrorMessage(null)
+                              setConnectionVerified(false)
+                            }}
+                          >
+                            <span className="onboarding-provider-chip__name">{provider.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <p className="onboarding-hint">{t(selectedCloudMeta.descriptionKey)}</p>
+
+                    <div className="onboarding-field">
+                      <label className="onboarding-label" htmlFor={apiKeyInputId}>
+                        {t('onboarding.step2.apiKeyLabel')}
+                      </label>
+                      <div className="onboarding-key-row">
+                        <div className="onboarding-key-input-wrap">
+                          <input
+                            id={apiKeyInputId}
+                            data-testid="onboarding-api-key-input"
+                            type={showKey ? 'text' : 'password'}
+                            className="onboarding-input onboarding-input--masked"
+                            value={apiKey}
+                            autoComplete="off"
+                            placeholder={t('onboarding.step2.apiKeyPlaceholder')}
+                            onChange={(event) => {
+                              setApiKey(event.target.value)
+                              setConnectionVerified(false)
+                              setErrorMessage(null)
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="onboarding-key-toggle"
+                            data-testid="onboarding-toggle-key-visibility"
+                            aria-label={
+                              showKey
+                                ? t('onboarding.step2.hideApiKey')
+                                : t('onboarding.step2.showApiKey')
+                            }
+                            aria-pressed={showKey}
+                            onClick={() => setShowKey((prev) => !prev)}
+                          >
+                            {showKey ? (
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path
+                                  d="M3 3l18 18M10.58 10.58a2 2 0 102.83 2.83M9.88 5.09A10.94 10.94 0 0112 5c7 0 10 7 10 7a18.2 18.2 0 01-3.16 4.19M6.61 6.61A13.53 13.53 0 002 12s3 7 10 7a9.74 9.74 0 004.39-1.03"
+                                  stroke="currentColor"
+                                  strokeWidth="1.75"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            ) : (
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                <path
+                                  d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"
+                                  stroke="currentColor"
+                                  strokeWidth="1.75"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                                <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.75" />
+                              </svg>
+                            )}
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="orin-glass-button orin-glass-button--primary"
+                          data-testid="onboarding-connect-provider"
+                          disabled={testingConnection}
+                          onClick={handleConnectCloudProvider}
+                        >
+                          {testingConnection
+                            ? t('onboarding.step2.connectingButton')
+                            : t('onboarding.step2.connectButton')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card 2: Existing AI account (CLIs) */}
+                  <div
+                    className="onboarding-card orin-glass-card"
+                    data-testid="onboarding-cli-card"
+                  >
+                    <h2 className="onboarding-card-title">
+                      {cliReady
+                        ? t('onboarding.step2.cliReadyTitle')
+                        : t('onboarding.step2.existingAccountTitle')}
+                    </h2>
+                    <p className="onboarding-card-desc">
+                      {cliReady
+                        ? t('onboarding.step2.cliReadyDescription')
+                        : t('onboarding.step2.existingAccountHint')}
+                    </p>
+                    <div className="onboarding-cli-list">
+                      {CLI_PROVIDERS.map((cli) => {
+                        const snapshot = cliStatuses[cli.id]
+                        const isReady =
+                          snapshot?.authenticated === true ||
+                          (onboardingStatus?.available_clis ?? []).includes(cli.id)
+                        const isSelected = selectedCli === cli.id
+                        return (
+                          <button
+                            key={cli.id}
+                            type="button"
+                            className={`onboarding-cli-item${isSelected ? ' is-selected' : ''}${isReady ? ' is-ready' : ''}`}
+                            data-testid={`onboarding-cli-${cli.id}`}
+                            aria-pressed={isSelected}
+                            disabled={!isReady}
+                            onClick={() => {
+                              setSelectedCli(cli.id)
+                              setConnectionVerified(true)
+                              setErrorMessage(null)
+                            }}
+                          >
+                            <span className="onboarding-cli-item__name">{cli.label}</span>
+                            <span className="onboarding-pill-badge">
+                              {statusLoading
+                                ? t('common.status.loading')
+                                : isReady
+                                  ? t('common.status.ready')
+                                  : t('common.status.notConfigured')}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Collapsed Accordion: Local & Advanced Providers */}
+                  <div
+                    className="onboarding-card onboarding-accordion orin-glass-card"
+                    data-testid="onboarding-advanced-providers"
+                  >
+                    <button
+                      type="button"
+                      className="onboarding-accordion__trigger"
+                      aria-expanded={advancedOpen}
+                      data-testid="onboarding-advanced-toggle"
+                      onClick={() => setAdvancedOpen((prev) => !prev)}
+                    >
+                      <span>{t('onboarding.step2.advancedProvidersToggle')}</span>
+                      <span
+                        className={`onboarding-accordion__chevron${advancedOpen ? ' is-open' : ''}`}
+                        aria-hidden="true"
+                      >
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                          <path
+                            d="M4 6l4 4 4-4"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
+                    </button>
+
+                    {advancedOpen && (
+                      <div className="onboarding-accordion__body">
+                        <div className="onboarding-provider-grid">
+                          {ADVANCED_PROVIDERS.map((provider) => {
+                            const selected = advancedProvider === provider.value
+                            return (
+                              <button
+                                key={provider.value}
+                                type="button"
+                                className={`onboarding-provider-chip${selected ? ' is-selected' : ''}`}
+                                aria-pressed={selected}
+                                data-testid={`onboarding-provider-${provider.value}`}
+                                onClick={() => handleSelectAdvancedProvider(provider.value)}
+                              >
+                                <span className="onboarding-provider-chip__name">
+                                  {provider.label}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+
+                        <p className="onboarding-hint">{t(selectedAdvancedMeta.descriptionKey)}</p>
+
+                        <div className="onboarding-field">
+                          <label className="onboarding-label" htmlFor={advancedUrlInputId}>
+                            {t('onboarding.step2.baseUrlLabel')}
+                          </label>
+                          <input
+                            id={advancedUrlInputId}
+                            data-testid="onboarding-advanced-base-url"
+                            type="url"
+                            className="onboarding-input"
+                            value={advancedBaseUrl}
+                            placeholder={t('onboarding.step2.baseUrlPlaceholder')}
+                            onChange={(event) => {
+                              setAdvancedBaseUrl(event.target.value)
+                              setConnectionVerified(false)
+                              setErrorMessage(null)
+                            }}
+                          />
+                        </div>
+
+                        {advancedProvider !== 'ollama' && (
+                          <div className="onboarding-field">
+                            <label className="onboarding-label" htmlFor={advancedKeyInputId}>
+                              {t('onboarding.step2.apiKeyLabel')}
+                            </label>
+                            <input
+                              id={advancedKeyInputId}
+                              data-testid="onboarding-advanced-api-key"
+                              type="password"
+                              className="onboarding-input"
+                              value={advancedApiKey}
+                              autoComplete="off"
+                              placeholder={t('onboarding.step2.apiKeyPlaceholder')}
+                              onChange={(event) => {
+                                setAdvancedApiKey(event.target.value)
+                                setConnectionVerified(false)
+                                setErrorMessage(null)
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        <div className="onboarding-accordion__actions">
+                          <button
+                            type="button"
+                            className="orin-glass-button"
+                            data-testid="onboarding-test-advanced"
+                            disabled={testingConnection}
+                            onClick={handleTestAdvancedProvider}
+                          >
+                            {testingConnection
+                              ? t('common.actions.testing')
+                              : t('common.actions.test')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {connectionVerified && (
+                    <div
+                      className="onboarding-status-banner onboarding-status-banner--success"
+                      role="status"
+                      data-testid="onboarding-connection-verified"
+                    >
+                      {t('common.status.connected')}
+                    </div>
+                  )}
+
+                  {errorMessage && (
+                    <div
+                      className="onboarding-status-banner onboarding-status-banner--error"
+                      role="alert"
+                    >
+                      {errorMessage}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <footer className="onboarding-footer">
+                <button
+                  type="button"
+                  className="orin-glass-button"
+                  data-testid="onboarding-back"
+                  onClick={handleBack}
+                >
+                  {t('common.actions.back')}
+                </button>
+
+                {(!isAutoReady || showManualConnection) && (
+                  <div className="onboarding-footer__right">
+                    <button
+                      type="button"
+                      className="onboarding-link-btn"
+                      data-testid="onboarding-skip-connection"
+                      onClick={handleNext}
+                    >
+                      {t('onboarding.step2.skipForNow')}
+                    </button>
+                    {connectionVerified && (
+                      <button
+                        type="button"
+                        className="orin-glass-button orin-glass-button--primary"
+                        data-testid="onboarding-next"
+                        onClick={handleNext}
+                      >
+                        {t('common.actions.continue')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </footer>
+
+              {(!isAutoReady || showManualConnection) && (
+                <p className="onboarding-skip-hint">{t('onboarding.step2.skipHint')}</p>
+              )}
+            </div>
           )}
 
           {currentStep === 3 && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Personalize seu companheiro</h1>
-              <p className="onboarding-wizard__subtitle">
-                Escolha o nome e o estilo de comunicação inicial do seu Friend.
-              </p>
-
-              <div className="onboarding-card onboarding-card--active">
-                <div className="onboarding-field-group">
-                  <label className="onboarding-field-label" htmlFor="onboarding-friend-name-input">
-                    Nome do seu Friend
-                  </label>
-                  <input
-                    id="onboarding-friend-name-input"
-                    data-testid="onboarding-friend-name"
-                    type="text"
-                    className="onboarding-key-input"
-                    value={friendName}
-                    maxLength={60}
-                    onChange={(event) => setFriendName(event.target.value)}
+            <div className="onboarding-step-body" data-testid="onboarding-step-3">
+              <div className="onboarding-hero onboarding-hero--pulse">
+                <div className="onboarding-pulse-stage">
+                  <PulseAvatar
+                    family={mascotFamily}
+                    preset={mascotPreset}
+                    state={previewingVoice ? 'speaking' : 'idle'}
+                    size={92}
+                    name={previewPulseName}
+                    testId="onboarding-pulse-preview"
                   />
+                  <button
+                    type="button"
+                    className={`orin-glass-button onboarding-voice-btn${previewingVoice ? ' is-speaking' : ''}`}
+                    data-testid="onboarding-preview-voice"
+                    onClick={handlePreviewVoice}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                      <path
+                        d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14"
+                        stroke="currentColor"
+                        strokeWidth="1.75"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                    <span>
+                      {previewingVoice
+                        ? t('pulse.voice.playingPreview')
+                        : t('onboarding.step3.previewVoiceButton')}
+                    </span>
+                  </button>
                 </div>
 
-                <div className="onboarding-field-group" style={{ marginTop: '16px' }}>
-                  <span className="onboarding-field-label">Tom inicial</span>
-                  <div className="onboarding-tone-grid">
-                    {FRIEND_TONES.map((tone) => (
-                      <button
-                        key={tone}
-                        type="button"
-                        className={`onboarding-tone-chip${friendTone === tone ? ' is-selected' : ''}`}
-                        onClick={() => setFriendTone(tone)}
-                      >
-                        {tone}
-                      </button>
-                    ))}
+                <h1 ref={headingRef} tabIndex={-1} className="onboarding-heading">
+                  {t('onboarding.step3.title')}
+                </h1>
+                <p className="onboarding-subtitle">{t('onboarding.step3.subtitle')}</p>
+              </div>
+
+              <div className="onboarding-card orin-glass-card">
+                <div className="onboarding-avatar-header">
+                  <span className="onboarding-label">{t('onboarding.step3.avatarSectionTitle')}</span>
+                  <div
+                    className="onboarding-family-tabs orin-glass-pill"
+                    role="tablist"
+                    aria-label={t('onboarding.step3.avatarSectionTitle')}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mascotFamily === 'orb'}
+                      className={`onboarding-family-tabs__btn${mascotFamily === 'orb' ? ' is-active' : ''}`}
+                      data-testid="onboarding-family-orb"
+                      onClick={() => handleSelectFamily('orb')}
+                    >
+                      {t('onboarding.step3.familyOrbs')}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={mascotFamily === 'mascot'}
+                      className={`onboarding-family-tabs__btn${mascotFamily === 'mascot' ? ' is-active' : ''}`}
+                      data-testid="onboarding-family-mascot"
+                      onClick={() => handleSelectFamily('mascot')}
+                    >
+                      {t('onboarding.step3.familyMascots')}
+                    </button>
                   </div>
                 </div>
-              </div>
-            </>
-          )}
 
-          {currentStep === 4 && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="onboarding-wizard__heading">Tudo pronto para começar</h1>
-              <p className="onboarding-wizard__subtitle">
-                Seu espaço foi preparado para conversar, criar e organizar projetos com o Orin.
-              </p>
+                {mascotFamily === 'orb' ? (
+                  <div className="onboarding-avatar-grid" data-testid="onboarding-orbs-gallery">
+                    {PULSE_ORB_PRESETS.map((preset) => {
+                      const selected = mascotFamily === 'orb' && mascotPreset === preset
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`onboarding-avatar-option${selected ? ' is-selected' : ''}`}
+                          aria-pressed={selected}
+                          data-testid={`onboarding-avatar-${preset}`}
+                          onClick={() => handleSelectAvatarPreset('orb', preset)}
+                        >
+                          <PulseAvatar family="orb" preset={preset} state="idle" size={44} decorative />
+                          <span className="onboarding-avatar-option__name">
+                            {t(ORB_NAME_KEYS[preset])}
+                          </span>
+                          <span className="onboarding-avatar-option__desc">
+                            {t(ORB_DESC_KEYS[preset])}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="onboarding-avatar-grid" data-testid="onboarding-mascots-gallery">
+                    {PULSE_MASCOT_PRESETS.map((preset) => {
+                      const selected = mascotFamily === 'mascot' && mascotPreset === preset
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`onboarding-avatar-option${selected ? ' is-selected' : ''}`}
+                          aria-pressed={selected}
+                          data-testid={`onboarding-avatar-${preset}`}
+                          onClick={() => handleSelectAvatarPreset('mascot', preset)}
+                        >
+                          <PulseAvatar family="mascot" preset={preset} state="idle" size={44} decorative />
+                          <span className="onboarding-avatar-option__name">
+                            {t(MASCOT_NAME_KEYS[preset])}
+                          </span>
+                          <span className="onboarding-avatar-option__desc">
+                            {t(MASCOT_DESC_KEYS[preset])}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
 
-              <div className="onboarding-card onboarding-card--active">
-                <div className="onboarding-card__titles">
-                  <span className="onboarding-card__title">
-                    {sanitizeOnboardingDisplayName(displayName)
-                      ? `Olá, ${sanitizeOnboardingDisplayName(displayName)}!`
-                      : 'Olá!'}
-                  </span>
-                  <span className="onboarding-card__desc">
-                    Companheiro: {sanitizeOnboardingDisplayName(friendName) || 'Orin'} ({friendTone})
-                  </span>
+                <div className="onboarding-field">
+                  <label className="onboarding-label" htmlFor={pulseNameInputId}>
+                    {t('onboarding.step3.pulseNameLabel')}
+                  </label>
+                  <input
+                    id={pulseNameInputId}
+                    data-testid="onboarding-pulse-name"
+                    type="text"
+                    className="onboarding-input"
+                    value={pulseName}
+                    maxLength={60}
+                    placeholder={t('onboarding.step3.pulseNamePlaceholder')}
+                    onChange={(event) => setPulseName(event.target.value)}
+                  />
                 </div>
               </div>
-            </>
+
+              <div className="onboarding-card orin-glass-card">
+                <div className="onboarding-goals-head">
+                  <h2 className="onboarding-card-title">{t('onboarding.step3.goalsTitle')}</h2>
+                  <p className="onboarding-card-desc">{t('onboarding.step3.goalsSubtitle')}</p>
+                </div>
+
+                <div className="onboarding-goals-grid">
+                  {GOAL_CHIPS.map((goal) => {
+                    const selected = selectedGoals.includes(goal.id)
+                    return (
+                      <button
+                        key={goal.id}
+                        type="button"
+                        className={`onboarding-goal-chip${selected ? ' is-selected' : ''}`}
+                        aria-pressed={selected}
+                        data-testid={`onboarding-goal-${goal.id}`}
+                        onClick={() => handleToggleGoal(goal.id)}
+                      >
+                        {t(goal.labelKey)}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="onboarding-field">
+                  <input
+                    id={customGoalInputId}
+                    data-testid="onboarding-custom-goal"
+                    type="text"
+                    className="onboarding-input"
+                    value={customGoal}
+                    maxLength={120}
+                    aria-label={t('onboarding.step3.goalsTitle')}
+                    placeholder={t('onboarding.step3.customGoalPlaceholder')}
+                    onChange={(event) => setCustomGoal(event.target.value)}
+                  />
+                </div>
+              </div>
+
+              <footer className="onboarding-footer">
+                <button
+                  type="button"
+                  className="orin-glass-button"
+                  data-testid="onboarding-back"
+                  onClick={handleBack}
+                >
+                  {t('common.actions.back')}
+                </button>
+
+                <button
+                  type="button"
+                  className="orin-glass-button orin-glass-button--primary onboarding-cta"
+                  data-testid="onboarding-finish"
+                  disabled={finishing}
+                  onClick={handleFinishOnboarding}
+                >
+                  {finishing
+                    ? t('onboarding.step3.finishingButton')
+                    : t('onboarding.step3.finishButton')}
+                </button>
+              </footer>
+            </div>
           )}
-
-          <footer className="onboarding-wizard__footer">
-            <button
-              type="button"
-              className="onboarding-btn-secondary"
-              onClick={handleBack}
-              disabled={currentStep === 1}
-            >
-              Voltar
-            </button>
-
-            {currentStep < 4 ? (
-              <button
-                type="button"
-                className="onboarding-btn-primary"
-                onClick={handleContinue}
-              >
-                Continuar <span aria-hidden="true">→</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="onboarding-btn-primary"
-                onClick={handleFinishOnboarding}
-              >
-                Começar a usar o Orin <span aria-hidden="true">→</span>
-              </button>
-            )}
-          </footer>
-        </div>
+        </motion.section>
       </main>
-
-      {/* Coluna 3: Painel Contextual Direito */}
-      <aside
-        className="onboarding-wizard__context"
-        data-testid="onboarding-context-panel"
-        aria-label="Assistente Orin"
-      >
-        <OrinMascot size={112} variant="waving" animated ariaLabel="Mascote Orin acenando" />
-        <h2 className="onboarding-wizard__context-title">Vamos preparar seu espaço.</h2>
-        <p className="onboarding-wizard__context-desc">
-          Conecte sua IA preferida para começar a conversar, criar e ser mais produtivo com o Orin.
-        </p>
-      </aside>
     </div>
   )
 }

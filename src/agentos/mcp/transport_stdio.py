@@ -152,7 +152,7 @@ class StdioTransport:
 
     def __init__(self, *, command: str, args: tuple[str, ...], env: Mapping[str, str],
                  cwd: str | None = None, timeout: float = DEFAULT_TIMEOUT_SECONDS,
-                 allow_any_command: bool = False) -> None:
+                 allow_any_command: bool = False, sandbox_runner: Any | None = None) -> None:
         base = os.path.basename(command).lower().removesuffix(".exe").removesuffix(".cmd")
         if not allow_any_command and base not in ALLOWED_COMMANDS:
             raise StdioTransportRefused(
@@ -181,6 +181,7 @@ class StdioTransport:
         self._env = dict(env)
         self._cwd = cwd
         self._timeout = timeout
+        self._sandbox_runner = sandbox_runner
         self._process: subprocess.Popen[bytes] | None = None
         self._job: _WindowsJob | None = None
         self._lock = threading.Lock()
@@ -191,6 +192,29 @@ class StdioTransport:
 
     def open(self) -> None:
         if self._process is not None:
+            return
+        if self._sandbox_runner is not None:
+            from pathlib import Path
+            from agentos.sandbox import SandboxSpawnSpec
+
+            spec = SandboxSpawnSpec(
+                user_id=str(getattr(self._sandbox_runner, "user_id", None) or "unknown"),
+                argv=(self._command, *self._args),
+                cwd_host=Path(self._cwd) if self._cwd else None,
+                env=dict(self._env),
+            )
+            try:
+                self._process = self._sandbox_runner.spawn(
+                    spec,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    bufsize=0,
+                )
+            except OSError as error:
+                raise StdioTransportError(f"the MCP server process could not start: {error}") from error
+            self._reader_thread = threading.Thread(target=self._read_loop, args=(self._process,), daemon=True)
+            self._reader_thread.start()
             return
         executable = shutil.which(self._command) or self._command
         # A deliberately small environment: PATH so the launcher resolves its

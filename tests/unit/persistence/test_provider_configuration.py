@@ -81,7 +81,7 @@ def test_ollama_cloud_key_is_trimmed_before_storage() -> None:
             )
         ).scalar_one()
 
-    assert adapter._cipher.decrypt(stored) == "cloud-secret"
+    assert adapter._cipher.for_user("user-1").decrypt(stored) == "cloud-secret"
 
 
 def test_reconfiguring_a_provider_invalidates_its_model_catalog() -> None:

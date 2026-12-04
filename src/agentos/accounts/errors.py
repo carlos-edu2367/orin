@@ -60,7 +60,46 @@ class UserNotFound(AccountError):
     status, code, category = 404, "resource_not_found", "NOT_FOUND"
 
 
+class DeviceNotFound(AccountError):
+    status, code, category = 404, "resource_not_found", "NOT_FOUND"
+
+
+class PatNotFound(AccountError):
+    status, code, category = 404, "resource_not_found", "NOT_FOUND"
+
+
+class InviteNotFound(AccountError):
+    status, code, category = 404, "invite_not_found", "NOT_FOUND"
+
+
+class InviteUnavailable(AccountError):
+    status, code, category = 410, "invite_unavailable", "CONFLICT"
+
+
+class InvalidScope(AccountError):
+    status, code, category = 422, "invalid_scope", "VALIDATION"
+
+
+class InvalidStreamTicket(AccountError):
+    status, code, category = 401, "invalid_stream_ticket", "AUTHENTICATION"
+
+
 __all__ = [
-    "AccountError", "InvalidCredentials", "InvalidSetupToken", "InvalidUsername", "LastAdmin",
-    "LoginLocked", "SetupCompleted", "SetupRequired", "UserNotFound", "UsernameTaken", "WeakPassword",
+    "AccountError",
+    "DeviceNotFound",
+    "InvalidCredentials",
+    "InvalidScope",
+    "InvalidSetupToken",
+    "InvalidStreamTicket",
+    "InvalidUsername",
+    "InviteNotFound",
+    "InviteUnavailable",
+    "LastAdmin",
+    "LoginLocked",
+    "PatNotFound",
+    "SetupCompleted",
+    "SetupRequired",
+    "UserNotFound",
+    "UsernameTaken",
+    "WeakPassword",
 ]

@@ -815,9 +815,9 @@ class ProjectTools:
         ):
             raise AgentToolError(f"Session '{clean_cid}' not found or access denied.")
         conv_mode = str(conv.get("mode") or "chat").strip().lower()
-        if conv_mode == "friend":
+        if conv_mode in {"friend", "pulse"}:
             raise AgentToolError(
-                f"Conversation '{clean_cid}' is an Orin Friend session and cannot be controlled via manage_session."
+                f"Conversation '{clean_cid}' is an Orin Pulse/Friend session and cannot be controlled via manage_session."
             )
         return clean_cid, conv
 
@@ -1231,7 +1231,7 @@ class ProjectTools:
 
         if effective_action == "list":
             clean_mode_filter = str(mode or "").strip().lower() if mode is not None else ""
-            if clean_mode_filter == "friend":
+            if clean_mode_filter in {"friend", "pulse"}:
                 raise AgentToolError("mode filter must be 'chat' or 'code'.")
             if clean_mode_filter and clean_mode_filter not in {"chat", "code"}:
                 raise AgentToolError("mode filter must be 'chat' or 'code'.")
@@ -1259,7 +1259,7 @@ class ProjectTools:
                     select(conversations)
                     .where(
                         conversations.c.user_id == self._project_user_id,
-                        conversations.c.mode != "friend",
+                        ~conversations.c.mode.in_(("friend", "pulse")),
                     )
                     .order_by(conversations.c.updated_at.desc())
                 )
@@ -1277,7 +1277,7 @@ class ProjectTools:
                     if active_self_cid and cid == active_self_cid:
                         continue
                     row_mode = str(row.get("mode") or "chat").strip().lower()
-                    if row_mode == "friend":
+                    if row_mode in {"friend", "pulse"}:
                         continue
                     updated_val = row.get("updated_at")
                     updated_iso = updated_val.isoformat() if hasattr(updated_val, "isoformat") else str(updated_val or "")
@@ -1316,7 +1316,7 @@ class ProjectTools:
                         except Exception:
                             full_conv = item
                     row_mode = str(full_conv.get("mode") or item.get("mode") or "chat").strip().lower()
-                    if row_mode == "friend":
+                    if row_mode in {"friend", "pulse"}:
                         continue
                     row_pid = str(full_conv.get("project_id") or "") or None
                     row_state = str(full_conv.get("state") or item.get("state") or "idle")
@@ -1388,8 +1388,8 @@ class ProjectTools:
 
         if effective_action == "start":
             clean_target_mode = str(mode or "code").strip().lower()
-            if clean_target_mode == "friend":
-                raise AgentToolError("mode must be 'chat' or 'code'. Controlling 'friend' sessions is not allowed.")
+            if clean_target_mode in {"friend", "pulse"}:
+                raise AgentToolError("mode must be 'chat' or 'code'. Controlling 'friend' or 'pulse' sessions is not allowed.")
             if clean_target_mode not in {"chat", "code"}:
                 raise AgentToolError("mode must be 'chat' or 'code'.")
 
@@ -1716,11 +1716,12 @@ class ProjectTools:
             is_live = active_turn_state in {"running", "starting", "queued"}
 
             if is_live and hasattr(self._chat_store, "enqueue_input"):
-                ans_header = "Respostas às perguntas do agente:"
-                if reply_text.lstrip().startswith(ans_header):
+                ans_headers = ("Answers to agent questions:", "Respostas às perguntas do agente:")
+                if any(reply_text.lstrip().startswith(hdr) for hdr in ans_headers):
                     live_reply = reply_text
                 else:
-                    q_label = "Pergunta"
+                    ans_header = "Answers to agent questions:"
+                    q_label = "Question"
                     try:
                         insp = self._extract_session_inspection(clean_cid, conv, message_limit=2)
                         pb = insp.get("pending_block") if isinstance(insp, Mapping) else None
@@ -1730,7 +1731,7 @@ class ProjectTools:
                                 q_label = str(first_q["question"]).strip()
                     except Exception:
                         pass
-                    live_reply = f"{ans_header}\n\n{q_label}\nSeleção: {reply_text}"
+                    live_reply = f"{ans_header}\n\n{q_label}\nSelection: {reply_text}"
 
                 try:
                     queued_item = self._chat_store.enqueue_input(
@@ -2061,7 +2062,7 @@ class ProjectTools:
                 if isinstance(current_conv, dict):
                     if not active_project_id and current_conv.get("project_id"):
                         active_project_id = str(current_conv["project_id"]).strip() or None
-                    if str(current_conv.get("mode") or "").strip().lower() == "friend":
+                    if str(current_conv.get("mode") or "").strip().lower() in {"friend", "pulse"}:
                         caller_is_friend = True
             except Exception:
                 pass
@@ -2072,8 +2073,8 @@ class ProjectTools:
         clean_mode = str(mode or "").strip().lower() if mode is not None else None
         if clean_mode == "":
             clean_mode = None
-        if clean_mode is not None and clean_mode not in {"chat", "code", "friend"}:
-            raise AgentToolError("mode must be 'chat', 'code', or 'friend'.")
+        if clean_mode is not None and clean_mode not in {"chat", "code", "friend", "pulse"}:
+            raise AgentToolError("mode must be 'chat', 'code', 'friend', or 'pulse'.")
         if isinstance(limit, bool):
             raise AgentToolError("limit must be an integer between 1 and 25.")
         try:
@@ -2303,8 +2304,8 @@ SPECS: tuple[ToolSpec, ...] = (
                 },
                 "mode": {
                     "type": "string",
-                    "enum": ["chat", "code", "friend"],
-                    "description": "Optional conversation mode filter ('chat', 'code', or 'friend').",
+                    "enum": ["chat", "code", "friend", "pulse"],
+                    "description": "Optional conversation mode filter ('chat', 'code', 'friend', or 'pulse').",
                 },
                 "limit": {
                     "type": "integer",

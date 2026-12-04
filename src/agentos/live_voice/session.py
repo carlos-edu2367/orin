@@ -16,7 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
 from agentos.agentic.speak_stream import BoundaryKind, ProsodicChunk, SpeakStreamParser
-from agentos.live_voice.credentials import CLOUD_VOICE_PROVIDERS, resolve_cloud_credential
+from agentos.live_voice.credentials import (
+    CLOUD_VOICE_PROVIDERS,
+    record_cloud_voice_usage,
+    resolve_cloud_credential,
+)
 from agentos.live_voice.engines import (
     OPENAI_TTS_SAMPLE_RATE,
     OPENAI_TTS_VOICES,
@@ -445,7 +449,7 @@ class LiveVoiceSession:
                 "reference_audio_path", self.voice_config.reference_audio_path
             ),
             speed=speed,
-            language=str(payload.get("language") or self.voice_config.language or "pt-BR").strip(),
+            language=str(payload.get("language") or self.voice_config.language or "auto").strip(),
         )
         return self.voice_config
 
@@ -647,24 +651,31 @@ def _select_default_openrouter_tts_model(speech_models: list[dict[str, Any]]) ->
     return str(speech_models[0].get("id") or "") or None
 
 
-def _select_preferred_ptbr_voice(voices: list[str], requested_voice: str) -> str | None:
+def _select_preferred_voice(
+    voices: list[str],
+    requested_voice: str,
+    *,
+    language: str = "auto",
+) -> str | None:
     req = (requested_voice or "").strip()
     if not voices:
         return req or None
     if req in voices:
         return req
-    for v in voices:
-        vl = v.lower()
-        if "pt-br" in vl or "pt_br" in vl:
-            return v
-    for preferred_exact in ("pf_dora", "pm_alex"):
+    lang_norm = (language or "auto").strip().lower()
+    if lang_norm.startswith("pt"):
         for v in voices:
-            if v.lower() == preferred_exact:
+            vl = v.lower()
+            if "pt-br" in vl or "pt_br" in vl:
                 return v
-    for v in voices:
-        vl = v.lower()
-        if vl.startswith(("pf_", "pm_")):
-            return v
+        for preferred_exact in ("pf_dora", "pm_alex"):
+            for v in voices:
+                if v.lower() == preferred_exact:
+                    return v
+        for v in voices:
+            vl = v.lower()
+            if vl.startswith(("pf_", "pm_")):
+                return v
     for preferred_eleven in ("sarah", "aria", "brian"):
         for v in voices:
             if v.lower() == preferred_eleven:
@@ -672,12 +683,16 @@ def _select_preferred_ptbr_voice(voices: list[str], requested_voice: str) -> str
     return voices[0]
 
 
+def _select_preferred_ptbr_voice(voices: list[str], requested_voice: str) -> str | None:
+    return _select_preferred_voice(voices, requested_voice, language="pt-BR")
+
+
 def _resolve_openrouter_model_and_voice(
     session: LiveVoiceSession,
     catalog: OpenRouterVoiceCatalog,
 ) -> tuple[str, str | None]:
     model_id = (session.voice_config.tts_model or "").strip()
-    lang_norm = (session.voice_config.language or "pt-BR").strip().lower()
+    lang_norm = (session.voice_config.language or "auto").strip().lower()
     if lang_norm.startswith("pt") and model_id in _OPENROUTER_PTBR_MODEL_UPGRADES:
         model_id = _OPENROUTER_PTBR_MODEL_UPGRADES[model_id]
     if "/" not in model_id:
@@ -691,7 +706,7 @@ def _resolve_openrouter_model_and_voice(
         if fallback_default:
             model = catalog.model(fallback_default)
     voices = model["voices"] if model else []
-    voice = _select_preferred_ptbr_voice(voices, session.voice_config.voice_id)
+    voice = _select_preferred_voice(voices, session.voice_config.voice_id, language=session.voice_config.language)
     return model_id, voice
 
 
@@ -834,9 +849,81 @@ class WakeCheckRequest(BaseModel):
     transcript_hint: str | None = Field(default=None, max_length=600)
     stt_provider: str | None = Field(default=None, max_length=64)
     stt_model: str | None = Field(default=None, max_length=160)
-    language: str = Field(default="pt-BR", max_length=32)
+    language: str = Field(default="auto", max_length=32)
     custom_wake_words: list[str] | None = Field(default=None, max_length=8)
     custom_names: list[str] | None = Field(default=None, max_length=8)
+
+
+def _verify_live_voice_conversation_owner(
+    services: Any,
+    user_id: str,
+    conversation_id: str,
+    *,
+    require_engine: bool,
+) -> None:
+    """Verify ``conversation_id`` exists and belongs to ``user_id`` before accepting WS (B2)."""
+    from sqlalchemy import select
+
+    from agentos.api.contracts import ApplicationNotFoundError
+    from agentos.api.discord_routes import engine_from_services
+    from agentos.persistence.postgres.schema import conversations
+
+    engine = getattr(services, "engine", None) or (engine_from_services(services) if services is not None else None)
+    if engine is None:
+        if require_engine:
+            raise ApplicationNotFoundError(conversation_id)
+        return
+    with engine.connect() as conn:
+        row = conn.execute(
+            select(conversations.c.conversation_id)
+            .where(conversations.c.conversation_id == str(conversation_id))
+            .where(conversations.c.user_id == str(user_id))
+            .limit(1)
+        ).first()
+    if row is None:
+        raise ApplicationNotFoundError(conversation_id)
+
+
+def _resolve_initial_session_language(
+    services: Any,
+    user_id: str | None,
+    conversation_id: str,
+) -> str:
+    """Resolve initial Live Voice language from ``UserLanguageStore`` + ``pulse_instances``."""
+    from sqlalchemy import select
+
+    from agentos.api.discord_routes import engine_from_services
+    from agentos.i18n.language import resolve_effective_response_language
+    from agentos.i18n.store import UserLanguageStore
+    from agentos.persistence.postgres.schema import pulse_instances
+
+    uid = str(user_id or "").strip()
+    if not uid or services is None:
+        return "auto"
+    engine = getattr(services, "engine", None) or engine_from_services(services)
+    if engine is None:
+        return "auto"
+    user_preferred: str | None = None
+    pulse_language: str | None = None
+    try:
+        user_preferred = UserLanguageStore(engine).get(uid).preferred_language
+    except Exception:
+        user_preferred = None
+    try:
+        with engine.connect() as conn:
+            pulse_language = conn.execute(
+                select(pulse_instances.c.response_language)
+                .where(pulse_instances.c.user_id == uid)
+                .where(pulse_instances.c.primary_conversation_id == str(conversation_id))
+                .limit(1)
+            ).scalar_one_or_none()
+    except Exception:
+        pulse_language = None
+    effective, auto_match = resolve_effective_response_language(
+        pulse_language=pulse_language,
+        user_preferred_language=user_preferred,
+    )
+    return "auto" if auto_match else effective
 
 
 def register_live_voice_routes(
@@ -844,6 +931,7 @@ def register_live_voice_routes(
     services: Any = None,
     principal_for: Callable[..., Any] | None = None,
     *,
+    principal_for_websocket: Callable[..., Any] | None = None,
     runtime: LocalEngineRuntime | None = None,
     openrouter_catalog: OpenRouterVoiceCatalog | None = None,
 ) -> None:
@@ -1000,7 +1088,7 @@ def register_live_voice_routes(
                 model_id = session.voice_config.stt_model
                 if "/" not in model_id:
                     model_id = OPENROUTER_DEFAULT_STT_MODEL
-                return transcribe_openrouter(
+                transcript = transcribe_openrouter(
                     credential,
                     pcm,
                     sample_rate=sample_rate,
@@ -1008,11 +1096,21 @@ def register_live_voice_routes(
                     model_id=model_id,
                     prompt_hint=prompt_hint,
                 )
+                record_cloud_voice_usage(
+                    services,
+                    user_id,
+                    credential,
+                    kind="stt",
+                    audio_bytes=len(pcm),
+                    text_chars=len(transcript),
+                    sample_rate=sample_rate,
+                )
+                return transcript
             default_model = SUPPORTED_STT_PROVIDERS[provider]["models"][0]["id"]
             model_id = session.voice_config.stt_model
             if model_id not in {m["id"] for m in SUPPORTED_STT_PROVIDERS[provider]["models"]}:
                 model_id = default_model
-            return transcribe_openai_compatible(
+            transcript = transcribe_openai_compatible(
                 credential,
                 pcm,
                 sample_rate=sample_rate,
@@ -1020,6 +1118,16 @@ def register_live_voice_routes(
                 model_id=model_id,
                 prompt_hint=prompt_hint,
             )
+            record_cloud_voice_usage(
+                services,
+                user_id,
+                credential,
+                kind="stt",
+                audio_bytes=len(pcm),
+                text_chars=len(transcript),
+                sample_rate=sample_rate,
+            )
+            return transcript
         if hint:
             return hint
         raise VoiceEngineError("stt_provider_unsupported", f"O provedor de transcrição {provider!r} ainda não é suportado.")
@@ -1073,7 +1181,7 @@ def register_live_voice_routes(
                 voice_config=VoiceConfig(
                     stt_provider=chosen_prov,
                     stt_model=stt_model,
-                    language=payload.language or "pt-BR",
+                    language=payload.language or "auto",
                 ),
             )
             prompt_hint: str | None = None
@@ -1135,6 +1243,14 @@ def register_live_voice_routes(
                 instructions=instructions,
                 previous_text=previous_text,
             )
+            record_cloud_voice_usage(
+                services,
+                user_id,
+                credential,
+                kind="tts",
+                audio_bytes=len(audio),
+                text_chars=len(text),
+            )
             return audio, rate, encoding
         model_id = session.voice_config.tts_model
         if model_id not in {m["id"] for m in SUPPORTED_TTS_PROVIDERS["openai"]["models"]}:
@@ -1149,6 +1265,14 @@ def register_live_voice_routes(
             instructions=instructions,
             previous_text=previous_text,
         )
+        record_cloud_voice_usage(
+            services,
+            user_id,
+            credential,
+            kind="tts",
+            audio_bytes=len(pcm),
+            text_chars=len(text),
+        )
         return pcm, OPENAI_TTS_SAMPLE_RATE, "pcm16"
 
     @app.websocket("/v1/conversations/{conversation_id}/live")
@@ -1157,8 +1281,69 @@ def register_live_voice_routes(
         websocket: WebSocket,
         conversation_id: str,
     ) -> None:
+        from agentos.api.browser_control_routes import WebSocketAuthError
+        from agentos.api.contracts import ApplicationNotFoundError
+
         user_id: str | None = None
-        if principal_for is not None:
+        chosen_subprotocol: str | None = None
+        if principal_for_websocket is not None:
+            def _call_ws_auth():
+                try:
+                    return principal_for_websocket(websocket, expected_purpose="ws.live_voice")
+                except TypeError:
+                    return principal_for_websocket(websocket)
+
+            try:
+                auth_result = await run_in_threadpool(_call_ws_auth)
+            except WebSocketAuthError as exc:
+                await websocket.close(code=exc.code, reason=exc.reason)
+                return
+            except Exception:
+                await websocket.close(code=4401, reason="unauthorized")
+                return
+
+            if isinstance(auth_result, tuple):
+                principal, chosen_subprotocol = auth_result
+            else:
+                principal, chosen_subprotocol = auth_result, None
+
+            def _authorize_ws() -> str:
+                security = getattr(services, "security", None)
+                if security is not None:
+                    security.validate_csrf(
+                        principal,
+                        websocket.query_params.get("csrf"),
+                        websocket.headers.get("origin"),
+                    )
+                    security.authorize(
+                        principal,
+                        action="conversation.list",
+                        resource_id=conversation_id,
+                        purpose="conversation.live_voice",
+                    )
+                return str(principal.user_id)
+
+            try:
+                user_id = await run_in_threadpool(_authorize_ws)
+            except Exception:
+                await websocket.close(code=4403, reason="forbidden")
+                return
+
+            try:
+                await run_in_threadpool(
+                    _verify_live_voice_conversation_owner,
+                    services,
+                    user_id,
+                    conversation_id,
+                    require_engine=True,
+                )
+            except ApplicationNotFoundError:
+                await websocket.close(code=4404, reason="conversation not found")
+                return
+            except Exception:
+                await websocket.close(code=4403, reason="forbidden")
+                return
+        elif principal_for is not None:
             def _auth_ws() -> str:
                 principal = principal_for(websocket)
                 security = getattr(services, "security", None)
@@ -1174,17 +1359,39 @@ def register_live_voice_routes(
             except Exception:
                 await websocket.close(code=4401)
                 return
-        await websocket.accept()
+
+            try:
+                await run_in_threadpool(
+                    _verify_live_voice_conversation_owner,
+                    services,
+                    user_id,
+                    conversation_id,
+                    require_engine=False,
+                )
+            except ApplicationNotFoundError:
+                await websocket.close(code=4404, reason="conversation not found")
+                return
+            except Exception:
+                await websocket.close(code=4403, reason="forbidden")
+                return
+        await websocket.accept(subprotocol=chosen_subprotocol)
         session = LiveVoiceSession(
             conversation_id=conversation_id,
             hardware_governor=governor,
         )
         hw_profile = await run_in_threadpool(session.hardware_governor.recommend)
+        initial_language = await run_in_threadpool(
+            _resolve_initial_session_language,
+            services,
+            user_id,
+            conversation_id,
+        )
         session.voice_config = VoiceConfig(
             tts_provider=hw_profile.primary_tts_provider,
             tts_model=hw_profile.primary_tts_model,
             stt_provider=hw_profile.recommended_stt_provider,
             stt_model=hw_profile.recommended_stt_model,
+            language=initial_language,
         )
 
         ws_send_lock = asyncio.Lock()

@@ -1,0 +1,1786 @@
+"""SQLAlchemy Core persistence store for Pulse instances, objectives, initiatives, cursors, and events."""
+
+from __future__ import annotations
+
+import base64
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+import json
+import re
+from typing import Any
+import uuid
+
+from sqlalchemy import and_, delete, desc, func, insert, or_, select, update
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import IntegrityError
+
+from agentos.i18n.language import normalize_response_language
+from agentos.persistence.postgres.schema import (
+    projects,
+    pulse_events,
+    pulse_feedback_signals,
+    pulse_initiatives,
+    pulse_instances,
+    pulse_objectives,
+    pulse_observation_cursors,
+    pulse_preference_weights,
+)
+
+from .models import (
+    PulseConflictError,
+    PulseEventRecord,
+    PulseInitiative,
+    PulseInstance,
+    PulseNotFoundError,
+    PulseObjective,
+    PulsePrimaryDeleteError,
+    PulseValidationError,
+    VALID_INITIATIVE_KINDS,
+    VALID_INITIATIVE_STATES,
+    VALID_INITIATIVE_URGENCIES,
+    VALID_MASCOT_FAMILIES,
+    VALID_OBJECTIVE_HORIZONS,
+    VALID_OBJECTIVE_PRIORITIES,
+    VALID_OBJECTIVE_SOURCES,
+    VALID_OBJECTIVE_STATUSES,
+    VALID_PULSE_EVENT_TYPES,
+    VALID_PULSE_STATUSES,
+)
+from .persona import (
+    DEFAULT_DISPLAY_NAME,
+    DEFAULT_MOOD,
+    DEFAULT_TRAITS,
+    MAX_STYLE_NOTES,
+    VALID_BOND_STAGES,
+    clamp_traits,
+    compile_persona_rubric,
+    validate_display_name,
+    validate_style_note,
+)
+from .soul_sync import validate_pulse_slug
+from .templates import get_template, parse_pulse_from_prompt
+
+_UNSET: Any = object()
+_NON_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
+_PENDING_INITIATIVE_STATES = ("evaluating", "running", "awaiting_approval", "ready")
+
+
+def _utcnow(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(UTC)
+    return now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+
+
+def _db_dt(engine: Engine, value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    utc_val = _utcnow(value)
+    if engine.dialect.name == "sqlite":
+        return utc_val.replace(tzinfo=None)
+    return utc_val
+
+
+def _ensure_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _loads_json_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                return loaded
+        except ValueError:
+            pass
+    return {}
+
+
+def _loads_json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                return loaded
+        except ValueError:
+            pass
+    return []
+
+
+def _dumps_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _slugify(value: str) -> str:
+    lowered = str(value or "").strip().lower()
+    slug = _NON_SLUG_RE.sub("-", lowered).strip("-_")
+    if not slug or not slug[0].isalnum():
+        slug = f"pulse-{uuid.uuid4().hex[:6]}"
+    return slug[:56].rstrip("-_") or f"pulse-{uuid.uuid4().hex[:6]}"
+
+
+def _encode_feed_cursor(created_at: datetime, initiative_id: str) -> str:
+    payload = _dumps_json({"created_at": _utcnow(created_at).isoformat(), "initiative_id": initiative_id})
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
+
+
+def _decode_feed_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+        data = json.loads(raw)
+        created_at = _ensure_utc(datetime.fromisoformat(str(data["created_at"])))
+        initiative_id = str(data["initiative_id"]).strip()
+        if created_at is None or not initiative_id:
+            raise ValueError("missing fields")
+        return created_at, initiative_id
+    except Exception as exc:  # noqa: BLE001
+        raise PulseValidationError(f"Invalid feed cursor: {cursor!r}") from exc
+
+
+def _notify_user_activity(user_id: str) -> None:
+    try:
+        from agentos.events.signal_bus import get_activity_signal_bus
+
+        get_activity_signal_bus().notify(f"user:{user_id}")
+    except Exception:  # noqa: BLE001 - notification failure never breaks persistence
+        pass
+
+
+class PulseStore:
+    """Profile-isolated persistence layer for Pulse instances, objectives, initiatives, and audit events."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    # ------------------------------------------------------------------
+    # Row hydration helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_instance(
+        row: Mapping[str, Any],
+        *,
+        pending_initiatives_count: int = 0,
+        active_objectives_count: int = 0,
+        suggested_objectives_count: int = 0,
+    ) -> PulseInstance:
+        traits = clamp_traits(_loads_json_dict(row.get("traits_json")))
+        style_notes = tuple(str(n) for n in _loads_json_list(row.get("style_notes_json")) if isinstance(n, str))
+        scoped_projects = tuple(
+            str(pid) for pid in _loads_json_list(row.get("scoped_project_ids_json")) if isinstance(pid, str) and pid
+        )
+        mascot_config = _loads_json_dict(row.get("mascot_config_json"))
+        raw_quiet = row.get("quiet_hours_json")
+        quiet_hours = _loads_json_dict(raw_quiet) if raw_quiet is not None else None
+        return PulseInstance(
+            pulse_id=str(row["pulse_id"]),
+            user_id=str(row["user_id"]),
+            slug=str(row["slug"]),
+            is_primary=bool(row.get("is_primary")),
+            display_name=str(row.get("display_name") or DEFAULT_DISPLAY_NAME),
+            user_nickname=str(row["user_nickname"]) if row.get("user_nickname") else None,
+            response_language=str(row["response_language"]) if row.get("response_language") else None,
+            template_id=str(row["template_id"]) if row.get("template_id") else None,
+            role_summary=str(row["role_summary"]) if row.get("role_summary") else None,
+            status=str(row.get("status") or "active"),
+            autonomy_level=int(row.get("autonomy_level") if row.get("autonomy_level") is not None else 2),
+            mascot_family=str(row.get("mascot_family") or "orb"),
+            mascot_preset=str(row.get("mascot_preset") or "aura"),
+            mascot_config=mascot_config,
+            traits=traits,
+            bond_stage=str(row.get("bond_stage") or "buddy"),
+            affinity_score=float(row.get("affinity_score") if row.get("affinity_score") is not None else 25.0),
+            current_mood=str(row.get("current_mood") or DEFAULT_MOOD),
+            style_notes=style_notes,
+            compiled_rubric=str(row.get("compiled_rubric") or ""),
+            interaction_count=int(row.get("interaction_count") or 0),
+            soul_sha256=str(row["soul_sha256"]) if row.get("soul_sha256") else None,
+            scoped_project_ids=scoped_projects,
+            reflection_provider=str(row["reflection_provider"]) if row.get("reflection_provider") else None,
+            reflection_model_id=str(row["reflection_model_id"]) if row.get("reflection_model_id") else None,
+            daily_token_budget=int(
+                row.get("daily_token_budget") if row.get("daily_token_budget") is not None else 250_000
+            ),
+            tokens_used_today=int(row.get("tokens_used_today") or 0),
+            tokens_usage_date=str(row["tokens_usage_date"]) if row.get("tokens_usage_date") else None,
+            check_interval_minutes=int(
+                row.get("check_interval_minutes") if row.get("check_interval_minutes") is not None else 15
+            ),
+            deep_reflect_hours=int(
+                row.get("deep_reflect_hours") if row.get("deep_reflect_hours") is not None else 6
+            ),
+            quiet_hours=quiet_hours,
+            primary_conversation_id=(
+                str(row["primary_conversation_id"]) if row.get("primary_conversation_id") else None
+            ),
+            cycle_lease_owner=str(row["cycle_lease_owner"]) if row.get("cycle_lease_owner") else None,
+            cycle_lease_until=_ensure_utc(row.get("cycle_lease_until")),
+            created_at=_ensure_utc(row.get("created_at")),
+            updated_at=_ensure_utc(row.get("updated_at")),
+            last_observed_at=_ensure_utc(row.get("last_observed_at")),
+            last_reflected_at=_ensure_utc(row.get("last_reflected_at")),
+            last_deep_reflected_at=_ensure_utc(row.get("last_deep_reflected_at")),
+            pending_initiatives_count=pending_initiatives_count,
+            active_objectives_count=active_objectives_count,
+            suggested_objectives_count=suggested_objectives_count,
+        )
+
+    @staticmethod
+    def _row_to_objective(row: Mapping[str, Any]) -> PulseObjective:
+        return PulseObjective(
+            objective_id=str(row["objective_id"]),
+            user_id=str(row["user_id"]),
+            pulse_id=str(row["pulse_id"]),
+            project_id=str(row["project_id"]) if row.get("project_id") else None,
+            title=str(row["title"]),
+            description=str(row.get("description") or ""),
+            source_kind=str(row.get("source_kind") or "declared"),
+            source_conversation_id=(
+                str(row["source_conversation_id"]) if row.get("source_conversation_id") else None
+            ),
+            tainted=bool(row.get("tainted")),
+            status=str(row.get("status") or "active"),
+            priority=str(row.get("priority") or "normal"),
+            horizon=str(row.get("horizon") or "mid_term"),
+            autonomy_override=(
+                int(row["autonomy_override"]) if row.get("autonomy_override") is not None else None
+            ),
+            freshness_score=float(row.get("freshness_score") if row.get("freshness_score") is not None else 1.0),
+            last_signal_at=_ensure_utc(row.get("last_signal_at")),
+            target_date=_ensure_utc(row.get("target_date")),
+            created_at=_ensure_utc(row.get("created_at")),
+            updated_at=_ensure_utc(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_initiative(row: Mapping[str, Any]) -> PulseInitiative:
+        raw_scores = _loads_json_dict(row.get("scores_json"))
+        scores: dict[str, float] = {}
+        for k, v in raw_scores.items():
+            try:
+                scores[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+        agents = tuple(str(a) for a in _loads_json_list(row.get("agents_involved_json")) if isinstance(a, str))
+        tags = tuple(str(t) for t in _loads_json_list(row.get("topic_tags_json")) if isinstance(t, str))
+        actions = tuple(
+            dict(a) for a in _loads_json_list(row.get("actions_schema_json")) if isinstance(a, Mapping)
+        )
+        return PulseInitiative(
+            initiative_id=str(row["initiative_id"]),
+            user_id=str(row["user_id"]),
+            pulse_id=str(row["pulse_id"]),
+            objective_id=str(row["objective_id"]) if row.get("objective_id") else None,
+            project_id=str(row["project_id"]) if row.get("project_id") else None,
+            kind=str(row["kind"]),
+            state=str(row.get("state") or "evaluating"),
+            urgency=str(row.get("urgency") or "normal"),
+            title=str(row["title"]),
+            summary_markdown=str(row.get("summary_markdown") or ""),
+            why_now=str(row.get("why_now") or ""),
+            dedupe_key=str(row["dedupe_key"]),
+            scores=scores,
+            composite_score=float(row.get("composite_score") or 0.0),
+            orchestrated_conversation_id=(
+                str(row["orchestrated_conversation_id"]) if row.get("orchestrated_conversation_id") else None
+            ),
+            worktree_branch=str(row["worktree_branch"]) if row.get("worktree_branch") else None,
+            agents_involved=agents,
+            topic_tags=tags,
+            tokens_spent=int(row.get("tokens_spent") or 0),
+            tainted=bool(row.get("tainted")),
+            actions_schema=actions,
+            resolved_via=str(row["resolved_via"]) if row.get("resolved_via") else None,
+            resolved_at=_ensure_utc(row.get("resolved_at")),
+            snoozed_until=_ensure_utc(row.get("snoozed_until")),
+            created_at=_ensure_utc(row.get("created_at")),
+            updated_at=_ensure_utc(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_event(row: Mapping[str, Any]) -> PulseEventRecord:
+        return PulseEventRecord(
+            id=int(row["id"]),
+            user_id=str(row["user_id"]),
+            pulse_id=str(row["pulse_id"]),
+            event_type=str(row["event_type"]),
+            payload=_loads_json_dict(row.get("payload_json")),
+            created_at=_ensure_utc(row.get("created_at")),
+        )
+
+    # ------------------------------------------------------------------
+    # Validation helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_user_id(user_id: str) -> str:
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise PulseValidationError("user_id must not be empty")
+        return uid
+
+    def _validate_owned_projects(self, conn: Connection, user_id: str, project_ids: Sequence[str]) -> tuple[str, ...]:
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw_pid in project_ids:
+            pid = str(raw_pid or "").strip()
+            if not pid:
+                continue
+            if pid not in seen:
+                seen.add(pid)
+                cleaned.append(pid)
+        if not cleaned:
+            return ()
+        rows = conn.execute(
+            select(projects.c.project_id).where(
+                projects.c.user_id == user_id,
+                projects.c.archived_at.is_(None),
+                projects.c.project_id.in_(cleaned),
+            )
+        ).scalars().all()
+        found = {str(r) for r in rows}
+        missing = [pid for pid in cleaned if pid not in found]
+        if missing:
+            raise PulseNotFoundError(f"Project not found or not accessible for profile: {missing[0]}")
+        return tuple(cleaned)
+
+    def _require_pulse_row(self, conn: Connection, user_id: str, pulse_id: str) -> Mapping[str, Any]:
+        row = (
+            conn.execute(
+                select(pulse_instances).where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    pulse_instances.c.user_id == user_id,
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise PulseNotFoundError(f"Pulse not found: {pulse_id}")
+        return row
+
+    def _unique_slug_in_conn(self, conn: Connection, user_id: str, base_slug: str, *, explicit: bool) -> str:
+        clean = validate_pulse_slug(base_slug)
+        if explicit:
+            if clean == "main":
+                raise PulseConflictError("Slug 'main' is reserved for the primary Pulse")
+            exists = conn.execute(
+                select(pulse_instances.c.pulse_id).where(
+                    pulse_instances.c.user_id == user_id,
+                    pulse_instances.c.slug == clean,
+                )
+            ).scalar()
+            if exists is not None:
+                raise PulseConflictError(f"Pulse slug already exists: {clean}")
+            return clean
+
+        candidate = "extra" if clean == "main" else clean
+        existing = {
+            str(s)
+            for s in conn.execute(
+                select(pulse_instances.c.slug).where(pulse_instances.c.user_id == user_id)
+            ).scalars().all()
+        }
+        if candidate not in existing:
+            return candidate
+        for idx in range(2, 10_000):
+            suffix = f"-{idx}"
+            trimmed = candidate[: 63 - len(suffix)].rstrip("-_") or "pulse"
+            next_slug = f"{trimmed}{suffix}"
+            if next_slug not in existing:
+                return validate_pulse_slug(next_slug)
+        return validate_pulse_slug(f"pulse-{uuid.uuid4().hex[:8]}")
+
+    # ------------------------------------------------------------------
+    # Pulse instances CRUD
+    # ------------------------------------------------------------------
+
+    def get_primary(self, user_id: str) -> PulseInstance | None:
+        uid = self._validate_user_id(user_id)
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_instances).where(
+                        pulse_instances.c.user_id == uid,
+                        pulse_instances.c.is_primary.is_(True),
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            return self._row_to_instance(row) if row is not None else None
+
+    def ensure_primary(self, user_id: str) -> PulseInstance:
+        """Idempotently ensure and return the user's primary Pulse (handles partial-index races)."""
+        uid = self._validate_user_id(user_id)
+        existing = self.get_primary(uid)
+        if existing is not None:
+            return existing
+
+        template = get_template("personal")
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
+        traits = clamp_traits(DEFAULT_TRAITS)
+        rubric = compile_persona_rubric(
+            traits,
+            "buddy",
+            (),
+            display_name=DEFAULT_DISPLAY_NAME,
+            role_summary=template.role_summary,
+        )
+        pulse_id = f"pulse_{uuid.uuid4().hex[:20]}"
+
+        try:
+            with self._engine.begin() as conn:
+                conn.execute(
+                    insert(pulse_instances).values(
+                        pulse_id=pulse_id,
+                        user_id=uid,
+                        slug="main",
+                        is_primary=True,
+                        display_name=DEFAULT_DISPLAY_NAME,
+                        user_nickname=None,
+                        response_language=None,
+                        template_id="personal",
+                        role_summary=template.role_summary,
+                        status="active",
+                        autonomy_level=template.autonomy_level,
+                        mascot_family=template.mascot_family,
+                        mascot_preset=template.mascot_preset,
+                        mascot_config_json=_dumps_json(template.mascot_config),
+                        traits_json=_dumps_json(traits),
+                        bond_stage="buddy",
+                        affinity_score=25.0,
+                        current_mood=DEFAULT_MOOD,
+                        style_notes_json="[]",
+                        compiled_rubric=rubric,
+                        interaction_count=0,
+                        soul_sha256=None,
+                        scoped_project_ids_json="[]",
+                        reflection_provider=None,
+                        reflection_model_id=None,
+                        daily_token_budget=template.daily_token_budget,
+                        tokens_used_today=0,
+                        tokens_usage_date=now.strftime("%Y-%m-%d"),
+                        check_interval_minutes=template.check_interval_minutes,
+                        deep_reflect_hours=template.deep_reflect_hours,
+                        quiet_hours_json=None,
+                        primary_conversation_id=None,
+                        cycle_lease_owner=None,
+                        cycle_lease_until=None,
+                        created_at=now_db,
+                        updated_at=now_db,
+                        last_observed_at=None,
+                        last_reflected_at=None,
+                        last_deep_reflected_at=None,
+                    )
+                )
+        except IntegrityError:
+            raced = self.get_primary(uid)
+            if raced is not None:
+                return raced
+            raise
+
+        created = self.get_primary(uid)
+        assert created is not None
+        return created
+
+    def list_pulses(self, user_id: str) -> list[PulseInstance]:
+        """List all Pulse instances for ``user_id``, primary first, with live initiative/objective counts."""
+        uid = self._validate_user_id(user_id)
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(pulse_instances)
+                    .where(pulse_instances.c.user_id == uid)
+                    .order_by(desc(pulse_instances.c.is_primary), pulse_instances.c.created_at.asc())
+                )
+                .mappings()
+                .all()
+            )
+            if not rows:
+                return []
+
+            pulse_ids = [str(r["pulse_id"]) for r in rows]
+
+            pending_counts = {
+                str(r[0]): int(r[1])
+                for r in conn.execute(
+                    select(pulse_initiatives.c.pulse_id, func.count())
+                    .where(
+                        pulse_initiatives.c.user_id == uid,
+                        pulse_initiatives.c.pulse_id.in_(pulse_ids),
+                        pulse_initiatives.c.state.in_(_PENDING_INITIATIVE_STATES),
+                    )
+                    .group_by(pulse_initiatives.c.pulse_id)
+                ).all()
+            }
+
+            obj_rows = conn.execute(
+                select(pulse_objectives.c.pulse_id, pulse_objectives.c.status, func.count())
+                .where(
+                    pulse_objectives.c.user_id == uid,
+                    pulse_objectives.c.pulse_id.in_(pulse_ids),
+                    pulse_objectives.c.status.in_(("active", "suggested")),
+                )
+                .group_by(pulse_objectives.c.pulse_id, pulse_objectives.c.status)
+            ).all()
+            active_obj_counts: dict[str, int] = {}
+            suggested_obj_counts: dict[str, int] = {}
+            for pid, status, cnt in obj_rows:
+                if status == "active":
+                    active_obj_counts[str(pid)] = int(cnt)
+                elif status == "suggested":
+                    suggested_obj_counts[str(pid)] = int(cnt)
+
+            return [
+                self._row_to_instance(
+                    r,
+                    pending_initiatives_count=pending_counts.get(str(r["pulse_id"]), 0),
+                    active_objectives_count=active_obj_counts.get(str(r["pulse_id"]), 0),
+                    suggested_objectives_count=suggested_obj_counts.get(str(r["pulse_id"]), 0),
+                )
+                for r in rows
+            ]
+
+    def get_pulse(self, user_id: str, pulse_id: str) -> PulseInstance:
+        uid = self._validate_user_id(user_id)
+        with self._engine.connect() as conn:
+            row = self._require_pulse_row(conn, uid, pulse_id)
+            return self._row_to_instance(row)
+
+    def get_pulse_by_conversation(self, user_id: str, conversation_id: str) -> PulseInstance | None:
+        uid = self._validate_user_id(user_id)
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            return None
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_instances).where(
+                        pulse_instances.c.user_id == uid,
+                        pulse_instances.c.primary_conversation_id == cid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            return self._row_to_instance(row) if row is not None else None
+
+    def create_extra_pulse(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        slug: str | None = None,
+        template_id: str | None = None,
+        from_prompt: str | None = None,
+        role_summary: str | None = None,
+        response_language: str | None = None,
+        user_nickname: str | None = None,
+        autonomy_level: int | None = None,
+        mascot_family: str | None = None,
+        mascot_preset: str | None = None,
+        mascot_config: Mapping[str, Any] | None = None,
+        traits: Mapping[str, float] | None = None,
+        scoped_project_ids: Sequence[str] = (),
+        daily_token_budget: int | None = None,
+        check_interval_minutes: int | None = None,
+        deep_reflect_hours: int | None = None,
+        quiet_hours: Mapping[str, Any] | None = None,
+        reflection_provider: str | None = None,
+        reflection_model_id: str | None = None,
+    ) -> PulseInstance:
+        """Create an Extra Pulse instance with strict project ownership validation and optional ``from_prompt``."""
+        uid = self._validate_user_id(user_id)
+        parsed_prompt = parse_pulse_from_prompt(from_prompt) if from_prompt is not None and str(from_prompt).strip() else None
+
+        resolved_template_id = template_id or (parsed_prompt.template_id if parsed_prompt is not None else None)
+        template = get_template(resolved_template_id) if resolved_template_id is not None else get_template("personal")
+
+        raw_name = display_name or (parsed_prompt.display_name if parsed_prompt is not None else template.display_name_default)
+        try:
+            clean_name = validate_display_name(raw_name)
+        except ValueError as exc:
+            raise PulseValidationError(str(exc)) from exc
+
+        clean_nickname: str | None = None
+        if user_nickname is not None and str(user_nickname).strip():
+            try:
+                clean_nickname = validate_display_name(user_nickname, allow_blank=True) or None
+            except ValueError as exc:
+                raise PulseValidationError(str(exc)) from exc
+
+        clean_role = (
+            str(role_summary).strip()[:280]
+            if role_summary is not None and str(role_summary).strip()
+            else (parsed_prompt.role_summary if parsed_prompt is not None else template.role_summary)
+        )
+        clean_lang = normalize_response_language(response_language) if response_language is not None else None
+
+        resolved_autonomy = template.autonomy_level if autonomy_level is None else int(autonomy_level)
+        if not (0 <= resolved_autonomy <= 4):
+            raise PulseValidationError("autonomy_level must be between 0 and 4")
+
+        resolved_family = str(mascot_family or template.mascot_family).strip().lower()
+        if resolved_family not in VALID_MASCOT_FAMILIES:
+            raise PulseValidationError(f"Invalid mascot_family: {mascot_family!r}")
+        resolved_preset = str(mascot_preset or template.mascot_preset).strip()[:48] or template.mascot_preset
+        resolved_mascot_cfg = dict(template.mascot_config)
+        if isinstance(mascot_config, Mapping):
+            resolved_mascot_cfg.update(mascot_config)
+
+        resolved_budget = template.daily_token_budget if daily_token_budget is None else int(daily_token_budget)
+        if resolved_budget < 0:
+            raise PulseValidationError("daily_token_budget must be >= 0")
+
+        resolved_interval = template.check_interval_minutes if check_interval_minutes is None else int(check_interval_minutes)
+        if resolved_interval < 15:
+            raise PulseValidationError("check_interval_minutes must be >= 15")
+
+        resolved_deep = template.deep_reflect_hours if deep_reflect_hours is None else int(deep_reflect_hours)
+        if resolved_deep < 1:
+            raise PulseValidationError("deep_reflect_hours must be >= 1")
+
+        merged_traits = dict(template.traits)
+        if isinstance(traits, Mapping):
+            merged_traits.update(traits)
+        clamped_traits = clamp_traits(merged_traits)
+
+        rubric = compile_persona_rubric(
+            clamped_traits,
+            "buddy",
+            (),
+            display_name=clean_name,
+            user_nickname=clean_nickname or "",
+            response_language=clean_lang or "auto",
+            role_summary=clean_role,
+        )
+
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
+        pulse_id = f"pulse_{uuid.uuid4().hex[:20]}"
+
+        with self._engine.begin() as conn:
+            validated_projects = self._validate_owned_projects(conn, uid, scoped_project_ids)
+            resolved_slug = self._unique_slug_in_conn(
+                conn,
+                uid,
+                slug if slug is not None else _slugify(clean_name),
+                explicit=slug is not None,
+            )
+            conn.execute(
+                insert(pulse_instances).values(
+                    pulse_id=pulse_id,
+                    user_id=uid,
+                    slug=resolved_slug,
+                    is_primary=False,
+                    display_name=clean_name,
+                    user_nickname=clean_nickname,
+                    response_language=clean_lang,
+                    template_id=resolved_template_id,
+                    role_summary=clean_role,
+                    status="active",
+                    autonomy_level=resolved_autonomy,
+                    mascot_family=resolved_family,
+                    mascot_preset=resolved_preset,
+                    mascot_config_json=_dumps_json(resolved_mascot_cfg),
+                    traits_json=_dumps_json(clamped_traits),
+                    bond_stage="buddy",
+                    affinity_score=25.0,
+                    current_mood=DEFAULT_MOOD,
+                    style_notes_json="[]",
+                    compiled_rubric=rubric,
+                    interaction_count=0,
+                    soul_sha256=None,
+                    scoped_project_ids_json=_dumps_json(list(validated_projects)),
+                    reflection_provider=str(reflection_provider).strip()[:64] if reflection_provider else None,
+                    reflection_model_id=str(reflection_model_id).strip()[:128] if reflection_model_id else None,
+                    daily_token_budget=resolved_budget,
+                    tokens_used_today=0,
+                    tokens_usage_date=now.strftime("%Y-%m-%d"),
+                    check_interval_minutes=resolved_interval,
+                    deep_reflect_hours=resolved_deep,
+                    quiet_hours_json=_dumps_json(dict(quiet_hours)) if isinstance(quiet_hours, Mapping) else None,
+                    primary_conversation_id=None,
+                    cycle_lease_owner=None,
+                    cycle_lease_until=None,
+                    created_at=now_db,
+                    updated_at=now_db,
+                    last_observed_at=None,
+                    last_reflected_at=None,
+                    last_deep_reflected_at=None,
+                )
+            )
+            if parsed_prompt is not None:
+                objective_id = f"obj_{uuid.uuid4().hex[:20]}"
+                conn.execute(
+                    insert(pulse_objectives).values(
+                        objective_id=objective_id,
+                        user_id=uid,
+                        pulse_id=pulse_id,
+                        project_id=validated_projects[0] if len(validated_projects) == 1 else None,
+                        title=parsed_prompt.initial_objective_title,
+                        description=parsed_prompt.initial_objective_description,
+                        source_kind="declared",
+                        source_conversation_id=None,
+                        tainted=False,
+                        status="active",
+                        priority="normal",
+                        horizon="mid_term",
+                        autonomy_override=None,
+                        freshness_score=1.0,
+                        last_signal_at=now_db,
+                        target_date=None,
+                        created_at=now_db,
+                        updated_at=now_db,
+                    )
+                )
+
+        return self.get_pulse(uid, pulse_id)
+
+    def update_pulse(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        display_name: str | None = _UNSET,
+        user_nickname: str | None = _UNSET,
+        response_language: str | None = _UNSET,
+        role_summary: str | None = _UNSET,
+        status: str = _UNSET,
+        autonomy_level: int = _UNSET,
+        mascot_family: str = _UNSET,
+        mascot_preset: str = _UNSET,
+        mascot_config: Mapping[str, Any] = _UNSET,
+        traits: Mapping[str, float] = _UNSET,
+        bond_stage: str = _UNSET,
+        affinity_score: float = _UNSET,
+        current_mood: str = _UNSET,
+        style_notes: Sequence[str] = _UNSET,
+        interaction_count: int = _UNSET,
+        soul_sha256: str | None = _UNSET,
+        scoped_project_ids: Sequence[str] = _UNSET,
+        reflection_provider: str | None = _UNSET,
+        reflection_model_id: str | None = _UNSET,
+        daily_token_budget: int = _UNSET,
+        check_interval_minutes: int = _UNSET,
+        deep_reflect_hours: int = _UNSET,
+        quiet_hours: Mapping[str, Any] | None = _UNSET,
+        primary_conversation_id: str | None = _UNSET,
+        last_observed_at: datetime | None = _UNSET,
+        last_reflected_at: datetime | None = _UNSET,
+        last_deep_reflected_at: datetime | None = _UNSET,
+    ) -> PulseInstance:
+        """Update fields of an owned Pulse instance with validation, rubric recompilation, and status events."""
+        uid = self._validate_user_id(user_id)
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
+        status_changed: tuple[str, str] | None = None
+
+        with self._engine.begin() as conn:
+            row = self._require_pulse_row(conn, uid, pulse_id)
+            current = self._row_to_instance(row)
+            values: dict[str, Any] = {"updated_at": now_db}
+
+            new_name = current.display_name
+            if display_name is not _UNSET:
+                try:
+                    new_name = validate_display_name(str(display_name or ""))
+                except ValueError as exc:
+                    raise PulseValidationError(str(exc)) from exc
+                values["display_name"] = new_name
+
+            new_nickname = current.user_nickname
+            if user_nickname is not _UNSET:
+                if user_nickname is None or not str(user_nickname).strip():
+                    new_nickname = None
+                else:
+                    try:
+                        new_nickname = validate_display_name(str(user_nickname), allow_blank=True) or None
+                    except ValueError as exc:
+                        raise PulseValidationError(str(exc)) from exc
+                values["user_nickname"] = new_nickname
+
+            new_lang = current.response_language
+            if response_language is not _UNSET:
+                if response_language is None or not str(response_language).strip():
+                    new_lang = None
+                else:
+                    new_lang = normalize_response_language(str(response_language))
+                values["response_language"] = new_lang
+
+            new_role = current.role_summary
+            if role_summary is not _UNSET:
+                new_role = str(role_summary).strip()[:280] if role_summary is not None and str(role_summary).strip() else None
+                values["role_summary"] = new_role
+
+            if status is not _UNSET:
+                clean_status = str(status).strip().lower()
+                if clean_status not in VALID_PULSE_STATUSES:
+                    raise PulseValidationError(f"Invalid pulse status: {status!r}")
+                values["status"] = clean_status
+                if clean_status != current.status:
+                    status_changed = (current.status, clean_status)
+
+            if autonomy_level is not _UNSET:
+                level = int(autonomy_level)
+                if not (0 <= level <= 4):
+                    raise PulseValidationError("autonomy_level must be between 0 and 4")
+                values["autonomy_level"] = level
+
+            if mascot_family is not _UNSET:
+                clean_family = str(mascot_family).strip().lower()
+                if clean_family not in VALID_MASCOT_FAMILIES:
+                    raise PulseValidationError(f"Invalid mascot_family: {mascot_family!r}")
+                values["mascot_family"] = clean_family
+
+            if mascot_preset is not _UNSET:
+                clean_preset = str(mascot_preset or "").strip()[:48]
+                if not clean_preset:
+                    raise PulseValidationError("mascot_preset must not be blank")
+                values["mascot_preset"] = clean_preset
+
+            if mascot_config is not _UNSET:
+                values["mascot_config_json"] = _dumps_json(dict(mascot_config or {}))
+
+            new_traits = current.traits
+            if traits is not _UNSET:
+                merged = dict(current.traits)
+                merged.update(traits)
+                new_traits = clamp_traits(merged)
+                values["traits_json"] = _dumps_json(new_traits)
+
+            new_stage = current.bond_stage
+            if bond_stage is not _UNSET:
+                clean_stage = str(bond_stage).strip()
+                if clean_stage not in VALID_BOND_STAGES:
+                    raise PulseValidationError(f"Invalid bond_stage: {bond_stage!r}")
+                new_stage = clean_stage
+                values["bond_stage"] = new_stage
+
+            if affinity_score is not _UNSET:
+                values["affinity_score"] = round(max(0.0, min(100.0, float(affinity_score))), 2)
+
+            if current_mood is not _UNSET:
+                clean_mood = str(current_mood or "").strip()[:32]
+                if clean_mood:
+                    values["current_mood"] = clean_mood
+
+            new_notes = list(current.style_notes)
+            if style_notes is not _UNSET:
+                validated: list[str] = []
+                for note in style_notes:
+                    try:
+                        cleaned_note = validate_style_note(note)
+                    except ValueError as exc:
+                        raise PulseValidationError(str(exc)) from exc
+                    if cleaned_note not in validated:
+                        validated.append(cleaned_note)
+                new_notes = validated[-MAX_STYLE_NOTES:]
+                values["style_notes_json"] = _dumps_json(new_notes)
+
+            if interaction_count is not _UNSET:
+                values["interaction_count"] = max(0, int(interaction_count))
+
+            if soul_sha256 is not _UNSET:
+                values["soul_sha256"] = str(soul_sha256).strip()[:64] if soul_sha256 else None
+
+            if scoped_project_ids is not _UNSET:
+                validated_projects = self._validate_owned_projects(conn, uid, scoped_project_ids)
+                values["scoped_project_ids_json"] = _dumps_json(list(validated_projects))
+
+            if reflection_provider is not _UNSET:
+                values["reflection_provider"] = str(reflection_provider).strip()[:64] if reflection_provider else None
+
+            if reflection_model_id is not _UNSET:
+                values["reflection_model_id"] = str(reflection_model_id).strip()[:128] if reflection_model_id else None
+
+            if daily_token_budget is not _UNSET:
+                budget = int(daily_token_budget)
+                if budget < 0:
+                    raise PulseValidationError("daily_token_budget must be >= 0")
+                values["daily_token_budget"] = budget
+
+            if check_interval_minutes is not _UNSET:
+                interval = int(check_interval_minutes)
+                if interval < 15:
+                    raise PulseValidationError("check_interval_minutes must be >= 15")
+                values["check_interval_minutes"] = interval
+
+            if deep_reflect_hours is not _UNSET:
+                hours = int(deep_reflect_hours)
+                if hours < 1:
+                    raise PulseValidationError("deep_reflect_hours must be >= 1")
+                values["deep_reflect_hours"] = hours
+
+            if quiet_hours is not _UNSET:
+                values["quiet_hours_json"] = _dumps_json(dict(quiet_hours)) if isinstance(quiet_hours, Mapping) else None
+
+            if primary_conversation_id is not _UNSET:
+                values["primary_conversation_id"] = (
+                    str(primary_conversation_id).strip()[:255] if primary_conversation_id else None
+                )
+
+            if last_observed_at is not _UNSET:
+                values["last_observed_at"] = _db_dt(self._engine, last_observed_at)
+            if last_reflected_at is not _UNSET:
+                values["last_reflected_at"] = _db_dt(self._engine, last_reflected_at)
+            if last_deep_reflected_at is not _UNSET:
+                values["last_deep_reflected_at"] = _db_dt(self._engine, last_deep_reflected_at)
+
+            values["compiled_rubric"] = compile_persona_rubric(
+                new_traits,
+                new_stage,
+                new_notes,
+                display_name=new_name,
+                user_nickname=new_nickname or "",
+                response_language=new_lang or "auto",
+                role_summary=new_role,
+            )
+
+            conn.execute(
+                update(pulse_instances)
+                .where(pulse_instances.c.pulse_id == pulse_id, pulse_instances.c.user_id == uid)
+                .values(**values)
+            )
+
+        if status_changed is not None:
+            old_status, new_status = status_changed
+            self.emit_event(
+                uid,
+                pulse_id,
+                "pulse.status.changed",
+                {"from": old_status, "to": new_status},
+            )
+
+        return self.get_pulse(uid, pulse_id)
+
+    def delete_pulse(self, user_id: str, pulse_id: str) -> None:
+        """Delete an Extra Pulse instance. Raises ``PulsePrimaryDeleteError`` for the primary Pulse."""
+        uid = self._validate_user_id(user_id)
+        with self._engine.begin() as conn:
+            row = self._require_pulse_row(conn, uid, pulse_id)
+            if bool(row.get("is_primary")):
+                raise PulsePrimaryDeleteError("The primary Pulse cannot be deleted")
+            # Explicit child cleanup ensures consistent behavior even if SQLite foreign_keys PRAGMA is OFF.
+            conn.execute(delete(pulse_preference_weights).where(pulse_preference_weights.c.pulse_id == pulse_id))
+            conn.execute(delete(pulse_feedback_signals).where(pulse_feedback_signals.c.pulse_id == pulse_id))
+            conn.execute(delete(pulse_observation_cursors).where(pulse_observation_cursors.c.pulse_id == pulse_id))
+            conn.execute(delete(pulse_initiatives).where(pulse_initiatives.c.pulse_id == pulse_id))
+            conn.execute(delete(pulse_objectives).where(pulse_objectives.c.pulse_id == pulse_id))
+            conn.execute(
+                delete(pulse_instances).where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    pulse_instances.c.user_id == uid,
+                )
+            )
+
+    # ------------------------------------------------------------------
+    # Daily token budget tracking
+    # ------------------------------------------------------------------
+
+    def remaining_daily_tokens(
+        self,
+        user_id: str,
+        pulse_id: str,
+        now: datetime | None = None,
+    ) -> int:
+        instance = self.get_pulse(user_id, pulse_id)
+        today = _utcnow(now).strftime("%Y-%m-%d")
+        used = instance.tokens_used_today if instance.tokens_usage_date == today else 0
+        return max(0, int(instance.daily_token_budget) - int(used))
+
+    def record_tokens_spent(
+        self,
+        user_id: str,
+        pulse_id: str,
+        tokens: int,
+        now: datetime | None = None,
+    ) -> PulseInstance:
+        """Accumulate daily token usage (resetting on UTC date rollover) and transition to ``quota_limited`` at cap."""
+        uid = self._validate_user_id(user_id)
+        spent = max(0, int(tokens))
+        utc_now = _utcnow(now)
+        today = utc_now.strftime("%Y-%m-%d")
+        now_db = _db_dt(self._engine, utc_now)
+        status_changed: tuple[str, str] | None = None
+
+        with self._engine.begin() as conn:
+            row = self._require_pulse_row(conn, uid, pulse_id)
+            current = self._row_to_instance(row)
+            base_used = current.tokens_used_today if current.tokens_usage_date == today else 0
+            new_used = base_used + spent
+            values: dict[str, Any] = {
+                "tokens_used_today": new_used,
+                "tokens_usage_date": today,
+                "updated_at": now_db,
+            }
+            if new_used >= current.daily_token_budget and current.status != "quota_limited":
+                values["status"] = "quota_limited"
+                status_changed = (current.status, "quota_limited")
+            elif (
+                current.tokens_usage_date != today
+                and new_used < current.daily_token_budget
+                and current.status == "quota_limited"
+            ):
+                values["status"] = "active"
+                status_changed = (current.status, "active")
+
+            conn.execute(
+                update(pulse_instances)
+                .where(pulse_instances.c.pulse_id == pulse_id, pulse_instances.c.user_id == uid)
+                .values(**values)
+            )
+
+        if status_changed is not None:
+            self.emit_event(
+                uid,
+                pulse_id,
+                "pulse.status.changed",
+                {"from": status_changed[0], "to": status_changed[1], "reason": "daily_token_budget"},
+            )
+        return self.get_pulse(uid, pulse_id)
+
+    # ------------------------------------------------------------------
+    # Atomic cycle lease
+    # ------------------------------------------------------------------
+
+    def acquire_cycle_lease(
+        self,
+        pulse_id: str,
+        owner: str,
+        *,
+        ttl_seconds: int = 180,
+        now: datetime | None = None,
+    ) -> bool:
+        clean_owner = str(owner or "").strip()[:64]
+        if not clean_owner:
+            raise PulseValidationError("lease owner must not be blank")
+        utc_now = _utcnow(now)
+        expires = utc_now + timedelta(seconds=max(1, int(ttl_seconds)))
+        now_db = _db_dt(self._engine, utc_now)
+        exp_db = _db_dt(self._engine, expires)
+
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(pulse_instances)
+                .where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    or_(
+                        pulse_instances.c.cycle_lease_until.is_(None),
+                        pulse_instances.c.cycle_lease_until < now_db,
+                    ),
+                )
+                .values(
+                    cycle_lease_owner=clean_owner,
+                    cycle_lease_until=exp_db,
+                    updated_at=now_db,
+                )
+            )
+            return int(result.rowcount or 0) > 0
+
+    def release_cycle_lease(self, pulse_id: str, owner: str) -> bool:
+        clean_owner = str(owner or "").strip()[:64]
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(pulse_instances)
+                .where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    pulse_instances.c.cycle_lease_owner == clean_owner,
+                )
+                .values(cycle_lease_owner=None, cycle_lease_until=None)
+            )
+            return int(result.rowcount or 0) > 0
+
+    # ------------------------------------------------------------------
+    # Objectives CRUD
+    # ------------------------------------------------------------------
+
+    def list_objectives(
+        self,
+        user_id: str,
+        *,
+        pulse_id: str | None = None,
+        status: str | None = None,
+        project_id: str | None = None,
+    ) -> list[PulseObjective]:
+        uid = self._validate_user_id(user_id)
+        stmt = select(pulse_objectives).where(pulse_objectives.c.user_id == uid)
+        if pulse_id is not None:
+            stmt = stmt.where(pulse_objectives.c.pulse_id == pulse_id)
+        if status is not None:
+            clean_status = str(status).strip().lower()
+            if clean_status not in VALID_OBJECTIVE_STATUSES:
+                raise PulseValidationError(f"Invalid objective status: {status!r}")
+            stmt = stmt.where(pulse_objectives.c.status == clean_status)
+        if project_id is not None:
+            stmt = stmt.where(pulse_objectives.c.project_id == project_id)
+        stmt = stmt.order_by(pulse_objectives.c.created_at.desc(), pulse_objectives.c.objective_id.desc())
+
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+            return [self._row_to_objective(r) for r in rows]
+
+    def get_objective(self, user_id: str, objective_id: str) -> PulseObjective:
+        uid = self._validate_user_id(user_id)
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise PulseNotFoundError(f"Objective not found: {objective_id}")
+            return self._row_to_objective(row)
+
+    def create_objective(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        title: str,
+        description: str = "",
+        project_id: str | None = None,
+        source_kind: str = "declared",
+        source_conversation_id: str | None = None,
+        tainted: bool = False,
+        status: str = "active",
+        priority: str = "normal",
+        horizon: str = "mid_term",
+        autonomy_override: int | None = None,
+        target_date: datetime | None = None,
+    ) -> PulseObjective:
+        """Create a Pulse objective. Security invariant: ``source_kind='inferred'`` always forces ``status='suggested'``."""
+        uid = self._validate_user_id(user_id)
+        clean_title = " ".join(str(title or "").split()).strip()[:160]
+        if not clean_title:
+            raise PulseValidationError("Objective title must not be blank")
+
+        clean_source = str(source_kind or "declared").strip().lower()
+        if clean_source not in VALID_OBJECTIVE_SOURCES:
+            raise PulseValidationError(f"Invalid source_kind: {source_kind!r}")
+
+        # Security invariant: inferred objectives can NEVER start as active before human confirmation.
+        clean_status = "suggested" if clean_source == "inferred" else str(status or "active").strip().lower()
+        if clean_status not in VALID_OBJECTIVE_STATUSES:
+            raise PulseValidationError(f"Invalid objective status: {status!r}")
+
+        clean_priority = str(priority or "normal").strip().lower()
+        if clean_priority not in VALID_OBJECTIVE_PRIORITIES:
+            raise PulseValidationError(f"Invalid priority: {priority!r}")
+
+        clean_horizon = str(horizon or "mid_term").strip().lower()
+        if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
+            raise PulseValidationError(f"Invalid horizon: {horizon!r}")
+
+        if autonomy_override is not None:
+            level = int(autonomy_override)
+            if not (0 <= level <= 4):
+                raise PulseValidationError("autonomy_override must be between 0 and 4")
+        else:
+            level = None
+
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
+        objective_id = f"obj_{uuid.uuid4().hex[:20]}"
+
+        with self._engine.begin() as conn:
+            self._require_pulse_row(conn, uid, pulse_id)
+            clean_project_id: str | None = None
+            if project_id is not None and str(project_id).strip():
+                validated = self._validate_owned_projects(conn, uid, (str(project_id).strip(),))
+                clean_project_id = validated[0]
+
+            conn.execute(
+                insert(pulse_objectives).values(
+                    objective_id=objective_id,
+                    user_id=uid,
+                    pulse_id=pulse_id,
+                    project_id=clean_project_id,
+                    title=clean_title,
+                    description=str(description or "").strip()[:4000],
+                    source_kind=clean_source,
+                    source_conversation_id=(
+                        str(source_conversation_id).strip()[:255] if source_conversation_id else None
+                    ),
+                    tainted=bool(tainted),
+                    status=clean_status,
+                    priority=clean_priority,
+                    horizon=clean_horizon,
+                    autonomy_override=level,
+                    freshness_score=1.0,
+                    last_signal_at=now_db,
+                    target_date=_db_dt(self._engine, target_date),
+                    created_at=now_db,
+                    updated_at=now_db,
+                )
+            )
+        return self.get_objective(uid, objective_id)
+
+    def update_objective(
+        self,
+        user_id: str,
+        objective_id: str,
+        *,
+        title: str = _UNSET,
+        description: str = _UNSET,
+        project_id: str | None = _UNSET,
+        status: str = _UNSET,
+        priority: str = _UNSET,
+        horizon: str = _UNSET,
+        autonomy_override: int | None = _UNSET,
+        freshness_score: float = _UNSET,
+        last_signal_at: datetime | None = _UNSET,
+        target_date: datetime | None = _UNSET,
+        tainted: bool = _UNSET,
+    ) -> PulseObjective:
+        uid = self._validate_user_id(user_id)
+        now_db = _db_dt(self._engine, _utcnow())
+
+        with self._engine.begin() as conn:
+            existing = (
+                conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                raise PulseNotFoundError(f"Objective not found: {objective_id}")
+
+            values: dict[str, Any] = {"updated_at": now_db}
+            if title is not _UNSET:
+                clean_title = " ".join(str(title or "").split()).strip()[:160]
+                if not clean_title:
+                    raise PulseValidationError("Objective title must not be blank")
+                values["title"] = clean_title
+            if description is not _UNSET:
+                values["description"] = str(description or "").strip()[:4000]
+            if project_id is not _UNSET:
+                if project_id is None or not str(project_id).strip():
+                    values["project_id"] = None
+                else:
+                    validated = self._validate_owned_projects(conn, uid, (str(project_id).strip(),))
+                    values["project_id"] = validated[0]
+            if status is not _UNSET:
+                clean_status = str(status).strip().lower()
+                if clean_status not in VALID_OBJECTIVE_STATUSES:
+                    raise PulseValidationError(f"Invalid objective status: {status!r}")
+                values["status"] = clean_status
+            if priority is not _UNSET:
+                clean_priority = str(priority).strip().lower()
+                if clean_priority not in VALID_OBJECTIVE_PRIORITIES:
+                    raise PulseValidationError(f"Invalid priority: {priority!r}")
+                values["priority"] = clean_priority
+            if horizon is not _UNSET:
+                clean_horizon = str(horizon).strip().lower()
+                if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
+                    raise PulseValidationError(f"Invalid horizon: {horizon!r}")
+                values["horizon"] = clean_horizon
+            if autonomy_override is not _UNSET:
+                if autonomy_override is None:
+                    values["autonomy_override"] = None
+                else:
+                    level = int(autonomy_override)
+                    if not (0 <= level <= 4):
+                        raise PulseValidationError("autonomy_override must be between 0 and 4")
+                    values["autonomy_override"] = level
+            if freshness_score is not _UNSET:
+                values["freshness_score"] = max(0.0, min(1.0, float(freshness_score)))
+            if last_signal_at is not _UNSET:
+                values["last_signal_at"] = _db_dt(self._engine, last_signal_at)
+            if target_date is not _UNSET:
+                values["target_date"] = _db_dt(self._engine, target_date)
+            if tainted is not _UNSET:
+                values["tainted"] = bool(tainted)
+
+            conn.execute(
+                update(pulse_objectives)
+                .where(
+                    pulse_objectives.c.objective_id == objective_id,
+                    pulse_objectives.c.user_id == uid,
+                )
+                .values(**values)
+            )
+        return self.get_objective(uid, objective_id)
+
+    # ------------------------------------------------------------------
+    # Initiatives CRUD & Feed pagination
+    # ------------------------------------------------------------------
+
+    def create_initiative(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        kind: str,
+        title: str,
+        dedupe_key: str,
+        objective_id: str | None = None,
+        project_id: str | None = None,
+        state: str = "evaluating",
+        urgency: str = "normal",
+        summary_markdown: str = "",
+        why_now: str = "",
+        scores: Mapping[str, float] | None = None,
+        composite_score: float = 0.0,
+        orchestrated_conversation_id: str | None = None,
+        worktree_branch: str | None = None,
+        agents_involved: Sequence[str] = (),
+        topic_tags: Sequence[str] = (),
+        tokens_spent: int = 0,
+        tainted: bool = False,
+        actions_schema: Sequence[Mapping[str, Any]] = (),
+        snoozed_until: datetime | None = None,
+        created_at: datetime | None = None,
+    ) -> PulseInitiative:
+        uid = self._validate_user_id(user_id)
+        clean_kind = str(kind or "").strip().lower()
+        if clean_kind not in VALID_INITIATIVE_KINDS:
+            raise PulseValidationError(f"Invalid initiative kind: {kind!r}")
+        clean_state = str(state or "evaluating").strip().lower()
+        if clean_state not in VALID_INITIATIVE_STATES:
+            raise PulseValidationError(f"Invalid initiative state: {state!r}")
+        clean_urgency = str(urgency or "normal").strip().lower()
+        if clean_urgency not in VALID_INITIATIVE_URGENCIES:
+            raise PulseValidationError(f"Invalid initiative urgency: {urgency!r}")
+        clean_title = " ".join(str(title or "").split()).strip()[:180]
+        if not clean_title:
+            raise PulseValidationError("Initiative title must not be blank")
+        clean_dedupe = str(dedupe_key or "").strip()[:64]
+        if not clean_dedupe:
+            raise PulseValidationError("Initiative dedupe_key must not be blank")
+
+        now = _utcnow(created_at)
+        now_db = _db_dt(self._engine, now)
+        initiative_id = f"init_{uuid.uuid4().hex[:20]}"
+
+        with self._engine.begin() as conn:
+            self._require_pulse_row(conn, uid, pulse_id)
+            clean_project_id: str | None = None
+            if project_id is not None and str(project_id).strip():
+                validated = self._validate_owned_projects(conn, uid, (str(project_id).strip(),))
+                clean_project_id = validated[0]
+            clean_objective_id: str | None = None
+            if objective_id is not None and str(objective_id).strip():
+                candidate_obj_id = str(objective_id).strip()[:64]
+                found_obj = conn.execute(
+                    select(pulse_objectives.c.objective_id).where(
+                        pulse_objectives.c.objective_id == candidate_obj_id,
+                        pulse_objectives.c.user_id == uid,
+                        pulse_objectives.c.pulse_id == pulse_id,
+                    )
+                ).scalar()
+                if found_obj is None:
+                    raise PulseNotFoundError(
+                        f"Objective not found or not accessible for pulse: {candidate_obj_id}"
+                    )
+                clean_objective_id = str(found_obj)
+
+            conn.execute(
+                insert(pulse_initiatives).values(
+                    initiative_id=initiative_id,
+                    user_id=uid,
+                    pulse_id=pulse_id,
+                    objective_id=clean_objective_id,
+                    project_id=clean_project_id,
+                    kind=clean_kind,
+                    state=clean_state,
+                    urgency=clean_urgency,
+                    title=clean_title,
+                    summary_markdown=str(summary_markdown or ""),
+                    why_now=str(why_now or "")[:400],
+                    dedupe_key=clean_dedupe,
+                    scores_json=_dumps_json(dict(scores or {})),
+                    composite_score=float(composite_score),
+                    orchestrated_conversation_id=(
+                        str(orchestrated_conversation_id).strip()[:255] if orchestrated_conversation_id else None
+                    ),
+                    worktree_branch=str(worktree_branch).strip()[:160] if worktree_branch else None,
+                    agents_involved_json=_dumps_json([str(a) for a in agents_involved]),
+                    topic_tags_json=_dumps_json([str(t).strip().lower()[:80] for t in topic_tags if str(t).strip()]),
+                    tokens_spent=max(0, int(tokens_spent)),
+                    tainted=bool(tainted),
+                    actions_schema_json=_dumps_json([dict(a) for a in actions_schema]),
+                    resolved_via=None,
+                    resolved_at=None,
+                    snoozed_until=_db_dt(self._engine, snoozed_until),
+                    created_at=now_db,
+                    updated_at=now_db,
+                )
+            )
+        return self.get_initiative(uid, initiative_id)
+
+    def get_initiative(self, user_id: str, initiative_id: str) -> PulseInitiative:
+        uid = self._validate_user_id(user_id)
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_initiatives).where(
+                        pulse_initiatives.c.initiative_id == initiative_id,
+                        pulse_initiatives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise PulseNotFoundError(f"Initiative not found: {initiative_id}")
+            return self._row_to_initiative(row)
+
+    def update_initiative(
+        self,
+        user_id: str,
+        initiative_id: str,
+        *,
+        state: str = _UNSET,
+        urgency: str = _UNSET,
+        title: str = _UNSET,
+        summary_markdown: str = _UNSET,
+        why_now: str = _UNSET,
+        scores: Mapping[str, float] = _UNSET,
+        composite_score: float = _UNSET,
+        orchestrated_conversation_id: str | None = _UNSET,
+        worktree_branch: str | None = _UNSET,
+        agents_involved: Sequence[str] = _UNSET,
+        topic_tags: Sequence[str] = _UNSET,
+        tokens_spent: int = _UNSET,
+        tainted: bool = _UNSET,
+        actions_schema: Sequence[Mapping[str, Any]] = _UNSET,
+        resolved_via: str | None = _UNSET,
+        resolved_at: datetime | None = _UNSET,
+        snoozed_until: datetime | None = _UNSET,
+    ) -> PulseInitiative:
+        uid = self._validate_user_id(user_id)
+        now_db = _db_dt(self._engine, _utcnow())
+
+        with self._engine.begin() as conn:
+            existing = (
+                conn.execute(
+                    select(pulse_initiatives).where(
+                        pulse_initiatives.c.initiative_id == initiative_id,
+                        pulse_initiatives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                raise PulseNotFoundError(f"Initiative not found: {initiative_id}")
+
+            values: dict[str, Any] = {"updated_at": now_db}
+            if state is not _UNSET:
+                clean_state = str(state).strip().lower()
+                if clean_state not in VALID_INITIATIVE_STATES:
+                    raise PulseValidationError(f"Invalid initiative state: {state!r}")
+                values["state"] = clean_state
+            if urgency is not _UNSET:
+                clean_urgency = str(urgency).strip().lower()
+                if clean_urgency not in VALID_INITIATIVE_URGENCIES:
+                    raise PulseValidationError(f"Invalid initiative urgency: {urgency!r}")
+                values["urgency"] = clean_urgency
+            if title is not _UNSET:
+                clean_title = " ".join(str(title or "").split()).strip()[:180]
+                if not clean_title:
+                    raise PulseValidationError("Initiative title must not be blank")
+                values["title"] = clean_title
+            if summary_markdown is not _UNSET:
+                values["summary_markdown"] = str(summary_markdown or "")
+            if why_now is not _UNSET:
+                values["why_now"] = str(why_now or "")[:400]
+            if scores is not _UNSET:
+                values["scores_json"] = _dumps_json(dict(scores or {}))
+            if composite_score is not _UNSET:
+                values["composite_score"] = float(composite_score)
+            if orchestrated_conversation_id is not _UNSET:
+                values["orchestrated_conversation_id"] = (
+                    str(orchestrated_conversation_id).strip()[:255] if orchestrated_conversation_id else None
+                )
+            if worktree_branch is not _UNSET:
+                values["worktree_branch"] = str(worktree_branch).strip()[:160] if worktree_branch else None
+            if agents_involved is not _UNSET:
+                values["agents_involved_json"] = _dumps_json([str(a) for a in agents_involved])
+            if topic_tags is not _UNSET:
+                values["topic_tags_json"] = _dumps_json(
+                    [str(t).strip().lower()[:80] for t in topic_tags if str(t).strip()]
+                )
+            if tokens_spent is not _UNSET:
+                values["tokens_spent"] = max(0, int(tokens_spent))
+            if tainted is not _UNSET:
+                values["tainted"] = bool(tainted)
+            if actions_schema is not _UNSET:
+                values["actions_schema_json"] = _dumps_json([dict(a) for a in actions_schema])
+            if resolved_via is not _UNSET:
+                values["resolved_via"] = str(resolved_via).strip()[:24] if resolved_via else None
+            if resolved_at is not _UNSET:
+                values["resolved_at"] = _db_dt(self._engine, resolved_at)
+            if snoozed_until is not _UNSET:
+                values["snoozed_until"] = _db_dt(self._engine, snoozed_until)
+
+            conn.execute(
+                update(pulse_initiatives)
+                .where(
+                    pulse_initiatives.c.initiative_id == initiative_id,
+                    pulse_initiatives.c.user_id == uid,
+                )
+                .values(**values)
+            )
+        return self.get_initiative(uid, initiative_id)
+
+    def has_recent_dedupe_key(
+        self,
+        pulse_id: str,
+        dedupe_key: str,
+        *,
+        within_days: int = 7,
+        now: datetime | None = None,
+    ) -> bool:
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(days=max(0, int(within_days))))
+        with self._engine.connect() as conn:
+            found = conn.execute(
+                select(pulse_initiatives.c.initiative_id)
+                .where(
+                    pulse_initiatives.c.pulse_id == pulse_id,
+                    pulse_initiatives.c.dedupe_key == dedupe_key,
+                    pulse_initiatives.c.created_at >= cutoff,
+                )
+                .limit(1)
+            ).scalar()
+            return found is not None
+
+    def list_feed(
+        self,
+        user_id: str,
+        *,
+        pulse_id: str | None = None,
+        state: str | None = None,
+        project_id: str | None = None,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> tuple[list[PulseInitiative], str | None]:
+        """Return deterministically cursor-paginated initiatives ordered by ``(created_at DESC, initiative_id DESC)``."""
+        uid = self._validate_user_id(user_id)
+        page_size = max(1, min(100, int(limit)))
+
+        stmt = select(pulse_initiatives).where(pulse_initiatives.c.user_id == uid)
+        if pulse_id is not None:
+            stmt = stmt.where(pulse_initiatives.c.pulse_id == pulse_id)
+        if state is not None:
+            clean_state = str(state).strip().lower()
+            if clean_state not in VALID_INITIATIVE_STATES:
+                raise PulseValidationError(f"Invalid initiative state: {state!r}")
+            stmt = stmt.where(pulse_initiatives.c.state == clean_state)
+        if project_id is not None:
+            stmt = stmt.where(pulse_initiatives.c.project_id == project_id)
+        if cursor is not None and str(cursor).strip():
+            cursor_dt, cursor_id = _decode_feed_cursor(str(cursor).strip())
+            cursor_dt_db = _db_dt(self._engine, cursor_dt)
+            stmt = stmt.where(
+                or_(
+                    pulse_initiatives.c.created_at < cursor_dt_db,
+                    and_(
+                        pulse_initiatives.c.created_at == cursor_dt_db,
+                        pulse_initiatives.c.initiative_id < cursor_id,
+                    ),
+                )
+            )
+
+        stmt = stmt.order_by(
+            pulse_initiatives.c.created_at.desc(),
+            pulse_initiatives.c.initiative_id.desc(),
+        ).limit(page_size + 1)
+
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).mappings().all()
+
+        has_more = len(rows) > page_size
+        page_rows = rows[:page_size]
+        items = [self._row_to_initiative(r) for r in page_rows]
+        next_cursor = (
+            _encode_feed_cursor(items[-1].created_at or _utcnow(), items[-1].initiative_id)
+            if has_more and items
+            else None
+        )
+        return items, next_cursor
+
+    # ------------------------------------------------------------------
+    # Observation cursors
+    # ------------------------------------------------------------------
+
+    def get_cursor(self, pulse_id: str, collector_name: str) -> dict[str, Any]:
+        with self._engine.connect() as conn:
+            raw = conn.execute(
+                select(pulse_observation_cursors.c.cursor_json).where(
+                    pulse_observation_cursors.c.pulse_id == pulse_id,
+                    pulse_observation_cursors.c.collector_name == collector_name,
+                )
+            ).scalar()
+            return _loads_json_dict(raw) if raw is not None else {}
+
+    def set_cursor(
+        self,
+        user_id: str,
+        pulse_id: str,
+        collector_name: str,
+        cursor_dict: Mapping[str, Any],
+        last_delta_count: int = 0,
+    ) -> dict[str, Any]:
+        uid = self._validate_user_id(user_id)
+        clean_collector = str(collector_name or "").strip()[:64]
+        if not clean_collector:
+            raise PulseValidationError("collector_name must not be blank")
+        payload = dict(cursor_dict or {})
+        now_db = _db_dt(self._engine, _utcnow())
+
+        with self._engine.begin() as conn:
+            self._require_pulse_row(conn, uid, pulse_id)
+            res = conn.execute(
+                update(pulse_observation_cursors)
+                .where(
+                    pulse_observation_cursors.c.pulse_id == pulse_id,
+                    pulse_observation_cursors.c.collector_name == clean_collector,
+                )
+                .values(
+                    user_id=uid,
+                    cursor_json=_dumps_json(payload),
+                    last_delta_count=max(0, int(last_delta_count)),
+                    updated_at=now_db,
+                )
+            )
+            if int(res.rowcount or 0) == 0:
+                conn.execute(
+                    insert(pulse_observation_cursors).values(
+                        pulse_id=pulse_id,
+                        collector_name=clean_collector,
+                        user_id=uid,
+                        cursor_json=_dumps_json(payload),
+                        last_delta_count=max(0, int(last_delta_count)),
+                        updated_at=now_db,
+                    )
+                )
+        return payload
+
+    # ------------------------------------------------------------------
+    # SSE Events + Audit Trail
+    # ------------------------------------------------------------------
+
+    def emit_event(
+        self,
+        user_id: str,
+        pulse_id: str,
+        event_type: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        created_at: datetime | None = None,
+    ) -> PulseEventRecord:
+        """Persist a Pulse event in ``pulse_events`` and wake the user's SSE activity signal bus."""
+        uid = self._validate_user_id(user_id)
+        clean_type = str(event_type or "").strip()
+        if clean_type not in VALID_PULSE_EVENT_TYPES:
+            raise PulseValidationError(f"Invalid pulse event_type: {event_type!r}")
+        now = _utcnow(created_at)
+        now_db = _db_dt(self._engine, now)
+        payload_dict = dict(payload or {})
+
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                insert(pulse_events).values(
+                    user_id=uid,
+                    pulse_id=pulse_id,
+                    event_type=clean_type,
+                    payload_json=_dumps_json(payload_dict),
+                    created_at=now_db,
+                )
+            )
+            inserted_id = int(result.inserted_primary_key[0])
+
+        _notify_user_activity(uid)
+        return PulseEventRecord(
+            id=inserted_id,
+            user_id=uid,
+            pulse_id=pulse_id,
+            event_type=clean_type,
+            payload=payload_dict,
+            created_at=now,
+        )
+
+    def list_audit_events(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        limit: int = 20,
+        event_types: Iterable[str] | None = None,
+    ) -> list[PulseEventRecord]:
+        uid = self._validate_user_id(user_id)
+        page_size = max(1, min(200, int(limit)))
+        with self._engine.connect() as conn:
+            self._require_pulse_row(conn, uid, pulse_id)
+            stmt = select(pulse_events).where(
+                pulse_events.c.user_id == uid,
+                pulse_events.c.pulse_id == pulse_id,
+            )
+            if event_types is not None:
+                types_list = [str(t) for t in event_types if str(t)]
+                if types_list:
+                    stmt = stmt.where(pulse_events.c.event_type.in_(types_list))
+            rows = (
+                conn.execute(stmt.order_by(pulse_events.c.id.desc()).limit(page_size))
+                .mappings()
+                .all()
+            )
+            return [self._row_to_event(r) for r in rows]
+
+    def prune_old_events(
+        self,
+        *,
+        older_than_days: int = 7,
+        max_per_user: int = 1000,
+        now: datetime | None = None,
+    ) -> int:
+        """Delete aged events and cap per-user event rows to keep ``pulse_events`` bounded."""
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(days=max(0, int(older_than_days))))
+        removed = 0
+        with self._engine.begin() as conn:
+            res = conn.execute(delete(pulse_events).where(pulse_events.c.created_at < cutoff))
+            removed += int(res.rowcount or 0)
+
+            cap = max(1, int(max_per_user))
+            user_ids = conn.execute(select(pulse_events.c.user_id).distinct()).scalars().all()
+            for uid in user_ids:
+                keep_ids = conn.execute(
+                    select(pulse_events.c.id)
+                    .where(pulse_events.c.user_id == uid)
+                    .order_by(pulse_events.c.id.desc())
+                    .limit(cap)
+                ).scalars().all()
+                if len(keep_ids) < cap:
+                    continue
+                min_keep_id = min(int(eid) for eid in keep_ids)
+                del_res = conn.execute(
+                    delete(pulse_events).where(
+                        pulse_events.c.user_id == uid,
+                        pulse_events.c.id < min_keep_id,
+                    )
+                )
+                removed += int(del_res.rowcount or 0)
+        return removed
+
+
+__all__ = ["PulseStore"]

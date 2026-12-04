@@ -160,7 +160,7 @@ describe('UI Polish Fixes Round 2 (Dropdowns, Update Progress, Project Folder Pi
       </ThemeProvider>,
     )
 
-    const newProjectBtn = await screen.findByRole('button', { name: /Novo projeto/i })
+    const newProjectBtn = await screen.findByRole('button', { name: /Create project/i })
     fireEvent.click(newProjectBtn)
 
     const pickFolderBtn = await screen.findByTestId('new-project-pick-folder')
@@ -227,7 +227,7 @@ describe('UI Polish Fixes Round 2 (Dropdowns, Update Progress, Project Folder Pi
       </ThemeProvider>,
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: /Novo projeto/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Create project/i }))
     const pathInput = screen.getByTestId('new-project-workspace-path') as HTMLInputElement
     fireEvent.change(pathInput, { target: { value: 'D:\\manter-caminho' } })
 
@@ -257,7 +257,7 @@ describe('UI Polish Fixes Round 2 (Dropdowns, Update Progress, Project Folder Pi
     const toggleBtn = await screen.findByTestId('sidebar-rail-toggle')
     fireEvent.click(toggleBtn)
 
-    const nav = screen.getByRole('navigation', { name: /Conversas e projetos/i })
+    const nav = screen.getByRole('navigation', { name: /Conversations and projects/i })
     expect(nav).toHaveAttribute('data-rail-collapsed', 'true')
     expect(screen.getByTestId('sidebar-search-icon')).toBeInTheDocument()
 

@@ -124,6 +124,17 @@ class InMemorySecurityService:
     def revocation_epoch(self, principal: AuthenticatedPrincipal) -> int:
         return self._epochs.get(principal.credential_ref, 0)
 
+    def is_credential_active(self, principal: AuthenticatedPrincipal) -> bool:
+        if principal.revoked:
+            return False
+        for session in self._sessions.values():
+            if session.principal.credential_ref == principal.credential_ref and session.revoked:
+                return False
+        for stored in self._pats.values():
+            if stored.credential_ref == principal.credential_ref and stored.revoked:
+                return False
+        return True
+
     @staticmethod
     def _digest(value: str) -> str:
         return sha256(value.encode("utf-8")).hexdigest()

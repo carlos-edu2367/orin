@@ -21,6 +21,9 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from agentos.agentic.media_transcriber import AgyMediaTranscriber, MediaTranscriptionError
+from agentos.i18n.language import resolve_stt_language_code
+from agentos.i18n.messages import translate
+from agentos.i18n.store import UserLanguageStore
 from agentos.live_voice.credentials import (
     GROQ_BASE_URL,
     OPENAI_DEFAULT_BASE_URL,
@@ -148,7 +151,7 @@ def normalize_discord_attachment_filename(
     is_voice_message: bool = False,
 ) -> str:
     """Ensure Discord audio/voice attachments carry a canonical file extension."""
-    clean_name = str(filename or "").strip() or ("voice-message.ogg" if is_voice_message else "anexo")
+    clean_name = str(filename or "").strip() or ("voice-message.ogg" if is_voice_message else "attachment")
     suffix = Path(clean_name).suffix.lower()
     if suffix in _NORMALIZED_EXT_REMAP:
         stem = clean_name[: -len(suffix)] or "audio"
@@ -235,7 +238,7 @@ class DiscordAudioTranscriber:
                         plaintext = chosen.plaintext.strip()
                     elif cfg.get("secret_ref"):
                         try:
-                            plaintext = self._cipher().decrypt(str(cfg["secret_ref"])).strip()
+                            plaintext = self._cipher().for_user(user_id).decrypt(str(cfg["secret_ref"])).strip()
                         except Exception:
                             plaintext = ""
                     if plaintext:
@@ -295,8 +298,19 @@ class DiscordAudioTranscriber:
         audio_path: Path | str | None = None,
     ) -> str:
         """Transcribe an audio payload and return the non-empty spoken text."""
+        ui_locale = "en"
+        preferred_lang = self._default_language or "auto"
+        if self._engine is not None and user_id:
+            try:
+                prefs = UserLanguageStore(self._engine).get(user_id)
+                ui_locale = prefs.ui_locale
+                if self._default_language is None:
+                    preferred_lang = prefs.preferred_language
+            except Exception:
+                pass
+
         if not audio_bytes and (audio_path is None or not Path(audio_path).is_file()):
-            raise DiscordAudioTranscriptionError("O arquivo de áudio está vazio.")
+            raise DiscordAudioTranscriptionError(translate("discord.voice_inaudible", locale=ui_locale))
 
         norm_name = normalize_discord_attachment_filename(
             filename,
@@ -305,7 +319,8 @@ class DiscordAudioTranscriber:
         )
         suffix = Path(norm_name).suffix.lower() or ".ogg"
         eff_mime = clean_mime_type(content_type) or "audio/ogg"
-        eff_lang = language if language is not None else self._default_language
+        raw_lang = language if language is not None else preferred_lang
+        eff_lang = resolve_stt_language_code(raw_lang)
 
         errors: list[str] = []
         temp_file_path: Path | None = None
@@ -334,12 +349,12 @@ class DiscordAudioTranscriber:
                     text = whisper.transcribe_file(local_path, language=eff_lang)
                     if text and text.strip():
                         return text.strip()
-                    errors.append("Whisper local não detectou fala audível")
+                    errors.append(translate("discord.voice_inaudible", locale=ui_locale))
                 except VoiceEngineError as exc:
                     errors.append(str(exc))
                 except Exception as exc:
                     _LOGGER.warning("Local Whisper failed on Discord audio %r: %s", norm_name, exc)
-                    errors.append(f"Whisper local falhou ({exc})")
+                    errors.append(f"Local Whisper failed ({exc})")
 
             # 2. Configured Cloud STT providers (OpenAI, Groq, OpenRouter)
             payload_bytes = audio_bytes if audio_bytes else _ensure_local_path().read_bytes()
@@ -376,12 +391,12 @@ class DiscordAudioTranscriber:
                         )
                     if text and text.strip():
                         return text.strip()
-                    errors.append(f"{cred.provider} não detectou fala audível")
+                    errors.append(f"{cred.provider}: {translate('discord.voice_inaudible', locale=ui_locale)}")
                 except VoiceEngineError as exc:
                     errors.append(str(exc))
                 except Exception as exc:
                     _LOGGER.warning("Cloud STT (%s) failed on Discord audio %r: %s", cred.provider, norm_name, exc)
-                    errors.append(f"{cred.provider} falhou ({exc})")
+                    errors.append(f"{cred.provider} failed ({exc})")
 
             # 3. Antigravity CLI subscription fallback
             if self._is_antigravity_allowed(user_id):
@@ -396,13 +411,13 @@ class DiscordAudioTranscriber:
                     errors.append(str(exc))
                 except Exception as exc:
                     _LOGGER.warning("Antigravity STT failed on Discord audio %r: %s", norm_name, exc)
-                    errors.append(f"Antigravity CLI falhou ({exc})")
+                    errors.append(f"Antigravity CLI failed ({exc})")
 
             if errors:
                 raise DiscordAudioTranscriptionError("; ".join(errors[:3]))
             raise DiscordAudioTranscriptionError(
-                "Nenhum motor de transcrição (Whisper local, OpenAI, Groq, OpenRouter ou Antigravity CLI) "
-                "está instalado ou configurado para ouvir áudios."
+                "No transcription engine (local Whisper, OpenAI, Groq, OpenRouter, or Antigravity CLI) "
+                "is installed or configured to transcribe audio."
             )
         finally:
             if temp_file_path is not None:

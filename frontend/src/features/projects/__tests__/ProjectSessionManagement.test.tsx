@@ -139,8 +139,11 @@ describe('Task 3.3: Project & Session Management UI (ChatPage, WorkspaceNavigati
       </MemoryRouter>,
     )
 
+    const moreBtn = await screen.findByTestId('chat-header-more-button')
+    fireEvent.click(moreBtn)
+
     const trigger = await screen.findByTestId('conversation-project-trigger')
-    expect(trigger).toHaveTextContent(/Enviar para projeto/i)
+    expect(trigger).toHaveTextContent(/Move to project/i)
     fireEvent.click(trigger)
 
     const menu = await screen.findByTestId('conversation-project-menu')
@@ -163,8 +166,9 @@ describe('Task 3.3: Project & Session Management UI (ChatPage, WorkspaceNavigati
       '/projects/proj_alpha',
     )
 
-    // Open menu again and create a new project from the current session
-    fireEvent.click(screen.getByTestId('conversation-project-trigger'))
+    // Open overflow menu again and create a new project from the current session
+    fireEvent.click(screen.getByTestId('chat-header-more-button'))
+    fireEvent.click(await screen.findByTestId('conversation-project-trigger'))
     const form = await screen.findByTestId('create-project-from-session-form')
     const nameInput = form.querySelector('input[name="project-name"]') as HTMLInputElement
     fireEvent.change(nameInput, { target: { value: 'Pagamentos Core' } })
@@ -334,14 +338,14 @@ describe('Task 3.3: Project & Session Management UI (ChatPage, WorkspaceNavigati
       </MemoryRouter>,
     )
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Projetos' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Novo projeto' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Projects' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Create project' }))
 
-    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'Projeto Local' } })
+    fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Projeto Local' } })
     fireEvent.change(screen.getByTestId('new-project-workspace-path'), {
       target: { value: '/home/dev/projeto-local' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Criar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
 
     await waitFor(() => {
       expect(createdBody).toEqual(

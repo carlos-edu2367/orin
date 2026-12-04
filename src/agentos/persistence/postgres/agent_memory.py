@@ -1559,7 +1559,23 @@ class PostgresAgentMemoryStore:
     def list_friend_memories(self, *, limit: int = 50) -> list[dict[str, object]]:
         return [self._public(row) for row in self._all_friend(limit=limit)]
 
-    def forget(self, memory_id: str, *, actor: str = "user") -> bool:
+    def forget(
+        self,
+        memory_id: str,
+        *,
+        actor: str = "user",
+        scope_types: tuple[str, ...] | None = None,
+    ) -> bool:
+        if scope_types is not None:
+            return self._lifecycle.tombstone(
+                memory_id,
+                self._user_id,
+                actor=actor,
+                scope_types=scope_types,
+                project_id=self._project_id if "project" in scope_types else None,
+                check_scope=True,
+                conversation_id=self._conversation_id,
+            )
         if self._project_id:
             return self._lifecycle.tombstone(
                 memory_id,
@@ -1579,6 +1595,10 @@ class PostgresAgentMemoryStore:
             check_scope=True,
             conversation_id=self._conversation_id,
         )
+
+    def forget_friend_memory(self, memory_id: str, *, actor: str = "user") -> bool:
+        """Tombstone only affective (``scope_type="friend"``) memories owned by this user."""
+        return self.forget(memory_id, actor=actor, scope_types=("friend",))
 
     def pause_memory(self, memory_id: str, *, actor: str = "user") -> bool:
         """Pause an active memory so it is excluded from recall without erasing its text."""

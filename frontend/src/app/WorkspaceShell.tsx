@@ -1,41 +1,39 @@
 import { useCallback, useEffect, useMemo, useState, type JSX, type ReactNode } from 'react'
-import { Outlet } from 'react-router-dom'
+import { LayoutGroup } from 'motion/react'
+import { Outlet, useNavigate } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../api/client'
 import { CommandPalette } from '../components/CommandPalette'
 import { OrinActivityCenter } from '../components/OrinActivityCenter'
+import '../features/conversations/header/chatHeader.css'
 import {
   WorkspaceNavigation,
   type WorkspaceNavigationConversationSummary,
 } from '../features/projects/WorkspaceNavigation'
+import { usePulseLive } from '../features/pulse/PulseLiveContext'
+import { openPulseConversation } from '../features/pulse/pulseNavigation'
 import { PreferencesModal, type PreferencesTab } from '../features/settings/PreferencesModal'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
-import { WorkspaceShellProvider, useWorkspaceShellContext } from './WorkspaceShellContext'
-
-const SIDEBAR_COLLAPSED_STORAGE_KEY = 'orin.sidebar.collapsed'
+import { useI18n } from '../i18n'
+import {
+  WorkspaceShellProvider,
+  readStoredSidebarCollapsed,
+  useWorkspaceShellContext,
+  writeStoredSidebarCollapsed,
+} from './WorkspaceShellContext'
 
 export function readSidebarCollapsed(): boolean {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return false
-    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true'
-  } catch {
-    return false
-  }
+  return readStoredSidebarCollapsed()
 }
 
 export function writeSidebarCollapsed(collapsed: boolean): void {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false')
-    }
-  } catch {
-    // Ignore storage errors in restricted environments or when quota is exceeded
-  }
+  writeStoredSidebarCollapsed(collapsed)
 }
 
 export type WorkspaceShellProps = {
   headerLeft?: ReactNode
   headerCenter?: ReactNode
   headerRight?: ReactNode
+  pinnedBar?: ReactNode
   children?: ReactNode
   client?: ApiClient
   chats?: WorkspaceNavigationConversationSummary[]
@@ -53,6 +51,7 @@ function WorkspaceShellFrame({
   headerLeft,
   headerCenter,
   headerRight,
+  pinnedBar,
   children,
   client,
   chats,
@@ -65,24 +64,19 @@ function WorkspaceShellFrame({
   backdrop,
   className,
 }: WorkspaceShellProps): JSX.Element {
-  const { slots, setPortalHost } = useWorkspaceShellContext()
+  const { t } = useI18n()
+  const navigate = useNavigate()
+  const { primaryPulse } = usePulseLive()
+  const { slots, setPortalHost, railCollapsed, toggleRail } = useWorkspaceShellContext()
   const handleLeftHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerLeftEl', el), [setPortalHost])
   const handleCenterHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerCenterEl', el), [setPortalHost])
   const handleRightHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('headerRightEl', el), [setPortalHost])
+  const handlePinnedBarHostRef = useCallback((el: HTMLDivElement | null) => setPortalHost('pinnedBarEl', el), [setPortalHost])
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
-  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => readSidebarCollapsed())
   const [preferencesOpen, setPreferencesOpen] = useState<boolean>(defaultPreferencesOpen)
   const [preferencesTabOverride, setPreferencesTabOverride] = useState<PreferencesTab | null>(null)
   const preferencesTab: PreferencesTab = preferencesTabOverride ?? initialPreferencesTab
   const [internalChats, setInternalChats] = useState<WorkspaceNavigationConversationSummary[]>([])
-
-  const toggleRail = useCallback(() => {
-    setRailCollapsed((current) => {
-      const next = !current
-      writeSidebarCollapsed(next)
-      return next
-    })
-  }, [])
 
   const handleChatsChange = useCallback(
     (nextChats: WorkspaceNavigationConversationSummary[]) => {
@@ -120,6 +114,7 @@ function WorkspaceShellFrame({
   const effectiveHeaderLeft = slots.headerLeft ?? headerLeft
   const effectiveHeaderCenter = slots.headerCenter ?? headerCenter
   const effectiveHeaderRight = slots.headerRight ?? headerRight
+  const effectivePinnedBar = slots.pinnedBar ?? pinnedBar
   const effectiveBackdrop = slots.backdrop ?? backdrop
   const effectiveOnNewConversation = slots.onNewConversation ?? onNewConversation
   const effectiveOnNewCodeConversation = slots.onNewCodeConversation ?? onNewCodeConversation
@@ -151,7 +146,7 @@ function WorkspaceShellFrame({
       </aside>
 
       <div className="workspace-shell__canvas">
-        <header className="canvas-header" data-testid="canvas-header">
+        <header className="canvas-header canvas-header--glass" data-testid="canvas-header">
           <div className="canvas-header__left" ref={handleLeftHostRef}>{effectiveHeaderLeft}</div>
           <div className="canvas-header__center" ref={handleCenterHostRef}>
             {slots.hasPortalHeaderCenter ? null : (effectiveHeaderCenter ?? <PinnedSessionTabs client={apiClient} />)}
@@ -161,20 +156,20 @@ function WorkspaceShellFrame({
             {!slots.hideVoiceButton && (
               <button
                 type="button"
-                className="canvas-header__voice-btn"
+                className="canvas-header__voice-btn orin-glass-pill"
                 data-testid={voiceTestId}
                 onClick={() => {
                   if (effectiveOnStartVoice) {
                     effectiveOnStartVoice()
                     return
                   }
-                  const friendBtn = document.querySelector<HTMLButtonElement>(
-                    '[data-testid="sidebar-orin-friend-button"]',
-                  )
-                  friendBtn?.click()
+                  void openPulseConversation(apiClient, navigate, {
+                    primaryPulseId: primaryPulse?.pulse_id,
+                    liveVoice: true,
+                  })
                 }}
-                aria-label="Conversar por voz"
-                title="Conversar por voz"
+                aria-label={t('header.modeSwitch.switchToVoice')}
+                title={t('header.modeSwitch.switchToVoice')}
               >
                 <svg
                   className="canvas-header__voice-icon"
@@ -186,7 +181,7 @@ function WorkspaceShellFrame({
                 >
                   <path d="M3 6.5v3M5.5 4.5v7M8 3v10M10.5 5v6M13 6.5v3" strokeLinecap="round" />
                 </svg>
-                <span>Conversar por voz</span>
+                <span>{t('header.modeSwitch.voice')}</span>
               </button>
             )}
             <OrinActivityCenter
@@ -197,6 +192,13 @@ function WorkspaceShellFrame({
             />
           </div>
         </header>
+        <div
+          className="canvas-pinned-bar"
+          data-testid="canvas-pinned-bar"
+          ref={handlePinnedBarHostRef}
+        >
+          {effectivePinnedBar}
+        </div>
         <div className="canvas-stage">{children ?? <Outlet />}</div>
       </div>
 
@@ -216,8 +218,10 @@ function WorkspaceShellFrame({
 
 export function WorkspaceShell(props: WorkspaceShellProps): JSX.Element {
   return (
-    <WorkspaceShellProvider>
-      <WorkspaceShellFrame {...props} />
-    </WorkspaceShellProvider>
+    <LayoutGroup id="orin-pulse-avatar">
+      <WorkspaceShellProvider>
+        <WorkspaceShellFrame {...props} />
+      </WorkspaceShellProvider>
+    </LayoutGroup>
   )
 }

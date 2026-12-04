@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,6 +37,8 @@ ACTIVITY_PRUNE_MAX_BATCHES = 10
 ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS = 60.0
 ACTIVITY_PRUNE_IDLE_INTERVAL_SECONDS = 6 * 3600.0
 PIPELINE_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
+PULSE_CYCLE_POLL_INTERVAL_SECONDS = 30.0
+PULSE_EVENT_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
 QUOTA_SNAPSHOT_RETENTION_DAYS = 14
 DEFAULT_TOMBSTONE_RETENTION_DAYS = 90
 
@@ -107,6 +110,113 @@ def _maybe_prune_pipeline_runs(
     except Exception:
         logging.getLogger("agentos.workers.scheduler").exception("pipeline run prune failed")
     return now_mono + PIPELINE_PRUNE_INTERVAL_SECONDS
+
+
+def _resolve_pulse_runtime_security(state: dict[str, object]) -> tuple[bool, object | None]:
+    """Resolve ``(profile_files, verified_sandbox_manager)`` once per scheduler lifecycle."""
+    from agentos.configuration.capabilities import InstanceCapabilities
+    from agentos.configuration.mode import current_mode
+
+    capabilities = InstanceCapabilities.for_mode(current_mode())
+    if not capabilities.profile_files:
+        return False, None
+
+    if state.get("sandbox_checked") is True:
+        return True, state.get("sandbox_manager")
+
+    verified_manager: object | None = None
+    try:
+        from agentos.installation import orin_paths
+        from agentos.sandbox import ProfileSandboxManager
+
+        candidate = ProfileSandboxManager(paths=orin_paths())
+        result = candidate.self_test()
+        if getattr(result, "ok", False):
+            verified_manager = candidate
+        else:
+            logging.getLogger("agentos.workers.scheduler").warning(
+                "Pulse server-mode sandbox self-test failed; running Pulse fail-closed without sandbox_manager"
+            )
+    except Exception:
+        logging.getLogger("agentos.workers.scheduler").warning(
+            "Pulse server-mode sandbox initialization failed; running Pulse fail-closed without sandbox_manager",
+            exc_info=True,
+        )
+
+    state["sandbox_checked"] = True
+    state["sandbox_manager"] = verified_manager
+    return True, verified_manager
+
+
+def _maybe_run_pulse_cycles(
+    engine: Engine,
+    executor: ThreadPoolExecutor,
+    state: dict[str, object],
+    *,
+    now_mono: float,
+    interval_seconds: float = PULSE_CYCLE_POLL_INTERVAL_SECONDS,
+    pulse_engine_factory=None,
+) -> bool:
+    """Non-blocking Pulse due-cycle dispatch on a bounded worker pool (never blocks scheduler heartbeat)."""
+    in_flight = state.get("future")
+    if isinstance(in_flight, Future):
+        if not in_flight.done():
+            return False
+        try:
+            in_flight.result()
+        except Exception:
+            logging.getLogger("agentos.workers.scheduler").exception("background pulse cycle failed")
+        state["future"] = None
+
+    next_run_mono = float(state.get("next_run_mono") or 0.0)
+    if now_mono < next_run_mono:
+        return False
+
+    profile_files: bool = False
+    sandbox_manager: object | None = None
+    if not callable(pulse_engine_factory):
+        profile_files, sandbox_manager = _resolve_pulse_runtime_security(state)
+
+    def _run() -> list[object]:
+        if callable(pulse_engine_factory):
+            runner = pulse_engine_factory(engine)
+        else:
+            from agentos.pulse.engine import PulseEngine
+
+            runner = PulseEngine(
+                engine,
+                profile_files=profile_files,
+                sandbox_manager=sandbox_manager,
+            )
+        return runner.run_due_pulses(now=datetime.now(UTC))
+
+    state["future"] = executor.submit(_run)
+    state["next_run_mono"] = now_mono + max(1.0, float(interval_seconds))
+    return True
+
+
+def _maybe_prune_pulse_events(
+    engine: Engine,
+    *,
+    now_mono: float,
+    next_prune_mono: float,
+    older_than_days: int = 7,
+    max_per_user: int = 1000,
+) -> float:
+    """Periodically prune aged/overflow rows from ``pulse_events``."""
+    if now_mono < next_prune_mono:
+        return next_prune_mono
+    try:
+        from agentos.pulse.store import PulseStore
+
+        PulseStore(engine).prune_old_events(
+            older_than_days=older_than_days,
+            max_per_user=max_per_user,
+            now=datetime.now(UTC),
+        )
+    except Exception:
+        logging.getLogger("agentos.workers.scheduler").exception("pulse events prune failed")
+    return now_mono + PULSE_EVENT_PRUNE_INTERVAL_SECONDS
 
 
 def _discover_lint_targets(engine: Engine) -> list[tuple[str, Path, str | None]]:
@@ -237,6 +347,10 @@ def run_scheduler_loop(
     promotion_gate = MemoryPromotionGate(engine)
     pipeline_store = PipelineStore(engine)
     next_pipeline_prune_mono = 0.0
+    next_pulse_prune_mono = 0.0
+    pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
+    _resolve_pulse_runtime_security(pulse_state)
+    pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
     lint_state = InstructionLintState()
     next_prune_mono = 0.0
     last_heartbeat_mono: float | None = None
@@ -248,6 +362,12 @@ def run_scheduler_loop(
                     service.heartbeat("scheduled-chat-worker")
                     last_heartbeat_mono = now_mono
                 service.run_due(worker_id="scheduled-chat-worker", due_before=datetime.now(UTC))
+                _maybe_run_pulse_cycles(
+                    engine,
+                    pulse_executor,
+                    pulse_state,
+                    now_mono=time.monotonic(),
+                )
                 next_prune_mono = _maybe_prune_activity_events(
                     chat_store,
                     now_mono=time.monotonic(),
@@ -261,12 +381,21 @@ def run_scheduler_loop(
                     now_mono=time.monotonic(),
                     next_prune_mono=next_pipeline_prune_mono,
                 )
+                next_pulse_prune_mono = _maybe_prune_pulse_events(
+                    engine,
+                    now_mono=time.monotonic(),
+                    next_prune_mono=next_pulse_prune_mono,
+                )
                 _maybe_run_instruction_lint(engine, state=lint_state)
             except Exception:
                 logging.getLogger("agentos.workers.scheduler").exception("scheduler tick failed")
             if event.wait(poll_seconds):
                 break
     finally:
+        try:
+            pulse_executor.shutdown(wait=False)
+        except Exception:
+            pass
         if owns_engine:
             try:
                 engine.dispose()

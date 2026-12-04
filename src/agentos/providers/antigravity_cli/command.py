@@ -207,26 +207,38 @@ def resolve_antigravity_binary(
 
 def build_isolated_antigravity_env(
     base: Mapping[str, str] | None = None,
+    *,
+    sandbox_home: str | None = None,
 ) -> dict[str, str]:
     """Build a strict allowlisted environment for `agy`, stripping cloud API keys."""
-    source: Mapping[str, str] = os.environ if base is None else base
-    isolated: dict[str, str] = {}
+    if sandbox_home is not None:
+        from agentos.sandbox.layout import build_sandbox_env
 
-    upper_map: dict[str, str] = {
-        str(k).upper(): str(v)
-        for k, v in source.items()
-        if k is not None and v is not None
-    }
-    for key in _ALLOWLISTED_ENV_KEYS:
-        val = source.get(key)
-        if val is None:
-            val = upper_map.get(key.upper())
-        if val is not None:
-            isolated[key] = str(val)
+        isolated = build_sandbox_env({}, host_env=None)
+        home_clean = str(sandbox_home).rstrip("/") or "/home/orin"
+        isolated["HOME"] = home_clean
+        isolated["XDG_CONFIG_HOME"] = f"{home_clean}/.config"
+        isolated["XDG_DATA_HOME"] = f"{home_clean}/.local/share"
+        isolated["XDG_CACHE_HOME"] = f"{home_clean}/.cache"
+    else:
+        source: Mapping[str, str] = os.environ if base is None else base
+        isolated = {}
 
-    for forbidden in list(isolated.keys()):
-        if forbidden.upper() in _FORBIDDEN_API_KEY_ENVS:
-            isolated.pop(forbidden, None)
+        upper_map: dict[str, str] = {
+            str(k).upper(): str(v)
+            for k, v in source.items()
+            if k is not None and v is not None
+        }
+        for key in _ALLOWLISTED_ENV_KEYS:
+            val = source.get(key)
+            if val is None:
+                val = upper_map.get(key.upper())
+            if val is not None:
+                isolated[key] = str(val)
+
+        for forbidden in list(isolated.keys()):
+            if forbidden.upper() in _FORBIDDEN_API_KEY_ENVS:
+                isolated.pop(forbidden, None)
 
     isolated["NO_COLOR"] = "1"
     isolated["TERM"] = "dumb"

@@ -3,19 +3,27 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
-  cancelConversation, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
+  cancelConversation, isPulseOrFriendMode, listConversations, moveConversationToProject, sendConversationAgentMessage, sendConversationMessage, startConversationPreview, stopConversationAgent, updateConversationPermissionMode,
   type Conversation, type ConversationMessage, type ConversationMode,
-  updateFriendPersona, syncFriendSoul, deleteFriendMemory,
   } from '../../api/conversations'
+import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
 import { listCustomAgents } from '../../api/customAgents'
 import { createProject, listProjects, type Project } from '../../api/projects'
 import { listPluginCommands, type PluginCommand } from '../../api/plugins'
 import { listSkills, type SkillSummary } from '../../api/skills'
 import {
-  PROVIDER_NAMES, getVisionModelSetting, listProviderModels,
-  type ProviderModel, type ProviderName, type VisionModelSetting,
+  AUTO_MODEL_ID,
+  AUTO_PROVIDER,
+  PROVIDER_NAMES,
+  getVisionModelSetting,
+  listProviderModels,
+  type ProviderModel,
+  type ProviderName,
+  type SelectionProvider,
+  type VisionModelSetting,
 } from '../../api/providers'
+import { getSharedPoolStatus } from '../../api/sharedPool'
 import { deleteUpload, uploadFile } from '../../api/uploads'
 import {
   getCodeModeSettings, listWorkspaceFiles, manageConversationWorktree,
@@ -24,7 +32,6 @@ import {
 import { getEffectiveSettings, readBrowserHumanHandoffEnabled } from '../../api/settings'
 import { attachWorkspaceFolder, detachWorkspaceFolder, inspectWorkspaceFolder, type WorkspaceState } from '../../api/workspace'
 import { CommandPalette } from '../../components/CommandPalette'
-import { ModelPicker } from '../../components/ModelPicker'
 import { OrinActivityCenter } from '../../components/OrinActivityCenter'
 import {
   enqueueMessage, forkConversation, getFileHistory, listCommandCatalog, listQueue, removeQueued, renameConversation, rewindCode,
@@ -57,11 +64,12 @@ import {
 } from './CodePermissionDock'
 import { Composer } from './Composer'
 import type { MentionAgent } from './FileMentionPicker'
-import { FriendSoulDrawer } from './FriendSoulDrawer'
+import { PulseStudioDrawer } from '../pulse/PulseStudioDrawer'
+import { derivePulseSemanticState, pulseAvatarLayoutId } from '../pulse/pulseNavigation'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LiveVoiceStage } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
-import { ContextIndicator } from './ContextIndicator'
+import { ChatHeaderCenterPill, ChatHeaderLeft, ChatHeaderRight } from './header'
 import { getPendingBrowserHandoffKey } from './BrowserHandoffCard'
 import { ChatMessageRow } from './ChatMessageRow'
 import { PushNotificationToast, type PushNotice } from './PushNotificationToast'
@@ -72,6 +80,7 @@ import { TranscriptView } from './TranscriptView'
 import { useKeybindingHandlers } from '../keybindings/engine'
 import { createPortal } from 'react-dom'
 import { useTheme } from '../../app/ThemeContext'
+import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { useWorkspaceShellContext, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
 import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
@@ -147,7 +156,8 @@ const MANAGED_WORKSPACE: WorkspaceState = { kind: 'managed', path: null, folderN
 const RUNNING_STATES = new Set(['queued', 'starting', 'running', 'streaming', 'cancelling'])
 
 
-function asProviderName(value: string): ProviderName | null {
+function asProviderName(value: string): SelectionProvider | null {
+  if (value === AUTO_PROVIDER) return AUTO_PROVIDER
   return PROVIDER_NAMES.includes(value as ProviderName) ? value as ProviderName : null
 }
 
@@ -164,7 +174,9 @@ export function ChatPage() {
   const location = useLocation()
   const navigate = useNavigate()
   const client = useMemo(() => createBrowserApiClient(), [])
-  const sessionTitles = useSessionStore().titles
+  const sessionStore = useSessionStore()
+  const sessionTitles = sessionStore.titles
+  const hasPinnedSessions = sessionStore.pinned.some((item) => !sessionStore.hidden.includes(item.id))
   const reduced = useReducedMotion()
 
   const [conversation, setConversation] = useState<Conversation | null>(null)
@@ -238,7 +250,8 @@ export function ChatPage() {
     initialMessageId?: string | null; unbackable?: string[]; unbackableFor?: string | null
   } | null>(null)
   const theme = useTheme()
-  const { insideShell: inWorkspaceShell, portalHosts } = useWorkspaceShellContext()
+  const { markDeveloperSignal } = useUserPreferences()
+  const { insideShell: inWorkspaceShell, portalHosts, railCollapsed, toggleRail } = useWorkspaceShellContext()
   // W7 Batch D2: the background tasks panel and the detailed transcript (ctrl+o).
   const [tasksOpen, setTasksOpen] = useState(false)
   const [transcriptOpen, setTranscriptOpen] = useState(false)
@@ -251,7 +264,8 @@ export function ChatPage() {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const liveVoiceOpenRef = useRef(false)
   const [visionSetting, setVisionSetting] = useState<VisionModelSetting | null>(null)
-  const [chatProvider, setChatProvider] = useState<ProviderName | null>(null)
+  const [chatProvider, setChatProvider] = useState<SelectionProvider | null>(null)
+  const [sharedPoolReady, setSharedPoolReady] = useState(false)
   const [chatModelId, setChatModelId] = useState('')
   const [chatModels, setChatModels] = useState<ProviderModel[]>([])
   const [chatModelsLoading, setChatModelsLoading] = useState(false)
@@ -276,13 +290,20 @@ export function ChatPage() {
 
   const conversationMode: ConversationMode = useMemo(() => {
     if (conversation?.mode === 'code') return 'code'
+    if (conversation?.mode === 'pulse') return 'pulse'
     if (conversation?.mode === 'friend') return 'friend'
     if (conversation?.mode === 'chat') return 'chat'
     return conversation?.turns.some((turn) => turn.code_mode === 'code') ? 'code' : 'chat'
   }, [conversation?.mode, conversation?.turns])
+  const isPulseConversation = isPulseOrFriendMode(conversationMode)
   // The event stream reads the mode through a ref, so a mode change does not reconnect it.
   const conversationModeRef = useRef(conversationMode)
   useEffect(() => { conversationModeRef.current = conversationMode }, [conversationMode])
+  useEffect(() => {
+    if (conversationMode === 'code') {
+      markDeveloperSignal()
+    }
+  }, [conversationMode, markDeveloperSignal])
   const projectIdRef = useRef<string | null>(projectId ?? null)
   useEffect(() => { projectIdRef.current = conversation?.project_id ?? projectId ?? null }, [conversation?.project_id, projectId])
   const pendingAttentionStateRef = useRef<{ conversationId: string; pending: boolean }>({
@@ -648,12 +669,20 @@ export function ChatPage() {
   const [modelsFor, setModelsFor] = useState<string | null>(null)
   if (effectiveChatProvider && modelsFor !== effectiveChatProvider) {
     setModelsFor(effectiveChatProvider)
-    setChatModelsLoading(true)
+    setChatModelsLoading(effectiveChatProvider !== AUTO_PROVIDER)
     setChatModelsFailed(false)
   }
 
   useEffect(() => {
-    if (!effectiveChatProvider) return
+    const controller = new AbortController()
+    getSharedPoolStatus(client, controller.signal)
+      .then((status) => { if (!controller.signal.aborted) setSharedPoolReady(status.ready) })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [client])
+
+  useEffect(() => {
+    if (!effectiveChatProvider || effectiveChatProvider === AUTO_PROVIDER) return
     const controller = new AbortController()
     listProviderModels(client, effectiveChatProvider, controller.signal)
       .then((items) => {
@@ -676,11 +705,23 @@ export function ChatPage() {
     return () => controller.abort()
   }, [client, effectiveChatProvider])
 
-  const changeChatProvider = useCallback((next: ProviderName) => {
+  const selectChatAuto = useCallback(() => {
+    setChatProvider(AUTO_PROVIDER)
+    setChatModelId(AUTO_MODEL_ID)
+    setChatModels([])
+    setChatModelsLoading(false)
+    setChatModelsFailed(false)
+  }, [])
+
+  const changeChatProvider = useCallback((next: SelectionProvider) => {
+    if (next === AUTO_PROVIDER) {
+      selectChatAuto()
+      return
+    }
     setChatProvider(next)
     setChatModelId('')
     setChatModels([])
-  }, [])
+  }, [selectChatAuto])
 
   const chatSelection = useMemo(
     () => effectiveChatProvider && effectiveChatModelId ? { provider: effectiveChatProvider, model_id: effectiveChatModelId } : undefined,
@@ -858,18 +899,21 @@ export function ChatPage() {
   const liveTurnAwaitingAnswer = liveQuestionTurnId !== null
 
   const {
-    friendSoulOpen,
-    setFriendSoulOpen,
+    activePulse,
+    setActivePulse,
+    pulseStudioOpen,
+    setPulseStudioOpen,
+    pulseDisplayName,
+    pulseUserNickname,
+    pulseMascotFamily,
+    pulseMascotPreset,
+    pulseResponseLanguage,
     friendPersona,
-    setFriendPersona,
-    friendMemories,
-    setFriendMemories,
     liveVoiceOpen,
     setLiveVoiceOpen,
     liveVoiceSettingsOpen,
     setLiveVoiceSettingsOpen,
     pendingWakeUtteranceRef,
-    friendDisplayName,
     liveVoiceTranscriptItems,
     latestDelegatedCodeSession,
     liveWorkingStatus,
@@ -885,6 +929,64 @@ export function ChatPage() {
     location,
     navigate,
   })
+  const resolvedStudioPulse = useMemo<PulseInstance | null>(() => {
+    if (activePulse) return activePulse
+    if (!friendPersona && !pulseStudioOpen) return null
+    return {
+      pulse_id: 'primary',
+      user_id: 'local-user',
+      slug: 'primary',
+      is_primary: true,
+      display_name: friendPersona?.display_name || pulseDisplayName || 'Orin',
+      user_nickname: friendPersona?.user_nickname || null,
+      response_language: pulseResponseLanguage,
+      template_id: null,
+      role_summary: null,
+      status: 'active',
+      autonomy_level: 2,
+      mascot_family: pulseMascotFamily,
+      mascot_preset: pulseMascotPreset,
+      mascot_config: {},
+      traits: {
+        warmth: friendPersona?.traits.warmth ?? 0.72,
+        humor: friendPersona?.traits.humor ?? 0.55,
+        sarcasm: friendPersona?.traits.sarcasm ?? 0.3,
+        formality: friendPersona?.traits.formality ?? 0.25,
+        verbosity: friendPersona?.traits.verbosity ?? 0.45,
+        candor: friendPersona?.traits.candor ?? 0.75,
+        energy: friendPersona?.traits.energy ?? 0.6,
+      },
+      bond_stage: friendPersona?.bond_stage ?? 'buddy',
+      affinity_score: friendPersona?.affinity_score ?? 0.5,
+      current_mood: friendPersona?.current_mood ?? 'calm',
+      style_notes: friendPersona?.style_notes ?? [],
+      interaction_count: 0,
+      scoped_project_ids: [],
+      reflection_provider: null,
+      reflection_model_id: null,
+      daily_token_budget: 250_000,
+      tokens_used_today: 0,
+      check_interval_minutes: 30,
+      deep_reflect_hours: 6,
+      quiet_hours: null,
+      primary_conversation_id: conversationId || null,
+      pending_initiatives_count: 0,
+      active_objectives_count: 0,
+      suggested_objectives_count: 0,
+      created_at: null,
+      updated_at: null,
+    }
+  }, [
+    activePulse,
+    conversationId,
+    friendPersona,
+    pulseDisplayName,
+    pulseMascotFamily,
+    pulseMascotPreset,
+    pulseResponseLanguage,
+    pulseStudioOpen,
+  ])
+  const headerPulseState = running ? 'orchestrating' : derivePulseSemanticState(activePulse)
   useEffect(() => {
     liveVoiceOpenRef.current = liveVoiceOpen
   }, [liveVoiceOpen])
@@ -1606,7 +1708,7 @@ export function ChatPage() {
       previewReference ||
       pendingToolPermissions.length > 0 ||
       liveVoiceOpen ||
-      friendSoulOpen ||
+      pulseStudioOpen ||
       tasksOpen ||
       projectMenuOpen,
     ),
@@ -1623,7 +1725,7 @@ export function ChatPage() {
       if (btw.isOpen) return
       if (pendingToolPermissions.length > 0) return
       if (oversizedInput || previewReference) return
-      if (liveVoiceOpen || friendSoulOpen || tasksOpen || projectMenuOpen) return
+      if (liveVoiceOpen || pulseStudioOpen || tasksOpen || projectMenuOpen) return
       if (document.querySelector('[role="dialog"], [role="listbox"], [role="search"]')) return
       event.preventDefault()
       void stop()
@@ -1632,7 +1734,7 @@ export function ChatPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
     btw.isOpen,
-    friendSoulOpen,
+    pulseStudioOpen,
     liveVoiceOpen,
     oversizedInput,
     pendingToolPermissions.length,
@@ -1907,294 +2009,116 @@ export function ChatPage() {
     railWidth: inWorkspaceShell ? 0 : undefined,
   })
 
-  const chatHeaderLeft = (
-    <>
-          {effectiveChatProvider && (
-            <ModelPicker
-              variant="unified"
-              providers={[...PROVIDER_NAMES]}
-              provider={effectiveChatProvider}
-              onProviderChange={changeChatProvider}
-              models={chatModels}
-              modelId={effectiveChatModelId}
-              onModelChange={setChatModelId}
-              loading={chatModelsLoading}
-              failed={chatModelsFailed}
-              disabled={running || stopping}
-              openSignal={modelPickerSignal}
-            />
-          )}
-          {conversationMode === 'code' && (
-            <span className="chat__code-badge" data-testid="orin-code-badge" title="Modo Orin Code">
-              &gt;_<span className="visually-hidden"> Orin Code</span>
-            </span>
-          )}
-          {conversationMode === 'code' && (conversation?.workspace?.folderName || conversation?.workspace?.path) && (
-            <span
-              className="visually-hidden"
-              data-testid="orin-code-workspace-chip"
-              title={conversation?.workspace?.path ?? undefined}
-            >
-              {conversation?.workspace?.folderName ?? conversation?.workspace?.path}
-            </span>
-          )}
-          {activeConvProjectId && activeConvProjectName ? (
-            <Link
-              to={`/projects/${encodeURIComponent(activeConvProjectId)}`}
-              className="chat__workspace-chip"
-              data-testid="conversation-project-badge"
-              title={`Projeto: ${activeConvProjectName}`}
-            >
-              {activeConvProjectName}
-            </Link>
-          ) : null}
-    </>
-  )
-  const chatHeaderCenter = (
-    <>
-          <PinnedSessionTabs
-            client={client}
-            current={conversation && conversationId ? {
-              id: conversationId, title: conversation.title, mode: conversationMode, projectId: activeConvProjectId,
-            } : null}
-            fallback={<h1 title={headerTitle}>{headerTitle}</h1>}
-          />
-          {conversation && <span className="chat__model visually-hidden">{conversation.provider} · {conversation.model_id}</span>}
-    </>
-  )
-  const chatHeaderRight = (
-    <>
-          {conversationMode === 'code' && (
-            <>
-              <button
-                type="button"
-                className="chat__history-btn"
-                data-testid="code-open-history-button"
-                onClick={() => { void openRewind() }}
-              >
-                <span aria-hidden="true">🕒</span>
-                <span>Histórico</span>
-              </button>
-              <button
-                type="button"
-                className={workbenchOpen ? 'chat__history-btn chat__workbench-toggle-btn is-active' : 'chat__history-btn chat__workbench-toggle-btn'}
-                data-testid="code-workbench-toggle"
-                aria-pressed={workbenchOpen}
-                aria-expanded={workbenchOpen}
-                onClick={() => setWorkbenchOpen((prev) => !prev)}
-              >
-                <span aria-hidden="true">◫</span>
-                <span>Bancada</span>
-                {codeWorkbenchFiles.length > 0 && (
-                  <span className="chat__workbench-toggle-badge">{codeWorkbenchFiles.length}</span>
-                )}
-              </button>
-            </>
-          )}
-          {conversationMode !== 'code' && (
-            <button
-              type="button"
-              className="chat__open-code-btn"
-              data-testid="chat-open-in-code-button"
-              onClick={() => navigate(activeConvProjectId ? `/projects/${encodeURIComponent(activeConvProjectId)}/new?mode=code` : '/?mode=code')}
-            >
-              <span aria-hidden="true">&lt;&gt;</span>
-              <span>Abrir no Code</span>
-            </button>
-          )}
-          <div
-            role="group"
-            aria-label="Visualização da conversa"
-            data-testid="chat-view-switch"
-            className="chat__view-switch"
-          >
-            <button
-              type="button"
-              className={!sceneOpen ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
-              data-testid="chat-view-chat"
-              aria-pressed={!sceneOpen}
-              onClick={() => setSceneOpen(false)}
-            >
-              <span>Chat</span>
-            </button>
-            <button
-              type="button"
-              className={sceneOpen ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
-              data-testid="chat-view-scene"
-              aria-pressed={sceneOpen}
-              onClick={() => {
-                // Read before the Cena replaces the thread: a shorter page would clamp the offset.
-                if (!sceneOpen && scrollRef.current) {
-                  chatScrollRestoreRef.current = { conversationId, top: scrollRef.current.scrollTop }
-                }
-                setSceneOpen(true)
-              }}
-            >
-              <span>Cena</span>
-            </button>
-          </div>
-          <ContextIndicator usage={contextUsage} />
-
-          <div className="chat__project-control" data-testid="conversation-project-control">
-            <button
-              type="button"
-              className={projectMenuOpen ? 'ghost-button chat__icon-action is-active' : 'ghost-button chat__icon-action'}
-              onClick={toggleProjectMenu}
-              aria-expanded={projectMenuOpen}
-              aria-label={activeConvProjectId ? 'Trocar projeto' : 'Enviar para projeto'}
-              title={activeConvProjectId ? `Projeto: ${activeConvProjectName ?? 'Trocar projeto'}` : 'Organizar em projeto e detalhes da sessão'}
-              data-testid="conversation-project-trigger"
-            >
-              <svg className="chat__action-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.88a1.5 1.5 0 0 1 1.06.44l.87.87a.5.5 0 0 0 .35.15h3.84A1.5 1.5 0 0 1 14 5.96v5.54A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7Z" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M8 6.75v3.5M6.25 8.5h3.5" strokeLinecap="round" />
-              </svg>
-              <span className="visually-hidden">
-                {activeConvProjectId ? 'Trocar projeto' : 'Enviar para projeto'}
-              </span>
-            </button>
-            {projectMenuOpen && (
-              <div
-                role="dialog"
-                aria-label="Organizar em projeto"
-                data-testid="conversation-project-menu"
-                className="chat__session-popover"
-              >
-                {(conversation?.workspace?.path || conversation?.turns.some((turn) => turn.scheduled_by_schedule_id)) && (
-                  <div className="chat__session-popover-meta">
-                    <p className="eyebrow" style={{ margin: '0 0 4px' }}>DETALHES DA SESSÃO</p>
-                    {conversation?.workspace?.path && (
-                      <p className="chat__session-popover-path" title={conversation.workspace.path}>
-                        Pasta: <code>{conversation.workspace.folderName ?? conversation.workspace.path}</code>
-                      </p>
-                    )}
-                    {conversation?.turns.some((turn) => turn.scheduled_by_schedule_id) && (
-                      <p className="chat__session-popover-path">Origem: execuções agendadas</p>
-                    )}
-                  </div>
-                )}
-                <p className="eyebrow" style={{ margin: '0 0 6px' }}>MOVER PARA PROJETO</p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '140px', overflowY: 'auto' }}>
-                  {availableProjects.map((proj) => (
-                    <button
-                      key={proj.project_id}
-                      type="button"
-                      className="ghost-button"
-                      disabled={projectBusy || proj.project_id === activeConvProjectId}
-                      onClick={() => { void handleMoveToProject(proj.project_id) }}
-                      style={{ justifyContent: 'flex-start', textAlign: 'left' }}
-                    >
-                      {proj.name}
-                    </button>
-                  ))}
-                  {activeConvProjectId && (
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      disabled={projectBusy}
-                      onClick={() => { void handleMoveToProject(null) }}
-                      data-testid="remove-from-project-button"
-                      style={{ justifyContent: 'flex-start', textAlign: 'left' }}
-                    >
-                      Remover do projeto (sessão avulsa)
-                    </button>
-                  )}
-                </div>
-                <hr style={{ margin: '8px 0', border: 0, borderTop: '1px solid var(--orin-border-subtle, var(--border-subtle))' }} />
-                <form onSubmit={(e) => { void handleCreateProjectFromSession(e) }} data-testid="create-project-from-session-form">
-                  <p className="eyebrow" style={{ margin: '0 0 6px' }}>CRIAR PROJETO DESTA SESSÃO</p>
-                  <input
-                    type="text"
-                    name="project-name"
-                    value={newProjectName}
-                    onChange={(e) => setNewProjectName(e.target.value)}
-                    placeholder="Nome do novo projeto"
-                    aria-label="Nome do novo projeto"
-                    style={{ width: '100%', marginBottom: '6px' }}
-                  />
-                  <input
-                    type="text"
-                    name="project-description"
-                    value={newProjectDescription}
-                    onChange={(e) => setNewProjectDescription(e.target.value)}
-                    placeholder="Descrição (opcional)"
-                    aria-label="Descrição do novo projeto"
-                    style={{ width: '100%', marginBottom: '8px' }}
-                  />
-                  <button type="submit" className="button button--primary" disabled={projectBusy || !newProjectName.trim()} style={{ width: '100%' }}>
-                    Criar projeto e vincular
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
-
-          {conversationMode === 'code' && (
-            <button
-              type="button"
-              className={workspaceDrawerOpen ? 'ghost-button chat__icon-action is-active' : 'ghost-button chat__icon-action'}
-              aria-pressed={workspaceDrawerOpen}
-              aria-label="Arquivos"
-              title="Arquivos do workspace"
-              data-testid="workspace-files-drawer-toggle"
-              onClick={toggleWorkspaceDrawer}
-            >
-              <svg className="chat__action-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h3.172a1.5 1.5 0 0 1 1.06.44l.829.828a.5.5 0 0 0 .353.147H12.5A1.5 1.5 0 0 1 14 4.915v7.585A1.5 1.5 0 0 1 12.5 14h-9A1.5 1.5 0 0 1 2 12.5v-9Z" />
-              </svg>
-              <span className="chat__action-label visually-hidden">Arquivos</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={showOverview ? 'ghost-button chat__icon-action is-active' : 'ghost-button chat__icon-action'}
-            aria-pressed={showOverview}
-            aria-label="Visão geral"
-            title="Visão geral da conversa"
-            onClick={() => navigate(showOverview ? conversationPath : `${conversationPath}/overview`)}
-          >
-            <svg className="chat__action-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <circle cx="8" cy="8" r="5.5" />
-              <circle cx="8" cy="8" r="2" />
-            </svg>
-            <span className="chat__action-label visually-hidden">Visão geral</span>
-          </button>
-          {conversationMode === 'friend' && (
-            <button
-              type="button"
-              className={friendSoulOpen ? 'ghost-button chat__icon-action chat__text-action is-active' : 'ghost-button chat__icon-action chat__text-action'}
-              aria-pressed={friendSoulOpen}
-              aria-label={`Personalizar ${friendDisplayName}: nome, aparência, personalidade e memórias`}
-              title={`Personalizar ${friendDisplayName}`}
-              data-testid="open-friend-soul-drawer-button"
-              onClick={() => setFriendSoulOpen((prev) => !prev)}
-            >
-              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z" /><path d="M19 15l.8 1.9L21.7 18l-1.9.8L19 20.7l-.8-1.9L16.3 18l1.9-1.1z" /></svg>
-              <span className="chat__action-label">Personalizar</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={liveVoiceSettingsOpen ? 'ghost-button chat__icon-action chat__text-action is-active' : 'ghost-button chat__icon-action chat__text-action'}
-            aria-pressed={liveVoiceSettingsOpen}
-            aria-label="Configurar voz e microfone"
-            title="Configurar voz e microfone"
-            data-testid="open-live-voice-settings-button"
-            onClick={() => setLiveVoiceSettingsOpen((prev) => !prev)}
-          >
-            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
-            <span className="chat__action-label">Voz</span>
-          </button>
-    </>
-  )
   const toggleLiveVoiceFromShell = useCallback(() => {
     setLiveVoiceOpen((prev) => !prev)
   }, [setLiveVoiceOpen])
+  const selectChatModeFromHeader = useCallback(() => {
+    setLiveVoiceOpen(false)
+  }, [setLiveVoiceOpen])
+  const openSceneFromHeader = useCallback(() => {
+    // Read before the Cena replaces the thread: a shorter page would clamp the offset.
+    if (!sceneOpen && scrollRef.current) {
+      chatScrollRestoreRef.current = { conversationId, top: scrollRef.current.scrollTop }
+    }
+    setSceneOpen(true)
+  }, [conversationId, sceneOpen])
+
+  const chatHeaderLeft = (
+    <ChatHeaderLeft
+      headerTitle={headerTitle}
+      conversationMode={conversationMode}
+      activeConvProjectId={activeConvProjectId}
+      activeConvProjectName={activeConvProjectName}
+      workspaceFolderName={conversation?.workspace?.folderName ?? null}
+      workspacePath={conversation?.workspace?.path ?? null}
+      railCollapsed={inWorkspaceShell ? railCollapsed : false}
+      onExpandRail={inWorkspaceShell ? toggleRail : undefined}
+    />
+  )
+
+  const chatHeaderCenter = (
+    <ChatHeaderCenterPill
+      conversationMode={conversationMode}
+      pulseName={pulseDisplayName}
+      pulseMascotFamily={pulseMascotFamily}
+      pulseMascotPreset={pulseMascotPreset}
+      pulseMascotConfig={activePulse?.mascot_config}
+      pulseAvatarState={headerPulseState}
+      pulseAvatarLayoutId={!liveVoiceOpen ? pulseAvatarLayoutId(activePulse?.pulse_id) : undefined}
+      provider={effectiveChatProvider}
+      providers={[...PROVIDER_NAMES]}
+      onProviderChange={changeChatProvider}
+      models={chatModels}
+      modelId={effectiveChatModelId}
+      onModelChange={setChatModelId}
+      onSelectAuto={selectChatAuto}
+      sharedPoolReady={sharedPoolReady}
+      loading={chatModelsLoading}
+      failed={chatModelsFailed}
+      disabled={running || stopping}
+      openSignal={modelPickerSignal}
+      contextUsage={contextUsage}
+      conversationMetaLabel={conversation ? `${conversation.provider} · ${conversation.model_id}` : null}
+    />
+  )
+
+  const chatHeaderRight = (
+    <ChatHeaderRight
+      conversationMode={conversationMode}
+      liveVoiceOpen={liveVoiceOpen}
+      onToggleLiveVoice={toggleLiveVoiceFromShell}
+      onSelectChatMode={selectChatModeFromHeader}
+      workbenchOpen={workbenchOpen}
+      workbenchFileCount={codeWorkbenchFiles.length}
+      onToggleWorkbench={() => setWorkbenchOpen((prev) => !prev)}
+      contextUsage={contextUsage}
+      sceneOpen={sceneOpen}
+      onSelectChatView={() => setSceneOpen(false)}
+      onSelectSceneView={openSceneFromHeader}
+      showOverview={showOverview}
+      onToggleOverview={() => navigate(showOverview ? conversationPath : `${conversationPath}/overview`)}
+      onOpenInCode={() => navigate(activeConvProjectId ? `/projects/${encodeURIComponent(activeConvProjectId)}/new?mode=code` : '/?mode=code')}
+      onOpenHistory={() => { void openRewind() }}
+      workspaceDrawerOpen={workspaceDrawerOpen}
+      onToggleWorkspaceDrawer={toggleWorkspaceDrawer}
+      friendSoulOpen={pulseStudioOpen}
+      onToggleFriendSoul={() => setPulseStudioOpen((prev) => !prev)}
+      liveVoiceSettingsOpen={liveVoiceSettingsOpen}
+      onToggleLiveVoiceSettings={() => setLiveVoiceSettingsOpen((prev) => !prev)}
+      projectMenuOpen={projectMenuOpen}
+      onToggleProjectMenu={toggleProjectMenu}
+      activeConvProjectId={activeConvProjectId}
+      activeConvProjectName={activeConvProjectName}
+      availableProjects={availableProjects}
+      projectBusy={projectBusy}
+      onMoveToProject={(targetProjectId) => { void handleMoveToProject(targetProjectId) }}
+      newProjectName={newProjectName}
+      onNewProjectNameChange={setNewProjectName}
+      newProjectDescription={newProjectDescription}
+      onNewProjectDescriptionChange={setNewProjectDescription}
+      onCreateProjectFromSession={(event) => { void handleCreateProjectFromSession(event) }}
+      workspacePath={conversation?.workspace?.path ?? null}
+      workspaceFolderName={conversation?.workspace?.folderName ?? null}
+      hasScheduledOrigin={Boolean(conversation?.turns.some((turn) => turn.scheduled_by_schedule_id))}
+    />
+  )
+
+  const chatPinnedBar = hasPinnedSessions ? (
+    <PinnedSessionTabs
+      client={client}
+      current={conversation && conversationId ? {
+        id: conversationId, title: conversation.title, mode: conversationMode, projectId: activeConvProjectId,
+      } : null}
+      fallback={null}
+    />
+  ) : null
+
   const chatShellSlots = useMemo(
     () =>
       inWorkspaceShell
         ? {
             hasPortalHeaderCenter: true,
+            hideVoiceButton: true,
             onStartVoice: toggleLiveVoiceFromShell,
             voiceButtonTestId: 'chat-voice-button',
             activeConversationId: conversationId,
@@ -2239,27 +2163,24 @@ export function ChatPage() {
       {inWorkspaceShell && portalHosts.headerLeftEl && createPortal(chatHeaderLeft, portalHosts.headerLeftEl)}
       {inWorkspaceShell && portalHosts.headerCenterEl && createPortal(chatHeaderCenter, portalHosts.headerCenterEl)}
       {inWorkspaceShell && portalHosts.headerRightEl && createPortal(chatHeaderRight, portalHosts.headerRightEl)}
+      {inWorkspaceShell && portalHosts.pinnedBarEl && chatPinnedBar && createPortal(chatPinnedBar, portalHosts.pinnedBarEl)}
       {!inWorkspaceShell && (
-        <header className="chat__bar canvas-header" data-testid="canvas-header">
-          <div className="chat__bar-left canvas-header__left">{chatHeaderLeft}</div>
-          <div className="chat__title canvas-header__center">{chatHeaderCenter}</div>
-          <div className="chat__bar-actions canvas-header__right">
-            {chatHeaderRight}
-            <CommandPalette conversations={chats} />
-            <button
-              type="button"
-              className="canvas-header__voice-btn"
-              data-testid="chat-voice-button"
-              onClick={toggleLiveVoiceFromShell}
-            >
-              <svg className="canvas-header__voice-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-              </svg>
-              <span>Conversar por voz</span>
-            </button>
-            <OrinActivityCenter client={client} activeConversationId={conversationId} />
-          </div>
-        </header>
+        <>
+          <header className="chat__bar canvas-header canvas-header--glass" data-testid="canvas-header">
+            <div className="chat__bar-left canvas-header__left">{chatHeaderLeft}</div>
+            <div className="chat__title canvas-header__center">{chatHeaderCenter}</div>
+            <div className="chat__bar-actions canvas-header__right">
+              {chatHeaderRight}
+              <CommandPalette conversations={chats} />
+              <OrinActivityCenter client={client} activeConversationId={conversationId} />
+            </div>
+          </header>
+          {chatPinnedBar && (
+            <div className="canvas-pinned-bar" data-testid="canvas-pinned-bar">
+              {chatPinnedBar}
+            </div>
+          )}
+        </>
       )}
 
       {!inWorkspaceShell && preferencesOpen && (
@@ -2379,7 +2300,7 @@ export function ChatPage() {
                   data-testid="load-older-messages"
                   disabled={loadingOlderMessages}
                   onClick={() => { void loadOlderMessages(hiddenMessageCount) }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                  className="chat__load-older-btn"
                 >
                   {loadingOlderMessages
                     ? 'Carregando mensagens anteriores…'
@@ -2397,7 +2318,7 @@ export function ChatPage() {
                   data-testid="load-older-activities-top"
                   disabled={loadingOlderActivities}
                   onClick={() => { void loadOlderActivities() }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-1 text-[12px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] disabled:opacity-60 transition-colors"
+                  className="chat__load-older-btn"
                 >
                   {loadingOlderActivities
                     ? 'Carregando ações anteriores…'
@@ -2508,7 +2429,7 @@ export function ChatPage() {
                     onLoadOlderActivities={handleLoadOlderActivities}
                     conversationMode={conversationMode}
                     codePermissionMode={codePermissionMode}
-                    defaultProvider={effectiveChatProvider ?? undefined}
+                    defaultProvider={effectiveChatProvider && effectiveChatProvider !== AUTO_PROVIDER ? effectiveChatProvider : undefined}
                     defaultModelId={effectiveChatModelId || undefined}
                     models={chatModelsByProvider}
                     isTurnFinished={isTurnFinished}
@@ -2559,7 +2480,7 @@ export function ChatPage() {
                     events={unclaimedEvents}
                     conversationId={conversationId}
                     client={client}
-                    defaultProvider={effectiveChatProvider ?? undefined}
+                    defaultProvider={effectiveChatProvider && effectiveChatProvider !== AUTO_PROVIDER ? effectiveChatProvider : undefined}
                     defaultModelId={effectiveChatModelId || undefined}
                     models={chatModelsByProvider}
                     mode="code"
@@ -2596,7 +2517,7 @@ export function ChatPage() {
                     events={unclaimedEvents}
                     conversationId={conversationId}
                     client={client}
-                    defaultProvider={effectiveChatProvider ?? undefined}
+                    defaultProvider={effectiveChatProvider && effectiveChatProvider !== AUTO_PROVIDER ? effectiveChatProvider : undefined}
                     defaultModelId={effectiveChatModelId || undefined}
                     models={chatModelsByProvider}
                     onPreview={setPreviewReference}
@@ -3043,40 +2964,38 @@ export function ChatPage() {
           </section>
         </div>
       )}
-      <FriendSoulDrawer
-        isOpen={friendSoulOpen}
-        persona={friendPersona}
-        memories={friendMemories}
-        onClose={() => setFriendSoulOpen(false)}
-        onStartVoice={() => {
-          setFriendSoulOpen(false)
-          setLiveVoiceOpen(true)
-        }}
-        onUpdatePersona={async (input) => {
-          const updated = await updateFriendPersona(client, input)
-          setFriendPersona(updated)
+      <PulseStudioDrawer
+        isOpen={pulseStudioOpen}
+        client={client}
+        pulse={resolvedStudioPulse}
+        onClose={() => setPulseStudioOpen(false)}
+        onPulseUpdated={(updated) => {
+          setActivePulse(updated)
           if (updated.display_name) {
-            setConversation((current) => (current && current.mode === 'friend' ? { ...current, title: updated.display_name } : current))
+            setConversation((current) =>
+              current && isPulseOrFriendMode(current.mode)
+                ? { ...current, title: updated.display_name }
+                : current,
+            )
           }
-          return updated
         }}
-        onSyncSoul={async () => {
-          const synced = await syncFriendSoul(client)
-          setFriendPersona(synced)
-          return synced
-        }}
-        onDeleteMemory={async (memoryId) => {
-          await deleteFriendMemory(client, memoryId)
-          setFriendMemories((prev) => prev.filter((m) => m.id !== memoryId))
+        onStartVoice={() => {
+          setPulseStudioOpen(false)
+          setLiveVoiceOpen(true)
         }}
       />
       <LiveVoiceStage
         isOpen={liveVoiceOpen}
         conversationId={conversationId}
         client={client}
-        companionName={conversationMode === 'friend' ? friendDisplayName : 'Orin'}
-        userNickname={friendPersona?.user_nickname || ''}
-        orbThemeId={conversationMode === 'friend' ? friendPersona?.orb_theme ?? 'aurora' : 'aurora'}
+        companionName={isPulseConversation ? pulseDisplayName : 'Orin'}
+        userNickname={pulseUserNickname}
+        orbThemeId={isPulseConversation ? friendPersona?.orb_theme ?? 'aurora' : 'aurora'}
+        mascotFamily={pulseMascotFamily}
+        mascotPreset={pulseMascotPreset}
+        mascotConfig={activePulse?.mascot_config}
+        avatarLayoutId={liveVoiceOpen ? pulseAvatarLayoutId(activePulse?.pulse_id) : undefined}
+        responseLanguage={pulseResponseLanguage}
         assistantSpeech={assistantSpeech}
         assistantBusy={running}
         workingStatusText={liveWorkingStatus}
@@ -3098,13 +3017,13 @@ export function ChatPage() {
           }
           void submit(spokenPrompt, false, true)
         }}
-        onOpenPersonalize={conversationMode === 'friend' ? () => setFriendSoulOpen(true) : undefined}
+        onOpenPersonalize={isPulseConversation ? () => setPulseStudioOpen(true) : undefined}
         onClose={() => setLiveVoiceOpen(false)}
       />
       <LiveVoiceQuickSettings
         isOpen={liveVoiceSettingsOpen}
         client={client}
-        companionName={conversationMode === 'friend' ? friendDisplayName : 'Orin'}
+        companionName={isPulseConversation ? pulseDisplayName : 'Orin'}
         onClose={() => setLiveVoiceSettingsOpen(false)}
       />
     </main>

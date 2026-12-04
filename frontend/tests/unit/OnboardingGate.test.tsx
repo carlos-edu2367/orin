@@ -113,4 +113,80 @@ describe('onboarding destination sanitizer & OnboardingGate (R-37)', () => {
     expect(await screen.findByTestId('home-done')).toBeInTheDocument()
     expect(neverCalled).not.toHaveBeenCalled()
   })
+
+  it('exempts /invite/:token paths without querying onboarding status or redirecting', async () => {
+    const neverCalled = vi.fn<typeof fetch>()
+    const client = new ApiClient({ fetchImpl: neverCalled, maxAttempts: 1 })
+
+    render(
+      <MemoryRouter initialEntries={['/invite/magic-token-123']}>
+        <OnboardingGate client={client}>
+          <Routes>
+            <Route path="/invite/:token" element={<div data-testid="invite-screen">Accept Invite</div>} />
+            <Route path="/onboarding" element={<LocationProbe />} />
+          </Routes>
+        </OnboardingGate>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('invite-screen')).toBeInTheDocument()
+    expect(screen.queryByTestId('loc')).not.toBeInTheDocument()
+    expect(neverCalled).not.toHaveBeenCalled()
+  })
+
+  it('does not redirect when shared_pool_available is true', async () => {
+    const sharedPoolClient = makeClient(async () =>
+      new Response(
+        JSON.stringify({
+          has_configured_provider: true,
+          configured_providers: [],
+          available_clis: [],
+          shared_pool_available: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/']}>
+        <OnboardingGate client={sharedPoolClient}>
+          <Routes>
+            <Route path="/onboarding" element={<LocationProbe />} />
+            <Route path="*" element={<div data-testid="shared-pool-home">Shared Pool Home</div>} />
+          </Routes>
+        </OnboardingGate>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('shared-pool-home')).toBeInTheDocument()
+    expect(screen.queryByTestId('loc')).not.toBeInTheDocument()
+    unmount()
+
+    // Even if has_configured_provider is false, shared_pool_available: true stays unlocked
+    const fallbackSharedClient = makeClient(async () =>
+      new Response(
+        JSON.stringify({
+          has_configured_provider: false,
+          configured_providers: [],
+          available_clis: [],
+          shared_pool_available: true,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/projects/p1']}>
+        <OnboardingGate client={fallbackSharedClient}>
+          <Routes>
+            <Route path="/onboarding" element={<LocationProbe />} />
+            <Route path="*" element={<div data-testid="shared-pool-fallback">Fallback OK</div>} />
+          </Routes>
+        </OnboardingGate>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('shared-pool-fallback')).toBeInTheDocument()
+    expect(screen.queryByTestId('loc')).not.toBeInTheDocument()
+  })
 })

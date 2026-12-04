@@ -32,6 +32,17 @@ if TYPE_CHECKING:  # pragma: no cover
     from agentos.agentic.agent_tools import AgentToolset
 
 ANSWERS_HEADER = "Respostas às perguntas do agente:"
+ANSWERS_HEADERS: tuple[str, ...] = (
+    "Answers to agent questions:",
+    "Respostas às perguntas do agente:",
+)
+_ANSWER_FIELD_PREFIXES: tuple[str, ...] = (
+    "Selection:",
+    "Note:",
+    "Notes:",
+    "Seleção:",
+    "Observação:",
+)
 
 _TOPIC_PATTERNS: dict[str, str] = {
     "deploy": r"deploy|publica|publish|produ[cç][aã]o|production|\bprod\b|subir|sobe|release|edge function|fun[cç](?:[aã]o|[oõ]es)|vercel|netlify|supabase|firebase|wrangler|segredo|secret",
@@ -71,16 +82,17 @@ _NEGATIVE = re.compile(
 def parse_answer_blocks(text: str) -> list[tuple[str, str]]:
     """(question, answer) pairs of the UI's answer message; a plain message is one pair with no question."""
     body = str(text or "").strip()
-    if not body.startswith(ANSWERS_HEADER):
+    matched_header = next((hdr for hdr in ANSWERS_HEADERS if body.startswith(hdr)), None)
+    if matched_header is None:
         return [("", body)] if body else []
     pairs: list[tuple[str, str]] = []
-    for block in re.split(r"\n\s*\n", body[len(ANSWERS_HEADER):]):
+    for block in re.split(r"\n\s*\n", body[len(matched_header):]):
         lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
         if not lines:
             continue
-        question_lines = [line for line in lines if not line.startswith(("Seleção:", "Observação:"))]
-        answer_lines = [line.split(":", 1)[1].strip() for line in lines if line.startswith(("Seleção:", "Observação:"))]
-        answer = " · ".join(part for part in answer_lines if part and part.lower() != "nenhuma")
+        question_lines = [line for line in lines if not line.startswith(_ANSWER_FIELD_PREFIXES)]
+        answer_lines = [line.split(":", 1)[1].strip() for line in lines if line.startswith(_ANSWER_FIELD_PREFIXES)]
+        answer = " · ".join(part for part in answer_lines if part and part.lower() not in {"nenhuma", "none"})
         if answer:
             pairs.append((" ".join(question_lines), answer))
     return pairs
@@ -170,6 +182,9 @@ def _approval_pairs(toolset: "AgentToolset") -> list[tuple[str, str]]:
 
 
 def _permits_full_autonomy(toolset: "AgentToolset") -> bool:
+    initiator_kind = str(getattr(toolset, "_initiator_kind", "person") or "person").strip().lower()
+    if initiator_kind != "person":
+        return False
     mode = getattr(toolset, "_permission_mode", None)
     return str(getattr(mode, "value", mode) or "") == "full_autonomy"
 

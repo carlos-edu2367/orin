@@ -19,6 +19,13 @@ from agentos.memory.friend_persona import (
     validate_style_note,
 )
 from agentos.persistence.postgres.agent_memory import PostgresAgentMemoryStore
+from agentos.pulse.soul_sync import PulseSoulSync
+from agentos.pulse.store import PulseStore
+
+_DEPRECATION_HEADERS: dict[str, str] = {
+    "Deprecation": "true",
+    "Link": '</v1/pulses>; rel="successor-version"',
+}
 
 _BOND_STAGE_ALIASES: dict[str, str] = {
     "acquaintance": "acquaintance",
@@ -129,6 +136,84 @@ def _normalize_traits_payload(raw_traits: Mapping[str, float] | None) -> dict[st
     return cleaned
 
 
+def _pulse_store_or_none(services: Any) -> PulseStore | None:
+    store = getattr(services, "pulse_store", None)
+    if store is not None:
+        return store
+    engine = engine_from_services(services)
+    if engine is None:
+        return None
+    created = PulseStore(engine)
+    services.pulse_store = created
+    return created
+
+
+def _pulse_soul_sync_or_none(services: Any) -> PulseSoulSync | None:
+    sync = getattr(services, "pulse_soul_sync", None)
+    if sync is not None:
+        return sync
+    profile_files = bool(getattr(getattr(services, "capabilities", None), "profile_files", False))
+    local_user_dir = None
+    if not profile_files:
+        persona_store = getattr(services, "friend_persona", None)
+        custom_soul_dir = getattr(persona_store, "_soul_dir", None)
+        if custom_soul_dir is not None:
+            local_user_dir = custom_soul_dir.parent
+    created = PulseSoulSync(profile_files=profile_files, local_user_dir=local_user_dir)
+    services.pulse_soul_sync = created
+    return created
+
+
+def _sync_primary_pulse_from_friend(
+    services: Any,
+    user_id: str,
+    *,
+    conversation_id: str | None = None,
+    persona: Any | None = None,
+    sync_soul: bool = False,
+) -> None:
+    """Keep the user's primary Pulse instance synchronized with legacy ``/v1/friend/*`` calls."""
+    pulse_store = _pulse_store_or_none(services)
+    if pulse_store is None:
+        return
+    try:
+        primary = pulse_store.ensure_primary(user_id)
+        update_kwargs: dict[str, Any] = {}
+        if conversation_id and not primary.primary_conversation_id:
+            update_kwargs["primary_conversation_id"] = conversation_id
+        if persona is not None:
+            if getattr(persona, "display_name", None):
+                update_kwargs["display_name"] = persona.display_name
+            if getattr(persona, "user_nickname", None) is not None:
+                update_kwargs["user_nickname"] = persona.user_nickname or None
+            if getattr(persona, "traits", None):
+                update_kwargs["traits"] = dict(persona.traits)
+            if getattr(persona, "bond_stage", None):
+                update_kwargs["bond_stage"] = persona.bond_stage
+            if getattr(persona, "affinity_score", None) is not None:
+                update_kwargs["affinity_score"] = float(persona.affinity_score)
+            if getattr(persona, "current_mood", None):
+                update_kwargs["current_mood"] = str(persona.current_mood)[:32]
+            if getattr(persona, "style_notes", None) is not None:
+                update_kwargs["style_notes"] = list(persona.style_notes)
+            orb_theme = getattr(persona, "orb_theme", None)
+            if orb_theme:
+                mascot_cfg = dict(primary.mascot_config)
+                mascot_cfg["palette"] = str(orb_theme)
+                mascot_cfg["legacy_orb_theme"] = str(orb_theme)
+                update_kwargs["mascot_config"] = mascot_cfg
+        if update_kwargs:
+            primary = pulse_store.update_pulse(user_id, primary.pulse_id, **update_kwargs)
+        if sync_soul:
+            soul_sync = _pulse_soul_sync_or_none(services)
+            if soul_sync is not None:
+                sha = soul_sync.write_soul(primary)
+                pulse_store.update_pulse(user_id, primary.pulse_id, soul_sha256=sha)
+    except Exception:
+        # Never break legacy /v1/friend/* compatibility if Pulse tables are absent in minimal fixtures.
+        pass
+
+
 def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> None:
     @app.post("/v1/conversations/friend/ensure")
     async def ensure_friend_conversation(request: Request) -> JSONResponse:
@@ -136,7 +221,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
-                action="conversation.create",
+                action="friend.interact",
                 resource_id=None,
                 purpose="conversation.friend.ensure",
             )
@@ -146,13 +231,19 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             persona_store = _persona_store_for(services)
             conv = conv_app.ensure_friend_conversation(principal.user_id)
             persona = persona_store.sync_from_disk_if_modified(principal.user_id)
+            conv_id = str(conv.get("conversation_id") or "") if isinstance(conv, Mapping) else ""
+            _sync_primary_pulse_from_friend(
+                services,
+                principal.user_id,
+                conversation_id=conv_id or None,
+            )
             soul_path = str(persona_store.soul_file_path(principal.user_id))
             persona_dict = {**persona.to_dict(), "soul_markdown_path": soul_path}
             conv_dict = dict(conv) if isinstance(conv, Mapping) else {}
             return {**conv_dict, "conversation": conv, "persona": persona_dict}
 
         result = await run_in_threadpool(_ensure)
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(result, status_code=200, headers=_DEPRECATION_HEADERS)
 
     def _serialize_friend_memories(raw_memories: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
         items: list[dict[str, object]] = []
@@ -181,10 +272,11 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request)
             services.security.authorize(
                 principal,
-                action="conversation.list",
+                action="friend.read",
                 resource_id=None,
                 purpose="friend.persona.read",
             )
+            _sync_primary_pulse_from_friend(services, principal.user_id)
             persona_store = _persona_store_for(services)
             memory_store = _memory_store_for(services, principal.user_id)
             persona = persona_store.sync_from_disk_if_modified(principal.user_id)
@@ -194,7 +286,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             return {**persona_dict, "persona": persona_dict, "memories": memories}
 
         result = await run_in_threadpool(_load)
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(result, status_code=200, headers=_DEPRECATION_HEADERS)
 
     @app.post("/v1/friend/soul/sync")
     async def sync_friend_soul(request: Request) -> JSONResponse:
@@ -202,18 +294,19 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
-                action="conversation.create",
+                action="friend.interact",
                 resource_id=None,
                 purpose="friend.persona.sync",
             )
             persona_store = _persona_store_for(services)
             persona = persona_store.sync_from_disk_if_modified(principal.user_id)
+            _sync_primary_pulse_from_friend(services, principal.user_id, persona=persona)
             soul_path = str(persona_store.soul_file_path(principal.user_id))
             persona_dict = {**persona.to_dict(), "soul_markdown_path": soul_path}
             return {**persona_dict, "persona": persona_dict}
 
         result = await run_in_threadpool(_sync)
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(result, status_code=200, headers=_DEPRECATION_HEADERS)
 
     @app.get("/v1/friend/memories")
     async def list_friend_memories(request: Request) -> JSONResponse:
@@ -221,7 +314,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request)
             services.security.authorize(
                 principal,
-                action="conversation.list",
+                action="friend.read",
                 resource_id=None,
                 purpose="friend.memories.list",
             )
@@ -230,7 +323,11 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             items = _serialize_friend_memories(raw)
             return {"items": items, "memories": items}
 
-        return JSONResponse(await run_in_threadpool(_list_memories), status_code=200)
+        return JSONResponse(
+            await run_in_threadpool(_list_memories),
+            status_code=200,
+            headers=_DEPRECATION_HEADERS,
+        )
 
     @app.put("/v1/friend/persona")
     async def update_friend_persona(
@@ -241,7 +338,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
-                action="conversation.create",
+                action="friend.interact",
                 resource_id=None,
                 purpose="friend.persona.update",
             )
@@ -293,6 +390,12 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
                 )
             except ValueError as exc:
                 raise ApplicationValidationError(str(exc)) from exc
+            _sync_primary_pulse_from_friend(
+                services,
+                principal.user_id,
+                persona=updated,
+                sync_soul=True,
+            )
             if display_name is not None and conv_app is not None and hasattr(conv_app, "ensure_friend_conversation"):
                 # The pinned conversation carries the companion's name, so the
                 # sidebar and the chat header follow a rename without a reload.
@@ -308,7 +411,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             return {**updated_dict, "persona": updated_dict}
 
         result = await run_in_threadpool(_update)
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(result, status_code=200, headers=_DEPRECATION_HEADERS)
 
     @app.delete("/v1/friend/memories/{memory_id}")
     async def delete_friend_memory(memory_id: str, request: Request) -> JSONResponse:
@@ -316,7 +419,7 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,
-                action="conversation.create",
+                action="friend.interact",
                 resource_id=memory_id,
                 purpose="friend.memory.delete",
             )
@@ -329,7 +432,11 @@ def register_friend_routes(app: FastAPI, services: Any, principal_for: Any) -> N
                 raise ApplicationNotFoundError(clean_id)
             return {"memory_id": clean_id, "deleted": True}
 
-        return JSONResponse(await run_in_threadpool(_delete_memory), status_code=200)
+        return JSONResponse(
+            await run_in_threadpool(_delete_memory),
+            status_code=200,
+            headers=_DEPRECATION_HEADERS,
+        )
 
 
 __all__ = ["UpdateFriendPersonaRequest", "engine_from_services", "register_friend_routes"]

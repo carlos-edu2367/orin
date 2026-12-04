@@ -1,7 +1,8 @@
 """Sign-in, first-admin setup and profile administration for server mode."""
 from __future__ import annotations
 
-from typing import Callable
+from datetime import UTC, datetime
+from typing import Any, Callable
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -12,10 +13,99 @@ from agentos.accounts.errors import InvalidCredentials, SetupCompleted, SetupReq
 from agentos.accounts.passwords import burn_password_check, generate_temporary_password, validate_password, verify_password
 from agentos.accounts.session_security import SESSION_COOKIE, SESSION_TTL
 from agentos.accounts.store import UserRecord, normalize_username
+from agentos.i18n.language import (
+    DEFAULT_RESPONSE_LANGUAGE,
+    DEFAULT_UI_LOCALE,
+    normalize_response_language,
+    normalize_ui_locale,
+)
+from agentos.i18n.store import UserLanguageStore
 
 from .security import AuthenticatedPrincipal, AuthenticationError, AuthorizationError
 
 _NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _engine_from_services(services: Any) -> Any:
+    for attr in ("provider_configuration", "conversation_application", "projects", "events"):
+        port = getattr(services, attr, None)
+        if port is None:
+            continue
+        store = getattr(port, "store", port)
+        eng = getattr(store, "_engine", None) or getattr(port, "_engine", None)
+        if eng is not None:
+            return eng
+    accounts_bundle = getattr(services, "accounts", None)
+    if accounts_bundle is not None:
+        users_store = getattr(accounts_bundle, "users", None)
+        eng = getattr(users_store, "_engine", None)
+        if eng is not None:
+            return eng
+    return None
+
+
+def _read_local_pulse_nickname(engine: Any, user_id: str) -> str | None:
+    if engine is None:
+        return None
+    try:
+        import sqlalchemy as sa
+        from agentos.persistence.postgres.schema import pulse_instances
+
+        with engine.connect() as conn:
+            row = conn.execute(
+                sa.select(pulse_instances.c.user_nickname)
+                .where(
+                    pulse_instances.c.user_id == user_id,
+                    pulse_instances.c.is_primary.is_(True),
+                )
+                .limit(1)
+            ).first()
+            if row is not None and row[0] is not None:
+                cleaned = str(row[0]).strip()
+                return cleaned or None
+    except Exception:
+        return None
+    return None
+
+
+def _update_local_pulse_nickname(engine: Any, user_id: str, display_name: str | None) -> None:
+    if engine is None or display_name is None:
+        return
+    cleaned = str(display_name).strip()
+    if not cleaned:
+        return
+    try:
+        import sqlalchemy as sa
+        from agentos.persistence.postgres.schema import pulse_instances
+
+        with engine.connect() as conn:
+            existing = conn.execute(
+                sa.select(pulse_instances.c.pulse_id)
+                .where(
+                    pulse_instances.c.user_id == user_id,
+                    pulse_instances.c.is_primary.is_(True),
+                )
+                .limit(1)
+            ).first()
+        if existing is None:
+            try:
+                from agentos.pulse.store import PulseStore
+
+                PulseStore(engine).ensure_primary(user_id)
+            except Exception:
+                return
+
+        with engine.begin() as conn:
+            conn.execute(
+                sa.update(pulse_instances)
+                .where(
+                    pulse_instances.c.user_id == user_id,
+                    pulse_instances.c.is_primary.is_(True),
+                )
+                .values(user_nickname=cleaned[:80], updated_at=datetime.now(UTC))
+            )
+    except Exception:
+        return
 
 
 class _Model(BaseModel):
@@ -49,6 +139,17 @@ class UpdateUserRequest(_Model):
     display_name: str | None = Field(default=None, max_length=128)
     role: str | None = Field(default=None, pattern="^(admin|member)$")
     active: bool | None = None
+
+
+class UpdatePreferencesRequest(_Model):
+    display_name: str | None = Field(default=None, max_length=128)
+    ui_locale: str | None = Field(default=None, max_length=16)
+    preferred_language: str | None = Field(default=None, max_length=32)
+    experience_mode: str | None = Field(default=None, pattern="^(auto|standard|developer)$")
+
+
+class StreamTicketRequest(_Model):
+    purpose: str = Field(pattern="^(sse\\.global|sse\\.stream|ws\\.live_voice|ws\\.browser)$")
 
 
 def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., AuthenticatedPrincipal]) -> None:
@@ -165,9 +266,151 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
                 raise InvalidCredentials("current password is incorrect")
             updated = bundle.users.set_password(user.user_id, payload.new_password, temporary=False)
             bundle.sessions.revoke_user(user.user_id, keep_session_id=principal.session_id)
+            if bundle.devices is not None:
+                bundle.devices.revoke_user_devices(user.user_id)
             return session_body(updated, csrf_of(principal))
 
         return JSONResponse(await run_in_threadpool(_change_password), headers=_NO_STORE)
+
+    @app.get("/v1/auth/preferences")
+    async def get_preferences(request: Request) -> JSONResponse:
+        def _get_preferences() -> dict[str, object]:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="auth.preferences.read",
+                resource_id=principal.user_id,
+                purpose="auth.preferences.read",
+            )
+            if services.capabilities.user_admin and services.accounts is not None:
+                user = current_user(principal)
+                return {
+                    "preferences": {
+                        "display_name": user.display_name,
+                        "ui_locale": user.ui_locale,
+                        "preferred_language": user.preferred_language,
+                        "experience_mode": user.experience_mode,
+                    },
+                    "user": user.public(),
+                }
+            engine = _engine_from_services(services)
+            if engine is not None:
+                try:
+                    prefs = UserLanguageStore(engine).get(principal.user_id)
+                    ui_locale = prefs.ui_locale
+                    preferred_language = prefs.preferred_language
+                except Exception:
+                    ui_locale = DEFAULT_UI_LOCALE
+                    preferred_language = DEFAULT_RESPONSE_LANGUAGE
+            else:
+                ui_locale = DEFAULT_UI_LOCALE
+                preferred_language = DEFAULT_RESPONSE_LANGUAGE
+            display_name = _read_local_pulse_nickname(engine, principal.user_id)
+            return {
+                "preferences": {
+                    "display_name": display_name,
+                    "ui_locale": ui_locale,
+                    "preferred_language": preferred_language,
+                    "experience_mode": None,
+                },
+                "user": None,
+            }
+
+        return JSONResponse(await run_in_threadpool(_get_preferences), headers=_NO_STORE)
+
+    @app.patch("/v1/auth/preferences")
+    async def update_preferences(payload: UpdatePreferencesRequest, request: Request) -> JSONResponse:
+        def _update_preferences() -> dict[str, object]:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="auth.preferences.write",
+                resource_id=principal.user_id,
+                purpose="auth.preferences.update",
+            )
+            if services.capabilities.user_admin and services.accounts is not None:
+                bundle = accounts()
+                updated = bundle.users.update(
+                    principal.user_id,
+                    display_name=payload.display_name,
+                    ui_locale=payload.ui_locale,
+                    preferred_language=payload.preferred_language,
+                    experience_mode=payload.experience_mode,
+                )
+                return {
+                    "user": updated.public(),
+                    "preferences": {
+                        "display_name": updated.display_name,
+                        "ui_locale": updated.ui_locale,
+                        "preferred_language": updated.preferred_language,
+                        "experience_mode": updated.experience_mode,
+                    },
+                }
+            engine = _engine_from_services(services)
+            if engine is not None:
+                prefs = UserLanguageStore(engine).set_preferences(
+                    principal.user_id,
+                    ui_locale=payload.ui_locale,
+                    preferred_language=payload.preferred_language,
+                )
+                if payload.display_name is not None:
+                    _update_local_pulse_nickname(engine, principal.user_id, payload.display_name)
+                resolved_display_name = (
+                    payload.display_name.strip()
+                    if isinstance(payload.display_name, str) and payload.display_name.strip()
+                    else _read_local_pulse_nickname(engine, principal.user_id)
+                )
+                return {
+                    "preferences": {
+                        "display_name": resolved_display_name,
+                        "ui_locale": prefs.ui_locale,
+                        "preferred_language": prefs.preferred_language,
+                        "experience_mode": payload.experience_mode,
+                    },
+                    "user": None,
+                }
+            clean_locale = (
+                normalize_ui_locale(payload.ui_locale)
+                if payload.ui_locale is not None
+                else DEFAULT_UI_LOCALE
+            )
+            clean_lang = (
+                normalize_response_language(payload.preferred_language)
+                if payload.preferred_language is not None
+                else DEFAULT_RESPONSE_LANGUAGE
+            )
+            clean_display_name = (
+                payload.display_name.strip()
+                if isinstance(payload.display_name, str) and payload.display_name.strip()
+                else None
+            )
+            return {
+                "preferences": {
+                    "display_name": clean_display_name,
+                    "ui_locale": clean_locale,
+                    "preferred_language": clean_lang,
+                    "experience_mode": payload.experience_mode,
+                },
+                "user": None,
+            }
+
+        return JSONResponse(await run_in_threadpool(_update_preferences), headers=_NO_STORE)
+
+    @app.post("/v1/auth/stream-ticket", status_code=201)
+    async def issue_stream_ticket(payload: StreamTicketRequest, request: Request) -> JSONResponse:
+        def _issue_ticket() -> dict[str, object]:
+            bundle = accounts()
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="auth.stream_ticket",
+                resource_id=None,
+                purpose=payload.purpose,
+            )
+            issued = bundle.stream_tickets.issue(principal, purpose=payload.purpose)
+            return issued.public()
+
+        return JSONResponse(await run_in_threadpool(_issue_ticket), status_code=201, headers=_NO_STORE)
 
     def admin(request: Request, *, mutable: bool, purpose: str) -> AuthenticatedPrincipal:
         accounts()
@@ -201,6 +444,8 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
             user = bundle.users.update(user_id, display_name=payload.display_name, role=payload.role, active=payload.active)
             if payload.active is False:
                 bundle.sessions.revoke_user(user_id)
+                if bundle.devices is not None:
+                    bundle.devices.revoke_user_devices(user_id)
             return {"user": user.public()}
 
         return JSONResponse(await run_in_threadpool(_update_user))
@@ -213,6 +458,8 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
             temporary = generate_temporary_password()
             user = bundle.users.set_password(user_id, temporary, temporary=True)
             bundle.sessions.revoke_user(user_id)
+            if bundle.devices is not None:
+                bundle.devices.revoke_user_devices(user_id)
             return {"user": user.public(), "temporary_password": temporary}
 
         return JSONResponse(await run_in_threadpool(_reset_password), headers=_NO_STORE)

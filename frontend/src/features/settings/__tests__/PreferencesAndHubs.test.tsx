@@ -161,10 +161,10 @@ describe('PreferencesModal & Sidebar Hubs', () => {
         </ThemeProvider>
       </MemoryRouter>,
     )
-    expect(screen.queryByRole('dialog', { name: /Preferências/i })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: /Settings/i })).toBeNull()
   })
 
-  it('switches theme mode, accent, and ambient in real time inside PreferencesModal and switches between the 4 tabs', async () => {
+  it('switches theme mode, accent, glass intensity, and ambient in real time inside PreferencesModal and switches across the 6 hubs', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()
     const { client } = createMockClient()
@@ -177,26 +177,26 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       </MemoryRouter>,
     )
 
-    const dialog = screen.getByRole('dialog', { name: /Preferências/i })
+    const dialog = screen.getByRole('dialog', { name: /Settings/i })
     expect(dialog).toBeInTheDocument()
 
-    // Select Warm Paper (Light) theme
+    // Select Warm Frosted (Light) theme
     await user.click(screen.getByTestId('theme-mode-light'))
     expect(document.documentElement.getAttribute('data-theme')).toBe('light')
 
-    // Select Carbon OLED theme
+    // Select Carbon theme
     await user.click(screen.getByTestId('theme-mode-carbon'))
     expect(document.documentElement.getAttribute('data-theme')).toBe('carbon')
 
-    // Select Midnight Deep theme
+    // Select Midnight theme
     await user.click(screen.getByTestId('theme-mode-midnight'))
     expect(document.documentElement.getAttribute('data-theme')).toBe('midnight')
 
-    // Select Forest Night theme
+    // Select Forest theme
     await user.click(screen.getByTestId('theme-mode-forest'))
     expect(document.documentElement.getAttribute('data-theme')).toBe('forest')
 
-    // Select Space Dark theme
+    // Select Obsidian Dark theme
     await user.click(screen.getByTestId('theme-mode-dark'))
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
 
@@ -210,25 +210,39 @@ describe('PreferencesModal & Sidebar Hubs', () => {
     await user.click(screen.getByTestId('theme-accent-rose'))
     expect(document.documentElement.getAttribute('data-accent')).toBe('rose')
 
+    // Select Liquid Glass intensity
+    await user.click(screen.getByTestId('theme-glass-vivid'))
+    expect(document.documentElement.getAttribute('data-glass')).toBe('vivid')
+
     // Toggle ambient off
     await user.click(screen.getByTestId('theme-ambient-toggle'))
     expect(document.documentElement.getAttribute('data-ambient')).toBe('off')
 
-    // Navigate across the 4 tabs
-    const generalTab = screen.getByRole('tab', { name: /Geral & Modo Code/i })
-    await user.click(generalTab)
-    expect(generalTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText(/Interações do agente/i)).toBeInTheDocument()
+    // Navigate across the 6 canonical hubs
+    const pulseTab = screen.getByTestId('settings-hub-tab-pulse-voice')
+    await user.click(pulseTab)
+    expect(pulseTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-pulse-voice')).toBeInTheDocument()
 
-    const systemTab = screen.getByRole('tab', { name: /Sistema & Ambiente/i })
-    await user.click(systemTab)
-    expect(systemTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('heading', { name: /Workspaces locais/i })).toBeInTheDocument()
+    const aiTab = screen.getByTestId('settings-hub-tab-ai-models')
+    await user.click(aiTab)
+    expect(aiTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-ai-models')).toBeInTheDocument()
 
-    const aboutTab = screen.getByRole('tab', { name: /Conta & Sobre/i })
-    await user.click(aboutTab)
-    expect(aboutTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('heading', { name: /Estado do Orin/i })).toBeInTheDocument()
+    const channelsTab = screen.getByTestId('settings-hub-tab-channels-mobile')
+    await user.click(channelsTab)
+    expect(channelsTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-channels-mobile')).toBeInTheDocument()
+
+    const capabilitiesTab = screen.getByTestId('settings-hub-tab-capabilities')
+    await user.click(capabilitiesTab)
+    expect(capabilitiesTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-capabilities')).toBeInTheDocument()
+
+    const privacyTab = screen.getByTestId('settings-hub-tab-privacy-server')
+    await user.click(privacyTab)
+    expect(privacyTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-privacy-server')).toBeInTheDocument()
   })
 
   it('closes PreferencesModal on Escape and stops propagation to parent listeners', () => {
@@ -246,7 +260,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       </div>,
     )
 
-    const dialog = screen.getByRole('dialog', { name: /Preferências/i })
+    const dialog = screen.getByRole('dialog', { name: /Settings/i })
     fireEvent.keyDown(dialog, { key: 'Escape', bubbles: true })
 
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -327,7 +341,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
 
     // Both drawer and modal are mounted
     expect(screen.getByTestId('settings-drawer-slot')).toBeInTheDocument()
-    const dialog = screen.getByRole('dialog', { name: /Preferências/i })
+    const dialog = screen.getByRole('dialog', { name: /Settings/i })
 
     // Escape on document.body or inside dialog closes only PreferencesModal, leaving drawer open
     fireEvent.keyDown(document.body, { key: 'Escape', bubbles: true })
@@ -361,7 +375,7 @@ describe('PreferencesModal & Sidebar Hubs', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.getByTestId('preferences-tab-appearance')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('settings-hub-tab-general')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('library-tab-skills')).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByTestId('integrations-tab-providers')).toHaveAttribute('aria-selected', 'true')
     expect(screen.queryByTestId('settings-drawer-slot')).toBeNull()

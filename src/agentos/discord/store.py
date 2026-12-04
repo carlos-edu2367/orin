@@ -394,7 +394,7 @@ class PostgresDiscordStore:
         if row is None:
             return None
         if include_secret and row.get("bot_token_ciphertext"):
-            _ = self._get_cipher().decrypt(str(row["bot_token_ciphertext"]))
+            _ = self._get_cipher().for_user(clean_uid).decrypt(str(row["bot_token_ciphertext"]))
         return self._row_to_config(row)
 
     def list_enabled_configs(self) -> list[DiscordBotConfig]:
@@ -427,7 +427,7 @@ class PostgresDiscordStore:
             )
         if row is None or not row["bot_token_ciphertext"]:
             return None
-        return self._get_cipher().decrypt(str(row["bot_token_ciphertext"]))
+        return self._get_cipher().for_user(clean_uid).decrypt(str(row["bot_token_ciphertext"]))
 
     def save_config(
         self,
@@ -452,7 +452,7 @@ class PostgresDiscordStore:
                 raise ValueError("bot_token must be a non-empty string when provided")
             clean_token = bot_token.strip()
             new_hint = mask_bot_token_hint(clean_token)
-            new_ciphertext = self._get_cipher().encrypt(clean_token)
+            new_ciphertext = self._get_cipher().for_user(clean_uid).encrypt(clean_token)
 
         normalized_users = (
             normalize_snowflake_ids(allowed_discord_user_ids, field_name="allowed_discord_user_ids")

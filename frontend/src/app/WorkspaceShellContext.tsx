@@ -9,10 +9,32 @@ import {
   type ReactNode,
 } from 'react'
 
+const SIDEBAR_COLLAPSED_STORAGE_KEY = 'orin.sidebar.collapsed'
+
+export function readStoredSidebarCollapsed(): boolean {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function writeStoredSidebarCollapsed(collapsed: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false')
+    }
+  } catch {
+    // Ignore storage errors in restricted environments or when quota is exceeded
+  }
+}
+
 export type WorkspaceShellSlots = {
   headerLeft?: ReactNode
   headerCenter?: ReactNode
   headerRight?: ReactNode
+  pinnedBar?: ReactNode
   backdrop?: ReactNode
   onNewConversation?: () => void
   onNewCodeConversation?: () => void
@@ -29,12 +51,15 @@ export type WorkspaceShellPortalHosts = {
   headerLeftEl: HTMLDivElement | null
   headerCenterEl: HTMLDivElement | null
   headerRightEl: HTMLDivElement | null
+  pinnedBarEl: HTMLDivElement | null
 }
 
 type WorkspaceShellContextValue = {
   insideShell: boolean
   slots: WorkspaceShellSlots
   portalHosts: WorkspaceShellPortalHosts
+  railCollapsed: boolean
+  toggleRail: () => void
   setPortalHost: (slot: keyof WorkspaceShellPortalHosts, el: HTMLDivElement | null) => void
   registerSlots: (ownerId: symbol, nextSlots: WorkspaceShellSlots) => void
   unregisterSlots: (ownerId: symbol) => void
@@ -43,7 +68,9 @@ type WorkspaceShellContextValue = {
 const DEFAULT_VALUE: WorkspaceShellContextValue = {
   insideShell: false,
   slots: {},
-  portalHosts: { headerLeftEl: null, headerCenterEl: null, headerRightEl: null },
+  portalHosts: { headerLeftEl: null, headerCenterEl: null, headerRightEl: null, pinnedBarEl: null },
+  railCollapsed: false,
+  toggleRail: () => undefined,
   setPortalHost: () => undefined,
   registerSlots: () => undefined,
   unregisterSlots: () => undefined,
@@ -53,11 +80,21 @@ const WorkspaceShellContext = createContext<WorkspaceShellContextValue>(DEFAULT_
 
 export function WorkspaceShellProvider({ children }: { children: ReactNode }) {
   const [activeOwner, setActiveOwner] = useState<{ id: symbol; slots: WorkspaceShellSlots } | null>(null)
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed())
   const [portalHosts, setPortalHosts] = useState<WorkspaceShellPortalHosts>({
     headerLeftEl: null,
     headerCenterEl: null,
     headerRightEl: null,
+    pinnedBarEl: null,
   })
+
+  const toggleRail = useCallback(() => {
+    setRailCollapsed((current) => {
+      const next = !current
+      writeStoredSidebarCollapsed(next)
+      return next
+    })
+  }, [])
 
   const setPortalHost = useCallback((slot: keyof WorkspaceShellPortalHosts, el: HTMLDivElement | null) => {
     setPortalHosts((current) => (current[slot] === el ? current : { ...current, [slot]: el }))
@@ -76,11 +113,13 @@ export function WorkspaceShellProvider({ children }: { children: ReactNode }) {
       insideShell: true,
       slots: activeOwner?.slots ?? {},
       portalHosts,
+      railCollapsed,
+      toggleRail,
       setPortalHost,
       registerSlots,
       unregisterSlots,
     }),
-    [activeOwner, portalHosts, registerSlots, setPortalHost, unregisterSlots],
+    [activeOwner, portalHosts, railCollapsed, toggleRail, registerSlots, setPortalHost, unregisterSlots],
   )
 
   return <WorkspaceShellContext.Provider value={value}>{children}</WorkspaceShellContext.Provider>

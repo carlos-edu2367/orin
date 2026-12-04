@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { ApiClient } from '../../../api/client'
-import { ensureFriendConversation, getFriendPersona } from '../../../api/conversations'
+import { getFriendPersona } from '../../../api/conversations'
 import {
   checkWakeWord,
   getLiveVoiceCapabilities,
   UNAVAILABLE_CAPABILITIES,
   type LiveVoiceCapabilities,
 } from '../../../api/liveVoice'
-import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
+import { listPulses } from '../../../api/pulses'
 import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
+import { usePulseLive } from '../../pulse/PulseLiveContext'
+import { openPulseConversation } from '../../pulse/pulseNavigation'
+import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
 import { EnergyVad, LIVE_FRAME_MS, MicCapture } from './liveAudio'
 import {
   loadLiveVoicePrefs,
@@ -18,6 +21,7 @@ import {
   sttModelFor,
   type LiveVoicePrefs,
 } from './liveVoicePrefs'
+import { resolveBrowserRecognitionLocale } from './useLiveVoice'
 import {
   isLiveVoiceStageOpen,
   matchWakeWord,
@@ -51,25 +55,33 @@ export type OpenFriendLiveDetail = {
 
 export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
   const navigate = useNavigate()
+  const { primaryPulse } = usePulseLive()
   const [prefs, setPrefs] = useState<LiveVoicePrefs>(() => loadLiveVoicePrefs())
   const [stageOpen, setStageOpen] = useState<boolean>(() => isLiveVoiceStageOpen())
   const [caps, setCaps] = useState<LiveVoiceCapabilities>(UNAVAILABLE_CAPABILITIES)
-  const [companionName, setCompanionName] = useState<string>('Orin')
+  const [fetchedCompanionName, setFetchedCompanionName] = useState<string>('Orin')
+  const [fetchedResponseLanguage, setFetchedResponseLanguage] = useState<string | null>(null)
+  const [fetchedPrimaryPulseId, setFetchedPrimaryPulseId] = useState<string | null>(null)
+  const companionName = primaryPulse?.display_name?.trim() || fetchedCompanionName
+  const effectiveResponseLanguage = primaryPulse?.response_language ?? fetchedResponseLanguage
+  const effectivePrimaryPulseId = primaryPulse?.pulse_id ?? fetchedPrimaryPulseId
   const lastWakeAtRef = useRef<number>(0)
   const checkingRef = useRef<boolean>(false)
   const vadRef = useRef<EnergyVad | null>(null)
   const runtimeRef = useRef({
     caps,
     companionName,
+    responseLanguage: effectiveResponseLanguage,
     prefs,
   })
   useEffect(() => {
     runtimeRef.current = {
       caps,
       companionName,
+      responseLanguage: effectiveResponseLanguage,
       prefs,
     }
-  }, [caps, companionName, prefs])
+  }, [caps, companionName, effectiveResponseLanguage, prefs])
 
   useEffect(() => onLiveVoicePrefsChange(setPrefs), [])
   useEffect(() => onLiveVoiceStageOpenChange(setStageOpen), [])
@@ -81,20 +93,46 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
 
   useEffect(() => {
     const controller = new AbortController()
+    let active = true
     Promise.resolve(getLiveVoiceCapabilities(client, controller.signal))
       .then((value) => {
-        if (value) setCaps(value)
+        if (active && value) setCaps(value)
       })
       .catch(() => undefined)
-    Promise.resolve(getFriendPersona(client, controller.signal))
-      .then((persona) => {
-        if (persona?.display_name?.trim()) {
-          setCompanionName(persona.display_name.trim())
-        }
-      })
-      .catch(() => undefined)
-    return () => controller.abort()
-  }, [client])
+    if (!primaryPulse) {
+      const loadFriendFallback = () => {
+        Promise.resolve(getFriendPersona(client, controller.signal))
+          .then((persona) => {
+            if (active && persona?.display_name?.trim()) {
+              setFetchedCompanionName(persona.display_name.trim())
+            }
+          })
+          .catch(() => undefined)
+      }
+      Promise.resolve(listPulses(client, { signal: controller.signal }))
+        .then((res) => {
+          if (!active) return
+          const primary =
+            res?.items?.find((item) => item.is_primary) ?? res?.items?.[0] ?? null
+          if (primary) {
+            setFetchedPrimaryPulseId(primary.pulse_id)
+            if (primary.display_name?.trim()) {
+              setFetchedCompanionName(primary.display_name.trim())
+            }
+            setFetchedResponseLanguage(primary.response_language ?? null)
+            return
+          }
+          loadFriendFallback()
+        })
+        .catch(() => {
+          if (active) loadFriendFallback()
+        })
+    }
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [client, primaryPulse])
 
   const triggerWakeIntoFriendLive = useCallback(
     async (commandRemainder = '') => {
@@ -110,18 +148,13 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
       }
 
       try {
-        const friendConv = await ensureFriendConversation(client)
-        const targetId = friendConv.conversation_id
         const trimmedRemainder = commandRemainder.trim()
-        const search = trimmedRemainder
-          ? `?live=1&utterance=${encodeURIComponent(trimmedRemainder)}`
-          : '?live=1'
-        navigate(`/chats/${encodeURIComponent(targetId)}${search}`, {
-          state: {
-            openLiveVoice: true,
-            initialLiveUtterance: trimmedRemainder || undefined,
-          },
+        const targetId = await openPulseConversation(client, navigate, {
+          primaryPulseId: effectivePrimaryPulseId,
+          liveVoice: true,
+          initialUtterance: trimmedRemainder || undefined,
         })
+        if (!targetId) return
         window.dispatchEvent(
           new CustomEvent<OpenFriendLiveDetail>('orin:open-friend-live', {
             detail: {
@@ -134,7 +167,7 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
         // Ignore transient network errors during standby wake.
       }
     },
-    [client, navigate],
+    [client, effectivePrimaryPulseId, navigate],
   )
 
   // Listen to Electron tray/global shortcut ("Conversa Live (Orin Friend)" / Ctrl+Shift+L)
@@ -304,7 +337,7 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
           },
           onError: () => undefined,
         },
-        'pt-BR',
+        resolveBrowserRecognitionLocale(effectiveResponseLanguage),
       )
       browserRec.start()
     }
@@ -316,6 +349,7 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
     }
   }, [
     client,
+    effectiveResponseLanguage,
     prefs.micDeviceId,
     prefs.wakeWordEnabled,
     stageOpen,

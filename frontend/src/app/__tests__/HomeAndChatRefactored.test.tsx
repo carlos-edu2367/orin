@@ -85,8 +85,8 @@ describe('Home, ChatPage, and Routes Refactored Shell', () => {
 
     const topbarMascot = header.querySelector('[data-testid="orin-mascot"]');
     expect(topbarMascot).not.toBeNull();
-    expect(topbarMascot).toHaveAttribute('data-variant', 'flat');
     expect(topbarMascot).toHaveAttribute('data-status-dot', 'none');
+    expect(topbarMascot?.querySelector('[data-testid="pulse-avatar"]')).not.toBeNull();
     expect(header.querySelector('[data-testid="orin-activity-center-trigger"]')).not.toBeNull();
 
     const heroMascotWrap = screen.getByTestId('home-hero-mascot');
@@ -247,6 +247,7 @@ describe('Home, ChatPage, and Routes Refactored Shell', () => {
     });
 
     try {
+      const user = userEvent.setup();
       const { container } = render(
         <ThemeProvider>
           <MemoryRouter initialEntries={['/chats/conv_refactored']}>
@@ -259,17 +260,18 @@ describe('Home, ChatPage, and Routes Refactored Shell', () => {
 
       const header = await screen.findByTestId('canvas-header');
       expect(await screen.findByRole('heading', { name: 'Refatorar Shell' })).toBeInTheDocument();
-      expect(header.querySelector('.canvas-header__left .model-picker')).not.toBeNull();
+      expect(header.querySelector('.canvas-header__center .model-picker')).not.toBeNull();
       expect(header.querySelector('.model-picker__provider-text')).not.toBeNull();
       expect(header.querySelector('.model-picker__model-text')).not.toBeNull();
-      expect(header.querySelector('.context-indicator__label')).not.toBeNull();
       expect(container.querySelector('.workspace-navigation__mobile-trigger-label')).not.toBeNull();
+      await user.click(screen.getByTestId('chat-header-more-button'));
+      expect(header.querySelector('.context-indicator__label')).not.toBeNull();
       const filesBtn = screen.getByTestId('workspace-files-drawer-toggle');
       expect(filesBtn.querySelector('.chat__action-icon')).not.toBeNull();
-      expect(filesBtn.querySelector('.chat__action-label')).toHaveTextContent('Arquivos');
-      const overviewBtn = screen.getByRole('button', { name: /Visão geral/i });
+      expect(filesBtn.querySelector('.chat__action-label')).toHaveTextContent('Workspace files');
+      const overviewBtn = screen.getByTestId('conversation-overview-button');
       expect(overviewBtn.querySelector('.chat__action-icon')).not.toBeNull();
-      expect(overviewBtn.querySelector('.chat__action-label')).toHaveTextContent('Visão geral');
+      expect(overviewBtn.querySelector('.chat__action-label')).toHaveTextContent('Overview');
       expect(container.querySelectorAll('.model-picker').length).toBe(1);
       expect(screen.getByTestId('session-context-trigger')).toBeInTheDocument();
       expect(screen.getByTestId('orin-code-badge')).toBeInTheDocument();

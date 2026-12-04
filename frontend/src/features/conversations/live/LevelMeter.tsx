@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useI18n, type TranslationKey } from '../../../i18n'
 
 export type LevelMeterProps = {
   level: () => number
@@ -11,15 +12,17 @@ export type LevelMeterProps = {
 
 type Verdict = 'silent' | 'low' | 'good' | 'loud'
 
-const VERDICT_COPY: Record<Verdict, string> = {
-  silent: 'Sem som chegando — confira o microfone escolhido',
-  low: 'Sinal baixo — fale mais perto',
-  good: 'Captando sua voz',
-  loud: 'Sinal forte',
+const VERDICT_KEYS: Record<Verdict, TranslationKey> = {
+  silent: 'pulse.liveVoice.meter.silent',
+  low: 'pulse.liveVoice.meter.low',
+  good: 'pulse.liveVoice.meter.active',
+  loud: 'pulse.liveVoice.meter.loud',
 }
 
 /** Live input meter: bars are driven straight from the DOM each frame, the verdict a few times a second. */
-export function LevelMeter({ level, bars = 28, showVerdict = true, label = 'Nível do microfone', disabled = false }: LevelMeterProps) {
+export function LevelMeter({ level, bars = 28, showVerdict = true, label, disabled = false }: LevelMeterProps) {
+  const { t } = useI18n()
+  const resolvedLabel = label ?? t('pulse.liveVoice.meter.title')
   const barsRef = useRef<HTMLDivElement | null>(null)
   const history = useRef<number[]>(Array.from({ length: bars }, () => 0))
   const peak = useRef(0)
@@ -73,7 +76,7 @@ export function LevelMeter({ level, bars = 28, showVerdict = true, label = 'Nív
         className="level-meter__bars"
         ref={barsRef}
         role="meter"
-        aria-label={label}
+        aria-label={resolvedLabel}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={disabled ? 0 : percent}
@@ -85,7 +88,7 @@ export function LevelMeter({ level, bars = 28, showVerdict = true, label = 'Nív
       </div>
       {showVerdict && (
         <span className="level-meter__verdict" data-testid="live-mic-verdict">
-          {disabled ? 'Microfone desligado' : VERDICT_COPY[verdict]}
+          {disabled ? t('pulse.liveVoice.meter.muted') : t(VERDICT_KEYS[verdict])}
         </span>
       )}
     </div>

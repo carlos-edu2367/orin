@@ -763,21 +763,21 @@ class AgenticTurnRuntime:
                 self.store.delta(turn, f"\n\n⚠️ Mensagem da fila bloqueada por um hook: {reason}\n\n")
                 continue
             extra = [entry for entry in (decision.additional_context if decision is not None else []) if entry]
-            injected_text = format_friend_injected_text(text) if origin == "friend" else text
+            injected_text = format_friend_injected_text(text) if origin in {"friend", "pulse"} else text
             content = f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}" if extra else injected_text
             messages.append({"role": "user", "content": content})
             self._queued_turn_count += 1
             step_payload: dict[str, object] = {"content": injected_text}
             life_kwargs: dict[str, object] = {"queued_text": text[:2000], "queue_id": queue_id}
-            if origin == "friend":
-                step_payload["origin"] = "friend"
+            if origin in {"friend", "pulse"}:
+                step_payload["origin"] = origin
                 if origin_cid:
                     step_payload["origin_conversation_id"] = origin_cid
-                life_kwargs["origin"] = "friend"
+                life_kwargs["origin"] = origin
                 life_kwargs["origin_conversation_id"] = origin_cid
             self._record_step(turn, kind=transcript.STEP_QUEUED_INPUT, payload=step_payload)
             self._life(turn, "queued_input", **life_kwargs)
-            if deferred_friend_ack and origin == "friend":
+            if deferred_friend_ack and origin in {"friend", "pulse"}:
                 confirm = getattr(self.store, "confirm_queued_input_injected", None)
                 if callable(confirm):
                     try:
@@ -3997,8 +3997,10 @@ class AgenticTurnRuntime:
     def _is_live_or_friend(turn: Mapping[str, object]) -> bool:
         if bool(turn.get("live_mode")):
             return True
+        if str(turn.get("initiator_kind") or "person").strip().lower() == "pulse":
+            return False
         mode = str(turn.get("conversation_mode") or turn.get("mode") or "").strip().lower()
-        return mode == "friend"
+        return mode in {"friend", "pulse"}
 
     @staticmethod
     def _is_live_voice(turn: Mapping[str, object]) -> bool:
@@ -4006,8 +4008,10 @@ class AgenticTurnRuntime:
             return False
         if bool(turn.get("live_mode")):
             return True
+        if str(turn.get("initiator_kind") or "person").strip().lower() == "pulse":
+            return False
         mode = str(turn.get("conversation_mode") or turn.get("mode") or "").strip().lower()
-        return mode == "friend"
+        return mode in {"friend", "pulse"}
 
     def _is_mutating_tool_name(self, name: str) -> bool:
         if self.toolset is None:

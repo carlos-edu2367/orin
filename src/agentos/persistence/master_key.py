@@ -246,11 +246,38 @@ def load_or_migrate_master_key(
     return generated
 
 
+def resolve_instance_master_secret(
+    *,
+    required: bool = False,
+    data_dir: Path | None = None,
+) -> str | None:
+    """Resolve the unified instance master secret in precedence order:
+    ``AGENTOS_PROVIDER_ENCRYPTION_KEY`` -> ``APP_MASTER_KEY`` -> ``ORIN_MASTER_KEY`` -> ``load_master_key()``.
+    """
+    for env_name in ("AGENTOS_PROVIDER_ENCRYPTION_KEY", "APP_MASTER_KEY", "ORIN_MASTER_KEY"):
+        candidate = str(os.environ.get(env_name) or "").strip()
+        if candidate:
+            return candidate
+    try:
+        stored = load_master_key(data_dir=data_dir)
+    except Exception:
+        stored = None
+    if stored and str(stored).strip():
+        return str(stored).strip()
+    if required:
+        raise ValueError(
+            "instance master key is required (set AGENTOS_PROVIDER_ENCRYPTION_KEY, "
+            "APP_MASTER_KEY, ORIN_MASTER_KEY, or provision master.key)"
+        )
+    return None
+
+
 __all__ = [
     "load_master_key",
     "load_or_migrate_master_key",
     "master_key_path",
     "protect_dpapi",
+    "resolve_instance_master_secret",
     "save_master_key",
     "unprotect_dpapi",
 ]

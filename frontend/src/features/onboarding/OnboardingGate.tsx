@@ -6,7 +6,7 @@ import { onboardingUrl } from './destination'
 
 export const ONBOARDING_COMPLETED_STORAGE_KEY = 'orin.onboarding.completed'
 
-const EXEMPT_PREFIXES = ['/onboarding', '/login', '/setup', '/change-password'] as const
+const EXEMPT_PREFIXES = ['/onboarding', '/login', '/setup', '/change-password', '/invite'] as const
 
 function isExemptPath(pathname: string): boolean {
   return EXEMPT_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
@@ -51,7 +51,8 @@ export function OnboardingGate({ children, client: providedClient }: OnboardingG
       .then((status) => {
         if (!active) return
         if (typeof status?.has_configured_provider !== 'boolean') return
-        if (!status.has_configured_provider && !isCompletedLocally()) {
+        const hasReadyAi = status.has_configured_provider || status.shared_pool_available === true
+        if (!hasReadyAi && !isCompletedLocally()) {
           setRedirecting(true)
           const target = onboardingUrl(`${location.pathname}${location.search}`)
           navigate(target, { replace: true })

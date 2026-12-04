@@ -194,7 +194,7 @@ class PostgresWebSearchSettingsStore:
             stripped = api_key.strip()
             if not stripped:
                 raise ValueError("api_key must not be blank")
-            ciphertext = self._get_cipher().encrypt(stripped)
+            ciphertext = self._get_cipher().for_user(clean_user).encrypt(stripped)
         with self._engine.begin() as conn:
             if existing is None:
                 conn.execute(
@@ -240,7 +240,7 @@ class PostgresWebSearchSettingsStore:
             ciphertext = row.get("api_key_ciphertext")
             if enabled and ciphertext and provider in SEARCH_PROVIDERS:
                 try:
-                    secret = self._get_cipher().decrypt(str(ciphertext))
+                    secret = self._get_cipher().for_user(str(user_id)).decrypt(str(ciphertext))
                 except ValueError:
                     secret = ""
                 if secret.strip():
@@ -262,6 +262,77 @@ def search_client_from_environment(*, env: Mapping[str, str] | None = None) -> B
     return BraveSearchClient(key, endpoint=_env_endpoint(env))
 
 
+class _SharedPoolMeteredSearchClient:
+    """Wraps a shared-pool SearchClient to enforce and meter fair_use_budget."""
+
+    def __init__(
+        self,
+        inner: SearchClient,
+        *,
+        budget_service: Any,
+        user_id: str,
+        provider: str,
+    ) -> None:
+        self._inner = inner
+        self._budget = budget_service
+        self._user_id = str(user_id)
+        self._provider = str(provider)
+
+    def search(self, query: str, *, limit: int = 5) -> list[SearchResult]:
+        self._budget.check_allowance(self._user_id, provider=self._provider)
+        results = self._inner.search(query, limit=limit)
+        try:
+            self._budget.record_usage(self._user_id, requests=1)
+        except Exception:
+            pass
+        return results
+
+    def redact_text(self, value: object) -> str:
+        redactor = getattr(self._inner, "redact_text", None)
+        return redactor(value) if callable(redactor) else str(value)
+
+    def close(self) -> None:
+        closer = getattr(self._inner, "close", None)
+        if callable(closer):
+            closer()
+
+
+def _shared_pool_search_client(
+    engine: Engine,
+    user_id: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    cipher: ProviderSecretCipher | None = None,
+) -> SearchClient | None:
+    try:
+        from agentos.shared_pool.budget import SharedPoolBudgetService
+        from agentos.shared_pool.store import SharedPoolStore
+
+        store = SharedPoolStore(engine, cipher=cipher, cipher_required=False)
+        resolved = store.resolve_secret("brave_search", require_enabled=True) or store.resolve_secret(
+            "brave", require_enabled=True
+        )
+        if resolved is None:
+            return None
+        api_key, record = resolved
+        if not api_key.strip():
+            return None
+        budget = SharedPoolBudgetService(engine, store=store)
+        allowance = budget.check_allowance(str(user_id), provider=record.provider, raise_on_exceeded=False)
+        if not allowance.allowed:
+            return None
+        endpoint = (record.base_url or "").strip() or _env_endpoint(env)
+        inner = BraveSearchClient(api_key, endpoint=endpoint)
+        return _SharedPoolMeteredSearchClient(
+            inner,
+            budget_service=budget,
+            user_id=str(user_id),
+            provider=record.provider,
+        )
+    except Exception:
+        return None
+
+
 def create_search_client_for_user(
     engine: Engine | None,
     user_id: str | None,
@@ -269,23 +340,28 @@ def create_search_client_for_user(
     env: Mapping[str, str] | None = None,
     cipher: ProviderSecretCipher | None = None,
 ) -> SearchClient | None:
-    """Build a web search client from the user's encrypted settings, falling back to ``AGENTOS_SEARCH_API_KEY``.
+    """Build a web search client from the user's encrypted settings, env fallback, or Instance Shared Pool.
 
-    Never enables any third-party search provider without explicit opt-in or environment key (D-08).
+    Never enables any third-party search provider without explicit opt-in, environment key, or active Shared Pool.
     """
     creds: tuple[str, str] | None = None
+    explicitly_disabled = False
     if engine is not None and user_id:
         try:
             store = PostgresWebSearchSettingsStore(engine, cipher=cipher)
+            row = store._read_row(str(user_id))
+            if row is not None and not bool(row.get("enabled", False)):
+                explicitly_disabled = True
             creds = store.resolve_credentials(str(user_id), env=env)
         except sa.exc.SQLAlchemyError:
             creds = None
     if creds is None:
-        # When engine was unavailable or table missing, still honor explicit env fallback.
         if engine is None or not user_id:
             env_key = _env_api_key(env)
             if env_key:
                 creds = (DEFAULT_PROVIDER, env_key)
+        elif not explicitly_disabled:
+            return _shared_pool_search_client(engine, str(user_id), env=env, cipher=cipher)
         else:
             return None
     if creds is None:

@@ -96,6 +96,21 @@ def test_persistence_schema_contains_only_the_durable_boundary_tables():
         "instruction_lint_reports",
         "browser_handoff_requests",
         "browser_cdp_sessions",
+        "security_devices",
+        "security_pairing_codes",
+        "security_invites",
+        "security_invite_acceptances",
+        "security_stream_tickets",
+        "instance_shared_providers",
+        "instance_shared_usage_daily",
+        "user_language_preferences",
+        "pulse_instances",
+        "pulse_objectives",
+        "pulse_initiatives",
+        "pulse_observation_cursors",
+        "pulse_feedback_signals",
+        "pulse_preference_weights",
+        "pulse_events",
     }
 
 

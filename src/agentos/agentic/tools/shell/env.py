@@ -415,6 +415,40 @@ def _load_user_env_settings() -> tuple[ShellEnvPolicy, tuple[str, ...], tuple[st
         return DEFAULT_SHELL_ENV_POLICY, (), ()
 
 
+def sanitize_untrusted_child_env(
+    base_env: Mapping[str, str] | None = None,
+    *,
+    extra_allow: Iterable[str] = (),
+) -> dict[str, str]:
+    """Strip daemon secrets (``ORIN_*``, ``AGENTOS_*``, ``APP_MASTER_KEY``, ``DATABASE_URL``),
+    cloud/provider API keys and secret-named/secret-valued entries before spawning untrusted child
+    processes (hooks, CLIs, shell, MCP stdio) (B5).
+
+    Variables listed in ``extra_allow`` (e.g. ``("ORIN_PROJECT_DIR",)``) are preserved verbatim
+    when present in ``base_env``.
+    """
+    source: Mapping[str, str] = os.environ if base_env is None else base_env
+    allow_upper = frozenset(
+        str(entry or "").strip().upper()
+        for entry in extra_allow
+        if str(entry or "").strip()
+    )
+    env_map = _EnvMap(case_insensitive=(os.name == "nt"))
+    for raw_key, raw_value in source.items():
+        key = str(raw_key)
+        value = str(raw_value)
+        upper = key.upper()
+        if upper in allow_upper:
+            env_map.set_if_absent(key, value)
+            continue
+        if upper.startswith("ORIN_"):
+            continue
+        if is_secret_env_var(key, value):
+            continue
+        env_map.set_if_absent(key, value)
+    return env_map.to_dict()
+
+
 def agent_process_environment(
     source: Mapping[str, str] | None = None,
     *,
@@ -529,4 +563,5 @@ __all__ = [
     "is_secret_env_value",
     "is_secret_env_var",
     "merge_env_case_aware",
+    "sanitize_untrusted_child_env",
 ]

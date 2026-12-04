@@ -1,6 +1,6 @@
 import { createBrowserApiClient, type ApiClient, type MutationIntent } from './client'
 import { ApiError, invalidResponseError, parseApiErrorResponse } from './errors'
-import type { ProviderName } from './providers'
+import type { SelectionProvider } from './providers'
 import { parseWorkspaceState, type WorkspaceState } from './workspace'
 import {
   kindFor,
@@ -28,13 +28,17 @@ import {
   type CodePermissionMode,
 } from './codeMode'
 
-export type ConversationMode = 'friend' | 'chat' | 'code'
+export type ConversationMode = 'pulse' | 'friend' | 'chat' | 'code'
 export type PermissionMode = CodePermissionMode
 export { normalizeCodePermissionMode, nextCodePermissionMode, type CodePermissionMode }
 
+export function isPulseOrFriendMode(mode: string | null | undefined): boolean {
+  return mode === 'pulse' || mode === 'friend'
+}
+
 export type CreateConversationInput = {
   message: string
-  provider: ProviderName
+  provider: SelectionProvider
   model_id: string
   workspace_id?: string | null
   project_id?: string | null
@@ -48,7 +52,7 @@ export type CreateConversationInput = {
   boost?: boolean
 }
 
-export type CodeModeChoice = 'auto' | 'code' | 'chat' | 'friend'
+export type CodeModeChoice = 'auto' | 'code' | 'chat' | 'friend' | 'pulse'
 
 export type ConversationReceipt = {
   conversation_id: string
@@ -110,7 +114,16 @@ function parseModeAndPermission(data: Record<string, unknown>, fallbackMode: Con
   mode: ConversationMode
   permission_mode: PermissionMode
 } {
-  const mode: ConversationMode = data.mode === 'friend' ? 'friend' : data.mode === 'code' ? 'code' : data.mode === 'chat' ? 'chat' : fallbackMode
+  const mode: ConversationMode =
+    data.mode === 'pulse'
+      ? 'pulse'
+      : data.mode === 'friend'
+        ? 'friend'
+        : data.mode === 'code'
+          ? 'code'
+          : data.mode === 'chat'
+            ? 'chat'
+            : fallbackMode
   const defaultPermission: PermissionMode = mode === 'code' ? 'accept_edits' : 'ask_permissions'
   const permission_mode: PermissionMode = typeof data.permission_mode === 'string'
     ? normalizeCodePermissionMode(data.permission_mode)

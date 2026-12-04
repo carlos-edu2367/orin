@@ -1631,7 +1631,7 @@ class RuntimeToolExecutor(ToolExecutor):
                 for entry in (decision.additional_context if decision is not None else [])
                 if entry
             ]
-            injected_text = format_friend_injected_text(text) if origin == "friend" else text
+            injected_text = format_friend_injected_text(text) if origin in {"friend", "pulse"} else text
             content = (
                 f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}"
                 if extra
@@ -1652,11 +1652,11 @@ class RuntimeToolExecutor(ToolExecutor):
                 "queued_text": text[:2000],
                 "queue_id": queue_id,
             }
-            if origin == "friend":
-                life_kwargs["origin"] = "friend"
+            if origin in {"friend", "pulse"}:
+                life_kwargs["origin"] = origin
                 life_kwargs["origin_conversation_id"] = origin_cid
             self.runtime._life(self.turn, "queued_input", **life_kwargs)
-            if deferred_friend_ack and origin == "friend":
+            if deferred_friend_ack and origin in {"friend", "pulse"}:
                 confirm = getattr(self.runtime.store, "confirm_queued_input_injected", None)
                 if callable(confirm):
                     try:
@@ -1699,8 +1699,8 @@ class RuntimeToolExecutor(ToolExecutor):
         self.messages.append({"role": "user", "content": content})
         self.runtime._queued_turn_count += 1
         payload: dict[str, object] = {"content": text}
-        if origin == "friend":
-            payload["origin"] = "friend"
+        if origin in {"friend", "pulse"}:
+            payload["origin"] = origin
             if origin_conversation_id:
                 payload["origin_conversation_id"] = origin_conversation_id
         self.runtime._record_step(
@@ -2058,13 +2058,17 @@ class RuntimeToolExecutor(ToolExecutor):
                     if bool(res.get("wait_for_user")) and str(res.get("name") or "") == "ask_user":
                         had_ask_user_wait = True
                         pre_claimed = self._claim_queued_texts()
+                        _answer_headers = (
+                            "Answers to agent questions:",
+                            "Respostas às perguntas do agente:",
+                        )
                         direct_answers = [
                             item
                             for item in pre_claimed
-                            if item.lstrip().startswith("Respostas às perguntas do agente:")
+                            if item.lstrip().startswith(_answer_headers)
                         ]
                         for item in pre_claimed:
-                            if not item.lstrip().startswith("Respostas às perguntas do agente:"):
+                            if not item.lstrip().startswith(_answer_headers):
                                 pre_ask_user_queued.append(item)
                         self.runtime._life(self.turn, "waiting_user_in_turn")
                         answer = (

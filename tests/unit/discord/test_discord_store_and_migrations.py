@@ -163,14 +163,14 @@ def test_bot_config_encryption_at_rest_and_fail_closed_validation() -> None:
     assert cfg.allowed_discord_user_ids == (user_snowflake,)
     assert cfg.allowed_channel_ids == (chan_snowflake,)
 
-    # Inspect raw DB row to verify encryption at rest (enc:v1:...)
+    # Inspect raw DB row to verify encryption at rest (enc:v2:...)
     with engine.connect() as conn:
         db_row = (
             conn.execute(select(discord_bot_configs).where(discord_bot_configs.c.user_id == "user-a"))
             .mappings()
             .one()
         )
-    assert db_row["bot_token_ciphertext"].startswith("enc:v1:")
+    assert db_row["bot_token_ciphertext"].startswith("enc:v2:")
     assert raw_token not in db_row["bot_token_ciphertext"]
     assert db_row["bot_token_hint"] == "...a9Xz"
 

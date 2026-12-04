@@ -78,7 +78,14 @@ class McpOAuthRecords:
                 select(mcp_servers).where(mcp_servers.c.server_id == server_id, mcp_servers.c.user_id == user_id)
             ).mappings().first()
 
-    def client(self, server_id: str) -> McpOAuthClient | None:
+    def _owner_user_id(self, server_id: str) -> str | None:
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(mcp_servers.c.user_id).where(mcp_servers.c.server_id == server_id)
+            ).first()
+        return str(row[0]).strip() if row is not None and row[0] else None
+
+    def client(self, server_id: str, *, user_id: str | None = None) -> McpOAuthClient | None:
         with self._engine.connect() as connection:
             row = connection.execute(
                 select(mcp_oauth_clients).where(mcp_oauth_clients.c.server_id == server_id)
@@ -86,24 +93,42 @@ class McpOAuthRecords:
         if row is None:
             return None
         secret = row["client_secret_ciphertext"]
+        owner_id = user_id or self._owner_user_id(server_id)
+        if secret:
+            cipher = _cipher()
+            decrypted_secret: str | None = (
+                cipher.for_user(owner_id).decrypt(secret) if owner_id else cipher.decrypt(secret)
+            )
+        else:
+            decrypted_secret = None
         return McpOAuthClient(
             server_id=str(row["server_id"]), issuer=str(row["issuer"]),
             authorization_endpoint=str(row["authorization_endpoint"]), token_endpoint=str(row["token_endpoint"]),
             revocation_endpoint=row["revocation_endpoint"], resource=str(row["resource"]), scope=row["scope"],
-            client_id=str(row["client_id"]), client_secret=_cipher().decrypt(secret) if secret else None,
+            client_id=str(row["client_id"]), client_secret=decrypted_secret,
             token_endpoint_auth_method=str(row["token_endpoint_auth_method"]), redirect_uri=str(row["redirect_uri"]),
             iss_required=bool(row.get("iss_required", False)),
         )
 
-    def save_client(self, client: McpOAuthClient) -> None:
+    def save_client(self, client: McpOAuthClient, *, user_id: str | None = None) -> None:
         now = _now()
+        owner_id = user_id or self._owner_user_id(client.server_id)
+        if client.client_secret:
+            cipher = _cipher()
+            secret_ct: str | None = (
+                cipher.for_user(owner_id).encrypt(client.client_secret)
+                if owner_id
+                else cipher.encrypt(client.client_secret)
+            )
+        else:
+            secret_ct = None
         with self._engine.begin() as connection:
             connection.execute(delete(mcp_oauth_clients).where(mcp_oauth_clients.c.server_id == client.server_id))
             connection.execute(insert(mcp_oauth_clients).values(
                 server_id=client.server_id, issuer=client.issuer, authorization_endpoint=client.authorization_endpoint,
                 token_endpoint=client.token_endpoint, revocation_endpoint=client.revocation_endpoint,
                 resource=client.resource, scope=client.scope, client_id=client.client_id,
-                client_secret_ciphertext=_cipher().encrypt(client.client_secret) if client.client_secret else None,
+                client_secret_ciphertext=secret_ct,
                 token_endpoint_auth_method=client.token_endpoint_auth_method, redirect_uri=client.redirect_uri,
                 iss_required=bool(client.iss_required),
                 created_at=now, updated_at=now,
@@ -117,7 +142,7 @@ class McpOAuthRecords:
             connection.execute(delete(oauth_pending_authorizations).where(oauth_pending_authorizations.c.expires_at < now))
             connection.execute(insert(oauth_pending_authorizations).values(
                 state=state, user_id=user_id, server_id=server_id,
-                code_verifier_ciphertext=_cipher().encrypt(code_verifier), redirect_uri=redirect_uri,
+                code_verifier_ciphertext=_cipher().for_user(user_id).encrypt(code_verifier), redirect_uri=redirect_uri,
                 expires_at=expires_at, created_at=now,
             ))
         return expires_at
@@ -137,7 +162,7 @@ class McpOAuthRecords:
             return None
         return PendingSignIn(
             state=str(row["state"]), user_id=str(row["user_id"]), server_id=str(row["server_id"]),
-            code_verifier=_cipher().decrypt(str(row["code_verifier_ciphertext"])), redirect_uri=str(row["redirect_uri"]),
+            code_verifier=_cipher().for_user(user_id).decrypt(str(row["code_verifier_ciphertext"])), redirect_uri=str(row["redirect_uri"]),
         )
 
     def cancel_pending(self, *, user_id: str, server_id: str) -> None:

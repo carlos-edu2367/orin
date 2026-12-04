@@ -1,20 +1,33 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ThemeProvider, initThemeDom, useTheme } from '../ThemeContext'
+import { ThemeProvider, applyThemeAttributes, initThemeDom, useTheme } from '../ThemeContext'
 import themeCss from '../../styles/theme.css?raw'
 import liveCss from '../../styles/live.css?raw'
+import pulseStudioCss from '../../features/pulse/pulseStudio.css?raw'
 import agentosCss from '../../styles/agentos.css?raw'
 import indexCss from '../../styles/index.css?raw'
 
 function ThemeHarness() {
-  const { mode, resolvedTheme, accent, ambient, setMode, setAccent, setAmbient, cycleMode } = useTheme()
+  const {
+    mode,
+    resolvedTheme,
+    accent,
+    ambient,
+    glassIntensity,
+    setMode,
+    setAccent,
+    setAmbient,
+    setGlassIntensity,
+    cycleMode,
+  } = useTheme()
   return (
     <div>
       <span data-testid="mode">{mode}</span>
       <span data-testid="resolved">{resolvedTheme}</span>
       <span data-testid="accent">{accent}</span>
       <span data-testid="ambient">{ambient}</span>
+      <span data-testid="glass-intensity">{glassIntensity}</span>
       <button type="button" onClick={() => setMode('light')}>Light</button>
       <button type="button" onClick={() => setMode('carbon')}>Carbon</button>
       <button type="button" onClick={() => setMode('midnight')}>Midnight</button>
@@ -26,6 +39,9 @@ function ThemeHarness() {
       <button type="button" onClick={() => setAccent('rose')}>Rose</button>
       <button type="button" onClick={() => setAccent('mono')}>Mono</button>
       <button type="button" onClick={() => setAmbient('off')}>Ambient Off</button>
+      <button type="button" onClick={() => setGlassIntensity('subtle')}>Glass Subtle</button>
+      <button type="button" onClick={() => setGlassIntensity('standard')}>Glass Standard</button>
+      <button type="button" onClick={() => setGlassIntensity('vivid')}>Glass Vivid</button>
       <button type="button" onClick={cycleMode}>Cycle</button>
     </div>
   )
@@ -39,6 +55,8 @@ describe('ThemeContext & initThemeDom', () => {
     document.documentElement.removeAttribute('data-accent')
     document.documentElement.removeAttribute('data-ambient')
     document.documentElement.removeAttribute('data-desktop')
+    document.documentElement.removeAttribute('data-glass')
+    document.documentElement.removeAttribute('data-window-active')
     delete (window as { orinDesktop?: unknown }).orinDesktop
   })
 
@@ -127,9 +145,9 @@ describe('ThemeContext & initThemeDom', () => {
     expect(themeCss).toContain('html[data-desktop="true"]')
   })
 
-  it('defines Electron window controls clearance across live.css, agentos.css, and index.css topbars', () => {
+  it('defines Electron window controls clearance across live.css, pulseStudio.css, agentos.css, and index.css topbars', () => {
     expect(liveCss).toContain('html[data-desktop="true"] .live-stage__top')
-    expect(liveCss).toContain('html[data-desktop="true"] .friend-drawer__header')
+    expect(pulseStudioCss).toContain('html[data-desktop="true"] .pulse-studio__header')
     expect(liveCss).toContain('html[data-desktop="true"] .friend-view__header')
     expect(agentosCss).toContain('html[data-desktop="true"] .chat__head')
     expect(agentosCss).toContain('html[data-desktop="true"] .settings-shell__bar')
@@ -251,6 +269,118 @@ describe('ThemeContext & initThemeDom', () => {
     expect(screen.getByTestId('resolved')).toHaveTextContent('dark')
     expect(screen.getByTestId('accent')).toHaveTextContent('violet')
     expect(screen.getByTestId('ambient')).toHaveTextContent('on')
+    expect(screen.getByTestId('glass-intensity')).toHaveTextContent('standard')
+  })
+
+  it('persists glassIntensity (subtle|standard|vivid) to localStorage and data-glass with retrocompatible applyThemeAttributes', async () => {
+    const user = userEvent.setup()
+
+    initThemeDom()
+    expect(document.documentElement.getAttribute('data-glass')).toBe('standard')
+    expect(document.documentElement.getAttribute('data-window-active')).toBe('true')
+
+    window.localStorage.setItem('orin.theme.glassIntensity', 'invalid-glass')
+    initThemeDom()
+    expect(document.documentElement.getAttribute('data-glass')).toBe('standard')
+
+    applyThemeAttributes('midnight', 'sapphire', 'on')
+    expect(document.documentElement.getAttribute('data-theme')).toBe('midnight')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('standard')
+
+    applyThemeAttributes('forest', 'emerald', 'off', false, 'vivid')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('vivid')
+
+    window.localStorage.setItem('orin.theme.glassIntensity', 'subtle')
+    render(
+      <ThemeProvider>
+        <ThemeHarness />
+      </ThemeProvider>,
+    )
+    expect(screen.getByTestId('glass-intensity')).toHaveTextContent('subtle')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('subtle')
+
+    await user.click(screen.getByRole('button', { name: 'Glass Vivid' }))
+    expect(screen.getByTestId('glass-intensity')).toHaveTextContent('vivid')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('vivid')
+    expect(window.localStorage.getItem('orin.theme.glassIntensity')).toBe('vivid')
+
+    await user.click(screen.getByRole('button', { name: 'Glass Standard' }))
+    expect(screen.getByTestId('glass-intensity')).toHaveTextContent('standard')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('standard')
+    expect(window.localStorage.getItem('orin.theme.glassIntensity')).toBe('standard')
+
+    await user.click(screen.getByRole('button', { name: 'Glass Subtle' }))
+    expect(screen.getByTestId('glass-intensity')).toHaveTextContent('subtle')
+    expect(document.documentElement.getAttribute('data-glass')).toBe('subtle')
+    expect(window.localStorage.getItem('orin.theme.glassIntensity')).toBe('subtle')
+  })
+
+  it('tracks data-window-active across visibilitychange, blur outside iframe, blur inside IFRAME, and focus', () => {
+    const originalVisibilityDescriptor = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    let currentVisibility: 'visible' | 'hidden' = 'visible'
+
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => currentVisibility,
+    })
+
+    const iframe = document.createElement('iframe')
+    iframe.setAttribute('title', 'Preview Frame')
+    document.body.appendChild(iframe)
+
+    try {
+      render(
+        <ThemeProvider>
+          <ThemeHarness />
+        </ThemeProvider>,
+      )
+
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('true')
+
+      // visibilitychange -> hidden pauses decorative animations
+      act(() => {
+        currentVisibility = 'hidden'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('false')
+
+      // visibilitychange -> visible restores active state
+      act(() => {
+        currentVisibility = 'visible'
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('true')
+
+      // blur outside an iframe sets data-window-active="false"
+      const regularButton = screen.getByRole('button', { name: 'Light' })
+      regularButton.focus()
+      expect(document.activeElement).toBe(regularButton)
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+      })
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('false')
+
+      // focus restores data-window-active="true"
+      act(() => {
+        window.dispatchEvent(new Event('focus'))
+      })
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('true')
+
+      // blur when activeElement is an IFRAME keeps data-window-active="true"
+      iframe.focus()
+      expect(document.activeElement?.tagName).toBe('IFRAME')
+      act(() => {
+        window.dispatchEvent(new Event('blur'))
+      })
+      expect(document.documentElement.getAttribute('data-window-active')).toBe('true')
+    } finally {
+      iframe.remove()
+      if (originalVisibilityDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalVisibilityDescriptor)
+      } else {
+        delete (document as { visibilityState?: 'visible' | 'hidden' }).visibilityState
+      }
+    }
   })
 
   it('scopes [data-theme="light"] .orin-mascot with luminous pastel tokens and overrides for all 6 light-mode accents', () => {

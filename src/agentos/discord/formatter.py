@@ -9,6 +9,8 @@ import re
 from typing import Any
 
 from agentos.agentic.text_sanitize import sanitize_assistant_text
+from agentos.i18n.language import normalize_ui_locale
+from agentos.i18n.messages import translate
 
 DISCORD_MESSAGE_MAX_CHARS = 2000
 DEFAULT_SPLIT_LIMIT = 1950
@@ -25,7 +27,7 @@ CUSTOM_ID_MAX_CHARS = 100
 SELECT_OPTION_MAX_CHARS = 100
 SELECT_MAX_OPTIONS = 25
 
-AGENT_ANSWERS_HEADER = "Respostas às perguntas do agente:"
+AGENT_ANSWERS_HEADER = translate("discord.answers_header", locale="en")
 
 # Embed colors by state
 COLOR_RUNNING = 0x3B82F6       # Blue
@@ -38,18 +40,28 @@ _SPEAK_TAG_RE = re.compile(r"</?speak(?:\s[^>]*)?>", re.IGNORECASE)
 _EXCESS_NEWLINES_RE = re.compile(r"\n{3,}")
 _FENCE_LINE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})([^\n`~]*)$")
 
+_STATUS_META: dict[str, tuple[str, str, int]] = {
+    "watching": ("🔄", "discord.status.watching", COLOR_RUNNING),
+    "running": ("🔄", "discord.status.running", COLOR_RUNNING),
+    "starting": ("🔄", "discord.status.starting", COLOR_RUNNING),
+    "queued": ("⏳", "discord.status.queued", COLOR_RUNNING),
+    "waiting_user": ("⏸", "discord.status.waiting_user", COLOR_WAITING_USER),
+    "completed": ("✅", "discord.status.completed", COLOR_COMPLETED),
+    "succeeded": ("✅", "discord.status.succeeded", COLOR_COMPLETED),
+    "failed": ("❌", "discord.status.failed", COLOR_FAILED),
+    "error": ("❌", "discord.status.error", COLOR_FAILED),
+    "cancelled": ("⏹", "discord.status.cancelled", COLOR_CANCELLED),
+    "cancelling": ("⏹", "discord.status.cancelling", COLOR_CANCELLED),
+}
+
+
+def _status_badge(raw_state: str, *, locale: str = "en") -> tuple[str, int]:
+    icon, key, color = _STATUS_META.get(raw_state, ("🔄", "discord.status.running", COLOR_RUNNING))
+    return (f"{icon} {translate(key, locale=locale)}", color)
+
+
 _STATUS_BADGES: dict[str, tuple[str, int]] = {
-    "watching": ("🔄 Em execução", COLOR_RUNNING),
-    "running": ("🔄 Em execução", COLOR_RUNNING),
-    "starting": ("🔄 Iniciando", COLOR_RUNNING),
-    "queued": ("⏳ Na fila", COLOR_RUNNING),
-    "waiting_user": ("⏸ Aguardando sua decisão", COLOR_WAITING_USER),
-    "completed": ("✅ Concluído", COLOR_COMPLETED),
-    "succeeded": ("✅ Concluído", COLOR_COMPLETED),
-    "failed": ("❌ Falhou", COLOR_FAILED),
-    "error": ("❌ Falhou", COLOR_FAILED),
-    "cancelled": ("⏹ Cancelado", COLOR_CANCELLED),
-    "cancelling": ("⏹ Cancelando", COLOR_CANCELLED),
+    state: _status_badge(state, locale="en") for state in _STATUS_META
 }
 
 
@@ -466,7 +478,8 @@ def split_discord_markdown(text: str, limit: int = DEFAULT_SPLIT_LIMIT) -> list[
     return chunks
 
 
-def _format_todos_field(todos: Sequence[Mapping[str, Any]]) -> str:
+def _format_todos_field(todos: Sequence[Mapping[str, Any]], *, locale: str = "en") -> str:
+    is_pt = normalize_ui_locale(locale) == "pt-BR"
     lines: list[str] = []
     for item in todos[:15]:
         if not isinstance(item, Mapping):
@@ -481,39 +494,45 @@ def _format_todos_field(todos: Sequence[Mapping[str, Any]]) -> str:
         label = str(
             (item.get("activeForm") if status == "in_progress" and item.get("activeForm") else item.get("content"))
             or item.get("title")
-            or "Tarefa"
+            or ("Tarefa" if is_pt else "Task")
         ).strip()
         lines.append(f"{icon} {_truncate_str(label, 90)}")
     if len(todos) > 15:
-        lines.append(f"… e mais {len(todos) - 15} item(ns)")
+        extra = len(todos) - 15
+        lines.append(f"… e mais {extra} item(ns)" if is_pt else f"… and {extra} more item(s)")
     return _truncate_str("\n".join(lines), EMBED_MAX_FIELD_VALUE_CHARS)
 
 
-def _format_files_field(files: Sequence[str]) -> str:
+def _format_files_field(files: Sequence[str], *, locale: str = "en") -> str:
+    is_pt = normalize_ui_locale(locale) == "pt-BR"
     clean_files = [str(f).strip() for f in files if str(f).strip()]
     if not clean_files:
         return ""
     shown = [f"`{_truncate_str(f, 80)}`" for f in clean_files[:12]]
     if len(clean_files) > 12:
-        shown.append(f"… (+{len(clean_files) - 12} arquivo(s))")
+        extra = len(clean_files) - 12
+        shown.append(f"… (+{extra} arquivo(s))" if is_pt else f"… (+{extra} file(s))")
     return _truncate_str("\n".join(shown), EMBED_MAX_FIELD_VALUE_CHARS)
 
 
-def compute_progress_digest_hash(snapshot: Mapping[str, Any]) -> str:
+def compute_progress_digest_hash(snapshot: Mapping[str, Any], *, locale: str = "en") -> str:
     """Compute a deterministic SHA-256 digest of the visible progress fields for debounce/dedup."""
-    embed = build_live_progress_embed(snapshot)
+    embed = build_live_progress_embed(snapshot, locale=locale)
     canonical = json.dumps(embed, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+def build_live_progress_embed(snapshot: Mapping[str, Any], *, locale: str = "en") -> dict[str, Any]:
     """Build a Discord Embed representing the Live Progress Card of a watched session."""
+    norm_locale = normalize_ui_locale(locale)
+    is_pt = norm_locale == "pt-BR"
     raw_state = str(snapshot.get("state") or snapshot.get("status") or "running").strip().lower()
-    badge_text, color = _STATUS_BADGES.get(raw_state, ("🔄 Em execução", COLOR_RUNNING))
+    badge_text, color = _status_badge(raw_state, locale=norm_locale)
 
     raw_mode = str(snapshot.get("mode") or "code").strip().lower()
     mode_label = "Orin Code" if raw_mode == "code" else "Orin Chat"
-    raw_title = str(snapshot.get("title") or snapshot.get("session_title") or "Sessão").strip() or "Sessão"
+    session_word = translate("discord.session", locale=norm_locale)
+    raw_title = str(snapshot.get("title") or snapshot.get("session_title") or session_word).strip() or session_word
     title = _truncate_str(f"{badge_text} · {raw_title}", EMBED_MAX_TITLE_CHARS)
 
     # Determine current step / description
@@ -530,20 +549,23 @@ def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         block_kind = str(pending_block.get("kind") or "")
         if block_kind == "tool_permission":
             req = pending_block.get("request") if isinstance(pending_block.get("request"), Mapping) else {}
-            tool_n = str(req.get("tool_name") or "ferramenta")
-            current_step = f"Aguardando permissão para executar `{tool_n}`."
+            tool_n = str(req.get("tool_name") or ("ferramenta" if is_pt else "tool"))
+            current_step = translate("discord.tool_permission", locale=norm_locale, tool_name=tool_n)
         elif block_kind in {"plan_approval", "plan_decision"}:
-            current_step = "Plano pronto aguardando sua aprovação."
+            current_step = translate("discord.plan_review", locale=norm_locale)
         elif block_kind == "ask_user":
-            current_step = "A sessão fez uma pergunta e aguarda sua resposta."
+            current_step = translate("discord.status.waiting_user", locale=norm_locale)
 
     error_text = str(snapshot.get("error") or snapshot.get("last_error") or "").strip()
     if raw_state in {"failed", "error"} and error_text:
-        description = _truncate_str(f"**Erro:** {error_text}", EMBED_MAX_DESCRIPTION_CHARS)
+        err_prefix = "**Erro:**" if is_pt else "**Error:**"
+        description = _truncate_str(f"{err_prefix} {error_text}", EMBED_MAX_DESCRIPTION_CHARS)
     elif current_step:
-        description = _truncate_str(f"**Etapa atual:** {current_step}", EMBED_MAX_DESCRIPTION_CHARS)
+        step_prefix = "**Etapa atual:**" if is_pt else "**Current step:**"
+        description = _truncate_str(f"{step_prefix} {current_step}", EMBED_MAX_DESCRIPTION_CHARS)
     else:
-        description = _truncate_str(f"Acompanhando sessão `{mode_label}`.", EMBED_MAX_DESCRIPTION_CHARS)
+        tracking_msg = f"Acompanhando sessão `{mode_label}`." if is_pt else f"Tracking `{mode_label}` session."
+        description = _truncate_str(tracking_msg, EMBED_MAX_DESCRIPTION_CHARS)
 
     fields: list[dict[str, Any]] = []
 
@@ -551,10 +573,10 @@ def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         snapshot.get("project_name")
         or snapshot.get("project_id")
         or snapshot.get("workspace_path")
-        or "Sem projeto vinculado"
+        or ("Sem projeto vinculado" if is_pt else "No linked project")
     ).strip()
     fields.append({
-        "name": "Projeto / Modo",
+        "name": "Projeto / Modo" if is_pt else "Project / Mode",
         "value": _truncate_str(f"**{project_label}** (`{mode_label}`)", EMBED_MAX_FIELD_VALUE_CHARS),
         "inline": True,
     })
@@ -563,18 +585,18 @@ def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     model_id = str(snapshot.get("model_id") or "").strip()
     perm_mode = str(snapshot.get("public_permission_mode") or snapshot.get("permission_mode") or "").strip()
     model_parts = [p for p in (provider, model_id) if p]
-    model_str = " / ".join(model_parts) if model_parts else "Padrão"
+    model_str = " / ".join(model_parts) if model_parts else translate("discord.default", locale=norm_locale)
     if perm_mode:
         model_str = f"{model_str} · `{perm_mode}`"
     fields.append({
-        "name": "Modelo",
+        "name": "Modelo" if is_pt else "Model",
         "value": _truncate_str(model_str, EMBED_MAX_FIELD_VALUE_CHARS),
         "inline": True,
     })
 
     raw_todos = snapshot.get("todos")
     if isinstance(raw_todos, Sequence) and not isinstance(raw_todos, (str, bytes)) and raw_todos:
-        todos_val = _format_todos_field([t for t in raw_todos if isinstance(t, Mapping)])
+        todos_val = _format_todos_field([t for t in raw_todos if isinstance(t, Mapping)], locale=norm_locale)
         if todos_val:
             done_cnt = sum(1 for t in raw_todos if isinstance(t, Mapping) and str(t.get("status") or "") == "completed")
             fields.append({
@@ -585,10 +607,13 @@ def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
 
     raw_files = snapshot.get("files_modified")
     if isinstance(raw_files, Sequence) and not isinstance(raw_files, (str, bytes)) and raw_files:
-        files_val = _format_files_field([str(f) for f in raw_files])
+        files_val = _format_files_field([str(f) for f in raw_files], locale=norm_locale)
         if files_val:
+            files_heading = (
+                f"Arquivos Alterados ({len(raw_files)})" if is_pt else f"Modified Files ({len(raw_files)})"
+            )
             fields.append({
-                "name": _truncate_str(f"Arquivos Alterados ({len(raw_files)})", EMBED_MAX_FIELD_NAME_CHARS),
+                "name": _truncate_str(files_heading, EMBED_MAX_FIELD_NAME_CHARS),
                 "value": files_val,
                 "inline": False,
             })
@@ -601,7 +626,12 @@ def build_live_progress_embed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         "fields": fields[:EMBED_MAX_FIELDS],
     }
     if conv_id:
-        embed["footer"] = {"text": _truncate_str(f"Sessão: {conv_id}", EMBED_MAX_FOOTER_CHARS)}
+        embed["footer"] = {
+            "text": _truncate_str(
+                translate("discord.session_footer", locale=norm_locale, conversation_id=conv_id),
+                EMBED_MAX_FOOTER_CHARS,
+            )
+        }
     return embed
 
 
@@ -639,11 +669,13 @@ def build_progress_components(
     stop_binding_id: str | None,
     *,
     active: bool = True,
+    locale: str = "en",
 ) -> list[dict[str, Any]]:
-    """Build the ActionRow containing `[Parar sessão]` while the session is actively running."""
+    """Build the ActionRow containing the stop-session button while the session is actively running."""
     if not active or not stop_binding_id or not str(stop_binding_id).strip():
         return []
     custom_id = sanitize_custom_id(str(stop_binding_id))
+    stop_label = "Parar sessão" if normalize_ui_locale(locale) == "pt-BR" else "Stop session"
     return [
         {
             "type": 1,
@@ -651,7 +683,7 @@ def build_progress_components(
                 {
                     "type": 2,
                     "style": 4,  # Danger (Red)
-                    "label": "Parar sessão",
+                    "label": stop_label,
                     "custom_id": custom_id,
                 }
             ],
@@ -691,18 +723,26 @@ def _extract_binding_info(item: Any) -> dict[str, Any]:
     }
 
 
-def format_agent_question_answers(qa_pairs: Sequence[tuple[str, str]]) -> str:
-    """Format `(question, selected_answer)` pairs using Orin's canonical `AGENT_ANSWERS_HEADER`."""
+def format_agent_question_answers(
+    qa_pairs: Sequence[tuple[str, str]],
+    *,
+    locale: str = "en",
+) -> str:
+    """Format `(question, selected_answer)` pairs using Orin's localized `discord.answers_header`."""
+    norm_locale = normalize_ui_locale(locale)
+    header = translate("discord.answers_header", locale=norm_locale)
+    default_q = translate("discord.question", locale=norm_locale)
+    selection_label = "Seleção" if norm_locale == "pt-BR" else "Selection"
     blocks: list[str] = []
     for question_text, selected_text in qa_pairs:
-        q_clean = str(question_text or "Pergunta").strip() or "Pergunta"
+        q_clean = str(question_text or default_q).strip() or default_q
         a_clean = str(selected_text or "").strip()
         if not a_clean:
             continue
-        blocks.append(f"{q_clean}\nSeleção: {a_clean}")
+        blocks.append(f"{q_clean}\n{selection_label}: {a_clean}")
     if not blocks:
-        return AGENT_ANSWERS_HEADER
-    return f"{AGENT_ANSWERS_HEADER}\n\n" + "\n\n".join(blocks)
+        return header
+    return f"{header}\n\n" + "\n\n".join(blocks)
 
 
 def _is_multi_select_question(question_obj: Mapping[str, Any]) -> bool:
@@ -710,17 +750,18 @@ def _is_multi_select_question(question_obj: Mapping[str, Any]) -> bool:
     return mode == "checkbox" or bool(question_obj.get("multiSelect") or question_obj.get("multi_select"))
 
 
-def _build_select_options_list(raw_options: Sequence[Any]) -> list[dict[str, Any]]:
+def _build_select_options_list(raw_options: Sequence[Any], *, locale: str = "en") -> list[dict[str, Any]]:
     select_options: list[dict[str, Any]] = []
     used_values: set[str] = set()
     for idx, opt in enumerate(raw_options[:SELECT_MAX_OPTIONS]):
+        fallback_option_label = translate("discord.option", locale=locale, index=idx + 1)
         if isinstance(opt, Mapping):
-            lbl = str(opt.get("label") or opt.get("value") or opt.get("id") or f"Opção {idx + 1}").strip()
+            lbl = str(opt.get("label") or opt.get("value") or opt.get("id") or fallback_option_label).strip()
             raw_val = str(opt.get("value") or lbl).strip()
             fallback_id = str(opt.get("id") or f"opt_{idx + 1}").strip()
             desc = str(opt.get("description") or "").strip()
         else:
-            lbl = str(opt).strip() or f"Opção {idx + 1}"
+            lbl = str(opt).strip() or fallback_option_label
             raw_val = lbl
             fallback_id = f"opt_{idx + 1}"
             desc = ""
@@ -741,33 +782,46 @@ def _build_select_options_list(raw_options: Sequence[Any]) -> list[dict[str, Any
     return select_options
 
 
-def _default_button_label_and_style(info: Mapping[str, Any], index: int) -> tuple[str, int]:
+def _default_button_label_and_style(
+    info: Mapping[str, Any],
+    index: int,
+    *,
+    locale: str = "en",
+) -> tuple[str, int]:
+    norm_locale = normalize_ui_locale(locale)
+    is_pt = norm_locale == "pt-BR"
     payload = info.get("payload") if isinstance(info.get("payload"), Mapping) else {}
     explicit_label = str(info.get("label") or payload.get("label") or payload.get("option_label") or "").strip()
     explicit_style = info.get("style")
     decision = str(payload.get("decision") or "").strip().lower()
 
     if decision == "approve":
-        return (explicit_label or "Aprovar", explicit_style or 3)
+        return (explicit_label or translate("discord.button.approve", locale=norm_locale), explicit_style or 3)
     if decision == "revise":
-        return (explicit_label or "Pedir ajustes", explicit_style or 2)
+        return (explicit_label or ("Pedir ajustes" if is_pt else "Request changes"), explicit_style or 2)
     if decision == "reject":
-        return (explicit_label or "Rejeitar", explicit_style or 4)
+        return (explicit_label or translate("discord.button.reject", locale=norm_locale), explicit_style or 4)
     if decision == "allow_once":
-        return (explicit_label or "Permitir 1x", explicit_style or 1)
+        return (explicit_label or translate("discord.button.allow_once", locale=norm_locale), explicit_style or 1)
     if decision == "allow_always":
-        return (explicit_label or "Sempre permitir", explicit_style or 3)
+        return (explicit_label or ("Sempre permitir" if is_pt else "Always allow"), explicit_style or 3)
     if decision == "deny":
-        return (explicit_label or "Negar", explicit_style or 4)
+        return (explicit_label or translate("discord.button.deny", locale=norm_locale), explicit_style or 4)
+    if decision == "cancel":
+        return (explicit_label or translate("discord.button.cancel", locale=norm_locale), explicit_style or 2)
+    if decision == "snooze":
+        return (explicit_label or translate("discord.button.snooze", locale=norm_locale), explicit_style or 2)
 
     answer = str(payload.get("answer") or payload.get("value") or "").strip()
-    label = explicit_label or answer or f"Opção {index + 1}"
+    label = explicit_label or answer or translate("discord.option", locale=norm_locale, index=index + 1)
     return (_truncate_str(label, BUTTON_MAX_LABEL_CHARS), explicit_style or 1)
 
 
 def build_decision_card(
     prompt_data: Mapping[str, Any],
     bindings: Sequence[Any],
+    *,
+    locale: str = "en",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Build a Discord `(embed, components)` pair for a session waiting on user input/permission.
 
@@ -775,8 +829,11 @@ def build_decision_card(
     - Automatically switches from `Button` (`type=2`) to `StringSelect` (`type=3`) when a question
       has between 6 and 25 options.
     """
+    norm_locale = normalize_ui_locale(locale)
+    is_pt = norm_locale == "pt-BR"
+    session_word = translate("discord.session", locale=norm_locale)
     kind = str(prompt_data.get("kind") or "ask_user").strip().lower()
-    session_title = str(prompt_data.get("title") or prompt_data.get("session_title") or "Sessão").strip()
+    session_title = str(prompt_data.get("title") or prompt_data.get("session_title") or session_word).strip()
     conv_id = str(prompt_data.get("conversation_id") or "").strip()
 
     normalized_bindings = [_extract_binding_info(b) for b in bindings if _extract_binding_info(b)["binding_id"]]
@@ -784,7 +841,7 @@ def build_decision_card(
 
     if kind == "tool_permission":
         req = prompt_data.get("request") if isinstance(prompt_data.get("request"), Mapping) else prompt_data
-        tool_name = str(req.get("tool_name") or "ferramenta").strip()
+        tool_name = str(req.get("tool_name") or ("ferramenta" if is_pt else "tool")).strip()
         summary = str(req.get("summary") or req.get("description") or "").strip()
         suggested_rule = str(req.get("suggested_rule") or "").strip()
         args_obj = req.get("arguments")
@@ -793,14 +850,15 @@ def build_decision_card(
             if cmd:
                 summary = f"`{_truncate_str(cmd, 300)}`"
 
-        embed_title = _truncate_str(f"🔐 Permissão de Ferramenta · {session_title}", EMBED_MAX_TITLE_CHARS)
-        desc_lines = [f"A sessão solicita permissão para executar **`{tool_name}`**."]
+        perm_title = "🔐 Permissão de Ferramenta" if is_pt else "🔐 Tool Permission"
+        embed_title = _truncate_str(f"{perm_title} · {session_title}", EMBED_MAX_TITLE_CHARS)
+        desc_lines = [translate("discord.tool_permission", locale=norm_locale, tool_name=tool_name)]
         if summary:
             desc_lines.append(f"\n{summary}")
         description = _truncate_str("\n".join(desc_lines), EMBED_MAX_DESCRIPTION_CHARS)
         if suggested_rule:
             fields.append({
-                "name": "Regra sugerida",
+                "name": "Regra sugerida" if is_pt else "Suggested rule",
                 "value": _truncate_str(f"`{suggested_rule}`", EMBED_MAX_FIELD_VALUE_CHARS),
                 "inline": False,
             })
@@ -811,13 +869,14 @@ def build_decision_card(
             prompt_data.get("plan_summary")
             or prompt_data.get("plan_content")
             or prompt_data.get("summary")
-            or "O plano técnico foi elaborado e aguarda sua revisão."
+            or translate("discord.plan_review", locale=norm_locale)
         ).strip()
-        embed_title = _truncate_str(f"📋 Revisão de Plano · {session_title}", EMBED_MAX_TITLE_CHARS)
+        plan_title = "📋 Revisão de Plano" if is_pt else "📋 Plan Review"
+        embed_title = _truncate_str(f"{plan_title} · {session_title}", EMBED_MAX_TITLE_CHARS)
         description = _truncate_str(plan_summary, EMBED_MAX_DESCRIPTION_CHARS)
         if plan_path:
             fields.append({
-                "name": "Arquivo do Plano",
+                "name": "Arquivo do Plano" if is_pt else "Plan File",
                 "value": _truncate_str(f"`{plan_path}`", EMBED_MAX_FIELD_VALUE_CHARS),
                 "inline": False,
             })
@@ -831,21 +890,32 @@ def build_decision_card(
             else []
         )
         if len(valid_questions) >= 2:
+            q_plural = "Perguntas" if is_pt else "Questions"
             embed_title = _truncate_str(
-                f"❓ Perguntas ({len(valid_questions)}) · {session_title}",
+                f"❓ {q_plural} ({len(valid_questions)}) · {session_title}",
                 EMBED_MAX_TITLE_CHARS,
             )
             desc_sections: list[str] = []
             for q_idx, q_item in enumerate(valid_questions[:5]):
-                q_header = str(q_item.get("header") or f"Pergunta {q_idx + 1}").strip()
+                q_header = str(
+                    q_item.get("header") or translate("discord.question_numbered", locale=norm_locale, index=q_idx + 1)
+                ).strip()
                 q_text = str(q_item.get("question") or "").strip()
-                multi_tag = " *(múltipla escolha)*" if _is_multi_select_question(q_item) else ""
+                multi_tag = (
+                    (" *(múltipla escolha)*" if is_pt else " *(multi-select)*")
+                    if _is_multi_select_question(q_item)
+                    else ""
+                )
                 sec_lines = [f"**{q_idx + 1}. {q_header}**{multi_tag}\n{q_text}".strip()]
                 q_opts = q_item.get("options")
                 if isinstance(q_opts, Sequence) and not isinstance(q_opts, (str, bytes)) and q_opts:
                     for o_idx, opt in enumerate(q_opts[:SELECT_MAX_OPTIONS]):
                         if isinstance(opt, Mapping):
-                            lbl = str(opt.get("label") or opt.get("value") or f"Opção {o_idx + 1}").strip()
+                            lbl = str(
+                                opt.get("label")
+                                or opt.get("value")
+                                or translate("discord.option", locale=norm_locale, index=o_idx + 1)
+                            ).strip()
                             opt_desc = str(opt.get("description") or "").strip()
                             sec_lines.append(f"• **{lbl}**" + (f" — {opt_desc}" if opt_desc else ""))
                         else:
@@ -854,23 +924,34 @@ def build_decision_card(
             description = _truncate_str("\n\n".join(desc_sections), EMBED_MAX_DESCRIPTION_CHARS)
         else:
             first_q: Mapping[str, Any] = valid_questions[0] if valid_questions else {}
-            header = str(first_q.get("header") or prompt_data.get("header") or "Pergunta").strip()
+            header = str(
+                first_q.get("header") or prompt_data.get("header") or translate("discord.question", locale=norm_locale)
+            ).strip()
             question_text = str(
                 first_q.get("question")
                 or prompt_data.get("question")
                 or prompt_data.get("summary")
-                or "Escolha uma opção ou responda por mensagem para continuar:"
+                or translate("discord.select_option", locale=norm_locale)
             ).strip()
             embed_title = _truncate_str(f"❓ {header} · {session_title}", EMBED_MAX_TITLE_CHARS)
 
             is_multi = _is_multi_select_question(first_q) or _is_multi_select_question(prompt_data)
-            desc_parts = [question_text + ("\n*(Selecione uma ou mais opções no menu abaixo)*" if is_multi else "")]
+            multi_hint = (
+                f"\n*({translate('discord.select_options', locale=norm_locale)})*"
+                if is_multi
+                else ""
+            )
+            desc_parts = [question_text + multi_hint]
             raw_options = first_q.get("options") if isinstance(first_q.get("options"), Sequence) else prompt_data.get("options")
             if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)) and raw_options:
                 opt_lines: list[str] = []
                 for idx, opt in enumerate(raw_options[:SELECT_MAX_OPTIONS]):
                     if isinstance(opt, Mapping):
-                        lbl = str(opt.get("label") or opt.get("value") or f"Opção {idx + 1}").strip()
+                        lbl = str(
+                            opt.get("label")
+                            or opt.get("value")
+                            or translate("discord.option", locale=norm_locale, index=idx + 1)
+                        ).strip()
                         opt_desc = str(opt.get("description") or "").strip()
                         opt_lines.append(f"• **{lbl}**" + (f" — {opt_desc}" if opt_desc else ""))
                     else:
@@ -887,7 +968,12 @@ def build_decision_card(
     if fields:
         embed["fields"] = fields[:EMBED_MAX_FIELDS]
     if conv_id:
-        embed["footer"] = {"text": _truncate_str(f"Sessão: {conv_id}", EMBED_MAX_FOOTER_CHARS)}
+        embed["footer"] = {
+            "text": _truncate_str(
+                translate("discord.session_footer", locale=norm_locale, conversation_id=conv_id),
+                EMBED_MAX_FOOTER_CHARS,
+            )
+        }
 
     # Build interactive components (Buttons for <= 5 single-choice options, StringSelect for 6..25, multi-select, or multi-question)
     components: list[dict[str, Any]] = []
@@ -896,6 +982,9 @@ def build_decision_card(
 
     first_payload = normalized_bindings[0]["payload"]
     payload_options = first_payload.get("options") if isinstance(first_payload.get("options"), Sequence) else None
+    answered_word = translate("discord.answered", locale=norm_locale)
+    select_single_placeholder = translate("discord.select_option", locale=norm_locale)
+    select_multi_placeholder = translate("discord.select_options", locale=norm_locale)
 
     if len(normalized_bindings) >= 2 and any(
         bool(b["payload"].get("question_select")) for b in normalized_bindings
@@ -906,18 +995,22 @@ def build_decision_card(
             q_opts_raw = b_payload.get("options")
             if not isinstance(q_opts_raw, Sequence) or isinstance(q_opts_raw, (str, bytes)) or not q_opts_raw:
                 continue
-            select_options = _build_select_options_list(q_opts_raw)
+            select_options = _build_select_options_list(q_opts_raw, locale=norm_locale)
             if not select_options:
                 continue
-            q_header = str(b_payload.get("header") or b_info.get("label") or f"Pergunta {q_row_idx + 1}").strip()
+            q_header = str(
+                b_payload.get("header")
+                or b_info.get("label")
+                or translate("discord.question_numbered", locale=norm_locale, index=q_row_idx + 1)
+            ).strip()
             selected_display = str(b_payload.get("selected_display") or "").strip()
             is_answered = bool(b_info.get("is_consumed") or selected_display)
             is_multi = bool(b_payload.get("multi_select"))
             placeholder = (
-                _truncate_str(f"✔ {q_header}: {selected_display or 'Respondido'}", SELECT_OPTION_MAX_CHARS)
+                _truncate_str(f"✔ {q_header}: {selected_display or answered_word}", SELECT_OPTION_MAX_CHARS)
                 if is_answered
                 else _truncate_str(
-                    f"{q_header}: selecione {'opções' if is_multi else 'uma opção'}…",
+                    f"{q_header}: {select_multi_placeholder if is_multi else select_single_placeholder}",
                     SELECT_OPTION_MAX_CHARS,
                 )
             )
@@ -936,7 +1029,7 @@ def build_decision_card(
         # 6..25 bindings -> render a StringSelect (type=3) where each option's value is the binding_id
         select_options = []
         for idx, b_info in enumerate(normalized_bindings[:SELECT_MAX_OPTIONS]):
-            lbl, _ = _default_button_label_and_style(b_info, idx)
+            lbl, _ = _default_button_label_and_style(b_info, idx, locale=norm_locale)
             opt_entry: dict[str, Any] = {
                 "label": _truncate_str(lbl, SELECT_OPTION_MAX_CHARS),
                 "value": _truncate_str(b_info["binding_id"], SELECT_OPTION_MAX_CHARS),
@@ -953,7 +1046,7 @@ def build_decision_card(
                     {
                         "type": 3,
                         "custom_id": normalized_bindings[0]["custom_id"],
-                        "placeholder": "Selecione uma opção…",
+                        "placeholder": select_single_placeholder,
                         "min_values": 1,
                         "max_values": 1,
                         "options": select_options,
@@ -972,7 +1065,7 @@ def build_decision_card(
         )
     ):
         # Single binding carrying 6..25 options OR multi-select checkbox options in its payload
-        select_options = _build_select_options_list(payload_options)
+        select_options = _build_select_options_list(payload_options, locale=norm_locale)
         is_multi = bool(first_payload.get("multi_select"))
         components.append(
             {
@@ -981,7 +1074,7 @@ def build_decision_card(
                     {
                         "type": 3,
                         "custom_id": normalized_bindings[0]["custom_id"],
-                        "placeholder": "Selecione uma ou mais opções…" if is_multi else "Selecione uma opção…",
+                        "placeholder": select_multi_placeholder if is_multi else select_single_placeholder,
                         "min_values": 1,
                         "max_values": min(len(select_options), SELECT_MAX_OPTIONS) if is_multi else 1,
                         "options": select_options,
@@ -993,7 +1086,7 @@ def build_decision_card(
         # Up to 5 bindings -> ActionRow(s) of Buttons (type=2)
         buttons: list[dict[str, Any]] = []
         for idx, b_info in enumerate(normalized_bindings[:25]):
-            lbl, style = _default_button_label_and_style(b_info, idx)
+            lbl, style = _default_button_label_and_style(b_info, idx, locale=norm_locale)
             buttons.append(
                 {
                     "type": 2,
@@ -1016,17 +1109,23 @@ def build_decision_card(
 def build_decision_components(
     prompt_data: Mapping[str, Any],
     bindings: Sequence[Any],
+    *,
+    locale: str = "en",
 ) -> list[dict[str, Any]]:
     """Convenience wrapper returning only the ActionRow components from `build_decision_card`."""
-    _, components = build_decision_card(prompt_data, bindings)
+    _, components = build_decision_card(prompt_data, bindings, locale=locale)
     return components
 
 
 def build_resolved_decision_components(
-    chosen_label: str = "Respondido",
+    chosen_label: str | None = None,
+    *,
+    locale: str = "en",
 ) -> list[dict[str, Any]]:
-    """Build a disabled ActionRow showing `✔ Respondido` after a user clicks a decision button/select."""
-    clean_label = _truncate_str(f"✔ {chosen_label.lstrip('✔ ').strip() or 'Respondido'}", BUTTON_MAX_LABEL_CHARS)
+    """Build a disabled ActionRow showing `✔ Answered` / `✔ Respondido` after a user clicks a decision button/select."""
+    fallback = translate("discord.answered", locale=locale)
+    raw = str(chosen_label or "").lstrip("✔ ").strip() or fallback
+    clean_label = _truncate_str(f"✔ {raw}", BUTTON_MAX_LABEL_CHARS)
     return [
         {
             "type": 1,

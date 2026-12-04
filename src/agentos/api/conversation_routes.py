@@ -132,7 +132,21 @@ def statusline_input(conversation: dict[str, Any], root: Path, settings, *, adde
     return payload
 
 
-def run_statusline(conversation_id: str, command: str, root: Path, payload: dict[str, Any]) -> dict[str, Any]:
+def _sandbox_runner_for(services: Any, user_id: str) -> Any | None:
+    manager = getattr(services, "sandbox_manager", None)
+    if manager is not None and callable(getattr(manager, "for_user", None)):
+        return manager.for_user(user_id)
+    return None
+
+
+def run_statusline(
+    conversation_id: str,
+    command: str,
+    root: Path,
+    payload: dict[str, Any],
+    *,
+    sandbox_runner: Any | None = None,
+) -> dict[str, Any]:
     """Run the command with the JSON on stdin; its first lines are the status line (ANSI colours kept)."""
     import os
     import threading
@@ -163,8 +177,19 @@ def run_statusline(conversation_id: str, command: str, root: Path, payload: dict
             cached = _STATUSLINE_CACHE.get(conversation_id)
         if cached is not None and cached[1] == digest and time.monotonic() - cached[0] < STATUSLINE_CACHE_SECONDS:
             return cached[2]
-        environment = {**os.environ, "COLUMNS": "120", "LINES": "1"}
-        result = run_shell_command(command, cwd=str(root), env=environment, stdin_text=json.dumps(payload), timeout_seconds=STATUSLINE_TIMEOUT_SECONDS)
+        environment = (
+            {"COLUMNS": "120", "LINES": "1"}
+            if sandbox_runner is not None
+            else {**os.environ, "COLUMNS": "120", "LINES": "1"}
+        )
+        result = run_shell_command(
+            command,
+            cwd=str(root),
+            env=environment,
+            stdin_text=json.dumps(payload),
+            timeout_seconds=STATUSLINE_TIMEOUT_SECONDS,
+            sandbox_runner=sandbox_runner,
+        )
         if result.timed_out or result.error or result.exit_code not in (0, None):
             answer = {"enabled": True, "lines": [], "error": "timed_out" if result.timed_out else "command_failed"}
         else:
@@ -362,6 +387,11 @@ def register_conversation_routes(
             principal = principal_for(request, mutable=True)
             services.security.authorize(principal, action="conversation.send", resource_id=conversation_id, purpose="conversation.shell")
             services.capabilities.require("shell")
+            if getattr(services.capabilities, "user_admin", False):
+                from agentos.configuration.capabilities import CapabilityUnavailable
+
+                if _sandbox_runner_for(services, principal.user_id) is None:
+                    raise CapabilityUnavailable("shell")
             key = request.headers.get("idempotency-key") or ""
             if not key or len(key) > 255:
                 raise ApplicationValidationError("an Idempotency-Key header is required")
@@ -399,10 +429,17 @@ def register_conversation_routes(
         from agentos.settings import load_effective_settings
 
         def _statusline() -> dict[str, Any]:
+            from agentos.configuration.capabilities import CapabilityUnavailable
+
             principal = principal_for(request, mutable=True)
             services.security.authorize(principal, action="conversation.read", resource_id=conversation_id, purpose="conversation.statusline")
             root = conversation_root(conversation_id, principal)  # the conversation must be this person's, whatever else
-            if not services.capabilities.shell:
+            try:
+                services.capabilities.require("shell")
+            except CapabilityUnavailable:
+                return {"enabled": False, "lines": [], "error": "shell_unavailable"}
+            sandbox_runner = _sandbox_runner_for(services, principal.user_id)
+            if getattr(services.capabilities, "user_admin", False) and sandbox_runner is None:
                 return {"enabled": False, "lines": [], "error": "shell_unavailable"}
             is_trusted = trusted(principal, root)
             if not is_trusted:  # as in Claude Code: the line stays blank until the folder is trusted
@@ -424,7 +461,7 @@ def register_conversation_routes(
             if directories is not None and services.capabilities.host_folders:
                 added = [str(path) for path in directories.paths(principal.user_id, conversation_id)]
             payload = statusline_input(dict(conversation or {}), root, settings, added_dirs=added, usage=usage)
-            return run_statusline(conversation_id, command, root, payload)
+            return run_statusline(conversation_id, command, root, payload, sandbox_runner=sandbox_runner)
 
         return JSONResponse(await run_in_threadpool(_statusline))
 

@@ -2,6 +2,8 @@ import type { ApiClient } from './client'
 import { invalidResponseError } from './errors'
 import { CAPABILITY_NAMES, type Capabilities } from './session'
 
+export type ExperienceMode = 'auto' | 'standard' | 'developer'
+
 export type SessionUser = {
   userId: string
   username: string
@@ -9,10 +11,15 @@ export type SessionUser = {
   role: 'admin' | 'member'
   active: boolean
   mustChangePassword: boolean
+  uiLocale?: string
+  preferredLanguage?: string
+  experienceMode?: ExperienceMode
 }
 
 export type SessionState = { user: SessionUser; csrfToken: string | null; capabilities: Capabilities }
 export type CreatedUser = { user: SessionUser; temporaryPassword: string }
+export type StreamTicketPurpose = 'sse.global' | 'sse.stream' | 'ws.live_voice' | 'ws.browser'
+export type StreamTicket = { ticket: string; purpose: StreamTicketPurpose; expiresAt: string }
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidResponseError()
@@ -23,7 +30,7 @@ export function parseUser(value: unknown): SessionUser {
   const data = record(value)
   if (typeof data.user_id !== 'string' || typeof data.username !== 'string') throw invalidResponseError()
   if (data.role !== 'admin' && data.role !== 'member') throw invalidResponseError()
-  return {
+  const user: SessionUser = {
     userId: data.user_id,
     username: data.username,
     displayName: typeof data.display_name === 'string' && data.display_name ? data.display_name : data.username,
@@ -31,6 +38,18 @@ export function parseUser(value: unknown): SessionUser {
     active: data.active === true,
     mustChangePassword: data.must_change_password === true,
   }
+  if (typeof data.ui_locale === 'string' && data.ui_locale) user.uiLocale = data.ui_locale
+  if (typeof data.preferred_language === 'string' && data.preferred_language) {
+    user.preferredLanguage = data.preferred_language
+  }
+  if (
+    data.experience_mode === 'auto'
+    || data.experience_mode === 'standard'
+    || data.experience_mode === 'developer'
+  ) {
+    user.experienceMode = data.experience_mode
+  }
+  return user
 }
 
 function parseCapabilities(value: unknown): Capabilities {
@@ -111,4 +130,129 @@ export function updateUser(client: ApiClient, userId: string, patch: { displayNa
 
 export function resetUserPassword(client: ApiClient, userId: string): Promise<CreatedUser> {
   return client.request({ path: `/v1/admin/users/${encodeURIComponent(userId)}/reset-password`, method: 'POST', parse: parseCreated })
+}
+
+export type UpdatePreferencesInput = {
+  displayName?: string
+  uiLocale?: string
+  preferredLanguage?: string
+  experienceMode?: ExperienceMode
+}
+
+export type UserPreferencesRecord = {
+  displayName: string | null
+  uiLocale: string | null
+  preferredLanguage: string | null
+  experienceMode: ExperienceMode | null
+}
+
+export type UserPreferencesResponse = {
+  preferences: UserPreferencesRecord
+  user: SessionUser | null
+}
+
+function parseExperienceMode(value: unknown): ExperienceMode | null {
+  if (value === 'auto' || value === 'standard' || value === 'developer') return value
+  return null
+}
+
+function parsePreferencesRecord(value: unknown): UserPreferencesRecord {
+  const data = record(value)
+  return {
+    displayName: typeof data.display_name === 'string' && data.display_name.trim() ? data.display_name : null,
+    uiLocale: typeof data.ui_locale === 'string' && data.ui_locale.trim() ? data.ui_locale : null,
+    preferredLanguage:
+      typeof data.preferred_language === 'string' && data.preferred_language.trim()
+        ? data.preferred_language
+        : null,
+    experienceMode: parseExperienceMode(data.experience_mode),
+  }
+}
+
+export function parseUserPreferencesResponse(value: unknown): UserPreferencesResponse {
+  const data = record(value)
+  const user = data.user === null || data.user === undefined ? null : parseUser(data.user)
+  if (data.preferences !== undefined && data.preferences !== null) {
+    return {
+      preferences: parsePreferencesRecord(data.preferences),
+      user,
+    }
+  }
+  if (user !== null) {
+    return {
+      preferences: {
+        displayName: user.displayName || null,
+        uiLocale: user.uiLocale ?? null,
+        preferredLanguage: user.preferredLanguage ?? null,
+        experienceMode: user.experienceMode ?? null,
+      },
+      user,
+    }
+  }
+  throw invalidResponseError()
+}
+
+export function getUserPreferences(client: ApiClient, signal?: AbortSignal): Promise<UserPreferencesResponse> {
+  return client.request({
+    path: '/v1/auth/preferences',
+    signal,
+    parse: parseUserPreferencesResponse,
+  })
+}
+
+export function saveUserPreferences(
+  client: ApiClient,
+  input: UpdatePreferencesInput,
+): Promise<UserPreferencesResponse> {
+  const body: Record<string, unknown> = {}
+  if (input.displayName !== undefined) body.display_name = input.displayName
+  if (input.uiLocale !== undefined) body.ui_locale = input.uiLocale
+  if (input.preferredLanguage !== undefined) body.preferred_language = input.preferredLanguage
+  if (input.experienceMode !== undefined) body.experience_mode = input.experienceMode
+  return client.request({
+    path: '/v1/auth/preferences',
+    method: 'PATCH',
+    body,
+    parse: parseUserPreferencesResponse,
+  })
+}
+
+export function updatePreferences(client: ApiClient, input: UpdatePreferencesInput): Promise<SessionUser> {
+  const body: Record<string, unknown> = {}
+  if (input.displayName !== undefined) body.display_name = input.displayName
+  if (input.uiLocale !== undefined) body.ui_locale = input.uiLocale
+  if (input.preferredLanguage !== undefined) body.preferred_language = input.preferredLanguage
+  if (input.experienceMode !== undefined) body.experience_mode = input.experienceMode
+  return client.request({
+    path: '/v1/auth/preferences',
+    method: 'PATCH',
+    body,
+    parse: (value) => parseUser(record(value).user),
+  })
+}
+
+const STREAM_PURPOSES = new Set<StreamTicketPurpose>(['sse.global', 'sse.stream', 'ws.live_voice', 'ws.browser'])
+
+export function parseStreamTicket(value: unknown): StreamTicket {
+  const data = record(value)
+  if (typeof data.ticket !== 'string' || !data.ticket) throw invalidResponseError()
+  if (typeof data.purpose !== 'string' || !STREAM_PURPOSES.has(data.purpose as StreamTicketPurpose)) {
+    throw invalidResponseError()
+  }
+  if (typeof data.expires_at !== 'string' || !data.expires_at) throw invalidResponseError()
+  return {
+    ticket: data.ticket,
+    purpose: data.purpose as StreamTicketPurpose,
+    expiresAt: data.expires_at,
+  }
+}
+
+export function createStreamTicket(client: ApiClient, purpose: StreamTicketPurpose): Promise<StreamTicket> {
+  return client.request({
+    path: '/v1/auth/stream-ticket',
+    method: 'POST',
+    expectedStatus: 201,
+    body: { purpose },
+    parse: parseStreamTicket,
+  })
 }

@@ -23,6 +23,7 @@ from decimal import Decimal
 from typing import Any, Final, Protocol
 
 from agentos.agentic.events import AgentActivityEventType as T
+from agentos.i18n.messages import translate
 
 logger = logging.getLogger("agentos.pipelines.events")
 
@@ -311,38 +312,71 @@ def pipeline_resumed(
 # --------------------------------------------------------------------- goal
 
 
-def goal_started(*, run_id: str, condition: str, max_tokens: int | None, max_turns: int | None) -> PipelineEvent:
+def goal_started(
+    *,
+    run_id: str,
+    condition: str,
+    max_tokens: int | None,
+    max_turns: int | None,
+    locale: str = "en",
+) -> PipelineEvent:
     return _event(
         T.GOAL_STARTED,
-        "Meta iniciada",
+        f"Goal: {translate('goal.status.running', locale=locale)}",
         run_id=run_id, condition=condition, max_tokens=max_tokens, max_turns=max_turns,
     )
 
 
 def goal_evaluated(
-    *, run_id: str, turn_index: int, met: bool, reason: str, evaluator_model: str | None
+    *,
+    run_id: str,
+    turn_index: int,
+    met: bool,
+    reason: str,
+    evaluator_model: str | None,
+    locale: str = "en",
 ) -> PipelineEvent:
+    step_label = translate("pipeline.step.evaluate", locale=locale)
+    turn_label = translate("pipeline.step.turn", locale=locale)
+    verdict_label = translate("goal.status.succeeded" if met else "goal.status.running", locale=locale)
     return _event(
         T.GOAL_EVALUATED,
-        f"Meta avaliada no turno {turn_index}: {'cumprida' if met else 'não cumprida'}",
+        f"{step_label} ({turn_label} {turn_index}): {verdict_label}",
         run_id=run_id, turn_index=turn_index, met=met, reason=reason, evaluator_model=evaluator_model,
     )
 
 
-def goal_continued(*, run_id: str, turn_index: int, used_tokens: int) -> PipelineEvent:
+def goal_continued(
+    *,
+    run_id: str,
+    turn_index: int,
+    used_tokens: int,
+    locale: str = "en",
+) -> PipelineEvent:
+    status_label = translate("goal.status.running", locale=locale)
+    turn_label = translate("pipeline.step.turn", locale=locale)
     return _event(
         T.GOAL_CONTINUED,
-        f"Meta continuada (turno {turn_index})",
+        f"{status_label} ({turn_label} {turn_index})",
         run_id=run_id, turn_index=turn_index, used_tokens=used_tokens,
     )
 
 
 def goal_finished(
-    *, run_id: str, state: str, stop_reason: str | None, turns: int, used_tokens: int
+    *,
+    run_id: str,
+    state: str,
+    stop_reason: str | None,
+    turns: int,
+    used_tokens: int,
+    locale: str = "en",
 ) -> PipelineEvent:
+    state_key = f"goal.status.{state}"
+    translated = translate(state_key, locale=locale)
+    state_label = state if translated == state_key else translated
     return _event(
         T.GOAL_FINISHED,
-        f"Meta encerrada: {state}",
+        f"Goal: {state_label}",
         run_id=run_id, state=state, stop_reason=stop_reason, turns=turns, used_tokens=used_tokens,
     )
 
@@ -358,7 +392,7 @@ def subagent_budget_exceeded(
 ) -> PipelineEvent:
     return _event(
         T.SUBAGENT_BUDGET_EXCEEDED,
-        f"Subagente {agent_id} excedeu o orçamento ({limit_kind})",
+        f"Subagent {agent_id} exceeded budget ({limit_kind})",
         agent_id=agent_id, parent_agent_id=parent_agent_id, run_id=run_id, limit_kind=limit_kind, limit=limit,
         used=used,
     )

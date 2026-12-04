@@ -11,6 +11,7 @@ else:
     from ._lazy_numpy import np
 
 from agentos.agentic.speak_stream import BoundaryKind, ProsodicChunk
+from agentos.i18n.language import resolve_stt_language_code
 from agentos.live_voice.prosody_continuity import ProsodyContinuityState
 
 SUPPORTED_STT_PROVIDERS: dict[str, dict[str, Any]] = {
@@ -138,7 +139,7 @@ class VoiceConfig:
     voice_id: str = "orin-default-ptbr"
     reference_audio_path: str | None = None
     speed: float = 1.0
-    language: str = "pt-BR"
+    language: str = "auto"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -167,7 +168,7 @@ class SynthesizedAudioChunk:
 @dataclass(frozen=True, slots=True)
 class STTTranscriptionResult:
     text: str
-    language: str = "pt-BR"
+    language: str = "auto"
     confidence: float = 1.0
     duration_ms: int = 0
     provider: str = "local_sidecar"
@@ -276,7 +277,7 @@ class MultiProviderSTTAdapter:
         self,
         pcm_bytes: bytes,
         sample_rate: int = 16000,
-        language: str = "pt",
+        language: str = "auto",
         *,
         provider: str | None = None,
         model_id: str | None = None,
@@ -288,11 +289,13 @@ class MultiProviderSTTAdapter:
 
         default_model_for_prov = SUPPORTED_STT_PROVIDERS[chosen_provider]["models"][0]["id"]
         chosen_model = (model_id or default_model_for_prov).strip()
+        resolved_lang_code = resolve_stt_language_code(language)
+        result_language = str(language or "auto").strip() or "auto"
 
         if not pcm_bytes or len(pcm_bytes) < 2:
             return STTTranscriptionResult(
                 text="",
-                language=language,
+                language=result_language,
                 confidence=0.0,
                 duration_ms=0,
                 provider=chosen_provider,
@@ -309,7 +312,7 @@ class MultiProviderSTTAdapter:
         if rms < 1e-3:
             return STTTranscriptionResult(
                 text="",
-                language=language,
+                language=result_language,
                 confidence=0.0,
                 duration_ms=duration_ms,
                 provider=chosen_provider,
@@ -321,7 +324,7 @@ class MultiProviderSTTAdapter:
                 custom_text = self._transport_fn(
                     aligned_bytes,
                     sample_rate=sr,
-                    language=language,
+                    language=resolved_lang_code,
                     provider=chosen_provider,
                     model_id=chosen_model,
                 )
@@ -329,7 +332,7 @@ class MultiProviderSTTAdapter:
                     clean_custom = str(custom_text).strip()
                     return STTTranscriptionResult(
                         text=clean_custom,
-                        language=language,
+                        language=result_language,
                         confidence=0.95,
                         duration_ms=duration_ms,
                         provider=chosen_provider,
@@ -344,7 +347,7 @@ class MultiProviderSTTAdapter:
         transcript = ""
         return STTTranscriptionResult(
             text=transcript,
-            language=language,
+            language=result_language,
             confidence=0.92 if transcript else 0.0,
             duration_ms=max(1, duration_ms),
             provider=chosen_provider,
@@ -386,7 +389,7 @@ class MultiProviderTTSAdapter:
                 voice_id=str(voice_config.get("voice_id", "orin-default-ptbr")),
                 reference_audio_path=voice_config.get("reference_audio_path"),
                 speed=float(voice_config.get("speed", 1.0)),
-                language=str(voice_config.get("language", "pt-BR")),
+                language=str(voice_config.get("language", "auto")),
             )
         elif isinstance(voice_config, VoiceConfig):
             cfg = voice_config

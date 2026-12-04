@@ -745,11 +745,11 @@ def test_live_mode_and_friend_mode_fast_path_skips_file_mcp_disables_phase_contr
 def test_live_mode_speak_guidance_forbids_silent_lists_unnecessary_tools_and_bracket_emphasis() -> None:
     from agentos.agentic.prompts import LIVE_MODE_SPEAK_GUIDANCE
 
-    assert "1 a 3 frases" in LIVE_MODE_SPEAK_GUIDANCE or "1 a 3" in LIVE_MODE_SPEAK_GUIDANCE
-    assert "[E]i" in LIVE_MODE_SPEAK_GUIDANCE
-    assert "[alô]" in LIVE_MODE_SPEAK_GUIDANCE
+    assert "1 to 3 short sentences" in LIVE_MODE_SPEAK_GUIDANCE or "1 to 3" in LIVE_MODE_SPEAK_GUIDANCE
+    assert "[H]ey" in LIVE_MODE_SPEAK_GUIDANCE
+    assert "[hello]" in LIVE_MODE_SPEAK_GUIDANCE
     assert "recall" in LIVE_MODE_SPEAK_GUIDANCE
-    assert "Alô?" in LIVE_MODE_SPEAK_GUIDANCE
+    assert "<LanguagePolicy>" in LIVE_MODE_SPEAK_GUIDANCE
 
 
 def test_runtime_rehydrates_multi_paragraph_conversational_reply_and_excludes_fenced_code() -> None:

@@ -246,12 +246,14 @@ describe('Phase 5 Task 4: routes (/projects) and ChatPage Orin Code Split Workbe
     expect(mainEl).not.toHaveClass('chat--code-split')
     expect(screen.queryByTestId('code-workbench-panel')).toBeNull()
 
-    // 2. Header preserves exact badge & title contracts and renders History + Bancada toggle buttons
+    // 2. Header preserves exact badge & title contracts and renders Workbench toggle + History in overflow menu
     expect(screen.getByRole('heading', { level: 1, name: 'Nova página da trilha' })).toBeInTheDocument()
+    await user.click(screen.getByTestId('chat-header-more-button'))
     const historyBtn = screen.getByTestId('code-open-history-button')
-    expect(historyBtn).toHaveTextContent('Histórico')
+    expect(historyBtn).toHaveTextContent('Session history')
+    await user.keyboard('{Escape}')
     const workbenchToggleBtn = screen.getByTestId('code-workbench-toggle')
-    expect(workbenchToggleBtn).toHaveTextContent('Bancada')
+    expect(workbenchToggleBtn).toHaveTextContent('Workbench')
     expect(workbenchToggleBtn).toHaveTextContent('2')
     expect(workbenchToggleBtn).toHaveAttribute('aria-pressed', 'false')
     expect(workbenchToggleBtn).toHaveAttribute('aria-expanded', 'false')
@@ -310,8 +312,9 @@ describe('Phase 5 Task 4: routes (/projects) and ChatPage Orin Code Split Workbe
     const composerInput = screen.getByRole('textbox', { name: 'Mensagem' })
     expect(composerInput).toHaveAttribute('placeholder', 'Peça um ajuste...')
 
-    // 11. Clicking "Histórico" opens the Time Machine (RewindPicker) with projectName="Auryly" and real diff patch
-    fireEvent.click(historyBtn)
+    // 11. Clicking "Session history" inside overflow menu opens the Time Machine (RewindPicker) with projectName="Auryly" and real diff patch
+    await user.click(screen.getByTestId('chat-header-more-button'))
+    fireEvent.click(screen.getByTestId('code-open-history-button'))
     const dialog = await screen.findByRole('dialog', { name: 'Voltar a uma mensagem' })
     expect(within(dialog).getByTestId('history-breadcrumb')).toHaveTextContent('Auryly / Histórico')
     expect(within(dialog).getByTestId('history-diff-column')).toHaveTextContent('<NovaTrilhaHype />')

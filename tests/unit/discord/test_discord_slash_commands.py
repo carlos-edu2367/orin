@@ -209,7 +209,7 @@ async def test_slash_commands_dispatch_channel_allowlist_and_idempotent_ready_re
             assert res_status is not None
             assert res_status["status"] == "ok"
             assert res_status["command"] == "status"
-            assert "Status do Orin" in (rest.edits[-1]["content"] or "")
+            assert "Orin Status" in (rest.edits[-1]["content"] or "")
 
             res_model = await bridge.handle_interaction_create(
                 user_id,
@@ -253,6 +253,30 @@ async def test_slash_commands_dispatch_channel_allowlist_and_idempotent_ready_re
             assert res_code["command"] == "code"
             assert res_code["conversation_id"]
             assert res_code["turn_id"]
+            assert "Code session started" in (rest.edits[-1]["content"] or "")
+
+            # 5. Switching user ui_locale to pt-BR localizes /code response via i18n catalog
+            from agentos.i18n.store import UserLanguageStore
+
+            UserLanguageStore(engine).set_ui_locale(user_id, "pt-BR")
+            res_code_pt = await bridge.handle_interaction_create(
+                user_id,
+                {
+                    "id": "int-code-pt",
+                    "token": "tok-code-pt",
+                    "type": 2,
+                    "application_id": app_id,
+                    "channel_id": allowed_ch,
+                    "guild_id": "777777777777777777",
+                    "member": {"user": {"id": allowed_uid}},
+                    "data": {
+                        "name": "code",
+                        "options": [{"name": "prompt", "value": "Corrigir parser"}],
+                    },
+                },
+            )
+            assert res_code_pt is not None
+            assert res_code_pt["status"] == "ok"
             assert "Sessão Code iniciada" in (rest.edits[-1]["content"] or "")
         finally:
             await bridge.stop()
@@ -372,7 +396,7 @@ async def test_b15_empty_allowed_channels_fails_closed_for_guild_interactions_an
                 bridge.chat_store = orig_store
             assert res_unavail is not None
             assert res_unavail["status"] == "unavailable"
-            assert "não disponível" in (rest.edits[-1]["content"] or "").lower()
+            assert "not available" in (rest.edits[-1]["content"] or "").lower()
         finally:
             await bridge.stop()
     finally:

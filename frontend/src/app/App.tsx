@@ -8,6 +8,9 @@ import { OnboardingGate } from '../features/onboarding/OnboardingGate'
 import { routes, type RouteDefinition } from './routes'
 import { SessionGate } from './SessionGate'
 import { UpdateBanner } from '../components/UpdateBanner'
+import { I18nProvider } from '../i18n'
+import { UserPreferencesProvider } from './UserPreferencesContext'
+import { PulseLiveProvider } from '../features/pulse/PulseLiveContext'
 
 const SAFE_DEEP_LINK_ID = /^[a-zA-Z0-9_-]{1,128}$/
 
@@ -64,20 +67,26 @@ export function App() {
   // W7: one keybinding engine for the whole interface (defaults, then the person's keybindings.json files).
   const client = useMemo(() => createBrowserApiClient(), [])
   return (
-    <KeybindingsProvider client={client}>
-      <UpdateBanner />
-      <BrowserRouter>
-        <SessionGate>
-          <OnboardingGate client={client}>
-            <DesktopDeepLinkListener />
-            <GlobalWakeWordListener client={client} />
-            <Routes>
-              {renderRouteTree(routes)}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </OnboardingGate>
-        </SessionGate>
-      </BrowserRouter>
-    </KeybindingsProvider>
+    <I18nProvider>
+      <KeybindingsProvider client={client}>
+        <UpdateBanner />
+        <BrowserRouter>
+          <SessionGate>
+            <UserPreferencesProvider client={client}>
+              <PulseLiveProvider client={client}>
+                <OnboardingGate client={client}>
+                  <DesktopDeepLinkListener />
+                  <GlobalWakeWordListener client={client} />
+                  <Routes>
+                    {renderRouteTree(routes)}
+                    <Route path="*" element={<Navigate to="/" replace />} />
+                  </Routes>
+                </OnboardingGate>
+              </PulseLiveProvider>
+            </UserPreferencesProvider>
+          </SessionGate>
+        </BrowserRouter>
+      </KeybindingsProvider>
+    </I18nProvider>
   )
 }

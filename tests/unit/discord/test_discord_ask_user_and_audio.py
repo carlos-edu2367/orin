@@ -419,13 +419,12 @@ async def test_live_in_turn_code_ask_user_buttons_enqueues_answer_and_handles_ov
         assert conv_state["state"] == "running"
         assert len(conv_state["turns"]) == 1
 
-        # Answer was enqueued into conversation_input_queue in canonical RuntimeToolExecutor format
+        # Answer was enqueued into conversation_input_queue in canonical localized format
         queued_items = chat_store.claim_queued_inputs(claimed)
         assert len(queued_items) == 1
         queued_text = str(queued_items[0]["content"])
         assert queued_text.startswith(AGENT_ANSWERS_HEADER)
-        parsed = dict(parse_answer_blocks(queued_text))
-        assert parsed == {q1_text: "PostgreSQL"}
+        assert f"{q1_text}\nSelection: PostgreSQL" in queued_text
 
         # Decision card on Discord was edited to show disabled confirmation
         assert rest.edited_messages[-1]["id"] == decision_card["id"]
@@ -584,7 +583,9 @@ async def test_auto_discovers_unwatched_local_pc_code_session_only_when_blocked(
 
         queued = chat_store.claim_queued_inputs(claimed)
         assert len(queued) == 1
-        assert dict(parse_answer_blocks(str(queued[0]["content"]))) == {question_text: "Sandbox"}
+        queued_str = str(queued[0]["content"])
+        assert queued_str.startswith(AGENT_ANSWERS_HEADER)
+        assert f"{question_text}\nSelection: Sandbox" in queued_str
 
         # 4. Local PC session completes -> watch closes silently without unsolicited Friend LLM wakeup
         chat_store.delta(claimed, "Validação concluída em Sandbox.")
@@ -713,9 +714,9 @@ async def test_multi_select_checkbox_and_multi_question_batch_decision_cards(
 
         claimed_multi = chat_store.claim_queued_inputs(claimed)
         assert len(claimed_multi) == 1
-        assert dict(parse_answer_blocks(str(claimed_multi[0]["content"]))) == {
-            q_checkbox: "Stripe, Sentry"
-        }
+        multi_text = str(claimed_multi[0]["content"])
+        assert multi_text.startswith(AGENT_ANSWERS_HEADER)
+        assert f"{q_checkbox}\nSelection: Stripe, Sentry" in multi_text
         chat_store.record(
             claimed,
             AgentActivityEventType.TURN_STARTED,
@@ -808,10 +809,10 @@ async def test_multi_select_checkbox_and_multi_question_batch_decision_cards(
 
         batch_queued = chat_store.claim_queued_inputs(claimed)
         assert len(batch_queued) == 1
-        assert dict(parse_answer_blocks(str(batch_queued[0]["content"]))) == {
-            q_batch_1: "PostgreSQL",
-            q_batch_2: "Docker Compose",
-        }
+        batch_text = str(batch_queued[0]["content"])
+        assert batch_text.startswith(AGENT_ANSWERS_HEADER)
+        assert f"{q_batch_1}\nSelection: PostgreSQL" in batch_text
+        assert f"{q_batch_2}\nSelection: Docker Compose" in batch_text
     finally:
         await bridge.stop()
 
@@ -1215,7 +1216,7 @@ async def test_bridge_transcribes_discord_voice_message_and_audio_attachments(
         assert dm_channel_id in rest.typing_channels
         assert len(transcribed_filenames) == 1
         assert seen_friend_prompts[-1] == (
-            "[Mensagem de voz enviada pelo usuário no Discord — transcrição]:\n"
+            "[Voice message transcript:]\n"
             "Orin, verifica como está a fila de e-mails do pós-vendas hoje."
         )
         assert "Ouvi seu áudio!" in (rest.sent_messages[-1]["content"] or "")
@@ -1269,6 +1270,6 @@ async def test_bridge_transcribes_discord_voice_message_and_audio_attachments(
         )
         assert res_err is None
         assert len(seen_friend_prompts) == prev_prompt_count
-        assert "Não foi possível transcrever o áudio" in (rest.sent_messages[-1]["content"] or "")
+        assert "Could not hear clear speech in that audio message." in (rest.sent_messages[-1]["content"] or "")
     finally:
         await bridge.stop()

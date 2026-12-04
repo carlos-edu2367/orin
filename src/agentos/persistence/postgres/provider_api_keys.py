@@ -151,7 +151,7 @@ class PostgresProviderApiKeyAdapter:
             result = connection.execute(
                 insert(provider_api_keys).values(
                     user_id=user_id, provider=provider, label=str(label) if label else None,
-                    api_key_ciphertext=self._cipher.encrypt(api_key), secret_ref=secret_ref,
+                    api_key_ciphertext=self._cipher.for_user(user_id).encrypt(api_key), secret_ref=secret_ref,
                     position=next_position, status="active", cooldown_until=None,
                     created_at=now, updated_at=now,
                 )
@@ -260,7 +260,7 @@ class PostgresProviderApiKeyAdapter:
         else:
             tier_2 = [row for row in candidates if str(row["status"]) != "exhausted"]
             chosen = tier_2[0] if tier_2 else candidates[0]
-        return ProviderApiKeyCredential(id=int(chosen["id"]), plaintext=self._cipher.decrypt(str(chosen["api_key_ciphertext"])))
+        return ProviderApiKeyCredential(id=int(chosen["id"]), plaintext=self._cipher.for_user(user_id).decrypt(str(chosen["api_key_ciphertext"])))
 
     def mark_cooldown(self, key_id: int, cooldown_seconds: int) -> None:
         with self._engine.begin() as connection:
@@ -327,7 +327,7 @@ class PostgresProviderApiKeyAdapter:
                     provider_api_keys.c.user_id == user_id, provider_api_keys.c.provider == provider, provider_api_keys.c.position == 0,
                 )
             ).mappings().first()
-            ciphertext = self._cipher.encrypt(api_key)
+            ciphertext = self._cipher.for_user(user_id).encrypt(api_key)
             if existing is None:
                 secret_ref = f"provider-key-secret:{uuid4().hex}"
                 result = connection.execute(

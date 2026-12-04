@@ -43,6 +43,9 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
+from agentos.i18n.messages import translate
+from agentos.i18n.store import UserLanguagePrefs, UserLanguageStore
+
 from . import events as pipeline_events
 from .events import PipelineEvent
 from .goal_evaluator import (
@@ -72,6 +75,9 @@ MAX_OBJECTIVE_CHARS: Final = 4_000
 STEP_TURN: Final = "turno"
 STEP_EVALUATE: Final = "avaliar"
 STEP_RESUME: Final = "retomar"
+_TURN_STEP_IDS: Final = ("turno", "turn")
+_EVALUATE_STEP_IDS: Final = ("avaliar", "evaluate")
+_RESUME_STEP_IDS: Final = ("retomar", "resume")
 SKIPPED_TURN_KINDS: Final = frozenset({"compact", "shell", "pipeline"})
 COMPLETED_STATES: Final = frozenset({"completed", "completed_with_caveats"})
 _LIVE_TURN_STATES: Final = ("queued", "starting", "running")
@@ -86,7 +92,7 @@ _START_LOCK = threading.Lock()
 
 
 class GoalError(Exception):
-    """A refusal the API maps to an HTTP status: ``code`` is stable, ``message`` is pt-BR and fit for the user."""
+    """A refusal the API maps to an HTTP status: ``code`` is stable, ``message`` is localized via ``agentos.i18n.messages``."""
 
     def __init__(self, code: str, message: str, status: int = 409) -> None:
         super().__init__(message)
@@ -327,10 +333,22 @@ class GoalController:
         fresh = self._runs.get_run(run.run_id) or run
         steps = self._runs.steps_of(run.run_id)
 
-        def of(step_id: str) -> tuple[StepRecord, ...]:
-            return tuple(sorted((s for s in steps if s.step_id == step_id), key=lambda s: s.attempt))
+        def of(step_ids: tuple[str, ...]) -> tuple[StepRecord, ...]:
+            return tuple(sorted((s for s in steps if s.step_id in step_ids), key=lambda s: s.attempt))
 
-        return _View(fresh, of(STEP_TURN), of(STEP_EVALUATE), of(STEP_RESUME))
+        return _View(fresh, of(_TURN_STEP_IDS), of(_EVALUATE_STEP_IDS), of(_RESUME_STEP_IDS))
+
+    def _user_language_prefs(self, user_id: str | None) -> UserLanguagePrefs:
+        uid = str(user_id or "").strip()
+        if not uid:
+            return UserLanguagePrefs()
+        engine = getattr(self._runs, "engine", None) or getattr(self._runs, "_engine", None)
+        if engine is None:
+            return UserLanguagePrefs()
+        try:
+            return UserLanguageStore(engine).get(uid)
+        except Exception:  # noqa: BLE001 - fallback cleanly to default ("en", "auto")
+            return UserLanguagePrefs()
 
     def _emit(self, turn: Mapping[str, Any] | None, event: PipelineEvent) -> None:
         if turn is None:
@@ -364,21 +382,32 @@ class GoalController:
         max_tokens: int | None = None,
         workspace_root: str = "",
         effort: str | None = None,
+        locale: str | None = None,
     ) -> GoalStart:
         """``/goal <objective> [--max-tokens N]``: create the run and send the objective as an ordinary first message."""
+        ui_locale = locale or self._user_language_prefs(user_id).ui_locale
         text = str(objective or "").strip()
         if not text or len(text) > MAX_OBJECTIVE_CHARS:
-            raise GoalError("GOAL_OBJECTIVE_INVALID", f"O objetivo deve ter de 1 a {MAX_OBJECTIVE_CHARS} caracteres.", 422)
+            raise GoalError(
+                "GOAL_OBJECTIVE_INVALID",
+                translate("GOAL_OBJECTIVE_INVALID", locale=ui_locale, max_chars=MAX_OBJECTIVE_CHARS),
+                422,
+            )
         cap = self.deps.default_max_tokens if max_tokens is None else max_tokens
         if isinstance(cap, bool) or not isinstance(cap, int) or not MIN_MAX_TOKENS <= cap <= MAX_MAX_TOKENS:
             raise GoalError(
                 "GOAL_MAX_TOKENS_INVALID",
-                f"O teto de tokens deve estar entre {MIN_MAX_TOKENS:,} e {MAX_MAX_TOKENS:,}.".replace(",", "."),
+                translate(
+                    "GOAL_MAX_TOKENS_INVALID",
+                    locale=ui_locale,
+                    min_tokens=MIN_MAX_TOKENS,
+                    max_tokens=MAX_MAX_TOKENS,
+                ),
                 422,
             )
         with _START_LOCK:
             if self._active(conversation_id, user_id) is not None:
-                raise GoalError("GOAL_ACTIVE", "Já existe um objetivo ativo nesta conversa. Use /goal clear para encerrá-lo.", 409)
+                raise GoalError("GOAL_ACTIVE", translate("GOAL_ACTIVE", locale=ui_locale), 409)
             for old in self._goal_runs(conversation_id, user_id):
                 if old.state == "interrupted":  # a parked goal is replaced by the new one
                     self._runs.set_run_state(old.run_id, "cancelled", stop_reason="superseded")
@@ -398,7 +427,16 @@ class GoalController:
         if turn_id:
             self._runs.bind_turn(run_id, turn_id)
             first = self.deps.load_turn(turn_id)
-            self._emit(first, pipeline_events.goal_started(run_id=run_id, condition=text, max_tokens=cap, max_turns=GOAL_MAX_TURNS))
+            self._emit(
+                first,
+                pipeline_events.goal_started(
+                    run_id=run_id,
+                    condition=text,
+                    max_tokens=cap,
+                    max_turns=GOAL_MAX_TURNS,
+                    locale=ui_locale,
+                ),
+            )
         return GoalStart(run_id, turn_id, cap)
 
     def status(self, conversation_id: str, user_id: str | None = None) -> GoalStatus | None:
@@ -416,21 +454,28 @@ class GoalController:
         return self._status(view)
 
     def resume(
-        self, *, user_id: str, conversation_id: str, max_tokens: int | None = None, effort: str | None = None
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        max_tokens: int | None = None,
+        effort: str | None = None,
+        locale: str | None = None,
     ) -> GoalStatus:
         """``/goal resume``: reopen a parked or stopped goal with a fresh window (allowance, turn and failure counts)."""
+        ui_locale = locale or self._user_language_prefs(user_id).ui_locale
         if self._active(conversation_id, user_id) is not None:
-            raise GoalError("GOAL_ACTIVE", "O objetivo desta conversa já está ativo.", 409)
+            raise GoalError("GOAL_ACTIVE", translate("GOAL_ALREADY_ACTIVE", locale=ui_locale), 409)
         runs = self._goal_runs(conversation_id, user_id)
         run = runs[0] if runs else None
         if run is None:
-            raise GoalError("GOAL_NOT_FOUND", "Não há objetivo nesta conversa.", 404)
+            raise GoalError("GOAL_NOT_FOUND", translate("GOAL_NOT_FOUND", locale=ui_locale), 404)
         if not (run.state == "interrupted" or (run.state in {"failed", "budget_exceeded"} and run.stop_reason in _RESUMABLE_STOPS)):
-            raise GoalError("GOAL_NOT_RESUMABLE", "Este objetivo foi encerrado e não pode ser retomado. Use /goal para criar outro.", 409)
+            raise GoalError("GOAL_NOT_RESUMABLE", translate("GOAL_NOT_RESUMABLE", locale=ui_locale), 409)
         view = self._view(run)
         cap = view.cap if max_tokens is None else max_tokens
         if isinstance(cap, bool) or not isinstance(cap, int) or not MIN_MAX_TOKENS <= cap <= MAX_MAX_TOKENS:
-            raise GoalError("GOAL_MAX_TOKENS_INVALID", "O teto de tokens está fora da faixa permitida.", 422)
+            raise GoalError("GOAL_MAX_TOKENS_INVALID", translate("GOAL_MAX_TOKENS_OUT_OF_RANGE", locale=ui_locale), 422)
         self._runs.set_run_state(run.run_id, "running")
         opened = len(view.resumes) + 1
         self._write_step(
@@ -501,9 +546,10 @@ class GoalController:
         view = self._view(run)
         if evaluation is not None and evaluation.state == "succeeded":
             body = _out(evaluation)
+            prefs = self._user_language_prefs(run.user_id)
             self._emit(turn, pipeline_events.goal_evaluated(
                 run_id=run.run_id, turn_index=len(view.turns), met=bool(body.get("done")), reason=str(body.get("reason") or ""),
-                evaluator_model=str(body.get("model") or "") or None,
+                evaluator_model=str(body.get("model") or "") or None, locale=prefs.ui_locale,
             ))
             if body.get("done"):
                 return self._stop(view, turn, "succeeded", "done")
@@ -560,10 +606,21 @@ class GoalController:
         )
         key = f"{view.run.run_id}:eval:{turn_id}"
         base = {"turn_id": turn_id, "turn_index": len(view.turns), "model": str(choice), "fallback": choice.fallback}
+        prefs = self._user_language_prefs(view.run.user_id)
+        turn_lang = str(turn.get("effective_response_language") or "").strip() or None
+        response_language = turn_lang or (prefs.preferred_language if prefs.preferred_language != "auto" else None)
         try:
             if self.deps.evaluator is None:
-                raise EvaluatorFailed("EVALUATOR_UNAVAILABLE", "Nenhum modelo avaliador está disponível.")
-            result: Evaluation = evaluate_goal(self.deps.evaluator, choice, view.objective, evidence.final_text, evidence.tools)
+                raise EvaluatorFailed("EVALUATOR_UNAVAILABLE", translate("EVALUATOR_INVALID_OUTPUT", locale=prefs.ui_locale))
+            result: Evaluation = evaluate_goal(
+                self.deps.evaluator,
+                choice,
+                view.objective,
+                evidence.final_text,
+                evidence.tools,
+                response_language=response_language,
+                locale=prefs.ui_locale,
+            )
         except EvaluatorFailed as failure:
             logger.warning("goal %s: evaluator failed (%s)", view.run.run_id, failure.code)
             return self._write_step(
@@ -596,8 +653,9 @@ class GoalController:
         if turn_id:
             self._runs.bind_turn(run.run_id, turn_id)
         fresh = self._runs.get_run(run.run_id)
+        prefs = self._user_language_prefs(user_id)
         self._emit(turn, pipeline_events.goal_continued(
-            run_id=run.run_id, turn_index=index, used_tokens=fresh.used_tokens if fresh else 0,
+            run_id=run.run_id, turn_index=index, used_tokens=fresh.used_tokens if fresh else 0, locale=prefs.ui_locale,
         ))
         return "continued"
 
@@ -625,9 +683,10 @@ class GoalController:
         return reason
 
     def _finished_event(self, view: _View) -> PipelineEvent:
+        prefs = self._user_language_prefs(view.run.user_id)
         return pipeline_events.goal_finished(
             run_id=view.run.run_id, state=view.run.state, stop_reason=view.run.stop_reason, turns=len(view.turns),
-            used_tokens=view.run.used_tokens,
+            used_tokens=view.run.used_tokens, locale=prefs.ui_locale,
         )
 
     def _status(self, view: _View) -> GoalStatus:

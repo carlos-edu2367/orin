@@ -1,13 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { getLiveVoiceCapabilities, type LiveVoiceCapabilities } from '../../api/liveVoice'
-import { OrinMascot } from '../../components/OrinMascot'
+import {
+  PulseAvatar,
+  resolveMascotFromLegacyOrbTheme,
+  resolvePulseAvatarIdentity,
+  type PulseAvatarFamily,
+  type PulseSemanticState,
+} from '../../components/PulseAvatar'
+import { DEFAULT_UI_LOCALE, translate, useI18n, type UiLocale } from '../../i18n'
+import { motionTransition, ORIN_SPRING_SNAPPY } from '../../styles/motion'
 import type { DelegatedCodeSessionInfo, LiveVoicePhase, TodoItem } from './activityTypes'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LevelMeter } from './live/LevelMeter'
-import { LiveOrb } from './live/LiveOrb'
-import { loadLiveVoicePrefs, onLiveVoicePrefsChange, STT_LABELS, TTS_LABELS, voiceLabel, type LiveVoicePrefs } from './live/liveVoicePrefs'
+import {
+  loadLiveVoicePrefs,
+  onLiveVoicePrefsChange,
+  STT_LABELS,
+  TTS_LABELS,
+  voiceLabel,
+  type LiveVoicePrefs,
+} from './live/liveVoicePrefs'
 import { orbTheme } from './live/orbThemes'
 import { useLiveVoice, type AssistantSpeechItem } from './live/useLiveVoice'
 import { setLiveVoiceStageOpen } from './live/wakeWord'
@@ -39,6 +53,12 @@ export type LiveVoiceStageProps = {
   companionName?: string
   userNickname?: string
   orbThemeId?: string
+  mascotFamily?: PulseAvatarFamily
+  mascotPreset?: string
+  mascotConfig?: Record<string, unknown> | null
+  avatarLayoutId?: string
+  breadcrumbRoot?: string
+  responseLanguage?: string | null
   assistantSpeech?: ReadonlyArray<AssistantSpeechItem>
   assistantBusy?: boolean
   workingStatusText?: string | null
@@ -63,35 +83,72 @@ function sanitizeNickname(userNickname?: string): string {
     .trim()
 }
 
+export function mapVoicePhaseToPulseState(phase: LiveVoicePhase): PulseSemanticState {
+  switch (phase) {
+    case 'listening':
+    case 'hearing':
+      return 'listening'
+    case 'speaking':
+      return 'speaking'
+    case 'thinking':
+    case 'transcribing':
+      return 'reflecting'
+    case 'working':
+      return 'orchestrating'
+    case 'muted':
+      return 'paused'
+    case 'connecting':
+    case 'interrupted':
+    case 'error':
+      return 'observing'
+  }
+}
+
+export function buildVoiceInstructions(
+  companionName: string,
+  responseLanguage?: string | null,
+): string {
+  const cleanName = companionName.replace(/[\r\n\t<>`{}]/g, '').trim() || 'Orin'
+  const cleanLang = (responseLanguage ?? '').replace(/[\r\n\t<>`{}]/g, '').trim()
+  if (cleanLang && cleanLang.toLowerCase() !== 'auto') {
+    return `You are ${cleanName}. Speak naturally in ${cleanLang}, with a warm, concise, conversational tone.`
+  }
+  return `You are ${cleanName}. Match the language the user speaks naturally, with a warm, concise, conversational tone.`
+}
+
 export function stateLabel(
   phase: LiveVoicePhase,
   name = 'Orin',
   working?: string | null,
   userNickname?: string,
+  locale?: UiLocale,
 ): string {
+  const resolvedLocale = locale ?? DEFAULT_UI_LOCALE
   switch (phase) {
     case 'connecting':
-      return 'Ligando o microfone…'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.connecting')
     case 'listening': {
       const cleanNick = sanitizeNickname(userNickname)
-      return cleanNick ? `Estou ouvindo, ${cleanNick}.` : 'Estou ouvindo'
+      return cleanNick
+        ? translate(resolvedLocale, 'pulse.liveVoice.states.listeningNamed', { nickname: cleanNick })
+        : translate(resolvedLocale, 'pulse.liveVoice.states.listening')
     }
     case 'hearing':
-      return 'Ouvindo você…'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.hearing')
     case 'transcribing':
-      return 'Entendendo o que você disse…'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.transcribing')
     case 'thinking':
-      return 'Pensando…'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.thinking')
     case 'working':
-      return working || 'Trabalhando nisso…'
+      return working || translate(resolvedLocale, 'pulse.liveVoice.states.working')
     case 'speaking':
-      return `${name} está falando`
+      return translate(resolvedLocale, 'pulse.liveVoice.states.speaking', { name })
     case 'interrupted':
-      return 'Parei — pode falar!'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.interrupted')
     case 'muted':
-      return 'Microfone desligado'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.muted')
     case 'error':
-      return 'Não consegui usar o microfone'
+      return translate(resolvedLocale, 'pulse.liveVoice.states.error')
   }
 }
 
@@ -110,14 +167,20 @@ export function sanitizeTranscriptText(raw: string): string {
   return `${cleaned.slice(0, 180).trimEnd()}…`
 }
 
-function formatTranscriptTimestamp(ts?: string): string {
+function formatTranscriptTimestamp(
+  ts: string | undefined,
+  locale: UiLocale,
+  nowLabel: string,
+): string {
   if (!ts) return ''
   const trimmed = ts.trim()
   if (!trimmed) return ''
-  if (/^\d{1,2}:\d{2}$/.test(trimmed) || trimmed === 'Agora') return trimmed
+  if (/^\d{1,2}:\d{2}$/.test(trimmed)) return trimmed
+  if (trimmed === nowLabel || trimmed === 'Now' || trimmed === 'Agora') return nowLabel
   const parsed = new Date(trimmed)
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+    const timeLocale = locale === 'pt-BR' ? 'pt-BR' : 'en-US'
+    return parsed.toLocaleTimeString(timeLocale, { hour: '2-digit', minute: '2-digit' })
   }
   return trimmed
 }
@@ -137,9 +200,65 @@ type AudioOutputOption = {
   label: string
 }
 
-const DEFAULT_SPEAKER_OPTION: AudioOutputOption = {
-  deviceId: 'default',
-  label: 'Alto-falantes (Padrão)',
+function isWindowVisuallyActive(): boolean {
+  if (typeof document === 'undefined') return true
+  if (document.hidden) return false
+  if (document.documentElement?.dataset?.windowActive === 'false') return false
+  return true
+}
+
+function startVisibilityAwareRaf(onFrame: () => void): () => void {
+  let rafId = 0
+  let disposed = false
+
+  const stop = () => {
+    if (rafId !== 0) {
+      window.cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+  }
+
+  const tick = () => {
+    rafId = 0
+    if (disposed || !isWindowVisuallyActive()) return
+    onFrame()
+    if (!disposed && isWindowVisuallyActive()) {
+      rafId = window.requestAnimationFrame(tick)
+    }
+  }
+
+  const sync = () => {
+    if (disposed) return
+    if (isWindowVisuallyActive()) {
+      if (rafId === 0) {
+        rafId = window.requestAnimationFrame(tick)
+      }
+    } else {
+      stop()
+    }
+  }
+
+  sync()
+
+  const handleVisibilityChange = () => sync()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+
+  let observer: MutationObserver | null = null
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-window-active'],
+    })
+  }
+
+  return () => {
+    disposed = true
+    stop()
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+    observer?.disconnect()
+    observer = null
+  }
 }
 
 function LiveWaveform({
@@ -153,14 +272,10 @@ function LiveWaveform({
 
   useEffect(() => {
     if (staticMode) return
-    let rafId = 0
-    const tick = () => {
+    return startVisibilityAwareRaf(() => {
       const current = Math.max(0, Math.min(1, level()))
       containerRef.current?.style.setProperty('--waveform-level', current.toFixed(3))
-      rafId = window.requestAnimationFrame(tick)
-    }
-    rafId = window.requestAnimationFrame(tick)
-    return () => window.cancelAnimationFrame(rafId)
+    })
   }, [level, staticMode])
 
   return (
@@ -189,7 +304,10 @@ function LiveWaveform({
 }
 
 function Caption({ text, charIndex }: { text: string; charIndex: number }) {
-  const words = useMemo(() => [...text.matchAll(/\S+/g)].map((match) => ({ word: match[0], start: match.index ?? 0 })), [text])
+  const words = useMemo(
+    () => [...text.matchAll(/\S+/g)].map((match) => ({ word: match[0], start: match.index ?? 0 })),
+    [text],
+  )
   let active = -1
   for (let i = 0; i < words.length; i += 1) if (words[i].start <= charIndex) active = i
   return (
@@ -271,6 +389,12 @@ export function LiveVoiceStage({
   companionName = 'Orin',
   userNickname = '',
   orbThemeId = 'aurora',
+  mascotFamily,
+  mascotPreset,
+  mascotConfig,
+  avatarLayoutId,
+  breadcrumbRoot,
+  responseLanguage,
   assistantSpeech = [],
   assistantBusy = false,
   workingStatusText = null,
@@ -284,6 +408,7 @@ export function LiveVoiceStage({
   delegatedCodeSession,
   onOpenCodeSession,
 }: LiveVoiceStageProps) {
+  const { locale, t } = useI18n()
   const systemReducedMotion = useReducedMotion()
   const isReducedMotion = Boolean(forcedReducedMotion ?? systemReducedMotion)
   const client = useMemo(() => providedClient ?? createBrowserApiClient(), [providedClient])
@@ -292,12 +417,27 @@ export function LiveVoiceStage({
   const [capabilities, setCapabilities] = useState<LiveVoiceCapabilities | null>(null)
   const [pushToTalk, setPushToTalk] = useState(false)
   const [captionsEnabled, setCaptionsEnabled] = useState(true)
-  const [speakerOptions, setSpeakerOptions] = useState<AudioOutputOption[]>([DEFAULT_SPEAKER_OPTION])
-  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>(DEFAULT_SPEAKER_OPTION.deviceId)
+  const [detectedSpeakers, setDetectedSpeakers] = useState<AudioOutputOption[]>([])
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>('default')
   const utteranceRef = useRef(onUserSpeechUtterance)
-  useEffect(() => { utteranceRef.current = onUserSpeechUtterance }, [onUserSpeechUtterance])
+  const orbHostRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    utteranceRef.current = onUserSpeechUtterance
+  }, [onUserSpeechUtterance])
 
   useEffect(() => onLiveVoicePrefsChange(setPrefs), [])
+
+  const defaultSpeakerOption = useMemo<AudioOutputOption>(
+    () => ({ deviceId: 'default', label: t('pulse.liveVoice.speakersDefault') }),
+    [t],
+  )
+
+  const speakerOptions = useMemo<AudioOutputOption[]>(() => {
+    if (detectedSpeakers.length === 0) return [defaultSpeakerOption]
+    const hasDefault = detectedSpeakers.some((opt) => opt.deviceId === 'default')
+    return hasDefault ? detectedSpeakers : [defaultSpeakerOption, ...detectedSpeakers]
+  }, [defaultSpeakerOption, detectedSpeakers])
 
   const refreshCapabilities = useCallback(() => {
     const controller = new AbortController()
@@ -339,20 +479,21 @@ export function LiveVoiceStage({
             outputs.push({ deviceId: id, label })
           }
           if (outputs.length === 0) {
-            setSpeakerOptions([DEFAULT_SPEAKER_OPTION])
-            setSelectedSpeakerId(DEFAULT_SPEAKER_OPTION.deviceId)
+            setDetectedSpeakers([])
+            setSelectedSpeakerId('default')
             return
           }
-          const nextOptions = seen.has('default') ? outputs : [DEFAULT_SPEAKER_OPTION, ...outputs]
-          setSpeakerOptions(nextOptions)
+          setDetectedSpeakers(outputs)
           setSelectedSpeakerId((prev) =>
-            nextOptions.some((opt) => opt.deviceId === prev) ? prev : outputs[0].deviceId,
+            outputs.some((opt) => opt.deviceId === prev) || (!seen.has('default') && prev === 'default')
+              ? prev
+              : outputs[0].deviceId,
           )
         })
         .catch(() => {
           if (cancelled) return
-          setSpeakerOptions([DEFAULT_SPEAKER_OPTION])
-          setSelectedSpeakerId(DEFAULT_SPEAKER_OPTION.deviceId)
+          setDetectedSpeakers([])
+          setSelectedSpeakerId('default')
         })
     }
 
@@ -364,6 +505,11 @@ export function LiveVoiceStage({
     }
   }, [isOpen])
 
+  const voiceInstructions = useMemo(
+    () => buildVoiceInstructions(companionName, responseLanguage),
+    [companionName, responseLanguage],
+  )
+
   const voice = useLiveVoice({
     active: isOpen && !phaseOverride,
     conversationId,
@@ -373,17 +519,21 @@ export function LiveVoiceStage({
     assistantSpeech,
     assistantBusy,
     pushToTalk,
+    responseLanguage,
+    uiLocale: locale,
     onUtterance: (text) => utteranceRef.current?.(text),
-    voiceInstructions: `Você é ${companionName}. Fale SEMPRE estritamente em português do Brasil (pt-BR) nativo, de forma natural, calorosa, concisa e conversacional. Nunca use sotaque de Portugal (pt-PT), espanhol (es) ou italiano (it).`,
+    voiceInstructions,
   })
   const phase = phaseOverride ?? voice.phase
   const { setMuted, muted, interrupt, setPushToTalkHeld } = voice
 
-  // The orb reacts to whoever is talking.
+  // The halo and waveform react to whoever is talking without 60fps React re-renders.
   const micLevel = voice.micLevel
   const outputLevel = voice.outputLevel
   const phaseRef = useRef(phase)
-  useEffect(() => { phaseRef.current = phase }, [phase])
+  useEffect(() => {
+    phaseRef.current = phase
+  }, [phase])
   const micLevelRef = useRef(micLevel)
   const outputLevelRef = useRef(outputLevel)
   useEffect(() => {
@@ -402,12 +552,37 @@ export function LiveVoiceStage({
   )
   const meterLevel = useCallback(() => micLevelRef.current(), [])
 
+  useEffect(() => {
+    const host = orbHostRef.current
+    if (!isOpen || isReducedMotion) {
+      host?.style.setProperty('--live-audio-level', '0')
+      return
+    }
+    const stopRaf = startVisibilityAwareRaf(() => {
+      const current = Math.max(0, Math.min(1, orbLevel()))
+      orbHostRef.current?.style.setProperty('--live-audio-level', current.toFixed(3))
+    })
+    return () => {
+      stopRaf()
+      host?.style.setProperty('--live-audio-level', '0')
+    }
+  }, [isOpen, isReducedMotion, orbLevel])
+
+  const resolvedIdentity = useMemo(() => {
+    if (mascotFamily || mascotPreset) {
+      return resolvePulseAvatarIdentity(mascotFamily, mascotPreset)
+    }
+    return resolveMascotFromLegacyOrbTheme(orbThemeId)
+  }, [mascotFamily, mascotPreset, orbThemeId])
+
+  const nowLabel = t('pulse.liveVoice.now')
+
   const displayTranscriptItems = useMemo(() => {
     const provided = (transcriptItems ?? [])
       .map((item) => ({
         ...item,
         content: sanitizeTranscriptText(item.content),
-        timestamp: formatTranscriptTimestamp(item.timestamp),
+        timestamp: formatTranscriptTimestamp(item.timestamp, locale, nowLabel),
       }))
       .filter((item) => item.content.length > 0)
 
@@ -419,7 +594,7 @@ export function LiveVoiceStage({
         id: 'live-user-turn',
         role: 'user',
         content: liveUser,
-        timestamp: 'Agora',
+        timestamp: nowLabel,
       })
     }
 
@@ -429,12 +604,12 @@ export function LiveVoiceStage({
         id: 'live-assistant-turn',
         role: 'assistant',
         content: liveAssistant,
-        timestamp: 'Agora',
+        timestamp: nowLabel,
       })
     }
 
     return base.slice(-6)
-  }, [transcriptItems, voice.userText, voice.assistantText])
+  }, [transcriptItems, voice.userText, voice.assistantText, locale, nowLabel])
 
   const effectiveTodos = useMemo<ReadonlyArray<TodoItem>>(() => todos ?? [], [todos])
 
@@ -443,8 +618,8 @@ export function LiveVoiceStage({
     if (goal) return goal
     const activeTitle = delegatedCodeSession?.active_task_title?.trim()
     if (activeTitle) return activeTitle
-    return 'Tarefa em andamento'
-  }, [delegatedCodeSession])
+    return t('pulse.liveVoice.taskInProgress')
+  }, [delegatedCodeSession, t])
 
   const { completedCount, totalCount, progressPercent } = useMemo(() => {
     const rawTotal =
@@ -468,7 +643,8 @@ export function LiveVoiceStage({
   useEffect(() => {
     if (!isOpen) return
     const typing = (target: EventTarget | null) =>
-      target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+      target instanceof HTMLElement &&
+      (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
     function handleKeyDown(event: KeyboardEvent) {
       if (settingsOpen || typing(event.target)) return
       if (event.key === 'Escape') onClose()
@@ -490,8 +666,6 @@ export function LiveVoiceStage({
     }
   }, [isOpen, onClose, settingsOpen, pushToTalk, muted, setMuted, setPushToTalkHeld])
 
-  if (!isOpen) return null
-
   const palette = orbTheme(orbThemeId)
   const stageStyle = {
     '--live-top': palette.stageTop,
@@ -500,351 +674,406 @@ export function LiveVoiceStage({
     '--live-accent': palette.core[1],
   } as CSSProperties
   const cleanNick = sanitizeNickname(userNickname)
-  const userInitial = (cleanNick[0] || 'V').toUpperCase()
-  const greeting = cleanNick ? `Oi, ${cleanNick}!` : 'Oi!'
+  const userInitial = (cleanNick[0] || t('pulse.liveVoice.youInitial')).toUpperCase()
+  const greeting = cleanNick
+    ? t('pulse.liveVoice.greetingNamed', { nickname: cleanNick })
+    : t('pulse.liveVoice.greetingDefault')
   const speakingNow = phase === 'speaking'
   const isMicMuted = muted || phase === 'muted'
-  const sttLabel = voice.sttEngine ? STT_LABELS[voice.sttEngine] : 'Sem transcrição'
-  const ttsLabel = voice.ttsEngine === 'system' || !voice.ttsVoice
-    ? TTS_LABELS[voice.ttsEngine]
-    : `${TTS_LABELS[voice.ttsEngine]} · ${voiceLabel(voice.ttsEngine, voice.ttsVoice).split(' · ')[0]}`
-  const issueNeedsSetup = voice.issue
-    && ['no_stt', 'local_stt_unavailable', 'local_stt_failed', 'local_tts_unavailable', 'local_tts_failed', 'cloud_stt_no_key', 'browser_network', 'cloud_tts_no_key'].includes(voice.issue.code)
+  const pulseState = mapVoicePhaseToPulseState(phase)
+  const sttLabel = voice.sttEngine ? STT_LABELS[voice.sttEngine] : t('pulse.liveVoice.noTranscript')
+  const ttsLabel =
+    voice.ttsEngine === 'system' || !voice.ttsVoice
+      ? TTS_LABELS[voice.ttsEngine]
+      : `${TTS_LABELS[voice.ttsEngine]} · ${voiceLabel(voice.ttsEngine, voice.ttsVoice).split(' · ')[0]}`
+  const issueNeedsSetup =
+    voice.issue &&
+    [
+      'no_stt',
+      'local_stt_unavailable',
+      'local_stt_failed',
+      'local_tts_unavailable',
+      'local_tts_failed',
+      'cloud_stt_no_key',
+      'browser_network',
+      'cloud_tts_no_key',
+    ].includes(voice.issue.code)
+  const resolvedBreadcrumbRoot = breadcrumbRoot ?? t('common.nav.pulse')
+  const taskStatusSummary =
+    totalCount > 0 && completedCount === totalCount
+      ? t('pulse.workspace.filters.completed')
+      : t('pulse.liveVoice.taskInProgress')
 
   return (
-    <div
-      className="live-stage"
-      data-testid="live-voice-stage"
-      data-voice-state={phase}
-      data-reduced-motion={isReducedMotion ? 'true' : 'false'}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Conversa por voz com ${companionName}`}
-      style={stageStyle}
-    >
-      <div className="live-stage__backdrop" aria-hidden="true" />
-      <header className="live-stage__top">
-        <div className="live-stage__identity live-stage__breadcrumb" data-testid="live-voice-breadcrumb">
-          <span className="live-stage__breadcrumb-root">Friend</span>
-          <span className="live-stage__breadcrumb-sep" aria-hidden="true">/</span>
-          <strong className="live-stage__companion-name" data-testid="live-voice-companion-name">{companionName}</strong>
-          <span className="live-stage__chip">Ao vivo</span>
-        </div>
-        <button
-          type="button"
-          className="live-stage__engines"
-          data-testid="live-voice-active-profile-pill"
-          onClick={() => setSettingsOpen(true)}
-          title="Trocar como ele te ouve e qual voz usa"
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="live-voice-stage"
+          className="live-stage live-stage--glass"
+          data-testid="live-voice-stage"
+          data-voice-state={phase}
+          data-reduced-motion={isReducedMotion ? 'true' : 'false'}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('pulse.liveVoice.dialogLabel', { name: companionName })}
+          style={stageStyle}
+          initial={isReducedMotion ? { opacity: 1 } : { opacity: 0, scale: 0.985 }}
+          animate={{ opacity: 1, scale: 1 }}
+          exit={isReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.985 }}
+          transition={motionTransition(ORIN_SPRING_SNAPPY, isReducedMotion)}
         >
-          <span>Ouve: {sttLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>Fala: {ttsLabel}</span>
-        </button>
-        <div className="live-stage__top-actions">
-          <div
-            className={`live-stage__mic-pill${isMicMuted ? ' is-muted' : ''}`}
-            data-testid="live-voice-mic-status-pill"
-          >
-            <span className="live-stage__live-dot" aria-hidden="true" />
-            <Icon name={isMicMuted ? 'mic-off' : 'mic'} />
-            <span>{isMicMuted ? 'Microfone silenciado' : 'Microfone ativo'}</span>
-          </div>
-          {onOpenPersonalize && (
+          <div className="live-stage__backdrop" aria-hidden="true" />
+          <header className="live-stage__top">
+            <div className="live-stage__identity live-stage__breadcrumb" data-testid="live-voice-breadcrumb">
+              <span className="live-stage__breadcrumb-root">{resolvedBreadcrumbRoot}</span>
+              <span className="live-stage__breadcrumb-sep" aria-hidden="true">/</span>
+              <strong className="live-stage__companion-name" data-testid="live-voice-companion-name">
+                {companionName}
+              </strong>
+              <span className="live-stage__chip">{t('pulse.liveVoice.liveChip')}</span>
+            </div>
             <button
               type="button"
-              className="live-icon-button"
-              onClick={onOpenPersonalize}
-              aria-label={`Personalizar ${companionName}`}
-              title={`Personalizar ${companionName}`}
+              className="live-stage__engines"
+              data-testid="live-voice-active-profile-pill"
+              onClick={() => setSettingsOpen(true)}
+              title={t('pulse.liveVoice.profileTooltip', { name: companionName })}
             >
-              <Icon name="user" />
+              <span>{`${t('pulse.liveVoice.hearingLabel')}: ${sttLabel}`}</span>
+              <span aria-hidden="true">·</span>
+              <span>{`${t('pulse.liveVoice.speakingLabel')}: ${ttsLabel}`}</span>
             </button>
-          )}
-          <button
-            type="button"
-            className="live-icon-button"
-            data-testid="live-voice-open-settings-button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Configurar voz e microfone"
-            title="Configurar voz e microfone"
-          >
-            <Icon name="gear" />
-          </button>
-          <button
-            type="button"
-            className="live-icon-button"
-            data-testid="live-voice-close-button"
-            onClick={onClose}
-            aria-label="Encerrar conversa por voz (Esc)"
-            title="Encerrar (Esc)"
-          >
-            <Icon name="close" />
-          </button>
-          <OrinMascot size={30} variant="flat" statusDot="online" ariaHidden />
-        </div>
-      </header>
-
-      <div className="live-stage__body">
-        <div className="live-stage__main-col">
-          <main className="live-stage__center">
-            <div className="live-stage__orb" data-testid="live-voice-orb">
-              <div className="live-stage__mascot-hero">
-                <OrinMascot size={148} variant="soft3d" animated={!isReducedMotion} ariaHidden />
+            <div className="live-stage__top-actions">
+              <div
+                className={`live-stage__mic-pill${isMicMuted ? ' is-muted' : ''}`}
+                data-testid="live-voice-mic-status-pill"
+              >
+                <span className="live-stage__live-dot" aria-hidden="true" />
+                <Icon name={isMicMuted ? 'mic-off' : 'mic'} />
+                <span>{isMicMuted ? t('pulse.liveVoice.micMuted') : t('pulse.liveVoice.micActive')}</span>
               </div>
-              <LiveOrb phase={phase} theme={orbThemeId} level={orbLevel} staticMode={isReducedMotion} />
-            </div>
-
-            <p className="live-stage__status" data-testid="live-voice-state-label" aria-live="polite">
-              {stateLabel(phase, companionName, workingStatusText, userNickname)}
-            </p>
-
-            <LiveWaveform level={orbLevel} staticMode={isReducedMotion} />
-
-            <div
-              className="live-stage__caption"
-              data-testid="live-voice-captions"
-              data-captions-enabled={captionsEnabled ? 'true' : 'false'}
-            >
-              {captionsEnabled && speakingNow && voice.assistantText ? (
-                <Caption text={voice.assistantText} charIndex={voice.assistantCharIndex} />
-              ) : captionsEnabled && voice.userText ? (
-                <p className="live-stage__caption-text is-user" data-testid="live-voice-user-caption">“{voice.userText}”</p>
-              ) : (
-                <p className="live-stage__caption-text is-hint">
-                  <span className="visually-hidden">{greeting} </span>
-                  Pode falar naturalmente e me interromper.
-                </p>
+              {onOpenPersonalize && (
+                <button
+                  type="button"
+                  className="live-icon-button"
+                  onClick={onOpenPersonalize}
+                  aria-label={t('pulse.liveVoice.personalizeTooltip', { name: companionName })}
+                  title={t('pulse.liveVoice.personalizeTooltip', { name: companionName })}
+                >
+                  <Icon name="user" />
+                </button>
               )}
+              <button
+                type="button"
+                className="live-icon-button"
+                data-testid="live-voice-open-settings-button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label={t('pulse.liveVoice.settingsTooltip')}
+                title={t('pulse.liveVoice.settingsTooltip')}
+              >
+                <Icon name="gear" />
+              </button>
+              <button
+                type="button"
+                className="live-icon-button"
+                data-testid="live-voice-close-button"
+                onClick={onClose}
+                aria-label={t('pulse.liveVoice.closeTooltip')}
+                title={t('pulse.liveVoice.closeTooltip')}
+              >
+                <Icon name="close" />
+              </button>
             </div>
+          </header>
 
-            {voice.issue && (
-              <div className="live-stage__issue" role="alert" data-testid="live-voice-issue">
-                <span>{voice.issue.message}</span>
-                <div className="live-stage__issue-actions">
-                  {issueNeedsSetup && (
-                    <button type="button" className="live-pill-button" onClick={() => setSettingsOpen(true)}>
-                      Resolver na configuração
-                    </button>
+          <div className="live-stage__body">
+            <div className="live-stage__main-col">
+              <main className="live-stage__center">
+                <div ref={orbHostRef} className="live-stage__orb" data-testid="live-voice-orb">
+                  <div className="live-stage__audio-halo" aria-hidden="true" />
+                  <PulseAvatar
+                    family={resolvedIdentity.family}
+                    preset={resolvedIdentity.preset}
+                    config={mascotConfig}
+                    state={pulseState}
+                    size={164}
+                    layoutId={avatarLayoutId}
+                    reducedMotion={isReducedMotion}
+                    testId="live-voice-pulse-avatar"
+                    decorative
+                  />
+                </div>
+
+                <p className="live-stage__status" data-testid="live-voice-state-label" aria-live="polite">
+                  {stateLabel(phase, companionName, workingStatusText, userNickname, locale)}
+                </p>
+
+                <LiveWaveform level={orbLevel} staticMode={isReducedMotion} />
+
+                <div
+                  className="live-stage__caption"
+                  data-testid="live-voice-captions"
+                  data-captions-enabled={captionsEnabled ? 'true' : 'false'}
+                >
+                  {captionsEnabled && speakingNow && voice.assistantText ? (
+                    <Caption text={voice.assistantText} charIndex={voice.assistantCharIndex} />
+                  ) : captionsEnabled && voice.userText ? (
+                    <p className="live-stage__caption-text is-user" data-testid="live-voice-user-caption">
+                      “{voice.userText}”
+                    </p>
+                  ) : (
+                    <p className="live-stage__caption-text is-hint">
+                      <span className="visually-hidden">{greeting} </span>
+                      {t('pulse.liveVoice.hintSpeakNaturally')}
+                    </p>
                   )}
-                  <button type="button" className="live-pill-button is-quiet" onClick={voice.dismissIssue}>
-                    Dispensar
+                </div>
+
+                {voice.issue && (
+                  <div className="live-stage__issue" role="alert" data-testid="live-voice-issue">
+                    <span>{voice.issue.message}</span>
+                    <div className="live-stage__issue-actions">
+                      {issueNeedsSetup && (
+                        <button type="button" className="live-pill-button" onClick={() => setSettingsOpen(true)}>
+                          {t('pulse.liveVoice.resolveInSettings')}
+                        </button>
+                      )}
+                      <button type="button" className="live-pill-button is-quiet" onClick={voice.dismissIssue}>
+                        {t('pulse.initiatives.dismiss')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </main>
+
+              <footer className="live-stage__dock">
+                <div className="live-stage__meter visually-hidden">
+                  <LevelMeter level={meterLevel} disabled={muted || phase === 'error'} />
+                </div>
+                <div className="live-stage__controls">
+                  <button
+                    type="button"
+                    className={`live-round-button live-dock-control${muted ? ' is-off' : ''}`}
+                    data-testid="live-voice-mute-button"
+                    aria-pressed={muted}
+                    onClick={() => setMuted(!muted)}
+                    aria-label={muted ? t('pulse.liveVoice.unmuteMic') : t('pulse.liveVoice.muteMic')}
+                    title={muted ? t('pulse.liveVoice.unmuteMic') : t('pulse.liveVoice.muteMic')}
+                  >
+                    <span className="live-dock-control__circle">
+                      <Icon name={muted ? 'mic-off' : 'mic'} />
+                    </span>
+                    <span className="live-dock-control__label">
+                      {muted ? t('pulse.liveVoice.unmuteMic') : t('pulse.liveVoice.muteMic')}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`live-round-button live-dock-control${captionsEnabled ? ' is-on' : ''}`}
+                    data-testid="live-voice-captions-toggle"
+                    aria-pressed={captionsEnabled}
+                    onClick={() => setCaptionsEnabled((value) => !value)}
+                    aria-label={
+                      captionsEnabled ? t('pulse.liveVoice.captionsOn') : t('pulse.liveVoice.captionsOff')
+                    }
+                    title={
+                      captionsEnabled ? t('pulse.liveVoice.captionsOn') : t('pulse.liveVoice.captionsOff')
+                    }
+                  >
+                    <span className="live-dock-control__circle">
+                      <Icon name="captions" />
+                    </span>
+                    <span className="live-dock-control__label">
+                      {captionsEnabled ? t('pulse.liveVoice.captionsOn') : t('pulse.liveVoice.captionsOff')}
+                    </span>
+                  </button>
+
+                  <div className="live-speaker-picker-wrap">
+                    <Icon name="speaker" />
+                    <select
+                      className="live-speaker-picker"
+                      data-testid="live-voice-speaker-picker"
+                      aria-label={t('pulse.liveVoice.speakersLabel')}
+                      value={selectedSpeakerId}
+                      onChange={(event) => setSelectedSpeakerId(event.target.value)}
+                    >
+                      {speakerOptions.map((option) => (
+                        <option key={option.deviceId} value={option.deviceId}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="live-round-button live-dock-control is-end"
+                    data-testid="live-voice-end-call-button"
+                    onClick={onClose}
+                    aria-label={t('pulse.liveVoice.closeTooltip')}
+                    title={t('pulse.liveVoice.endCall')}
+                  >
+                    <span className="live-dock-control__circle">
+                      <Icon name="phone-off" />
+                    </span>
+                    <span className="live-dock-control__label">{t('pulse.liveVoice.endCall')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="live-round-button is-wide live-dock-aux visually-hidden"
+                    data-testid="live-voice-barge-in-button"
+                    onClick={interrupt}
+                    disabled={!speakingNow}
+                    title={t('pulse.liveVoice.bargeIn')}
+                  >
+                    <Icon name="hand" />
+                    <span>{t('pulse.liveVoice.bargeIn')}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`live-round-button is-wide live-dock-aux visually-hidden${pushToTalk ? ' is-on' : ''}`}
+                    data-testid="live-voice-ptt-button"
+                    aria-pressed={pushToTalk}
+                    onClick={() => setPushToTalk((value) => !value)}
+                    onPointerDown={() => pushToTalk && setPushToTalkHeld(true)}
+                    onPointerUp={() => pushToTalk && setPushToTalkHeld(false)}
+                    onPointerLeave={() => pushToTalk && setPushToTalkHeld(false)}
+                    title={t('pulse.liveVoice.pushToTalk')}
+                  >
+                    <Icon name="ptt" />
+                    <span>
+                      {pushToTalk ? t('pulse.liveVoice.pushToTalkRelease') : t('pulse.liveVoice.pushToTalk')}
+                    </span>
                   </button>
                 </div>
-              </div>
-            )}
-          </main>
-
-          <footer className="live-stage__dock">
-            <div className="live-stage__meter visually-hidden">
-              <LevelMeter level={meterLevel} disabled={muted || phase === 'error'} />
+              </footer>
             </div>
-            <div className="live-stage__controls">
-              <button
-                type="button"
-                className={`live-round-button live-dock-control${muted ? ' is-off' : ''}`}
-                data-testid="live-voice-mute-button"
-                aria-pressed={muted}
-                onClick={() => setMuted(!muted)}
-                aria-label={muted ? 'Ligar microfone (M)' : 'Desligar microfone (M)'}
-                title={muted ? 'Ligar microfone (M)' : 'Desligar microfone (M)'}
-              >
-                <span className="live-dock-control__circle">
-                  <Icon name={muted ? 'mic-off' : 'mic'} />
-                </span>
-                <span className="live-dock-control__label">
-                  {muted ? 'Ativar microfone' : 'Silenciar microfone'}
-                </span>
-              </button>
 
-              <button
-                type="button"
-                className={`live-round-button live-dock-control${captionsEnabled ? ' is-on' : ''}`}
-                data-testid="live-voice-captions-toggle"
-                aria-pressed={captionsEnabled}
-                onClick={() => setCaptionsEnabled((value) => !value)}
-                aria-label={captionsEnabled ? 'Desativar legendas ao vivo' : 'Ativar legendas ao vivo'}
-                title="Legendas ao vivo"
-              >
-                <span className="live-dock-control__circle">
-                  <Icon name="captions" />
-                </span>
-                <span className="live-dock-control__label">Legendas ao vivo</span>
-              </button>
+            <aside
+              className="live-stage__side-panel"
+              data-testid="live-voice-side-panel"
+              aria-label={t('pulse.liveVoice.transcriptTitle')}
+            >
+              <section className="live-side-section live-transcript-card" data-testid="live-voice-transcript-list">
+                <h3 className="live-side-section__title">{t('pulse.liveVoice.transcriptTitle')}</h3>
+                {displayTranscriptItems.length === 0 ? (
+                  <p className="live-transcript-empty" data-testid="live-voice-transcript-empty">
+                    {t('pulse.liveVoice.transcriptEmpty')}
+                  </p>
+                ) : (
+                  <ul className="live-transcript-list">
+                    {displayTranscriptItems.map((item) => {
+                      const isUser = item.role === 'user'
+                      return (
+                        <li
+                          key={item.id}
+                          className={`live-transcript-item is-${item.role}`}
+                        >
+                          <div className="live-transcript-item__avatar" aria-hidden="true">
+                            {isUser ? (
+                              <span className="live-transcript-item__initial">{userInitial}</span>
+                            ) : (
+                              <PulseAvatar
+                                family={resolvedIdentity.family}
+                                preset={resolvedIdentity.preset}
+                                config={mascotConfig}
+                                state="idle"
+                                size={24}
+                                reducedMotion={isReducedMotion}
+                                decorative
+                              />
+                            )}
+                          </div>
+                          <div className="live-transcript-item__body">
+                            <div className="live-transcript-item__meta">
+                              <strong>{isUser ? t('pulse.liveVoice.you') : companionName}</strong>
+                              {item.timestamp && <span>{item.timestamp}</span>}
+                            </div>
+                            <p className="live-transcript-item__text">{item.content}</p>
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </section>
 
-              <div className="live-speaker-picker-wrap">
-                <Icon name="speaker" />
-                <select
-                  className="live-speaker-picker"
-                  data-testid="live-voice-speaker-picker"
-                  aria-label="Saída de áudio"
-                  value={selectedSpeakerId}
-                  onChange={(event) => setSelectedSpeakerId(event.target.value)}
-                >
-                  {speakerOptions.map((option) => (
-                    <option key={option.deviceId} value={option.deviceId}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {(Boolean(delegatedCodeSession) || effectiveTodos.length > 0) && (
+                <section className="live-task-card" data-testid="live-voice-task-card">
+                  <div className="live-task-card__header">
+                    <span className="live-task-card__icon" aria-hidden="true">
+                      <Icon name="doc" />
+                    </span>
+                    <div className="live-task-card__titles">
+                      <strong className="live-task-card__title">{taskTitle}</strong>
+                      <span className="live-task-card__subtitle">
+                        {`${completedCount}/${totalCount} · ${taskStatusSummary}`}
+                      </span>
+                    </div>
+                    <span className="live-task-card__chevron" aria-hidden="true">
+                      <Icon name="chevron-right" />
+                    </span>
+                  </div>
 
-              <button
-                type="button"
-                className="live-round-button live-dock-control is-end"
-                data-testid="live-voice-end-call-button"
-                onClick={onClose}
-                aria-label="Encerrar conversa por voz"
-                title="Encerrar"
-              >
-                <span className="live-dock-control__circle">
-                  <Icon name="phone-off" />
-                </span>
-                <span className="live-dock-control__label">Encerrar</span>
-              </button>
+                  <div
+                    className="live-task-card__progress"
+                    data-testid="live-voice-task-progress-bar"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progressPercent}
+                    aria-label={t('pulse.liveVoice.tasksTitle')}
+                  >
+                    <span style={{ width: `${progressPercent}%` }} />
+                  </div>
 
-              <button
-                type="button"
-                className="live-round-button is-wide live-dock-aux visually-hidden"
-                data-testid="live-voice-barge-in-button"
-                onClick={interrupt}
-                disabled={!speakingNow}
-                title="Interromper a fala"
-              >
-                <Icon name="hand" />
-                <span>Interromper</span>
-              </button>
+                  {effectiveTodos.length > 0 && (
+                    <ul className="live-task-card__checklist">
+                      {effectiveTodos.map((todo, idx) => {
+                        const isDone = todo.status === 'completed'
+                        return (
+                          <li
+                            key={todo.id ?? `${idx}-${todo.content}`}
+                            className={`live-task-card__step${isDone ? ' is-completed' : ''}`}
+                          >
+                            <span className="live-task-card__check" aria-hidden="true">
+                              {isDone ? '✓' : '○'}
+                            </span>
+                            <span className="live-task-card__step-text">{todo.content}</span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
 
-              <button
-                type="button"
-                className={`live-round-button is-wide live-dock-aux visually-hidden${pushToTalk ? ' is-on' : ''}`}
-                data-testid="live-voice-ptt-button"
-                aria-pressed={pushToTalk}
-                onClick={() => setPushToTalk((value) => !value)}
-                onPointerDown={() => pushToTalk && setPushToTalkHeld(true)}
-                onPointerUp={() => pushToTalk && setPushToTalkHeld(false)}
-                onPointerLeave={() => pushToTalk && setPushToTalkHeld(false)}
-                title="Sem fone? Segure para falar (Espaço) e o microfone só abre enquanto você segura."
-              >
-                <Icon name="ptt" />
-                <span>{pushToTalk ? 'Segure para falar' : 'Modo sem fone'}</span>
-              </button>
-            </div>
-          </footer>
-        </div>
-
-        <aside
-          className="live-stage__side-panel"
-          data-testid="live-voice-side-panel"
-          aria-label="Nesta conversa"
-        >
-          <section className="live-side-section live-transcript-card" data-testid="live-voice-transcript-list">
-            <h3 className="live-side-section__title">Nesta conversa</h3>
-            {displayTranscriptItems.length === 0 ? (
-              <p className="live-transcript-empty" data-testid="live-voice-transcript-empty">
-                As falas desta conversa aparecem aqui.
-              </p>
-            ) : (
-              <ul className="live-transcript-list">
-                {displayTranscriptItems.map((item) => {
-                  const isUser = item.role === 'user'
-                  return (
-                    <li
-                      key={item.id}
-                      className={`live-transcript-item is-${item.role}`}
-                    >
-                      <div className="live-transcript-item__avatar" aria-hidden="true">
-                        {isUser ? (
-                          <span className="live-transcript-item__initial">{userInitial}</span>
-                        ) : (
-                          <OrinMascot size={24} variant="mini" ariaHidden />
-                        )}
-                      </div>
-                      <div className="live-transcript-item__body">
-                        <div className="live-transcript-item__meta">
-                          <strong>{isUser ? 'Você' : companionName}</strong>
-                          {item.timestamp && <span>{item.timestamp}</span>}
-                        </div>
-                        <p className="live-transcript-item__text">{item.content}</p>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
-
-          {(Boolean(delegatedCodeSession) || effectiveTodos.length > 0) && (
-            <section className="live-task-card" data-testid="live-voice-task-card">
-              <div className="live-task-card__header">
-                <span className="live-task-card__icon" aria-hidden="true">
-                  <Icon name="doc" />
-                </span>
-                <div className="live-task-card__titles">
-                  <strong className="live-task-card__title">{taskTitle}</strong>
-                  <span className="live-task-card__subtitle">
-                    {completedCount} de {totalCount} etapas concluídas
-                  </span>
-                </div>
-                <span className="live-task-card__chevron" aria-hidden="true">
-                  <Icon name="chevron-right" />
-                </span>
-              </div>
-
-              <div
-                className="live-task-card__progress"
-                data-testid="live-voice-task-progress-bar"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progressPercent}
-                aria-label="Progresso das etapas da tarefa"
-              >
-                <span style={{ width: `${progressPercent}%` }} />
-              </div>
-
-              {effectiveTodos.length > 0 && (
-                <ul className="live-task-card__checklist">
-                  {effectiveTodos.map((todo, idx) => {
-                    const isDone = todo.status === 'completed'
-                    return (
-                      <li
-                        key={todo.id ?? `${idx}-${todo.content}`}
-                        className={`live-task-card__step${isDone ? ' is-completed' : ''}`}
-                      >
-                        <span className="live-task-card__check" aria-hidden="true">
-                          {isDone ? '✓' : '○'}
-                        </span>
-                        <span className="live-task-card__step-text">{todo.content}</span>
-                      </li>
-                    )
-                  })}
-                </ul>
+                  <button
+                    type="button"
+                    className="live-task-card__action"
+                    data-testid="live-voice-open-in-code"
+                    onClick={() => onOpenCodeSession?.(delegatedCodeSession?.code_conversation_id)}
+                  >
+                    <Icon name="external" />
+                    <span>{t('pulse.liveVoice.openInCode')}</span>
+                  </button>
+                </section>
               )}
+            </aside>
+          </div>
 
-              <button
-                type="button"
-                className="live-task-card__action"
-                data-testid="live-voice-open-in-code"
-                onClick={() => onOpenCodeSession?.(delegatedCodeSession?.code_conversation_id)}
-              >
-                <Icon name="external" />
-                <span>Abrir no Code</span>
-              </button>
-            </section>
-          )}
-        </aside>
-      </div>
-
-      <LiveVoiceQuickSettings
-        isOpen={settingsOpen}
-        client={client}
-        companionName={companionName}
-        onClose={() => {
-          setSettingsOpen(false)
-          refreshCapabilities()
-        }}
-      />
-    </div>
+          <LiveVoiceQuickSettings
+            isOpen={settingsOpen}
+            client={client}
+            companionName={companionName}
+            onClose={() => {
+              setSettingsOpen(false)
+              refreshCapabilities()
+            }}
+          />
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }

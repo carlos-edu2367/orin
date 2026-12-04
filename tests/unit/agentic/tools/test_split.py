@@ -61,6 +61,7 @@ FAMILIES = [
     ("git.worktree", "WorktreeTools", ("enter_worktree", "exit_worktree")),
     ("orin.preview", "PreviewTools", ("preview_start", "preview_stop", "preview_logs")),
     ("orin.media", "MediaTools", ("generate_image", "generate_audio", "generate_video")),
+    ("orin.pulse", "PulseAgentTools", ("set_language_preference", "declare_pulse_objective", "list_pulse_objectives")),
 ]
 
 

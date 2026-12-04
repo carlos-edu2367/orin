@@ -31,19 +31,54 @@ class InstanceCapabilities:
     user_admin: bool
 
     @classmethod
-    def for_mode(cls, mode: RuntimeMode) -> "InstanceCapabilities":
+    def for_mode(
+        cls,
+        mode: RuntimeMode,
+        *,
+        sandbox_verified: bool = False,
+    ) -> "InstanceCapabilities":
         if mode is RuntimeMode.SERVER:
-            # Everything that would start a process on the host stays closed
-            # until the per-profile sandbox (stage 2) exists.
+            # Fail-closed: shell and mcp_stdio stay closed on server instances
+            # until ProfileSandboxManager.self_test() passes verification.
+            sandbox_ok = bool(sandbox_verified)
             return cls(
-                shell=False, mcp_stdio=False, plugin_hooks=False, omniroute=False,
-                host_folders=False, profile_files=True, open_in_desktop_app=False,
-                ui_updater=False, user_admin=True,
+                shell=sandbox_ok,
+                mcp_stdio=sandbox_ok,
+                plugin_hooks=False,
+                omniroute=False,
+                host_folders=False,
+                profile_files=True,
+                open_in_desktop_app=False,
+                ui_updater=False,
+                user_admin=True,
             )
         return cls(
-            shell=True, mcp_stdio=True, plugin_hooks=True, omniroute=True,
-            host_folders=True, profile_files=False, open_in_desktop_app=True,
-            ui_updater=True, user_admin=False,
+            shell=True,
+            mcp_stdio=True,
+            plugin_hooks=True,
+            omniroute=True,
+            host_folders=True,
+            profile_files=False,
+            open_in_desktop_app=True,
+            ui_updater=True,
+            user_admin=False,
+        )
+
+    def with_sandbox_verified(self, verified: bool) -> "InstanceCapabilities":
+        """Return updated capabilities reflecting per-profile sandbox verification on server mode."""
+        if not self.user_admin:
+            return self
+        sandbox_ok = bool(verified)
+        return InstanceCapabilities(
+            shell=sandbox_ok,
+            mcp_stdio=sandbox_ok,
+            plugin_hooks=False,
+            omniroute=False,
+            host_folders=False,
+            profile_files=self.profile_files,
+            open_in_desktop_app=False,
+            ui_updater=False,
+            user_admin=True,
         )
 
     def as_dict(self) -> dict[str, bool]:

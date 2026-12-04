@@ -1,6 +1,7 @@
 import { useState, type DragEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
+import { isPulseOrFriendMode } from '../../api/conversations'
 import { SessionContextMenu, PinIcon, handleSessionKeys, useSessionMenu } from './SessionContextMenu'
 import { SessionRenameInput } from './SessionActionsHost'
 import {
@@ -17,7 +18,7 @@ export function readDraggedSession(event: DragEvent): SessionRef | null {
     return {
       id: data.id,
       title: typeof data.title === 'string' ? data.title : 'Conversa',
-      mode: data.mode === 'code' || data.mode === 'friend' ? data.mode : 'chat',
+      mode: data.mode === 'code' || data.mode === 'friend' || data.mode === 'pulse' ? data.mode : 'chat',
       projectId: typeof data.projectId === 'string' && data.projectId ? data.projectId : null,
     }
   } catch {
@@ -37,7 +38,7 @@ function carriesSession(event: DragEvent): boolean {
 
 function ModeTag({ mode }: { mode?: SessionRef['mode'] }) {
   if (mode === 'code') return <span className="session-tab__mode is-code" aria-hidden="true">&gt;_</span>
-  if (mode === 'friend') return <span className="session-tab__mode is-friend" aria-hidden="true">◈</span>
+  if (isPulseOrFriendMode(mode)) return <span className="session-tab__mode is-friend" aria-hidden="true">◈</span>
   return (
     <span className="session-tab__mode" aria-hidden="true">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6l-3.5 2.5v-2.5a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z" strokeLinecap="round" strokeLinejoin="round" /></svg>

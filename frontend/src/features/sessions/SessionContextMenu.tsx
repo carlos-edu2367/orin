@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
+import { isPulseOrFriendMode } from '../../api/conversations'
 import { displayTitle, requestDelete, sessionPath, startRename, togglePin, useSessionStore, type RenameSurface, type SessionRef } from './sessionStore'
 
 export type SessionMenuState = { ref: SessionRef; x: number; y: number; where: RenameSurface } | null
@@ -83,7 +84,7 @@ export function SessionContextMenu({ menu, onClose }: { menu: SessionMenuState; 
 
   if (!menu) return null
   const pinned = store.pinned.some((item) => item.id === menu.ref.id)
-  const isFriend = menu.ref.mode === 'friend'
+  const isFriend = isPulseOrFriendMode(menu.ref.mode)
   const run = (action: () => void) => () => {
     onClose()
     action()

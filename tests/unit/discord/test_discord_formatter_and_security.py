@@ -204,8 +204,20 @@ def test_build_decision_card_buttons_for_up_to_5_and_string_select_for_6_to_25()
     ],
 )
 def test_validate_discord_attachment_url_blocks_ssrf_and_non_cdn_hosts(bad_url: str) -> None:
-    with pytest.raises(DiscordAttachmentError):
+    with pytest.raises(DiscordAttachmentError) as exc_info:
         validate_discord_attachment_url(bad_url)
+    msg = str(exc_info.value)
+    assert msg and all(
+        pt_token not in msg.lower()
+        for pt_token in ("esquema", "credenciais", "porta", "não permitido", "não autorizado", "caminho", "malformada", "vazia")
+    )
+
+
+def test_normalize_discord_attachment_filename_uses_neutral_english_fallback() -> None:
+    from agentos.discord.audio_transcriber import normalize_discord_attachment_filename
+
+    assert normalize_discord_attachment_filename("") == "attachment"
+    assert normalize_discord_attachment_filename("   ", is_voice_message=True) == "voice-message.ogg"
 
 
 def test_validate_discord_attachment_url_accepts_official_discord_cdn_hosts() -> None:

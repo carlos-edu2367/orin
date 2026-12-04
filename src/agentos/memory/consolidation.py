@@ -22,8 +22,19 @@ from typing import Any
 from agentos.file_lock import file_lock
 from agentos.memory.friend_persona import FriendReflectionConsolidator
 from agentos.memory.security import validate_memory_content
+from agentos.pulse.soul_sync import PulseSoulSync
 from agentos.settings.paths import orin_user_dir
 from agentos.skills.proposals import SkillProposalStore
+
+
+def resolve_primary_pulse_soul_path(
+    user_id: str,
+    *,
+    profile_files: bool | None = None,
+    data_dir: Path | str | None = None,
+) -> Path:
+    """Resolve the profile-isolated primary Pulse ``SOUL.md`` path for ``user_id``."""
+    return PulseSoulSync(profile_files=profile_files, data_dir=data_dir).soul_path(user_id, "main")
 
 CONSOLIDATION_INTERVAL = timedelta(hours=24)
 MIN_TURNS_BETWEEN_RUNS = 5
@@ -558,6 +569,7 @@ class MemoryConsolidator:
         on_memory_learned: Callable[[Mapping[str, Any], Mapping[str, Any]], None] | None = None,
         on_skill_proposed: Callable[[Mapping[str, Any]], None] | None = None,
         available_tools: Collection[str] | None = None,
+        soul_sync: PulseSoulSync | None = None,
     ) -> None:
         self.provider = provider
         self.provider_name = provider_name
@@ -571,7 +583,18 @@ class MemoryConsolidator:
         self.on_memory_learned = on_memory_learned
         self.on_skill_proposed = on_skill_proposed
         self.available_tools = available_tools
+        self._soul_sync = soul_sync if soul_sync is not None else PulseSoulSync()
         self.last_skills_proposed: int = 0
+
+    def primary_soul_path(self, user_id: str | None = None) -> Path | None:
+        """Return the profile-isolated primary Pulse ``SOUL.md`` path for ``user_id`` when valid."""
+        target = str(user_id or self.user_id or "").strip()
+        if not target:
+            return None
+        try:
+            return self._soul_sync.soul_path(target, "main")
+        except Exception:  # noqa: BLE001 - consolidation must never fail on optional SOUL path
+            return None
 
     def _collect_existing_memories(
         self,
@@ -1033,5 +1056,6 @@ __all__ = [
     "build_verified_consolidation_digest",
     "parse_consolidation_output",
     "parse_facts",
+    "resolve_primary_pulse_soul_path",
     "transcript_excerpt",
 ]

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
   createSkillsClient,
@@ -69,10 +69,12 @@ function toInspectorItem(skill: SkillSummary): InspectorSkillItem {
 
 export function SkillsPage({ client, embedded = false }: SkillsPageProps) {
   const { skillId } = useParams()
+  const [searchParams] = useSearchParams()
+  const activeSkillId = skillId ?? searchParams.get('skill') ?? undefined
   const apiClient = useMemo(() => client ?? createSkillsClient(createBrowserApiClient()), [client])
 
-  return skillId ? (
-    <SkillDetailPage client={apiClient} skillId={skillId} embedded={embedded} />
+  return activeSkillId ? (
+    <SkillDetailPage client={apiClient} skillId={activeSkillId} embedded={embedded} />
   ) : (
     <SkillsLibrary client={apiClient} embedded={embedded} />
   )

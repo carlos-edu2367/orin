@@ -32,8 +32,12 @@ import {
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
 import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
-import { createGlobalEventsClient } from '../features/realtime/globalEventsClient'
-import { OrinMascot } from './OrinMascot'
+import {
+  createGlobalEventsClient,
+  isPulseGlobalEventKind,
+} from '../features/realtime/globalEventsClient'
+import { emitPulseUpdatedEvent } from '../features/pulse/pulseNavigation'
+import { PulseAvatar, type PulseSemanticState } from './PulseAvatar'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
 const POLL_INTERVAL_MS = 12_000
@@ -538,6 +542,7 @@ export function OrinActivityCenter({
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
   const [unreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
+  const [runningCount, setRunningCount] = useState(0)
   const [auditRows, setAuditRows] = useState<ActivityCenterAuditRow[]>([])
   const [scheduleAlerts, setScheduleAlerts] = useState<ScheduleAlertItem[]>([])
   const seenScheduleAlertIdsRef = useRef<Set<string>>(new Set())
@@ -916,9 +921,11 @@ export function OrinActivityCenter({
     }
 
     if (signal.aborted || !mountedRef.current || seq !== refreshSeqRef.current) return
+    const nextRunningCount = catalog.filter((entry) => ACTIVE_SESSION_STATES.has(entry.state)).length
     setApprovals(nextApprovals)
     approvalsCountRef.current = nextApprovals.length
     setUnreadUpdates(nextUnread)
+    setRunningCount(nextRunningCount)
     setAuditRows(oneRowPerAttempt(nextAuditRows).slice(-20))
     setScheduleAlerts(nextScheduleAlerts.slice(-10))
     const windowUnfocused =
@@ -947,8 +954,11 @@ export function OrinActivityCenter({
     const globalEvents = createGlobalEventsClient({
       client: apiClient,
       pollIntervalMs: POLL_INTERVAL_MS,
-      onEvent: () => {
+      onEvent: (event) => {
         if (!mountedRef.current) return
+        if (isPulseGlobalEventKind(event.kind)) {
+          emitPulseUpdatedEvent(event)
+        }
         void refreshActivityCenter()
       },
       onPollTick: () => {
@@ -1006,8 +1016,17 @@ export function OrinActivityCenter({
     }
   }, [open])
 
-  const totalCount = approvals.length + unreadUpdates.length
+  const pendingCount = approvals.length
+  const totalCount = pendingCount + unreadUpdates.length
   const hasAttention = totalCount > 0
+  const statusDot: 'online' | 'none' = hasAttention ? 'online' : 'none'
+  const mappedPulseState: PulseSemanticState = celebrating
+    ? 'celebrating'
+    : hasAttention || pendingCount > 0
+      ? 'needs_approval'
+      : runningCount > 0
+        ? 'orchestrating'
+        : 'idle'
 
   const triggerLabel = useMemo(() => {
     if (totalCount === 0) return 'Central do Orin (sem pendências)'
@@ -1234,13 +1253,28 @@ export function OrinActivityCenter({
         aria-haspopup="dialog"
         onClick={() => setOpen((prev) => !prev)}
       >
-        <OrinMascot
-          size={30}
-          variant="flat"
-          statusDot={hasAttention ? 'online' : 'none'}
-          celebrating={celebrating}
-          ariaHidden
-        />
+        <span
+          data-testid="orin-mascot"
+          data-status-dot={statusDot}
+          data-celebrating={celebrating ? 'true' : 'false'}
+          className={`orin-mascot orin-mascot--pulse-host${celebrating ? ' is-celebrating' : ''}`}
+          style={{ width: '30px', height: '30px' }}
+        >
+          <PulseAvatar
+            family="orb"
+            preset="aura"
+            size={30}
+            state={mappedPulseState}
+            decorative
+          />
+          {statusDot !== 'none' && (
+            <span
+              data-testid="orin-mascot-status-dot"
+              className={`orin-mascot__status-dot orin-mascot__status-dot--${statusDot}`}
+              aria-hidden="true"
+            />
+          )}
+        </span>
         {totalCount > 0 && (
           <span
             className="orin-activity-center__badge"

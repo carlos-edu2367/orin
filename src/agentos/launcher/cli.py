@@ -100,15 +100,21 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="show whether Orin is running, and where")
     autostart = commands.add_parser("autostart", help="start Orin in the background when you sign in to the computer")
     autostart.add_argument("action", choices=("on", "off", "status"), nargs="?", default="status")
-    commands.add_parser("serve", help="run Orin as a multi-profile server in the foreground (needs ORIN_PUBLIC_URL)")
-    user = commands.add_parser("user", help="manage server profiles from the terminal")
-    user_commands = user.add_subparsers(dest="user_command", metavar="action", required=True)
-    create = user_commands.add_parser("create", help="create a profile (asks for the password)")
-    create.add_argument("username")
-    create.add_argument("--admin", action="store_true", help="give the profile admin rights")
-    create.add_argument("--display-name", default=None)
-    reset = user_commands.add_parser("reset-password", help="issue a temporary password and end the profile's sessions")
-    reset.add_argument("username")
+    serve = commands.add_parser("serve", help="run Orin as a multi-profile server in the foreground (needs ORIN_PUBLIC_URL)")
+    serve.add_argument("--local-voice", action="store_true", help="also start the local STT/TTS voice sidecar")
+    serve.add_argument(
+        "--multiprocess",
+        action="store_true",
+        help="run backend, worker, and scheduler in separate processes instead of unified combined mode",
+    )
+
+    from .server_ops import add_server_parser
+    from .users import add_invite_parser, add_token_parser, add_user_parser
+
+    add_server_parser(commands)
+    add_user_parser(commands)
+    add_invite_parser(commands)
+    add_token_parser(commands)
     from .pipelines import add_pipeline_parser
 
     add_pipeline_parser(commands)
@@ -856,12 +862,27 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if command == "serve":
             from .serve import command_serve
-            return command_serve(paths, profile, console)
+            return command_serve(
+                paths,
+                profile,
+                console,
+                local_voice=bool(getattr(arguments, "local_voice", False)),
+                multiprocess=bool(getattr(arguments, "multiprocess", False)),
+            )
+        if command == "server":
+            from .server_ops import command_server
+            return command_server(arguments, paths, console)
         if command == "autostart":
             return command_autostart(arguments, profile, console)
         if command == "user":
             from .users import command_user
             return command_user(arguments, paths, console)
+        if command == "invite":
+            from .users import command_invite
+            return command_invite(arguments, paths, console)
+        if command == "token":
+            from .users import command_token
+            return command_token(arguments, paths, console)
         if command == "pipeline":
             from .pipelines import command_pipeline
             return command_pipeline(arguments, paths, console)

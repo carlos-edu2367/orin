@@ -8,18 +8,12 @@
   "src/features/conversations/ChatMessageRow.tsx": {
     "arbitrary-text-px": 3
   },
-  "src/features/conversations/ChatPage.tsx": {
-    "arbitrary-text-px": 2
-  },
   "src/features/conversations/CodePermissionDock.tsx": {
     "raw-tailwind-palette": 2
   },
   "src/features/conversations/CodeToolCallBlock.tsx": {
     "raw-tailwind-palette": 20,
     "arbitrary-text-px": 19
-  },
-  "src/features/conversations/Composer.tsx": {
-    "arbitrary-text-px": 2
   },
   "src/features/conversations/PlanApprovalCard.tsx": {
     "raw-tailwind-palette": 5,
@@ -36,14 +30,8 @@
   "src/features/conversations/WorkspaceFileCard.tsx": {
     "arbitrary-text-px": 2
   },
-  "src/features/conversations/live/useLiveVoice.ts": {
-    "reload-page-copy": 1
-  },
   "src/features/conversations/useBtwSession.ts": {
     "reload-page-copy": 1
-  },
-  "src/features/projects/WorkspaceNavigation.tsx": {
-    "arbitrary-text-px": 3
   },
   "src/features/providers/MediaModelsSetting.tsx": {
     "reload-page-copy": 1

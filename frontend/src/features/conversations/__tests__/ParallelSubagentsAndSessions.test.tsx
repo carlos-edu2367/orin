@@ -404,7 +404,7 @@ describe('WorkspaceNavigation Multi-Session Active Indicators', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sidebar-active-sessions-badge')).toBeTruthy()
     })
-    expect(screen.getByTestId('sidebar-active-sessions-badge').textContent).toContain('2 ativas')
+    expect(screen.getByTestId('sidebar-active-sessions-badge').textContent).toContain('2 active')
     expect(screen.getByTestId('conversation-state-conv-1').getAttribute('data-state')).toBe('running')
     expect(screen.getByTestId('conversation-state-conv-2').getAttribute('data-state')).toBe('streaming')
     expect(screen.getByTestId('conversation-state-conv-3').getAttribute('data-state')).toBe('completed')
@@ -413,7 +413,7 @@ describe('WorkspaceNavigation Multi-Session Active Indicators', () => {
     fireEvent(window, new CustomEvent('orin:conversations-updated'))
 
     await waitFor(() => {
-      expect(screen.getByTestId('sidebar-active-sessions-badge').textContent).toContain('1 ativa')
+      expect(screen.getByTestId('sidebar-active-sessions-badge').textContent).toContain('1 active')
     })
     expect(screen.getByTestId('conversation-state-conv-1').getAttribute('data-state')).toBe('completed')
     expect(screen.getByTestId('conversation-state-conv-2').getAttribute('data-state')).toBe('running')

@@ -1060,4 +1060,143 @@ describe('OrinActivityCenter (Caso 4)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('renders PulseAvatar with coherent semantic states (idle, orchestrating, needs_approval, celebrating)', async () => {
+    let scenario: 'idle' | 'running' | 'approval' = 'idle'
+    const client = new ApiClient({
+      maxAttempts: 1,
+      fetchImpl: vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : String(input)
+        if (url.endsWith('/v1/conversations')) {
+          if (scenario === 'idle') {
+            return jsonResponse({
+              items: [
+                {
+                  conversation_id: 'conv-idle-1',
+                  title: 'Sessão Concluída',
+                  state: 'completed',
+                  updated_at: '2026-12-01T10:00:00Z',
+                },
+              ],
+            })
+          }
+          if (scenario === 'running') {
+            return jsonResponse({
+              items: [
+                {
+                  conversation_id: 'conv-run-1',
+                  title: 'Sessão Rodando',
+                  state: 'running',
+                  updated_at: '2026-12-01T10:01:00Z',
+                },
+              ],
+            })
+          }
+          return jsonResponse({
+            items: [
+              {
+                conversation_id: 'conv-wait-1',
+                title: 'Aprovação Pendente',
+                state: 'waiting_user',
+                updated_at: '2026-12-01T10:02:00Z',
+              },
+            ],
+          })
+        }
+        if (url.endsWith('/v1/conversations/conv-wait-1')) {
+          return jsonResponse(
+            makeConversationSnapshot({
+              conversation_id: 'conv-wait-1',
+              title: 'Aprovação Pendente',
+              state: 'waiting_user',
+              activities: [
+                {
+                  event_id: 'evt-pulse-perm-1',
+                  event_type: 'code_mode.decision_required',
+                  turn_id: 'turn-1',
+                  cursor: 'a.1',
+                  payload: {
+                    permission_request: {
+                      request_id: 'req-pulse-1',
+                      status: 'pending',
+                      tool_name: 'run_command',
+                      command: 'npm test',
+                      turn_id: 'turn-1',
+                    },
+                  },
+                },
+              ],
+            }),
+          )
+        }
+        if (url.endsWith('/v1/conversations/conv-run-1')) {
+          return jsonResponse(
+            makeConversationSnapshot({
+              conversation_id: 'conv-run-1',
+              title: 'Sessão Rodando',
+              state: 'running',
+              activities: [],
+            }),
+          )
+        }
+        if (url.includes('/v1/projects/sidebar')) {
+          return jsonResponse({ items: [] })
+        }
+        return jsonResponse({})
+      }),
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <OrinActivityCenter client={client} />
+      </MemoryRouter>,
+    )
+
+    const trigger = screen.getByTestId('orin-activity-center-trigger')
+    const mascotHost = within(trigger).getByTestId('orin-mascot')
+    expect(mascotHost).toHaveStyle({ width: '30px', height: '30px' })
+
+    const avatar = within(mascotHost).getByTestId('pulse-avatar')
+    expect(avatar).toHaveAttribute('data-pulse-family', 'orb')
+    expect(avatar).toHaveAttribute('data-pulse-preset', 'aura')
+    expect(avatar).toHaveAttribute('data-pulse-state', 'idle')
+
+    // Running session -> orchestrating
+    scenario = 'running'
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orin:activity-center-refresh'))
+    })
+    await waitFor(() => {
+      expect(within(mascotHost).getByTestId('pulse-avatar')).toHaveAttribute(
+        'data-pulse-state',
+        'orchestrating',
+      )
+    })
+
+    // Pending approval -> needs_approval + green status dot preserved
+    scenario = 'approval'
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orin:activity-center-refresh'))
+    })
+    await waitFor(() => {
+      expect(within(mascotHost).getByTestId('pulse-avatar')).toHaveAttribute(
+        'data-pulse-state',
+        'needs_approval',
+      )
+      expect(within(mascotHost).getByTestId('orin-mascot-status-dot')).toHaveClass(
+        'orin-mascot__status-dot--online',
+      )
+    })
+
+    // Celebrating prop takes precedence
+    rerender(
+      <MemoryRouter>
+        <OrinActivityCenter client={client} celebrating />
+      </MemoryRouter>,
+    )
+    expect(within(mascotHost).getByTestId('pulse-avatar')).toHaveAttribute(
+      'data-pulse-state',
+      'celebrating',
+    )
+  })
 })

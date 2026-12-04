@@ -364,7 +364,7 @@ class PermissionEngine:
         analysis: Any,
         dialect: str,
         eff_ctx: MatchContext,
-        eff_initiator: InitiatorKind,
+        eff_initiator: InitiatorKind | str,
     ) -> Any | None:
         from agentos.persistence.postgres.conversation_grants import (
             normalize_mcp_server,
@@ -513,8 +513,14 @@ class PermissionEngine:
         requires_human: bool = False,
     ) -> PermissionDecision:
         args = dict(arguments or {})
-        clean_initiator = str(initiator_kind or "person").strip().lower()
-        eff_initiator: InitiatorKind = clean_initiator if clean_initiator in VALID_INITIATOR_KINDS else "person"  # type: ignore[assignment]
+        raw_initiator = str(initiator_kind).strip().lower() if initiator_kind is not None else ""
+        if not raw_initiator:
+            eff_initiator: InitiatorKind | str = "person"
+        elif raw_initiator in VALID_INITIATOR_KINDS:
+            eff_initiator = raw_initiator
+        else:
+            # Fail-closed: unknown non-empty initiators must never masquerade as "person".
+            eff_initiator = "unknown"
         eff_ctx = MatchContext(self.ctx.workspace_root, self.ctx.home, self.ctx.shell, initiator_kind=eff_initiator)
         dialect = "powershell" if internal == "powershell" else self.ctx.shell
         analysis = analyze_for(str(args.get("command") or ""), dialect) if internal in SHELL_TOOLS else None

@@ -1,0 +1,457 @@
+{
+  "family": {
+    "orb": "Formas Fofas",
+    "orbDescription": "Formas macias inspiradas no Dots para personalizar com olhos, óculos, acessórios e cores suaves.",
+    "mascot": "Mascotes Figurativos",
+    "mascotDescription": "Personagens expressivos inspirados no Orin com silhuetas e estilos próprios."
+  },
+  "orbs": {
+    "aura": {
+      "name": "Nuvem",
+      "description": "Nuvenzinha pérola fofa com olhinhos curiosos clássicos."
+    },
+    "prism": {
+      "name": "Onigiri",
+      "description": "Triângulo amarelo macio com óculos redondos e gravatinha."
+    },
+    "solar": {
+      "name": "Sapinho",
+      "description": "Companheiro matcha com orelhinhas e olhões brilhantes."
+    },
+    "nebula": {
+      "name": "Coelhinho",
+      "description": "Orelhinhas cor-de-rosa suaves com fone de ouvido."
+    },
+    "monolith": {
+      "name": "Pedrinha",
+      "description": "Polígono azul-céu tranquilo usando uma boina clássica."
+    }
+  },
+  "mascots": {
+    "orin_glass": {
+      "name": "Orin Glass",
+      "description": "Orin translúcido em vidro líquido com olhos expressivos."
+    },
+    "orin_soft_3d": {
+      "name": "Orin Soft",
+      "description": "Orin arredondado e acolhedor com profundidade suave."
+    },
+    "spark_spirit": {
+      "name": "Gotinha",
+      "description": "Gotinha pastel animada para ideias e fluxo criativo."
+    },
+    "pixel_companion": {
+      "name": "Pixel Bot",
+      "description": "Mini robô retrô fofinho com antena e visor luminoso."
+    }
+  },
+  "customizer": {
+    "title": "Personalizar visual",
+    "tabs": {
+      "shape": "Forma",
+      "eyes": "Olhos",
+      "eyewear": "Óculos",
+      "accessory": "Acessórios"
+    },
+    "colorLabel": "Cor",
+    "shapes": {
+      "cloud": "Nuvem",
+      "round": "Redondo",
+      "triangle": "Triângulo",
+      "pill": "Mochi",
+      "frog": "Sapinho",
+      "heart": "Coração",
+      "clover": "Trevo",
+      "bunny": "Coelho",
+      "scallop": "Biscoito",
+      "pebble": "Pedrinha",
+      "diamond": "Losango",
+      "orin": "Orin"
+    },
+    "eyes": {
+      "classic": "Clássico",
+      "wide": "Brilhante",
+      "happy": "Feliz",
+      "calm": "Calmo",
+      "sparkle": "Estrelinha"
+    },
+    "eyewear": {
+      "none": "Nenhum",
+      "round": "Redondo",
+      "shades": "Escuros",
+      "monocle": "Monóculo",
+      "tinted": "Solar"
+    },
+    "accessories": {
+      "none": "Nenhum",
+      "bowtie": "Gravatinha",
+      "headphones": "Fones",
+      "beret": "Boina",
+      "sprout": "Brotinho",
+      "halo": "Pompom"
+    },
+    "colors": {
+      "pearl": "Pérola",
+      "blush": "Rosa",
+      "lilac": "Lilás",
+      "lavender": "Lavanda",
+      "sky": "Céu",
+      "cyan": "Ciano",
+      "mint": "Menta",
+      "matcha": "Matcha",
+      "butter": "Amarelo",
+      "peach": "Pêssego"
+    }
+  },
+  "states": {
+    "idle": "Calmo e pronto",
+    "observing": "Observando em silêncio",
+    "reflecting": "Refletindo",
+    "orchestrating": "Trabalhando em uma tarefa",
+    "listening": "Ouvindo",
+    "speaking": "Falando",
+    "needs_approval": "Aguardando sua aprovação",
+    "celebrating": "Tarefa concluída",
+    "paused": "Pausado"
+  },
+  "aria": {
+    "avatarLabel": "{{name}} — {{state}}",
+    "defaultName": "Pulse"
+  },
+  "autonomy": {
+    "label": "Quão proativo o Pulse deve ser?",
+    "description": "Defina quando o Pulse faz acompanhamento, prepara rascunhos ou espera você chamar.",
+    "level0": {
+      "name": "Somente quando eu pedir",
+      "description": "Permanece em silêncio até você iniciar uma conversa."
+    },
+    "level1": {
+      "name": "Observador gentil",
+      "description": "Percebe padrões e sugere ideias para sua revisão."
+    },
+    "level2": {
+      "name": "Assistente preparado",
+      "description": "Prepara resumos e rascunhos com antecedência, sempre pedindo aprovação antes de agir."
+    },
+    "level3": {
+      "name": "Parceiro confiável",
+      "description": "Cuida automaticamente de acompanhamentos seguros de rotina e destaca decisões importantes."
+    },
+    "level4": {
+      "name": "Autonomia total",
+      "description": "Coordena seus projetos ativos dentro do seu orçamento diário e das suas regras."
+    }
+  },
+  "voice": {
+    "previewVoice": "Ouvir prévia da voz",
+    "playingPreview": "Reproduzindo prévia...",
+    "voiceReady": "Voz pronta",
+    "voiceSetupNeeded": "Configure a voz quando quiser em Configurações",
+    "wakeWordLabel": "Palavra de ativação sem mãos",
+    "wakeWordDescription": "Diga Ei Orin para começar a falar sem tocar no teclado.",
+    "liveVoiceLabel": "Conversa por voz ao vivo",
+    "liveVoiceDescription": "Fale naturalmente com respostas em tempo real e interrupções suaves."
+  },
+  "objectives": {
+    "title": "Objetivos atuais",
+    "addObjective": "Adicionar objetivo",
+    "placeholder": "O que você gostaria que o Pulse acompanhasse?",
+    "empty": "Nenhum objetivo ativo ainda.",
+    "activeCount": "{{count}} ativos",
+    "suggestedTitle": "Objetivos sugeridos",
+    "activeTitle": "Objetivos ativos",
+    "archivedTitle": "Concluídos e arquivados",
+    "confirm": "Confirmar objetivo",
+    "dismiss": "Dispensar",
+    "complete": "Marcar como concluído",
+    "pause": "Pausar",
+    "resume": "Retomar",
+    "archive": "Arquivar",
+    "priorityLabel": "Prioridade",
+    "priorities": {
+      "critical": "Crítica",
+      "high": "Alta",
+      "normal": "Normal",
+      "low": "Baixa"
+    },
+    "horizonLabel": "Horizonte",
+    "horizons": {
+      "short_term": "Curto prazo",
+      "mid_term": "Médio prazo",
+      "long_term": "Longo prazo",
+      "ongoing": "Contínuo"
+    },
+    "autonomyOverrideLabel": "Autonomia para este objetivo",
+    "inheritAutonomy": "Seguir padrão do Pulse",
+    "targetDateLabel": "Data alvo",
+    "projectLabel": "Projeto",
+    "noProject": "Sem projeto vinculado",
+    "showCompleted": "Mostrar objetivos concluídos",
+    "hideCompleted": "Ocultar objetivos concluídos"
+  },
+  "workspace": {
+    "title": "Pulse",
+    "subtitle": "Seus companheiros proativos acompanhando seus objetivos e projetos.",
+    "heroSummarySingular": "{{count}} atualização aguardando sua revisão",
+    "heroSummaryPlural": "{{count}} atualizações aguardando sua revisão",
+    "heroSummaryEmpty": "Tudo tranquilo e em dia por aqui.",
+    "filters": {
+      "needsAttention": "Precisa de atenção",
+      "inProgress": "Em andamento",
+      "discoveries": "Descobertas",
+      "completed": "Concluídas",
+      "all": "Tudo"
+    },
+    "emptyStates": {
+      "needsAttention": "Nada aguardando sua aprovação neste momento.",
+      "inProgress": "Nenhuma tarefa rodando em segundo plano agora.",
+      "discoveries": "Nenhuma descoberta nova ainda. Faça uma verificação quando quiser.",
+      "completed": "As atualizações concluídas aparecerão aqui.",
+      "all": "Seu feed do Pulse está tranquilo. Faça uma verificação ou adicione um objetivo para começar."
+    },
+    "checkInNow": "Verificar agora",
+    "checkingIn": "Verificando...",
+    "talkByVoice": "Falar por voz",
+    "openChat": "Abrir conversa",
+    "customize": "Personalizar",
+    "pause": "Pausar",
+    "resume": "Retomar",
+    "newPulse": "Novo Pulse",
+    "primaryBadge": "Principal",
+    "specialistBadge": "Especialista",
+    "loadMore": "Carregar mais atualizações",
+    "dailyBudgetSummary": "{{used}} de {{total}} tokens diários usados",
+    "scopedProjectsCount": "{{count}} projeto(s) vinculado(s)",
+    "noDeltasNotice": "Nenhuma novidade precisou de atenção desde a última verificação.",
+    "cycleCompletedNotice": "Verificação concluída.",
+    "statusActive": "Ativo",
+    "statusPaused": "Pausado",
+    "statusSleeping": "Horário de silêncio",
+    "statusQuotaLimited": "Limite diário atingido"
+  },
+  "initiatives": {
+    "kinds": {
+      "discovery": "Descoberta",
+      "proposal": "Proposta",
+      "investigation": "Investigação",
+      "code_preparation": "Alteração preparada",
+      "blocked_followup": "Pendência bloqueada",
+      "objective_suggestion": "Objetivo sugerido",
+      "daily_digest": "Resumo diário"
+    },
+    "states": {
+      "evaluating": "Avaliando",
+      "running": "Em andamento",
+      "awaiting_approval": "Aguardando aprovação",
+      "ready": "Pronto",
+      "approved": "Aprovado",
+      "rejected": "Dispensado",
+      "snoozed": "Adiado",
+      "cancelled": "Cancelado",
+      "failed": "Requer atenção"
+    },
+    "whyNowLabel": "Por que agora",
+    "agentsLabel": "Assistentes envolvidos",
+    "worktreeLabel": "Branch preparada",
+    "tokensLabel": "{{count}} tokens",
+    "taintedWarning": "Este item veio de conteúdo externo. Revise com cuidado antes de aprovar.",
+    "approve": "Aprovar",
+    "approveAndRun": "Aprovar e executar",
+    "openInCode": "Abrir no Orin Code",
+    "talkAboutThis": "Conversar sobre isso",
+    "snooze": "Adiar",
+    "snooze1h": "Em 1 hora",
+    "snooze4h": "Em 4 horas",
+    "snoozeTomorrow": "Amanhã de manhã",
+    "helpful": "Útil",
+    "notRelevant": "Não relevante",
+    "dismiss": "Dispensar",
+    "resolvedNotice": "Atualizado.",
+    "conflictError": "Este item já foi atualizado em outro lugar.",
+    "taintBlockedError": "A aprovação foi bloqueada por segurança porque o item partiu de conteúdo externo não confiável.",
+    "talkPrefill": "Vamos conversar sobre \"{{title}}\"."
+  },
+  "create": {
+    "title": "Criar um novo Pulse",
+    "subtitle": "Adicione um companheiro dedicado a uma área, projeto ou rotina específica.",
+    "tabTemplates": "Começar de um modelo",
+    "tabPrompt": "Descrever em uma frase",
+    "promptLabel": "O que este Pulse deve acompanhar?",
+    "promptPlaceholder": "ex.: Acompanhar meu orçamento semanal e avisar sobre assinaturas incomuns",
+    "promptHint": "O Orin escolhe personalidade, ritmo e um objetivo inicial automaticamente.",
+    "nameLabel": "Nome do Pulse",
+    "namePlaceholder": "ex.: Parceiro de Pesquisa",
+    "languageLabel": "Idioma das respostas",
+    "inheritLanguage": "Seguir padrão da minha conta",
+    "projectsLabel": "Projetos em foco",
+    "allProjectsHint": "Deixe sem seleção para acompanhar todos os seus projetos.",
+    "createButton": "Criar Pulse",
+    "creating": "Criando...",
+    "error": "Não foi possível criar este Pulse. Revise os campos e tente novamente."
+  },
+  "studio": {
+    "title": "Personalizar Pulse",
+    "subtitle": "Ajuste como {{name}} aparece, conversa e trabalha com você.",
+    "tabIdentity": "Identidade",
+    "tabPersonality": "Personalidade",
+    "tabSoul": "SOUL.md e Memória",
+    "displayNameLabel": "Nome do companheiro",
+    "nicknameLabel": "Como o Pulse chama você",
+    "roleSummaryLabel": "Papel e foco",
+    "languageLabel": "Idioma das respostas",
+    "inheritLanguage": "Seguir padrão da minha conta",
+    "accentLabel": "Cor de destaque",
+    "scopedProjectsLabel": "Projetos vinculados",
+    "deletePulse": "Excluir este Pulse",
+    "deleteConfirmTitle": "Excluir {{name}}?",
+    "deleteConfirmBody": "Isso remove permanentemente este Pulse especialista, seus objetivos e seu arquivo SOUL.md.",
+    "deleteConfirmButton": "Excluir permanentemente",
+    "primaryCannotDelete": "Seu Pulse principal não pode ser excluído.",
+    "presetsLabel": "Perfis prontos de personalidade",
+    "presets": {
+      "balanced": "Equilibrado",
+      "warm": "Acolhedor",
+      "analytical": "Analítico",
+      "direct": "Direto",
+      "playful": "Descontraído"
+    },
+    "traitsLabel": "Traços de comunicação",
+    "traits": {
+      "warmth": {
+        "name": "Acolhimento",
+        "description": "Define quão empáticas, amigáveis e próximas são as respostas."
+      },
+      "humor": {
+        "name": "Humor",
+        "description": "Com que frequência o Pulse traz leveza e comentários bem-humorados."
+      },
+      "sarcasm": {
+        "name": "Sarcasmo",
+        "description": "Ironia sutil e provocações leves quando o contexto combina."
+      },
+      "formality": {
+        "name": "Formalidade",
+        "description": "Alterna entre conversa descontraída e tom executivo polido."
+      },
+      "verbosity": {
+        "name": "Nível de detalhe",
+        "description": "Equilibra respostas diretas e curtas com explicações completas."
+      },
+      "candor": {
+        "name": "Franqueza",
+        "description": "Contraponto honesto e direto em vez de concordar com tudo."
+      },
+      "energy": {
+        "name": "Energia",
+        "description": "Ritmo e entusiasmo, da calma serena ao ritmo mais animado."
+      }
+    },
+    "candorFloorNote": "A franqueza permanece sempre em 50% ou mais para manter o Pulse honesto com você.",
+    "styleNotesLabel": "Notas de estilo e colaboração",
+    "styleNotesPlaceholder": "Adicione uma preferência (ex.: Manter resumos matinais em até 5 tópicos)",
+    "addNote": "Adicionar nota",
+    "removeNote": "Remover nota",
+    "rhythmTitle": "Proatividade e horário de silêncio",
+    "discordShortcutTitle": "Notificações no Discord",
+    "discordShortcutDescription": "Receba avisos do Pulse e responda diretamente pelo Discord.",
+    "discordShortcutButton": "Configurar em Configurações",
+    "soulTitle": "SOUL.md transparente",
+    "soulDescription": "Visualize ou edite o arquivo Markdown simples que define a personalidade deste Pulse.",
+    "soulEditorLabel": "Conteúdo do SOUL.md",
+    "saveSoul": "Salvar SOUL.md",
+    "savingSoul": "Salvando SOUL.md...",
+    "syncFromDisk": "Sincronizar do disco",
+    "syncingFromDisk": "Sincronizando...",
+    "soulSaved": "SOUL.md salvo e aplicado.",
+    "soulClampedNotice": "A franqueza foi ajustada para o piso mínimo de 0.50, mantendo todo o restante do seu Markdown intacto.",
+    "soulSynced": "Alterações mais recentes do SOUL.md sincronizadas do disco.",
+    "memoriesTitle": "Contexto lembrado",
+    "memoriesEmpty": "Nenhuma memória pessoal salva ainda.",
+    "forgetMemory": "Esquecer memória",
+    "auditTitle": "Registro de ciclos ignorados",
+    "auditEmpty": "Nenhum ciclo ignorado registrado.",
+    "saveChanges": "Salvar alterações",
+    "saving": "Salvando...",
+    "saved": "Alterações salvas.",
+    "talkByVoice": "Falar por voz",
+    "bondStages": {
+      "new": "Recém-chegado",
+      "acquaintance": "Conhecido",
+      "buddy": "Parceiro do dia a dia",
+      "close_friend": "Amigo próximo",
+      "confidant": "Confidente",
+      "partner": "Parceiro de longa data"
+    }
+  },
+  "liveVoice": {
+    "dialogLabel": "Conversa por voz com {{name}}",
+    "liveChip": "Ao vivo",
+    "hearingLabel": "Escuta",
+    "speakingLabel": "Voz",
+    "profileTooltip": "Trocar como {{name}} te ouve e qual voz usa",
+    "micActive": "Microfone ativo",
+    "micMuted": "Microfone silenciado",
+    "personalizeTooltip": "Personalizar {{name}}",
+    "settingsTooltip": "Configurar voz e microfone",
+    "closeTooltip": "Encerrar conversa por voz (Esc)",
+    "hintSpeakNaturally": "Fale naturalmente — não precisa apertar nada.",
+    "greetingNamed": "Oi {{nickname}}, estou ouvindo.",
+    "greetingDefault": "Fale naturalmente quando estiver pronto.",
+    "resolveInSettings": "Resolver na configuração",
+    "muteMic": "Silenciar microfone",
+    "unmuteMic": "Ativar microfone",
+    "captionsOn": "Ocultar legendas ao vivo",
+    "captionsOff": "Mostrar legendas ao vivo",
+    "speakersDefault": "Alto-falantes (Padrão)",
+    "speakersLabel": "Saída de áudio",
+    "endCall": "Encerrar",
+    "bargeIn": "Interromper",
+    "pushToTalk": "Segurar para falar (Espaço)",
+    "pushToTalkRelease": "Solte para enviar",
+    "transcriptTitle": "Nesta conversa",
+    "transcriptEmpty": "A transcrição da conversa aparecerá aqui conforme você falar.",
+    "tasksTitle": "Tarefas em andamento",
+    "taskInProgress": "Em andamento",
+    "openInCode": "Abrir no Orin Code",
+    "you": "Você",
+    "youInitial": "V",
+    "now": "Agora",
+    "noTranscript": "Nenhuma transcrição ainda.",
+    "states": {
+      "connecting": "Ligando o microfone...",
+      "listening": "Estou ouvindo",
+      "listeningNamed": "Estou ouvindo, {{nickname}}.",
+      "hearing": "Ouvindo você...",
+      "transcribing": "Entendendo o que você disse...",
+      "thinking": "Pensando...",
+      "working": "Trabalhando nisso...",
+      "speaking": "{{name}} está falando",
+      "interrupted": "Parei — pode falar!",
+      "muted": "Microfone desligado",
+      "error": "Não consegui usar o microfone"
+    },
+    "issues": {
+      "unauthorized": "Sua sessão expirou. Entre novamente para voltar a conversar por voz.",
+      "micOpenFailed": "Não foi possível abrir o microfone.",
+      "micInsecureContext": "Este ambiente não oferece acesso ao microfone.",
+      "micPermissionDenied": "O acesso ao microfone foi bloqueado. Libere a permissão e tente de novo.",
+      "micNotFound": "Nenhum microfone encontrado com essa configuração.",
+      "micBusy": "O microfone está sendo usado por outro aplicativo. Feche-o e tente de novo.",
+      "noStt": "Nenhum jeito de te ouvir está pronto ainda. Abra a configuração de voz para instalar o Whisper local ou usar sua chave OpenAI.",
+      "browserUnsupported": "Este navegador não oferece reconhecimento de fala integrado.",
+      "browserNetwork": "O reconhecimento do navegador não está disponível aqui. Escolha o Whisper local ou a OpenAI.",
+      "browserPermissionDenied": "O navegador bloqueou o microfone para o reconhecimento de fala.",
+      "browserStartFailed": "Não foi possível iniciar o reconhecimento de fala.",
+      "browserRecognitionError": "O reconhecimento de fala falhou ({{reason}})."
+    },
+    "meter": {
+      "title": "Nível do microfone",
+      "active": "Captando sua voz",
+      "muted": "Microfone desligado",
+      "silent": "Sem som chegando — confira o microfone escolhido",
+      "low": "Sinal baixo — fale mais perto",
+      "loud": "Sinal forte",
+      "deviceFallback": "Microfone {{index}}"
+    }
+  }
+}

@@ -1,0 +1,708 @@
+/* frontend/src/features/conversations/header/chatHeader.css
+   Minimalist 3-zone Liquid Glass header, pinned session sub-bar, overflow popover,
+   floating glass composer overrides, and semantic compact typography classes.
+   All theme tokens resolve via html[data-theme]. */
+
+/* ==========================================================================
+   1. 3-Zone Liquid Glass Canvas Header (52px)
+   ========================================================================== */
+
+.canvas-header.canvas-header--glass {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  height: 52px;
+  padding: 6px 18px;
+  padding-right: max(18px, calc(18px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  border-bottom: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  box-shadow: inset 0 -1px 0 var(--orin-glass-border);
+  z-index: 20;
+}
+
+.canvas-header.canvas-header--glass .canvas-header__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  justify-self: start;
+  max-width: 100%;
+}
+
+.canvas-header.canvas-header--glass .canvas-header__center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  justify-self: center;
+}
+
+.canvas-header.canvas-header--glass .canvas-header__right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  justify-self: end;
+  flex-shrink: 0;
+}
+
+.canvas-header__voice-btn.orin-glass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+}
+
+.canvas-header__voice-btn.orin-glass-pill:hover:not(:disabled) {
+  border-color: var(--orin-border-strong);
+  color: var(--orin-text-primary);
+}
+
+/* ==========================================================================
+   2. Pinned Sessions Sub-bar (hidden when empty)
+   ========================================================================== */
+
+.canvas-pinned-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 18px;
+  border-bottom: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.canvas-pinned-bar:empty {
+  display: none;
+}
+
+.canvas-pinned-bar .session-bar {
+  position: static;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+/* ==========================================================================
+   3. Left Zone: Expand Rail + Clean Breadcrumb + Code Badge
+   ========================================================================== */
+
+.chat-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-header-left__expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--orin-text-secondary);
+  cursor: pointer;
+}
+
+.chat-header-left__expand-btn:hover {
+  color: var(--orin-text-primary);
+  border-color: var(--orin-border-strong);
+}
+
+.chat-header-left__expand-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.chat-header-left__code-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-accent-soft);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.chat-header-left__breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-header-left__project {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-secondary);
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: color 160ms var(--orin-spring-snappy);
+}
+
+.chat-header-left__project:hover {
+  color: var(--orin-text-primary);
+}
+
+.chat-header-left__sep {
+  color: var(--orin-text-muted);
+  font-size: 0.8125rem;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.chat-header-left__title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1.3;
+  color: var(--orin-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* ==========================================================================
+   4. Center Zone: Liquid Glass Unified Model / Pulse Pill + Context Micro-Arc
+   ========================================================================== */
+
+.chat-header-center-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 2px 6px;
+  max-width: min(440px, 46vw);
+}
+
+.chat-header-center-pill .model-picker--unified .model-picker__pill {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 0;
+}
+
+.chat-header-center-pill__pulse {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+}
+
+.chat-header-center-pill__pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--orin-accent);
+  box-shadow: 0 0 10px rgb(var(--orin-accent-rgb) / 0.65);
+  flex-shrink: 0;
+}
+
+.chat-header-center-pill__divider {
+  width: 1px;
+  height: 14px;
+  background: var(--orin-glass-border);
+  flex-shrink: 0;
+}
+
+.chat-header-center-pill__context-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 5px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-warning-border, var(--orin-glass-border));
+  background: var(--orin-warning-bg, var(--orin-glass-fill-subtle));
+  color: var(--orin-warning, var(--orin-text-primary));
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: var(--orin-font-weight-semibold);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-header-center-pill__context-alert.is-danger {
+  border-color: var(--orin-danger-border, var(--orin-glass-border));
+  background: var(--orin-danger-bg, var(--orin-glass-fill-subtle));
+  color: var(--orin-danger, var(--orin-text-primary));
+}
+
+.chat-header-center-pill__arc {
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+  flex-shrink: 0;
+}
+
+.chat-header-center-pill__arc-track {
+  stroke: currentColor;
+  opacity: 0.22;
+}
+
+.chat-header-center-pill__arc-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 220ms var(--orin-spring-snappy);
+}
+
+/* ==========================================================================
+   5. Right Zone: [ Voice | Chat ] Switch, Workbench Toggle, and Overflow (...)
+   ========================================================================== */
+
+.chat-header-right {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-header-voice-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  height: 34px;
+}
+
+.chat-header-voice-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--orin-radius-pill);
+  background: transparent;
+  color: var(--orin-text-secondary);
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 180ms var(--orin-spring-snappy),
+    color 180ms var(--orin-spring-snappy),
+    box-shadow 180ms var(--orin-spring-snappy);
+}
+
+.chat-header-voice-switch__btn:hover {
+  color: var(--orin-text-primary);
+}
+
+.chat-header-voice-switch__btn.is-active {
+  background: var(--orin-accent);
+  color: var(--orin-accent-ink);
+  font-weight: var(--orin-font-weight-semibold);
+  box-shadow: 0 4px 14px rgb(var(--orin-accent-rgb) / 0.32);
+}
+
+.chat-header-voice-switch__btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.chat-header-workbench-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chat-header-workbench-btn:hover {
+  border-color: var(--orin-border-strong);
+}
+
+.chat-header-workbench-btn.is-active {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-accent-soft);
+}
+
+.chat-header-workbench-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.chat-header-workbench-btn__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--orin-radius-pill);
+  background: var(--orin-accent);
+  color: var(--orin-accent-ink);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.chat-header-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  color: var(--orin-text-secondary);
+  cursor: pointer;
+}
+
+.chat-header-more-btn:hover,
+.chat-header-more-btn.is-active {
+  color: var(--orin-text-primary);
+  border-color: var(--orin-border-strong);
+}
+
+.chat-header-more-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+/* ==========================================================================
+   6. Overflow Popover Menu (.orin-glass-popover)
+   ========================================================================== */
+
+.chat-header-overflow {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  max-height: min(74vh, 520px);
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-header-overflow__section {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.chat-header-overflow__heading {
+  margin: 2px 8px 4px;
+  font-size: 0.6875rem;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--orin-text-muted);
+}
+
+.chat-header-overflow__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--orin-text-primary);
+  font-size: 0.8125rem;
+  font-weight: var(--orin-font-weight-medium);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--orin-spring-snappy),
+    border-color 150ms var(--orin-spring-snappy);
+}
+
+.chat-header-overflow__item:hover:not(:disabled) {
+  background: var(--orin-glass-fill-subtle);
+  border-color: var(--orin-glass-border);
+}
+
+.chat-header-overflow__item.is-active {
+  background: var(--orin-accent-bg);
+  border-color: var(--orin-accent-border);
+  color: var(--orin-accent-soft);
+}
+
+.chat-header-overflow__item:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.chat-header-overflow__item-meta {
+  margin-left: auto;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  color: var(--orin-text-muted);
+}
+
+.chat-header-overflow__view-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+}
+
+.chat-header-overflow__view-label {
+  font-size: 0.78rem;
+  color: var(--orin-text-secondary);
+}
+
+.chat-header-overflow__project-panel {
+  margin: 4px 2px 2px;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-header-overflow__project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.chat-header-overflow__project-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-header-overflow__project-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  font-size: 0.8rem;
+}
+
+.chat-header-overflow__context-wrap {
+  padding: 4px 6px;
+}
+
+/* ==========================================================================
+   7. Floating Liquid Glass Composer & Semantic Compact Controls (Zero text-[Npx])
+   ========================================================================== */
+
+.composer__surface.orin-glass-composer {
+  border-radius: var(--orin-radius-card);
+  padding: 2px;
+}
+
+.composer__permission-pill--compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-secondary);
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--orin-spring-snappy),
+    color 160ms var(--orin-spring-snappy);
+}
+
+.composer__permission-pill--compact:hover {
+  border-color: var(--orin-accent-border);
+  color: var(--orin-text-primary);
+}
+
+.composer__live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-pill);
+  color: var(--orin-text-primary);
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: var(--orin-font-weight-semibold);
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--orin-spring-snappy),
+    background-color 160ms var(--orin-spring-snappy),
+    color 160ms var(--orin-spring-snappy);
+}
+
+.composer__live-toggle:hover {
+  border-color: var(--orin-accent-border);
+}
+
+.composer__live-toggle.is-active {
+  border-color: var(--orin-accent);
+  background: var(--orin-accent);
+  color: var(--orin-accent-ink);
+}
+
+.chat__load-older-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 14px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-pill);
+  color: var(--orin-text-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--orin-spring-snappy),
+    color 160ms var(--orin-spring-snappy);
+}
+
+.chat__load-older-btn:hover:not(:disabled) {
+  border-color: var(--orin-accent-border);
+  color: var(--orin-text-primary);
+}
+
+.chat__load-older-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.project-navigation__mode-icon--xs {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid var(--orin-border-subtle);
+  background: var(--orin-accent-bg);
+  padding: 2px 4px;
+  font-family: var(--mono);
+  font-size: 0.625rem;
+  font-weight: var(--orin-font-weight-bold);
+  line-height: 1;
+}
+
+.project-navigation__mode-icon--friend {
+  color: var(--orin-accent-soft);
+}
+
+.project-navigation__mode-icon--code {
+  color: var(--orin-accent-soft);
+}
+
+.project-navigation__active-badge--compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-success-border);
+  background: var(--orin-success-bg);
+  font-family: var(--mono);
+  font-size: 0.625rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-success);
+}
+
+.project-navigation__new-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px 12px;
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+  cursor: pointer;
+}
+
+.project-navigation__new-code-btn:hover {
+  border-color: var(--orin-accent-border);
+  color: var(--orin-accent-soft);
+}
+
+.project-navigation__new-code-icon {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--orin-accent-soft);
+}
+
+/* ==========================================================================
+   8. Fallback WCAG AA sem suporte a backdrop-filter
+   ========================================================================== */
+
+@supports not (backdrop-filter: blur(1px)) {
+  .canvas-header.canvas-header--glass,
+  .canvas-pinned-bar {
+    background: var(--orin-surface-1);
+    border-bottom-color: var(--orin-border-strong);
+  }
+}
+
+@media (max-width: 720px) {
+  .canvas-header.canvas-header--glass {
+    gap: 8px;
+    padding: 6px 12px;
+  }
+
+  .chat-header-left__project,
+  .chat-header-left__sep {
+    display: none;
+  }
+}

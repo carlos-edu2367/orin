@@ -622,7 +622,7 @@ class PostgresBrowserHandoffStore:
     ) -> dict[str, Any]:
         now = _utc_now()
         cipher = self._get_cipher()
-        ciphertext = cipher.encrypt(str(control_token))
+        ciphertext = cipher.for_user(str(user_id)).encrypt(str(control_token))
         existing = self.get_cdp_session(conversation_id)
         with self._engine.begin() as conn:
             if existing is None:
@@ -679,7 +679,14 @@ class PostgresBrowserHandoffStore:
         data = _row_to_dict(row, normalize_status=False)
         if decrypt_token:
             raw_ct = str(data.get("control_token_ciphertext") or "")
-            data["control_token"] = self._get_cipher().decrypt(raw_ct) if raw_ct else ""
+            if raw_ct:
+                owner_id = str(user_id or data.get("user_id") or "").strip()
+                cipher = self._get_cipher()
+                data["control_token"] = (
+                    cipher.for_user(owner_id).decrypt(raw_ct) if owner_id else cipher.decrypt(raw_ct)
+                )
+            else:
+                data["control_token"] = ""
         return data
 
     def update_latest_snapshot_id(self, conversation_id: str, snapshot_id: str) -> None:

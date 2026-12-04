@@ -549,6 +549,8 @@ def build_system_prompt(
     friend_rubric: str = "",
     friend_mood: str = "",
     friend_memories: Sequence[Mapping[str, object]] = (),
+    effective_response_language: str = "auto",
+    response_language_auto_match: bool | None = None,
     **_extra_kwargs: object,
 ) -> tuple[str, str]:
     from agentos.agentic.tools.public_names import public_name
@@ -570,15 +572,15 @@ def build_system_prompt(
         "- To start a local server, or a job that may take more than a couple of minutes (render, long test suite, download), call run_command with background=true; on Windows do not use nohup or Unix '&' syntax. You are told when a background job ends, with its exit code: keep working meanwhile and never wait with sleep. A command still running after 60 seconds moves to the background on its own and you are told the same way. To block on one, use read_process_output(pid=..., block=true).",
     ]
     norm_conv_mode_early = str(conversation_mode or "chat").strip().lower()
-    effective_live_mode = (norm_conv_mode_early == "friend") if live_mode is None else bool(live_mode)
-    is_live_or_friend_prompt = effective_live_mode or norm_conv_mode_early == "friend"
+    effective_live_mode = (norm_conv_mode_early in {"friend", "pulse"}) if live_mode is None else bool(live_mode)
+    is_live_or_friend_prompt = effective_live_mode or norm_conv_mode_early in {"friend", "pulse"}
     if not code_mode_context and not is_live_or_friend_prompt:
         # The reference material below describes every tool the workspace can
         # offer, but a request publishes only the ones the current stage needs.
         # Saying so prevents the model from planning around a tool it cannot
         # currently see -- and tells it how to get that tool back.
         lines.append(
-            "- Not every tool described below is published on every request: each stage of a task offers the tools that stage needs. The '## Agora' block tells you which stage you are in and lists exactly what is published right now. Active MCP server tools are lazy-loaded via `search_mcp_tools`, `inspect_mcp_server`, and `call_mcp_tool`; to unlock plugins or subagents, declare them in `write_contract`."
+            "- Not every tool described below is published on every request: each stage of a task offers the tools that stage needs. The '## Now' / '## Agora' block tells you which stage you are in and lists exactly what is published right now. Active MCP server tools are lazy-loaded via `search_mcp_tools`, `inspect_mcp_server`, and `call_mcp_tool`; to unlock plugins or subagents, declare them in `write_contract`."
         )
     if code_mode_context:
         lines += ["", code_mode_context]
@@ -626,7 +628,7 @@ def build_system_prompt(
     )
     lines += extension_guidance_lines(tool_names)
     norm_conv_mode = str(conversation_mode or "chat").strip().lower()
-    if norm_conv_mode == "friend":
+    if norm_conv_mode in {"friend", "pulse"}:
         lines += ["", FRIEND_SYSTEM_PROMPT_SECTION]
         if friend_rubric and str(friend_rubric).strip():
             lines += ["", str(friend_rubric).strip()]
@@ -664,14 +666,14 @@ def build_system_prompt(
     if "remember" in tool_names:
         lines += [
             "",
-            "## Memória",
-            "- Guarde com `remember` no momento em que aprende, não no fim: uma memória é o que continua verdadeiro depois que esta conversa acabar.",
-            "- Use `scope=\"user\"` para fatos pessoais, objetivos e preferências globais da pessoa (`kind=\"preference\"`), e `scope=\"project\"` para arquitetura, stack e convenções do projeto atual.",
-            "- Guarde quando a pessoa corrige você (\"não, é assim\", \"prefiro X\"), quando ela declara como quer trabalhar, e quando você descobre uma convenção do projeto que não estava escrita em lugar nenhum.",
-            "- Guarde também o que custou caro descobrir: um comando que só funciona de um jeito, uma armadilha que já te derrubou aqui.",
-            "- Escreva a memória como uma frase completa e autoexplicativa, que faça sentido daqui a um mês sem esta conversa junto.",
-            "- Não guarde o que já está no código ou nos arquivos do workspace, nem o que só vale para esta tarefa.",
-            "- Use `recall` quando desconfiar que já tratou disso antes e o que está acima não bastar.",
+            "## Memory",
+            "- Save with `remember` as soon as you learn something durable, not at the end: a memory is what remains true after this conversation ends.",
+            "- Use `scope=\"user\"` for personal facts, goals, and global user preferences (`kind=\"preference\"`), and `scope=\"project\"` for architecture, stack, and conventions of the current project.",
+            "- Save when the user corrects you (\"no, do it this way\", \"I prefer X\"), declares how they want to work, or when you uncover an undocumented project convention.",
+            "- Also save hard-won operational discoveries: a command that only works a specific way or a recurring pitfall.",
+            "- Write each memory as a complete, self-explanatory sentence that still makes sense a month later without this conversation.",
+            "- Do not store facts already present in code or workspace files, nor details that only apply to this single task.",
+            "- Use `recall` when you suspect a topic was covered before and the context above is not enough.",
         ]
 
     # Everything above is the same bytes for every turn of this workspace on
@@ -683,6 +685,26 @@ def build_system_prompt(
     if stable_override:
         # Code mode has its own complete stable prompt (code_mode/system_prompt.py); none of the Chat sections apply.
         lines = [stable_override]
+    from agentos.i18n.language import build_language_policy_block
+    _lang_channel = (
+        "voice"
+        if effective_live_mode
+        else (
+            "code"
+            if (stable_override or norm_conv_mode_early == "code")
+            else ("pulse" if norm_conv_mode_early in {"pulse", "friend"} else "chat")
+        )
+    )
+    _eff_lang = str(effective_response_language or "auto").strip() or "auto"
+    _eff_auto = (
+        (_eff_lang.lower() == "auto")
+        if response_language_auto_match is None
+        else bool(response_language_auto_match)
+    )
+    lines += [
+        "",
+        build_language_policy_block(_eff_lang, auto_match=_eff_auto, channel=_lang_channel),
+    ]
     volatile: list[str] = []
     if agents:
         roster = "; ".join(f"{item['name']} ({item['role']})" for item in agents[:8])
@@ -1710,6 +1732,8 @@ class TurnSession:
         file_history_root: Path | str | None = None,
         friend_persona_store=None,
         conversation_mode: str | None = None,
+        effective_response_language: str | None = None,
+        response_language_auto_match: bool | None = None,
         read_file_state: dict[str, object] | None = None,
         quota_gate: object | None = None,
         quota_sink: Callable[[str, object], None] | None = None,
@@ -1728,6 +1752,7 @@ class TurnSession:
         review_recorder: object | None = None,
         effort_escalator: object | None = None,
         tool_activity_sink: object | None = None,
+        sandbox_runner: Any | None = None,
     ) -> None:
         self.turn = turn
         self.conversation_id = str(turn.get("conversation_id") or "")
@@ -1761,10 +1786,21 @@ class TurnSession:
             or turn.get("mode")
             or ("code" if turn.get("code_mode") == "code" else "chat")
         ).strip().lower()
-        self.conversation_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend"} else "chat"
+        self.conversation_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend", "pulse"} else "chat"
         self.turn["conversation_mode"] = self.conversation_mode
-        if self.conversation_mode == "friend" and self.turn.get("live_mode") is None:
+        _init_kind = str(self.turn.get("initiator_kind") or "person").strip().lower()
+        if self.conversation_mode in {"friend", "pulse"} and self.turn.get("live_mode") is None and _init_kind != "pulse":
             self.turn["live_mode"] = True
+        self.effective_response_language = (
+            str(effective_response_language or self.turn.get("effective_response_language") or "auto").strip()
+            or "auto"
+        )
+        if response_language_auto_match is not None:
+            self.response_language_auto_match = bool(response_language_auto_match)
+        elif "response_language_auto_match" in self.turn:
+            self.response_language_auto_match = bool(self.turn.get("response_language_auto_match"))
+        else:
+            self.response_language_auto_match = self.effective_response_language.lower() == "auto"
         self._built_system_prompt: str | None = None
         self._built_volatile_prompt: str | None = None
         self._actor_lifecycle_state: dict[str, str] = {}
@@ -1793,6 +1829,7 @@ class TurnSession:
         self.enable_terminal = bool(enable_terminal)
         # A server profile controls its own workspace, so it never reaches host folders (W4-R1).
         self.host_folders = bool(host_folders)
+        self._sandbox_runner = sandbox_runner
         self.store = store
         self.agents_store = agents_store
         self.memory = memory_store
@@ -4231,7 +4268,7 @@ class TurnSession:
                     for entry in (decision.additional_context if decision is not None else [])
                     if entry
                 ]
-                injected_text = format_friend_injected_text(text) if origin == "friend" else text
+                injected_text = format_friend_injected_text(text) if origin in {"friend", "pulse"} else text
                 content = (
                     f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}"
                     if extra
@@ -4240,11 +4277,11 @@ class TurnSession:
                 texts.append(content)
                 step_payload: dict[str, object] = {"content": injected_text}
                 life_kwargs: dict[str, object] = {"queued_text": text[:2000], "queue_id": queue_id}
-                if origin == "friend":
-                    step_payload["origin"] = "friend"
+                if origin in {"friend", "pulse"}:
+                    step_payload["origin"] = origin
                     if origin_cid:
                         step_payload["origin_conversation_id"] = origin_cid
-                    life_kwargs["origin"] = "friend"
+                    life_kwargs["origin"] = origin
                     life_kwargs["origin_conversation_id"] = origin_cid
                 recorder = getattr(candidate, "record_step", None)
                 if callable(recorder):
@@ -4258,7 +4295,7 @@ class TurnSession:
                         life(self.turn, "queued_input", **life_kwargs)
                     except Exception:  # noqa: BLE001
                         pass
-                if deferred_friend_ack and origin == "friend":
+                if deferred_friend_ack and origin in {"friend", "pulse"}:
                     confirm = getattr(candidate, "confirm_queued_input_injected", None)
                     if callable(confirm):
                         try:
@@ -5076,14 +5113,21 @@ class TurnSession:
             )
             grants = self._inherited_code_grants(caller, sub_permission_mode, read_only=read_only_subagent)
             from agentos.settings.registry import resolve as resolve_setting
-            parent_tainted = any(
+            parent_tainted = bool(self.turn.get("initial_turn_tainted")) or any(
                 bool(getattr(ts, "_turn_tainted", False))
                 for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
+            )
+            _sub_initiator = str(self.turn.get("initiator_kind") or "person").strip().lower()
+            _sub_non_person = bool(self.turn.get("scheduled_by_schedule_id")) or _sub_initiator != "person"
+            _sub_taint_policy = (
+                "enforce"
+                if (_sub_initiator == "pulse" or (_sub_non_person and parent_tainted))
+                else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
             )
             subagent_tools = self._toolset(
                 subagents=can_delegate,
                 initial_turn_tainted=parent_tainted,
-                taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
+                taint_policy=_sub_taint_policy,
                 # Its own model decides whether view_file hands it the picture, not the main agent's.
                 model_sees_images=self._sees_images_for(active_model_id, provider_name),
                 **self._native_media_for(active_model_id, provider_name),
@@ -5172,7 +5216,7 @@ class TurnSession:
             sub_definitions = subagent_tools.definitions()
             runtime = AgenticTurnRuntime(
                 store=sub_store,
-                provider=child_provider_instance,
+                provider=self._bind_provider_sandbox(child_provider_instance),
                 toolset=subagent_tools,
                 system_prompt=self._subagent_prompt(enriched_record, task_text, subagent_tools) + worktree_prompt_notice(active_wt),
                 limits=self._subagent_limits(
@@ -5252,7 +5296,7 @@ class TurnSession:
                 sub_store_ref[0] = sub_store
                 runtime = AgenticTurnRuntime(
                     store=sub_store,
-                    provider=fallback_provider_instance,
+                    provider=self._bind_provider_sandbox(fallback_provider_instance),
                     toolset=subagent_tools,
                     system_prompt=self._subagent_prompt(enriched_record, task_text, subagent_tools) + worktree_prompt_notice(active_wt),
                     limits=self._subagent_limits(
@@ -7248,6 +7292,7 @@ class TurnSession:
             browser_handoff_store=getattr(self, "browser_handoff_store", None),
             initial_turn_tainted=bool(initial_turn_tainted),
             taint_policy=eff_taint_policy,
+            sandbox_runner=getattr(self, "_sandbox_runner", None),
         )
         # W5: skills and commands read from disk, for the Skill tool of this toolset (subagents' too).
         toolset._disk_skills = getattr(self, "_disk_skills", None)
@@ -7506,7 +7551,7 @@ class TurnSession:
                 return
             dispatcher = HookDispatcher(
                 specs,
-                command_runner=CommandHookRunner(self.workspace.root, env_file=self._hook_env_file()),
+                command_runner=CommandHookRunner(self.workspace.root, env_file=self._hook_env_file(), sandbox_runner=getattr(self, "_sandbox_runner", None)),
                 http_runner=HttpHookRunner(),
                 prompt_runner=PromptHookRunner(
                     self.provider_factory,
@@ -7575,7 +7620,7 @@ class TurnSession:
             return None
         dispatcher = HookDispatcher(
             specs,
-            command_runner=CommandHookRunner(self.workspace.root, env_file=self._hook_env_file()),
+            command_runner=CommandHookRunner(self.workspace.root, env_file=self._hook_env_file(), sandbox_runner=getattr(self, "_sandbox_runner", None)),
             http_runner=HttpHookRunner(),
             prompt_runner=PromptHookRunner(
                 self.provider_factory, provider_name=str(self.turn.get("provider") or ""), default_model=str(self.turn.get("model_id") or ""),
@@ -7687,7 +7732,7 @@ class TurnSession:
         return _check
 
     def _close_hook_dispatcher(self) -> None:
-        if self.conversation_mode == "friend" and self.conversation_id:
+        if self.conversation_mode in {"friend", "pulse"} and self.conversation_id:
             try:
                 from agentos.agentic.tools.orin.friend_delivery_watch import (
                     unregister_friend_delivery_target,
@@ -7834,7 +7879,7 @@ class TurnSession:
         from agentos.mcp.file_config import load_file_servers, policy_refusal
         from agentos.mcp.file_servers import connect_file_servers, format_failure_notes
         from agentos.mcp.models import slugify
-        from agentos.mcp.toolset import McpToolProvider
+        from agentos.mcp.toolset import McpToolProvider, discover as discover_mcp
 
         settings = getattr(self.effective_settings, "data", None) or {}
         notes: list[str] = []
@@ -7890,6 +7935,14 @@ class TurnSession:
                 else:
                     servers.append(server)
             connect = getattr(self, "_mcp_file_connect", None)
+            sandbox_runner = getattr(self, "_sandbox_runner", None)
+            if connect is None and sandbox_runner is not None:
+                _runner = sandbox_runner
+
+                def _sandboxed_connect(cfg, sec, r=_runner):
+                    return discover_mcp(cfg, sec, sandbox_runner=r)
+
+                connect = _sandboxed_connect
             recovered: list[str] = []
             ready, failures = connect_file_servers(
                 servers, user_id=str(self.turn.get("user_id") or ""), recovered=recovered,
@@ -7905,6 +7958,7 @@ class TurnSession:
                         user_id=str(self.turn.get("user_id") or "").strip() or None,
                         conversation_id=str(self.turn.get("conversation_id") or "").strip() or None,
                         handoff_store=getattr(self, "browser_handoff_store", None),
+                        sandbox_runner=getattr(self, "_sandbox_runner", None),
                     )
                     self._bind_mcp_workspace()
                 else:
@@ -8659,6 +8713,19 @@ class TurnSession:
         opted_in = str(operator_value(self.effective_settings, "permissions.nonInteractiveAsk") or "").strip().lower() == "allow"
         return "allow" if opted_in else "deny"
 
+    def _bind_provider_sandbox(self, provider: Any) -> Any:
+        sandbox_runner = getattr(self, "_sandbox_runner", None)
+        if provider is None or sandbox_runner is None:
+            return provider
+        user_id = str(self.turn.get("user_id") or getattr(sandbox_runner, "user_id", "") or "").strip() or None
+        try:
+            provider.sandbox_runner = sandbox_runner
+            if user_id and not getattr(provider, "user_id", None):
+                provider.user_id = user_id
+        except Exception:
+            pass
+        return provider
+
     def build_runtime(self) -> AgenticTurnRuntime:
         with self._lsp_lock:
             self._lsp_closed = False  # W5-R13: a new turn may start its own language servers
@@ -8800,7 +8867,11 @@ class TurnSession:
         self._disk_skills = self._load_disk_skills(trusted_workspace)
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)
         self._announce_defined_agents()
-        is_live_or_friend = bool(self.turn.get("live_mode")) or self.conversation_mode == "friend"
+        turn_initiator_kind = str(self.turn.get("initiator_kind") or "person").strip().lower()
+        is_non_person = bool(self.turn.get("scheduled_by_schedule_id")) or turn_initiator_kind != "person"
+        is_live_or_friend = bool(self.turn.get("live_mode")) or (
+            self.conversation_mode in {"friend", "pulse"} and turn_initiator_kind != "pulse"
+        )
         explicit_file_mcp = bool(self.turn.get("load_file_mcp_servers")) or bool(
             self.cli_options is not None and (self.cli_options.mcp_servers or self.cli_options.strict_mcp_config)
         )
@@ -8808,20 +8879,35 @@ class TurnSession:
             self._load_file_mcp_servers(trusted_workspace)
         from agentos.permissions.taint import is_turn_tainted
         from agentos.settings.registry import resolve as resolve_setting
+        initial_tainted = bool(self.turn.get("initial_turn_tainted"))
+        effective_taint_policy = (
+            "enforce"
+            if (turn_initiator_kind == "pulse" or (is_non_person and initial_tainted))
+            else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
+        )
         toolset = self._toolset(
             subagents=self.enable_subagents,
-            taint_policy=str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value),
+            initial_turn_tainted=initial_tainted,
+            taint_policy=effective_taint_policy,
             share_read_state=True,
             non_interactive_ask=self._non_interactive_ask(),
             code_mode_active=self.turn.get("code_mode") == "code",
             code_mode_permits_push=(
-                effective_autonomy == "full_autonomy"
-                or self.permission_mode == "full_autonomy"
-                or bool(self.turn.get("code_mode_push_authorized"))
+                False
+                if is_non_person
+                else (
+                    effective_autonomy == "full_autonomy"
+                    or self.permission_mode == "full_autonomy"
+                    or bool(self.turn.get("code_mode_push_authorized"))
+                )
             ),
             code_mode_permits_pr=(
-                effective_autonomy == "full_autonomy"
-                or self.permission_mode == "full_autonomy"
+                False
+                if is_non_person
+                else (
+                    effective_autonomy == "full_autonomy"
+                    or self.permission_mode == "full_autonomy"
+                )
             ),
             code_mode_requires_approval=code_requires_approval,
             code_mode_autonomy=effective_autonomy,
@@ -8868,7 +8954,7 @@ class TurnSession:
         workspace_guidance = self._memory.render() if self._memory is not None else _workspace_guidance(self.workspace.root)
         toolset.memory_tracker = self._memory
         history = self.store.history_for_turn(self.turn)
-        toolset.set_turn_tainted(is_turn_tainted(history, ledger))
+        toolset.set_turn_tainted(bool(self.turn.get("initial_turn_tainted")) or is_turn_tainted(history, ledger))
         task = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
         turn_start = self._emit_turn_start_events(history, task)
         # W2-R6: a prompt a UserPromptSubmit hook refused is not used for anything else in this turn: no @-mention
@@ -8941,7 +9027,7 @@ class TurnSession:
         friend_rubric = ""
         friend_mood = ""
         friend_memories: list[dict[str, object]] = []
-        if self.conversation_mode == "friend" and not prompt_blocked:
+        if self.conversation_mode in {"friend", "pulse"} and not prompt_blocked:
             if active_conv_id:
                 try:
                     from agentos.agentic.tools.orin.friend_delivery_watch import (
@@ -8962,7 +9048,12 @@ class TurnSession:
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("friend delivery target registration/drain failed", exc_info=True)
-            if self.friend_persona_store is not None:
+            hydrated_rubric = str(self.turn.get("pulse_compiled_rubric") or "").strip()
+            hydrated_mood = str(self.turn.get("pulse_current_mood") or "").strip()
+            if hydrated_rubric:
+                friend_rubric = hydrated_rubric
+                friend_mood = hydrated_mood
+            elif self.friend_persona_store is not None:
                 try:
                     sync_fn = getattr(self.friend_persona_store, "sync_from_disk_if_modified", None)
                     if callable(sync_fn) and active_user_id:
@@ -9003,6 +9094,8 @@ class TurnSession:
             friend_rubric=friend_rubric,
             friend_mood=friend_mood,
             friend_memories=friend_memories,
+            effective_response_language=self.effective_response_language,
+            response_language_auto_match=self.response_language_auto_match,
         )
         self._built_system_prompt = prompt
         self._built_volatile_prompt = volatile_prompt
@@ -9040,7 +9133,7 @@ class TurnSession:
 
         pricing = _TurnPricing(str(self.turn.get("provider") or ""), str(self.turn.get("model_id") or ""), self.catalog_pricing)
         runtime = AgenticTurnRuntime(
-            store=_MainAgentStore(self, self.store, toolset), provider=self.provider_factory(), toolset=toolset,
+            store=_MainAgentStore(self, self.store, toolset), provider=self._bind_provider_sandbox(self.provider_factory()), toolset=toolset,
             system_prompt=prompt, volatile_prompt=volatile_prompt, limits=self._turn_limits(), cancelled=self.cancelled,
             on_close=self._close_hook_dispatcher,
             reminders=self._reminders,

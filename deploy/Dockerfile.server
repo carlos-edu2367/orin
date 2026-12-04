@@ -1,0 +1,65 @@
+# Orin 1.0.0 — Lightweight Multi-Stage Server Image
+# Runs the unified combined process (`orin serve`) as a non-root user with bubblewrap sandbox support.
+#
+# Bubblewrap (bwrap) creates unprivileged Linux user namespaces per profile.
+# When running under Docker, pass:
+#   --security-opt apparmor=unconfined --security-opt seccomp=unconfined --cap-add SYS_ADMIN
+# (already configured in deploy/docker-compose.yml) so bwrap does not fail the startup self-test.
+
+FROM node:22-bookworm-slim AS frontend-builder
+WORKDIR /src/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.13-slim-bookworm AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    ORIN_MODE=server \
+    AGENTOS_ENV=production \
+    LOCALHOST_TRUST_ENABLED=false \
+    ORIN_BACKEND_HOST=0.0.0.0 \
+    ORIN_BACKEND_PORT=49200 \
+    ORIN_SANDBOX_MODE=bwrap \
+    ORIN_REQUIRE_SANDBOX=1 \
+    ORIN_WEB_DIST=/app/web \
+    ORIN_CONFIG_DIR=/var/lib/orin/config \
+    ORIN_DATA_DIR=/var/lib/orin/data \
+    ORIN_LOGS_DIR=/var/lib/orin/logs \
+    ORIN_CACHE_DIR=/var/lib/orin/cache \
+    ORIN_RUN_DIR=/var/lib/orin/run
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      bubblewrap \
+      slirp4netns \
+      iproute2 \
+      util-linux \
+      ripgrep \
+      ca-certificates \
+      curl \
+      sqlite3 \
+      git \
+    && (apt-get install -y --no-install-recommends passt || true) \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --system --uid 10001 --home-dir /var/lib/orin --shell /bin/bash orin \
+    && mkdir -p /app /app/web /var/lib/orin/config /var/lib/orin/data /var/lib/orin/logs /var/lib/orin/cache /var/lib/orin/run \
+    && chown -R orin:orin /app /var/lib/orin
+
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src/ ./src/
+RUN pip install --no-cache-dir .
+
+COPY --from=frontend-builder /src/frontend/dist /app/web
+RUN chown -R orin:orin /app/web
+
+USER orin
+EXPOSE 49200
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:49200/healthz || exit 1
+
+ENTRYPOINT ["orin", "serve"]

@@ -607,6 +607,18 @@ def build_btw_context(
             or str(conv["model_id"] or "").strip()
         )
 
+        from agentos.shared_pool.auto_router import is_auto_selection, resolve_orin_auto
+
+        if is_auto_selection(resolved_provider, resolved_model_id):
+            route = resolve_orin_auto(
+                engine,
+                user_id=user_id,
+                task_tier="fast",
+                preferred_provider=None if resolved_provider == "auto" else resolved_provider,
+            )
+            resolved_provider = route.provider
+            resolved_model_id = route.model_id
+
         catalog_row = None
         if resolved_provider and resolved_model_id:
             catalog_row = conn.execute(
@@ -847,6 +859,10 @@ def build_btw_context(
 
 
 def _friendly_error(exc: Exception) -> tuple[str, str, bool]:
+    from agentos.shared_pool.budget import SharedPoolDailyLimitReached
+
+    if isinstance(exc, SharedPoolDailyLimitReached):
+        return (exc.code, str(exc), False)
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return ("btw_timeout", "A pergunta paralela excedeu o tempo limite.", True)
     if isinstance(exc, ProviderKeyRejected):
@@ -1135,6 +1151,7 @@ def resolve_btw_transport(
         provider=snapshot.provider,
         model_id=snapshot.model_id,
         num_ctx=num_ctx,
+        task_tier="fast",
         cipher_required=True,
     )
 

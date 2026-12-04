@@ -62,6 +62,10 @@ from .audio_transcriber import (
     normalize_discord_attachment_filename,
 )
 
+from agentos.i18n.language import normalize_ui_locale
+from agentos.i18n.messages import translate
+from agentos.i18n.store import UserLanguageStore
+
 from .formatter import (
     AGENT_ANSWERS_HEADER,
     build_decision_card,
@@ -87,7 +91,7 @@ from .store import (
 
 _LOGGER = logging.getLogger("agentos.discord.bridge")
 
-DEFAULT_ATTACHMENT_ONLY_PROMPT = "Analise o(s) anexo(s) enviado(s)."
+DEFAULT_ATTACHMENT_ONLY_PROMPT = "Analyze the attached file(s)."
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 MAX_TOTAL_ATTACHMENT_BYTES_PER_MESSAGE = MAX_UPLOAD_BYTES * 2
 MAX_TOTAL_MEDIA_BYTES_PER_MESSAGE = MAX_MEDIA_UPLOAD_BYTES
@@ -685,9 +689,10 @@ class SessionWatchCoordinator:
         progress_msg_id = watch.discord_progress_message_id
 
         # 1. Live Progress Card creation or debounced PATCH (skipped for unsolicited `code_auto` unless card already exists)
+        ui_locale = self._bridge._ui_locale_for(watch.user_id)
         if rest_client is not None and channel_id and (not is_auto_watch or progress_msg_id):
             adapter = self._bridge._channel_adapter_for(rest_client)
-            embed = build_live_progress_embed(snapshot)
+            embed = build_live_progress_embed(snapshot, locale=ui_locale)
             if is_terminal:
                 if progress_msg_id:
                     try:
@@ -696,7 +701,7 @@ class SessionWatchCoordinator:
                             ChannelProgressUpdate(
                                 message_id=progress_msg_id,
                                 embed=embed,
-                                components=build_progress_components(None, active=False),
+                                components=build_progress_components(None, active=False, locale=ui_locale),
                             ),
                         )
                         watch_updates["last_digest_hash"] = digest_hash
@@ -748,7 +753,7 @@ class SessionWatchCoordinator:
                         current_turn_id=current_turn_id,
                         channel_id=channel_id,
                     )
-                    components = build_progress_components(stop_binding_id, active=True)
+                    components = build_progress_components(stop_binding_id, active=True, locale=ui_locale)
                     if will_send:
                         try:
                             created_id = await adapter.upsert_progress(
@@ -823,7 +828,7 @@ class SessionWatchCoordinator:
                         user_id=watch.user_id,
                         target_conversation_id=watch.target_conversation_id,
                         target_turn_id=current_turn_id,
-                        session_title=str(snapshot.get("title") or "Sessão"),
+                        session_title=str(snapshot.get("title") or translate("discord.session", locale=ui_locale)),
                         pending_block=pending_block,
                         channel_id=channel_id,
                         rest_client=rest_client,
@@ -969,6 +974,23 @@ class DiscordBridgeService:
         if self._workspace_root is not None:
             return self._workspace_root
         return orin_paths().user_workspaces(user_id)
+
+    def _ui_locale_for(self, user_id: str | None) -> str:
+        uid = str(user_id or "").strip()
+        if not uid:
+            return "en"
+        engine = (
+            getattr(self.discord_store, "_engine", None)
+            or getattr(self.discord_store, "engine", None)
+            or getattr(self.chat_store, "_engine", None)
+            or getattr(self.chat_store, "engine", None)
+        )
+        if engine is None:
+            return "en"
+        try:
+            return UserLanguageStore(engine).get(uid).ui_locale
+        except Exception:
+            return "en"
 
     # ------------------------------------------------------------------
     # Multi-user lifecycle
@@ -1343,15 +1365,13 @@ class DiscordBridgeService:
             non_audio_staged_count = 0
             audio_transcripts: list[tuple[str, str, bool]] = []
             audio_errors: list[tuple[str, str]] = []
+            ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
 
             if len(attachments_list) > MAX_ATTACHMENTS_PER_MESSAGE:
                 try:
                     await rest_client.send_message(
                         channel_id,
-                        content=(
-                            f"⚠️ A mensagem possui {len(attachments_list)} anexos; "
-                            f"apenas os primeiros {MAX_ATTACHMENTS_PER_MESSAGE} serão processados."
-                        ),
+                        content=f"⚠️ {translate('discord.attachment_limit', locale=ui_locale, limit=MAX_ATTACHMENTS_PER_MESSAGE)}",
                         reply_to_message_id=message_id,
                     )
                 except Exception:
@@ -1368,7 +1388,7 @@ class DiscordBridgeService:
 
             total_downloaded_bytes = 0
             for att in attachments_list:
-                raw_filename = str(att.get("filename") or "anexo").strip() or "anexo"
+                raw_filename = str(att.get("filename") or "attachment").strip() or "attachment"
                 content_type = str(att.get("content_type") or "").strip() or None
                 voice_msg = is_discord_voice_message(att, message_flags=message_flags)
                 audio_hint = is_discord_audio_attachment(att, message_flags=message_flags)
@@ -1386,10 +1406,17 @@ class DiscordBridgeService:
                     if media_hint
                     else MAX_TOTAL_ATTACHMENT_BYTES_PER_MESSAGE
                 )
+                per_file_mb = max(1, round(per_file_limit / (1024 * 1024)))
+                total_mb = max(1, round(total_limit / (1024 * 1024)))
                 try:
                     if isinstance(declared_size, int) and declared_size > per_file_limit:
                         raise DiscordAttachmentError(
-                            f"O arquivo `{filename}` ({declared_size} bytes) excede o limite de {per_file_limit} bytes."
+                            translate(
+                                "discord.attachment_too_large",
+                                locale=ui_locale,
+                                filename=filename,
+                                max_mb=per_file_mb,
+                            )
                         )
                     remaining_budget = min(
                         per_file_limit,
@@ -1399,7 +1426,7 @@ class DiscordBridgeService:
                         isinstance(declared_size, int) and declared_size > remaining_budget
                     ):
                         raise DiscordAttachmentError(
-                            f"O arquivo `{filename}` excede o orçamento total de anexos por mensagem ({total_limit} bytes)."
+                            translate("discord.attachment_budget", locale=ui_locale, max_mb=total_mb)
                         )
                     file_bytes = await self._channel_adapter_for(rest_client).fetch_audio(att_url, max_bytes=remaining_budget)
                     total_downloaded_bytes += len(file_bytes)
@@ -1432,7 +1459,7 @@ class DiscordBridgeService:
                             if transcript.strip():
                                 audio_transcripts.append((filename, transcript.strip(), voice_msg))
                             else:
-                                audio_errors.append((filename, "nenhuma fala audível foi detectada no áudio."))
+                                audio_errors.append((filename, translate("discord.voice_inaudible", locale=ui_locale)))
                         except Exception as trans_exc:
                             _LOGGER.warning("Failed transcribing Discord audio %r: %s", filename, trans_exc)
                             audio_errors.append((filename, str(trans_exc)))
@@ -1443,7 +1470,7 @@ class DiscordBridgeService:
                     try:
                         await rest_client.send_message(
                             channel_id,
-                            content=f"⚠️ Não foi possível processar o anexo `{filename}`: {exc}",
+                            content=f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} (`{filename}`: {exc})",
                             reply_to_message_id=message_id,
                         )
                     except Exception:
@@ -1451,7 +1478,7 @@ class DiscordBridgeService:
 
             if audio_errors and not audio_transcripts and not raw_content and non_audio_staged_count == 0:
                 err_lines = [
-                    f"⚠️ Não foi possível transcrever o áudio `{fname}`: {reason}"
+                    f"⚠️ {translate('discord.voice_inaudible', locale=ui_locale)} (`{fname}`: {reason})"
                     for fname, reason in audio_errors
                 ]
                 try:
@@ -1471,6 +1498,7 @@ class DiscordBridgeService:
                 raw_content=raw_content,
                 audio_transcripts=audio_transcripts,
                 audio_errors=audio_errors,
+                locale=ui_locale,
             )
 
             friend_conv = routed_conv
@@ -1509,7 +1537,7 @@ class DiscordBridgeService:
                     try:
                         await rest_client.send_message(
                             channel_id,
-                            content=f"⚠️ Falha ao anexar arquivos na conversa do Orin Friend: {exc}",
+                            content=f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} ({exc})",
                             reply_to_message_id=message_id,
                         )
                     except Exception:
@@ -1618,10 +1646,13 @@ class DiscordBridgeService:
         raw_content: str,
         audio_transcripts: Sequence[tuple[str, str, bool]],
         audio_errors: Sequence[tuple[str, str]] = (),
+        locale: str = "en",
     ) -> str:
         if not audio_transcripts and not audio_errors:
             return raw_content or DEFAULT_ATTACHMENT_ONLY_PROMPT
 
+        norm_locale = normalize_ui_locale(locale)
+        voice_header = translate("discord.voice_header", locale=norm_locale)
         parts: list[str] = []
         if raw_content:
             parts.append(raw_content)
@@ -1629,29 +1660,21 @@ class DiscordBridgeService:
         if audio_transcripts:
             if not raw_content and len(audio_transcripts) == 1:
                 fname, text, is_voice = audio_transcripts[0]
-                header = (
-                    "[Mensagem de voz enviada pelo usuário no Discord — transcrição]:"
-                    if is_voice
-                    else f"[Áudio `{fname}` enviado pelo usuário no Discord — transcrição]:"
-                )
+                header = f"[{voice_header}]" if is_voice else f"[{voice_header} `{fname}`]"
                 parts.append(f"{header}\n{text}")
             elif not raw_content:
-                lines = ["[Mensagens de áudio enviadas pelo usuário no Discord — transcrição]:"]
+                lines = [f"[{voice_header}]"]
                 for idx, (fname, text, is_voice) in enumerate(audio_transcripts, start=1):
-                    kind_lbl = "Mensagem de voz" if is_voice else f"Áudio `{fname}`"
+                    kind_lbl = voice_header.rstrip(":") if is_voice else f"`{fname}`"
                     lines.append(f"{idx}. {kind_lbl}:\n{text}")
                 parts.append("\n\n".join(lines))
             else:
                 for fname, text, is_voice in audio_transcripts:
-                    label = (
-                        "[Transcrição da mensagem de voz anexada]:"
-                        if is_voice
-                        else f"[Transcrição do áudio `{fname}`]:"
-                    )
+                    label = f"[{voice_header}]" if is_voice else f"[{voice_header} `{fname}`]"
                     parts.append(f"{label}\n{text}")
 
         for fname, err_msg in audio_errors:
-            parts.append(f"[Nota: não foi possível transcrever o áudio `{fname}`: {err_msg}]")
+            parts.append(f"[{translate('discord.voice_inaudible', locale=norm_locale)} `{fname}`: {err_msg}]")
 
         composed = "\n\n".join(p for p in parts if p.strip()).strip()
         return composed or DEFAULT_ATTACHMENT_ONLY_PROMPT
@@ -2131,11 +2154,16 @@ class DiscordBridgeService:
         turn_state = str(target_turn.get("state") or conversation_snapshot.get("state") or "").strip().lower()
         delivery_text = cleaned_text
         if not split_discord_markdown(delivery_text) and not outgoing_files:
+            ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
             if turn_state in {"failed", "error"}:
-                err_code = str(target_turn.get("error") or target_turn.get("error_code") or "falha na execução").strip()
-                delivery_text = f"⚠️ Não foi possível concluir o turno do Orin Friend ({err_code})."
+                err_code = str(
+                    target_turn.get("error")
+                    or target_turn.get("error_code")
+                    or translate("discord.execution_failed", locale=ui_locale)
+                ).strip()
+                delivery_text = f"⚠️ {translate('discord.could_not_complete', locale=ui_locale)} ({err_code})"
             elif turn_state != "waiting_user":
-                delivery_text = "✅ Concluído."
+                delivery_text = f"✅ {translate('discord.execution_done', locale=ui_locale)}"
 
         adapter = self._channel_adapter_for(rest_client)
         if delivery_text.strip():
@@ -2730,8 +2758,9 @@ class DiscordBridgeService:
             rest_client=rest_client,
         )
 
-        # Disable components on the original card message and mark `✔ Respondido`
-        resolved_components = build_resolved_decision_components(chosen_label)
+        # Disable components on the original card message and mark answered
+        ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+        resolved_components = build_resolved_decision_components(chosen_label, locale=ui_locale)
         if binding.action_kind == "stop_session":
             watch_id = str(binding.payload.get("watch_id") or "").strip()
             watch_obj = (
@@ -2747,7 +2776,7 @@ class DiscordBridgeService:
                         "state": "cancelled",
                         "pending_block": None,
                     }
-                    existing_embeds = [build_live_progress_embed(cancelled_snap)]
+                    existing_embeds = [build_live_progress_embed(cancelled_snap, locale=ui_locale)]
 
         edited = False
         if channel_id and message_id:
@@ -2867,7 +2896,8 @@ class DiscordBridgeService:
                 except Exception:
                     pass
                 self.watch_coordinator.forget_watch(watch_id)
-            return "Sessão interrompida"
+            ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+            return translate("discord.session_stopped", locale=ui_locale)
 
         if action_kind == "tool_permission":
             decision = str(payload.get("decision") or "allow_once").strip().lower()
@@ -2910,21 +2940,24 @@ class DiscordBridgeService:
             return str(payload.get("label") or label_map.get(decision, "Respondido"))
 
         # action_kind == "ask_user"
+        ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+        answered_word = translate("discord.answered", locale=ui_locale)
+        question_word = translate("discord.question", locale=ui_locale)
         eff_selected = list(selected_values) if selected_values else ([selected_value] if selected_value else [])
         if qa_pairs_override:
             qa_pairs = [(q, a) for q, a in qa_pairs_override if str(a).strip()]
-            chosen_display = " · ".join(a for _, a in qa_pairs) or "Respondido"
-            answer_text = "\n".join(f"{q}: {a}" for q, a in qa_pairs) if len(qa_pairs) > 1 else (qa_pairs[0][1] if qa_pairs else "Confirmado")
-            formatted_in_turn = format_agent_question_answers(qa_pairs)
+            chosen_display = " · ".join(a for _, a in qa_pairs) or answered_word
+            answer_text = "\n".join(f"{q}: {a}" for q, a in qa_pairs) if len(qa_pairs) > 1 else (qa_pairs[0][1] if qa_pairs else answered_word)
+            formatted_in_turn = format_agent_question_answers(qa_pairs, locale=ui_locale)
         else:
             answer_text, chosen_display = self._resolve_binding_selection_texts(payload, eff_selected)
             question_prompt = str(
                 payload.get("question")
                 or payload.get("header")
-                or "Pergunta"
+                or question_word
             ).strip()
             in_turn_selection = chosen_display if chosen_display else answer_text
-            formatted_in_turn = format_agent_question_answers([(question_prompt, in_turn_selection)])
+            formatted_in_turn = format_agent_question_answers([(question_prompt, in_turn_selection)], locale=ui_locale)
 
         conv = await asyncio.to_thread(self.chat_store.get, target_cid, user_id)
         conv_mode = str(conv.get("mode") or "chat").strip().lower() if isinstance(conv, Mapping) else "chat"
@@ -3184,10 +3217,14 @@ class DiscordBridgeService:
         idemp_key = f"discord:ans:{binding_id}"
 
         if self._is_conversation_turn_live(conv, user_id=user_id, conversation_id=target_conversation_id):
+            ui_locale = self._ui_locale_for(user_id)
             live_payload = (
                 formatted_in_turn_answer
                 if formatted_in_turn_answer and formatted_in_turn_answer.strip()
-                else format_agent_question_answers([("Pergunta", answer_text)])
+                else format_agent_question_answers(
+                    [(translate("discord.question", locale=ui_locale), answer_text)],
+                    locale=ui_locale,
+                )
             )
             queued_new_turn_id = ""
             if hasattr(self.chat_application, "enqueue"):
@@ -3808,11 +3845,12 @@ class DiscordBridgeService:
         )
         error_text = str((target_turn or {}).get("error") or (target_turn or {}).get("error_code") or "").strip() or None
 
+        ui_locale = self._ui_locale_for(watch.user_id)
         snapshot: dict[str, Any] = {
             "conversation_id": watch.target_conversation_id,
             "target_conversation_id": watch.target_conversation_id,
             "turn_id": current_turn_id,
-            "title": str(conv.get("title") or "Sessão"),
+            "title": str(conv.get("title") or translate("discord.session", locale=ui_locale)),
             "mode": conv_mode,
             "state": effective_state,
             "project_id": conv.get("project_id"),
@@ -3855,6 +3893,8 @@ class DiscordBridgeService:
                 return existing.binding_id
             runner.stop_bindings_by_watch.pop(watch.watch_id, None)
 
+        ui_locale = await asyncio.to_thread(self._ui_locale_for, watch.user_id)
+        stop_label = "Parar sessão" if normalize_ui_locale(ui_locale) == "pt-BR" else "Stop session"
         binding = await asyncio.to_thread(
             self.discord_store.create_binding,
             watch.user_id,
@@ -3862,7 +3902,7 @@ class DiscordBridgeService:
             target_turn_id=current_turn_id,
             action_kind="stop_session",
             payload={
-                "label": "Parar sessão",
+                "label": stop_label,
                 "watch_id": watch.watch_id,
             },
             discord_channel_id=channel_id,
@@ -3884,6 +3924,8 @@ class DiscordBridgeService:
         rest_client: DiscordRestClient,
         raise_on_error: bool = False,
     ) -> str | None:
+        ui_locale = await asyncio.to_thread(self._ui_locale_for, user_id)
+        is_pt = normalize_ui_locale(ui_locale) == "pt-BR"
         block_kind = str(pending_block.get("kind") or "ask_user").strip().lower()
         bindings: list[DiscordInteractionBinding] = []
 
@@ -3892,9 +3934,9 @@ class DiscordBridgeService:
             req_id = str(req.get("request_id") or "").strip()
             ws_root = str(req.get("_workspace_root") or "").strip() or None
             for decision, label, style in (
-                ("allow_once", "Permitir 1x", 1),
-                ("allow_always", "Sempre permitir", 3),
-                ("deny", "Negar", 4),
+                ("allow_once", translate("discord.button.allow_once", locale=ui_locale), 1),
+                ("allow_always", "Sempre permitir" if is_pt else "Always allow", 3),
+                ("deny", translate("discord.button.deny", locale=ui_locale), 4),
             ):
                 b = await asyncio.to_thread(
                     self.discord_store.create_binding,
@@ -3915,9 +3957,9 @@ class DiscordBridgeService:
 
         elif block_kind in {"plan_approval", "plan_decision"}:
             for decision, label, style in (
-                ("approve", "Aprovar", 3),
-                ("revise", "Pedir ajustes", 2),
-                ("reject", "Rejeitar", 4),
+                ("approve", translate("discord.button.approve", locale=ui_locale), 3),
+                ("revise", "Pedir ajustes" if is_pt else "Request changes", 2),
+                ("reject", translate("discord.button.reject", locale=ui_locale), 4),
             ):
                 b = await asyncio.to_thread(
                     self.discord_store.create_binding,
@@ -4103,7 +4145,7 @@ class DiscordBridgeService:
             "title": session_title,
             "conversation_id": target_conversation_id,
         }
-        embed, components = build_decision_card(prompt_data, bindings)
+        embed, components = build_decision_card(prompt_data, bindings, locale=ui_locale)
         adapter = self._channel_adapter_for(rest_client)
         try:
             msg_id = (

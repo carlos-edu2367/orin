@@ -489,7 +489,7 @@ export function Composer({
   return (
     <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
       {todos && todos.length > 0 && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
-      <div className="composer__surface">
+      <div className="composer__surface orin-glass-composer">
         <label className="visually-hidden" htmlFor="composer-message">Mensagem</label>
         <AttachmentChips items={attachments} onRemove={onRemoveAttachment} />
         {historySearch && (
@@ -663,7 +663,7 @@ export function Composer({
               <>
                 <button
                   type="button"
-                  className="composer__permission-pill composer__permission-mode inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)]/80 px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] transition-colors"
+                  className="composer__permission-pill composer__permission-mode composer__permission-pill--compact"
                   data-testid="code-permission-mode-pill"
                   data-permission-mode={activePermissionMode}
                   aria-label="Modo de permissão do Code"
@@ -728,11 +728,7 @@ export function Composer({
                 aria-label={isLiveVoiceActive ? 'Encerrar Conversa Live (Alt+L)' : 'Iniciar Conversa Live por voz (Alt+L)'}
                 title="Conversa Live Full-Duplex (Alt+L)"
                 onClick={onToggleLiveVoice}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
-                  isLiveVoiceActive
-                    ? 'border-[#7C3AED] bg-[#4C1D95] text-[#F4F2FF]'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--text-primary)] hover:border-[var(--accent-primary)]'
-                }`}
+                className={`composer__live-toggle${isLiveVoiceActive ? ' is-active' : ''}`}
               >
                 <span aria-hidden="true">((•))</span>
                 <span>LIVE</span>

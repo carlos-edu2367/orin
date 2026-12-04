@@ -51,6 +51,7 @@ from agentos.provider_catalog.claude_code import is_claude_cli_bridge_url
 from agentos.provider_catalog.service import ProviderCatalogUnavailable
 from .events import CursorError, InMemoryClientEventStream
 from .conversation_routes import register_conversation_routes
+from .preview_proxy_routes import register_preview_proxy_routes
 from .settings_routes import register_settings_routes
 from .security import (
     AdminRequiredError, AuthenticationError, AuthorizationError, AuthenticatedPrincipal, InMemorySecurityService,
@@ -197,7 +198,7 @@ class CreateConversationRequest(_RequestModel):
     workspace_path: str | None = Field(default=None, max_length=4096)
     workspace_acknowledged_risk: bool = False
     attachments: list[str] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
-    code_mode: str = Field(default="chat", pattern="^(auto|code|chat|friend)$")
+    code_mode: str = Field(default="chat", pattern="^(auto|code|chat|friend|pulse)$")
     permission_mode: str | None = Field(default=None, pattern="^(accept_edits|plan_mode|ask_permissions|full_autonomy|auto|dont_ask|default|acceptEdits|plan|bypassPermissions|dontAsk|manual)$")
     live_mode: bool = False
     effort: str | None = Field(default=None, pattern="^(low|medium|high|xhigh|max|ultra)$")
@@ -299,7 +300,7 @@ class SendConversationMessageRequest(_RequestModel):
     message: str = Field(default="", max_length=16000)
     attachments: list[str] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
     selection: ConversationSelectionRequest | None = None
-    code_mode: str = Field(default="chat", pattern="^(auto|code|chat|friend)$")
+    code_mode: str = Field(default="chat", pattern="^(auto|code|chat|friend|pulse)$")
     permission_mode: str | None = Field(default=None, pattern="^(accept_edits|plan_mode|ask_permissions|full_autonomy|auto|dont_ask|default|acceptEdits|plan|bypassPermissions|dontAsk|manual)$")
     live_mode: bool = False
     effort: str | None = Field(default=None, pattern="^(low|medium|high|xhigh|max|ultra)$")
@@ -482,6 +483,12 @@ class ApiServices:
         verification_reviews: object | None = None,
         memory_consolidation_runner: Callable[[str], Any] | None = None,
         memory_consolidation_state: object | None = None,
+        sandbox_manager: Any | None = None,
+        sandbox_self_test: Any | None = None,
+        preview_servers: Any | None = None,
+        pulse_store: Any | None = None,
+        pulse_soul_sync: Any | None = None,
+        pulse_engine: Any | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -527,6 +534,12 @@ class ApiServices:
         self.verification_reviews = verification_reviews
         self.memory_consolidation_runner = memory_consolidation_runner
         self.memory_consolidation_state = memory_consolidation_state
+        self.sandbox_manager = sandbox_manager
+        self.sandbox_self_test = sandbox_self_test
+        self.preview_servers = preview_servers
+        self.pulse_store = pulse_store
+        self.pulse_soul_sync = pulse_soul_sync
+        self.pulse_engine = pulse_engine
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -643,6 +656,18 @@ def create_app(services: ApiServices) -> FastAPI:
     @app.exception_handler(ApplicationNotFoundError)
     async def not_found_error(_: Request, __: ApplicationNotFoundError) -> JSONResponse:
         return _error(404, "NOT_FOUND", "resource_not_found", retryable=False)
+
+    from agentos.shared_pool.budget import SharedPoolDailyLimitReached
+
+    @app.exception_handler(SharedPoolDailyLimitReached)
+    async def shared_pool_limit_reached(_: Request, exc: SharedPoolDailyLimitReached) -> JSONResponse:
+        return _error(
+            429,
+            "RATE_LIMITED",
+            exc.code,
+            retryable=False,
+            details=exc.to_dict(),
+        )
 
     @app.exception_handler(LookupError)
     async def lookup_error(_: Request, __: LookupError) -> JSONResponse:
@@ -806,17 +831,22 @@ def create_app(services: ApiServices) -> FastAPI:
                 return True
         return False
 
-    def principal_for_websocket(websocket: WebSocket) -> tuple[AuthenticatedPrincipal, str | None]:
+    def principal_for_websocket(
+        websocket: WebSocket,
+        *,
+        expected_purpose: str | None = None,
+    ) -> tuple[AuthenticatedPrincipal, str | None]:
         from .browser_control_routes import WebSocketAuthError
         if getattr(services.security, "requires_loopback_client", False):
             client_host = websocket.client.host if websocket.client is not None else None
             if not _is_loopback_client(client_host):
                 raise WebSocketAuthError(4403, "loopback access is required")
 
+        stream_ticket = (websocket.query_params.get("ticket") or "").strip() or None
         authorization = websocket.headers.get("authorization", "")
         bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None
         chosen_subprotocol: str | None = None
-        if bearer is None:
+        if bearer is None and stream_ticket is None:
             raw_proto = websocket.headers.get("sec-websocket-protocol", "")
             for item in (part.strip() for part in raw_proto.split(",") if part.strip()):
                 if item.startswith("orin.bearer.") and len(item) > len("orin.bearer."):
@@ -841,15 +871,21 @@ def create_app(services: ApiServices) -> FastAPI:
             # Any supplied Origin header (including empty or whitespace-only) must match strictly.
             if not _is_allowed_ws_origin(raw_origin, websocket):
                 raise WebSocketAuthError(4403, "origin not allowed")
-        elif session_cookie and not bearer:
+        elif session_cookie and not bearer and not stream_ticket:
             # Cookie-authenticated WebSockets MUST provide a valid Origin header in every mode.
             raise WebSocketAuthError(4403, "origin required for cookie authentication")
 
         try:
-            principal = services.security.authenticate(
-                bearer_token=bearer,
-                session_id=session_cookie,
-            )
+            if stream_ticket is not None:
+                auth_ticket = getattr(services.security, "authenticate_stream_ticket", None)
+                if not callable(auth_ticket) or not expected_purpose:
+                    raise AuthenticationError("stream ticket authentication unavailable")
+                principal = auth_ticket(stream_ticket, expected_purpose=expected_purpose)
+            else:
+                principal = services.security.authenticate(
+                    bearer_token=bearer,
+                    session_id=session_cookie,
+                )
         except Exception as exc:
             raise WebSocketAuthError(4401, "unauthorized") from exc
         scopes = getattr(principal, "scopes", frozenset())
@@ -995,7 +1031,7 @@ def create_app(services: ApiServices) -> FastAPI:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             cli_options = _cli_options_for(principal, payload.cli)
-            provider = _provider_name(payload.selection.provider)
+            provider = _provider_name(payload.selection.provider, allow_auto=True)
             services.security.check_rate_limit(principal, action="conversation.create", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="conversation.create", resource_id=provider, purpose="conversation.create")
             require_content(payload.message, payload.attachments)
@@ -1262,7 +1298,7 @@ def create_app(services: ApiServices) -> FastAPI:
         principal = principal_for(request, mutable=True)
         project = require_port(services.projects).get(project_id, principal.user_id)
         if project is None: raise ApplicationNotFoundError(project_id)
-        provider = _provider_name(payload.selection.provider)
+        provider = _provider_name(payload.selection.provider, allow_auto=True)
         require_content(payload.message, payload.attachments)
         application = require_port(services.conversation_application)
         conversation_id = application.allocate_conversation_id()  # type: ignore[union-attr]
@@ -1788,7 +1824,30 @@ def create_app(services: ApiServices) -> FastAPI:
     async def send_conversation_message(conversation_id: str, payload: SendConversationMessageRequest, request: Request) -> JSONResponse:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
-            services.security.authorize(principal, action="conversation.send", resource_id=conversation_id, purpose="conversation.send")
+            conv_mode = ""
+            if services.conversation_application is not None and (
+                hasattr(services.conversation_application, "get_header")
+                or hasattr(services.conversation_application, "get")
+            ):
+                try:
+                    conv_hdr = conversation_header(conversation_id, principal)
+                    conv_mode = str(conv_hdr.get("mode") or "").strip().lower()
+                except ApplicationNotFoundError:
+                    conv_mode = ""
+            auth_purpose = "pulse.interact" if conv_mode in {"pulse", "friend"} else "conversation.send"
+            services.security.authorize(
+                principal,
+                action="conversation.send",
+                resource_id=conversation_id,
+                purpose=auth_purpose,
+            )
+            if conv_mode in {"pulse", "friend"} and payload.permission_mode is not None:
+                services.security.authorize(
+                    principal,
+                    action="conversation.send",
+                    resource_id=conversation_id,
+                    purpose="conversation.permission_mode",
+                )
             cli_options = _cli_options_for(principal, payload.cli)
             if payload.cli is not None and payload.cli.trust_workspace:
                 # `orin code --trust` (W6): before the turn is queued, and only for a folder of the person's own that the
@@ -1803,14 +1862,15 @@ def create_app(services: ApiServices) -> FastAPI:
             provider = ""
             model_id = ""
             if payload.selection is not None:
-                provider = _provider_name(payload.selection.provider)
+                provider = _provider_name(payload.selection.provider, allow_auto=True)
                 model_id = payload.selection.model_id
-                if services.provider_catalog is not None:
-                    available = _require_port(services.provider_catalog).list(
-                        ProviderCatalogContext(principal.user_id, "conversation.send"), provider,
-                    )
-                    if not any(_catalog_model_id(item) == model_id for item in available):
-                        raise ApplicationValidationError("model is not authorized for this conversation")
+                if provider != "auto" and str(model_id or "").strip().lower() != "auto":
+                    if services.provider_catalog is not None:
+                        available = _require_port(services.provider_catalog).list(
+                            ProviderCatalogContext(principal.user_id, "conversation.send"), provider,
+                        )
+                        if not any(_catalog_model_id(item) == model_id for item in available):
+                            raise ApplicationValidationError("model is not authorized for this conversation")
             attachments: list[dict[str, object]] = []
             workspace_id = conversation_id
             if payload.attachments:
@@ -2888,8 +2948,18 @@ def create_app(services: ApiServices) -> FastAPI:
             # Approving a server opens a real MCP connection (subprocess launch or HTTP
             # handshake), which is blocking I/O that can take seconds; run it off the
             # event loop so it doesn't stall every other request and open SSE stream.
+            sandbox_runner = (
+                services.sandbox_manager.for_user(principal.user_id)
+                if services.sandbox_manager is not None
+                and services.capabilities.profile_files
+                and services.capabilities.mcp_stdio
+                else None
+            )
             result = _require_port(services.mcp).approve(
-                user_id=principal.user_id, server_id=server_id, secrets=secrets, connect=connector_for(services.mcp_oauth),
+                user_id=principal.user_id,
+                server_id=server_id,
+                secrets=secrets,
+                connect=connector_for(services.mcp_oauth, sandbox_runner=sandbox_runner),
             )
             return JSONResponse(_jsonable(result))
 
@@ -2902,7 +2972,16 @@ def create_app(services: ApiServices) -> FastAPI:
             services.security.check_rate_limit(principal, action="mcp.servers.test", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="mcp.servers.test", resource_id=server_id, purpose="mcp.configure")
             server = _require_port(services.mcp).get(principal.user_id, server_id)
-            result = _require_port(services.mcp).test(principal.user_id, str(server["slug"]), connector_for(services.mcp_oauth))
+            sandbox_runner = (
+                services.sandbox_manager.for_user(principal.user_id)
+                if services.sandbox_manager is not None
+                and services.capabilities.profile_files
+                and services.capabilities.mcp_stdio
+                else None
+            )
+            result = _require_port(services.mcp).test(
+                principal.user_id, str(server["slug"]), connector_for(services.mcp_oauth, sandbox_runner=sandbox_runner)
+            )
             return JSONResponse(_jsonable(result))
 
         return await run_in_threadpool(_sync)
@@ -2974,7 +3053,16 @@ def create_app(services: ApiServices) -> FastAPI:
                     server_id = oauth.complete(
                         user_id=principal.user_id, state=state[:128], code=code[:2048], error=error[:64]
                     )
-                _require_port(services.mcp).activate_after_authorization(principal.user_id, server_id, connector_for(oauth))
+                sandbox_runner = (
+                    services.sandbox_manager.for_user(principal.user_id)
+                    if services.sandbox_manager is not None
+                    and services.capabilities.profile_files
+                    and services.capabilities.mcp_stdio
+                    else None
+                )
+                _require_port(services.mcp).activate_after_authorization(
+                    principal.user_id, server_id, connector_for(oauth, sandbox_runner=sandbox_runner)
+                )
             except McpOAuthCallbackError as failure:
                 return _oauth_page("Não foi possível conectar", str(failure), status_code=400)
             except McpConnectionFailed:
@@ -3778,6 +3866,15 @@ def create_app(services: ApiServices) -> FastAPI:
         events, cursor = services.events.read(principal, stream_id, payload.cursor, services.security.revocation_epoch(principal), payload.maximum_events)
         return JSONResponse({"events": [_event_json(event) for event in events], "cursor": cursor})
 
+    def _authenticate_sse_request(request: Request, *, ticket: str | None, expected_purpose: str) -> AuthenticatedPrincipal:
+        clean_ticket = (ticket or "").strip()
+        if clean_ticket:
+            auth_ticket = getattr(services.security, "authenticate_stream_ticket", None)
+            if not callable(auth_ticket):
+                raise AuthenticationError("stream ticket authentication unavailable")
+            return auth_ticket(clean_ticket, expected_purpose=expected_purpose)
+        return principal_for(request)
+
     @app.get("/v1/events/streams/{stream_id}")
     async def sse(
         stream_id: str,
@@ -3785,6 +3882,7 @@ def create_app(services: ApiServices) -> FastAPI:
         cursor: str | None = None,
         heartbeat_seconds: float = 15.0,
         max_ticks: int | None = None,
+        ticket: str | None = None,
     ) -> StreamingResponse:
         from agentos.events.signal_bus import get_activity_signal_bus
 
@@ -3793,7 +3891,7 @@ def create_app(services: ApiServices) -> FastAPI:
         hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
 
         def _prepare() -> tuple[AuthenticatedPrincipal, list[Any], str, int]:
-            principal = principal_for(request)
+            principal = _authenticate_sse_request(request, ticket=ticket, expected_purpose="sse.stream")
             services.security.authorize(principal, action="events.read", resource_id=stream_id, purpose="events.stream")
             epoch = services.security.revocation_epoch(principal)
             if explicit_cursor is not None:
@@ -3810,6 +3908,16 @@ def create_app(services: ApiServices) -> FastAPI:
 
         principal, initial_events, initial_cursor, initial_gen = await run_in_threadpool(_prepare)
 
+        def _delivery_permitted() -> bool:
+            active_fn = getattr(services.security, "is_credential_active", None)
+            if callable(active_fn) and not bool(active_fn(principal)):
+                return False
+            return bool(
+                services.events.delivery_permitted(
+                    principal, stream_id, services.security.revocation_epoch(principal)
+                )
+            )
+
         async def body() -> Any:
             bus = get_activity_signal_bus()
             user_key = f"user:{principal.user_id}"
@@ -3819,14 +3927,14 @@ def create_app(services: ApiServices) -> FastAPI:
             ticks = 0
             while True:
                 for event in batch:
-                    permitted = await run_in_threadpool(
-                        lambda: services.events.delivery_permitted(
-                            principal, stream_id, services.security.revocation_epoch(principal)
-                        )
-                    )
+                    permitted = await run_in_threadpool(_delivery_permitted)
                     if not permitted:
                         return
                     yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json_dumps(_event_json(event))}\n\n"
+                if ticks > 0:
+                    permitted = await run_in_threadpool(_delivery_permitted)
+                    if not permitted:
+                        return
                 yield f"event: heartbeat\ndata: {json_dumps({'cursor': current_cursor})}\n\n"
                 ticks += 1
                 if max_ticks is not None and ticks >= max_ticks:
@@ -3836,11 +3944,7 @@ def create_app(services: ApiServices) -> FastAPI:
                 await bus.wait(user_key, timeout=hb_timeout, since_generation=last_gen)
                 if await request.is_disconnected():
                     return
-                permitted = await run_in_threadpool(
-                    lambda: services.events.delivery_permitted(
-                        principal, stream_id, services.security.revocation_epoch(principal)
-                    )
-                )
+                permitted = await run_in_threadpool(_delivery_permitted)
                 if not permitted:
                     return
                 last_gen = bus.generation(user_key)
@@ -3865,8 +3969,10 @@ def create_app(services: ApiServices) -> FastAPI:
         request: Request,
         last_activity_id: int | None = None,
         last_lint_report_id: int | None = None,
+        last_pulse_event_id: int | None = None,
         heartbeat_seconds: float = 15.0,
         max_ticks: int | None = None,
+        ticket: str | None = None,
     ) -> StreamingResponse:
         from agentos.api.global_events import initial_global_cursors, poll_global_events_batch
         from agentos.events.signal_bus import get_activity_signal_bus
@@ -3875,9 +3981,11 @@ def create_app(services: ApiServices) -> FastAPI:
             raw: str,
             explicit_act: int | None,
             explicit_lint: int | None,
-        ) -> tuple[int | None, int | None]:
+            explicit_pulse: int | None,
+        ) -> tuple[int | None, int | None, int | None]:
             act_id = explicit_act
             lint_id = explicit_lint
+            pulse_id = explicit_pulse
             clean = raw.strip()
             if clean.startswith("act:") and act_id is None:
                 try:
@@ -3889,16 +3997,22 @@ def create_app(services: ApiServices) -> FastAPI:
                     lint_id = max(0, int(clean[5:]))
                 except ValueError:
                     pass
-            return act_id, lint_id
+            elif clean.startswith("pulse:") and pulse_id is None:
+                try:
+                    pulse_id = max(0, int(clean[6:]))
+                except ValueError:
+                    pass
+            return act_id, lint_id, pulse_id
 
-        eff_act_id, eff_lint_id = _parse_global_last_event_id(
+        eff_act_id, eff_lint_id, eff_pulse_id = _parse_global_last_event_id(
             request.headers.get("last-event-id") or "",
             last_activity_id,
             last_lint_report_id,
+            last_pulse_event_id,
         )
 
         def _prepare_global() -> tuple[AuthenticatedPrincipal, int]:
-            p = principal_for(request)
+            p = _authenticate_sse_request(request, ticket=ticket, expected_purpose="sse.global")
             services.security.authorize(p, action="events.read", resource_id=None, purpose="events.global")
             epoch_fn = getattr(services.security, "revocation_epoch", None)
             epoch = int(epoch_fn(p)) if callable(epoch_fn) else 0
@@ -3908,6 +4022,7 @@ def create_app(services: ApiServices) -> FastAPI:
         hb_timeout = max(0.05, min(float(heartbeat_seconds), 60.0))
         engine = (
             getattr(services, "engine", None)
+            or getattr(getattr(services, "pulse_store", None), "_engine", None)
             or getattr(getattr(services, "conversation_application", None), "_engine", None)
             or getattr(getattr(getattr(services, "conversation_application", None), "store", None), "_engine", None)
             or getattr(getattr(services, "events", None), "_engine", None)
@@ -3921,6 +4036,7 @@ def create_app(services: ApiServices) -> FastAPI:
                     principal.user_id,
                     last_activity_id=eff_act_id,
                     last_lint_report_id=eff_lint_id,
+                    last_pulse_event_id=eff_pulse_id,
                 )
             )
         else:
@@ -3932,6 +4048,20 @@ def create_app(services: ApiServices) -> FastAPI:
                 try:
                     if int(epoch_fn(principal)) != initial_epoch:
                         return False
+                except Exception:
+                    return False
+            if principal.credential_kind == "stream_ticket":
+                try:
+                    active_fn = getattr(services.security, "is_credential_active", None)
+                    if callable(active_fn) and not bool(active_fn(principal)):
+                        return False
+                    services.security.authorize(
+                        principal,
+                        action="events.read",
+                        resource_id=None,
+                        purpose="events.global",
+                    )
+                    return True
                 except Exception:
                     return False
             try:
@@ -3965,6 +4095,7 @@ def create_app(services: ApiServices) -> FastAPI:
                 hb_payload = {
                     "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
                     "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,
+                    "last_pulse_event_id": cursors.last_pulse_event_id if cursors is not None else 0,
                 }
                 yield f"event: heartbeat\ndata: {json_dumps(hb_payload)}\n\n"
                 ticks += 1
@@ -3984,6 +4115,12 @@ def create_app(services: ApiServices) -> FastAPI:
 
     from .auth_routes import register_auth_routes
     register_auth_routes(app, services, principal_for)
+    from .device_routes import register_device_routes
+    register_device_routes(app, services, principal_for)
+    from .invite_routes import register_invite_routes
+    register_invite_routes(app, services, principal_for)
+    from .shared_pool_routes import register_shared_pool_routes
+    register_shared_pool_routes(app, services, principal_for)
     from .files_routes import register_files_routes
     register_files_routes(app, services, principal_for)
     # W7: settings the interface edits (host files: local profile only).
@@ -4015,6 +4152,9 @@ def create_app(services: ApiServices) -> FastAPI:
         conversation_root,
         conversation_workspace_display=conversation_workspace_display,
     )
+    register_preview_proxy_routes(app, services, principal_for)
+    from .pulse_routes import register_pulse_routes
+    register_pulse_routes(app, services, principal_for)
     from .friend_routes import register_friend_routes
     register_friend_routes(app, services, principal_for)
     from .friend_delivery_routes import register_friend_delivery_routes
@@ -4093,7 +4233,7 @@ def create_app(services: ApiServices) -> FastAPI:
     from .pipeline_routes import register_pipeline_routes
     register_pipeline_routes(app, services, principal_for, conversation_root)
     from agentos.live_voice.session import register_live_voice_routes
-    register_live_voice_routes(app, services, principal_for)
+    register_live_voice_routes(app, services, principal_for, principal_for_websocket=principal_for_websocket)
 
     @app.on_event("startup")
     async def _start_quota_poller() -> None:
@@ -4303,9 +4443,9 @@ def _inspect_claude_cli_status() -> dict[str, object]:
     }
 
 
-def _provider_name(value: str) -> str:
+def _provider_name(value: str, *, allow_auto: bool = False) -> str:
     normalized = value.strip().lower()
-    if normalized not in {
+    allowed = {
         "openai",
         "anthropic",
         "openrouter",
@@ -4315,7 +4455,10 @@ def _provider_name(value: str) -> str:
         "nvidia",
         "openai-codex",
         "google-antigravity",
-    }:
+    }
+    if allow_auto:
+        allowed.add("auto")
+    if normalized not in allowed:
         raise ApplicationValidationError("unsupported provider")
     return normalized
 

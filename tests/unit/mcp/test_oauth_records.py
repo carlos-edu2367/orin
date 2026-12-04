@@ -37,7 +37,7 @@ def test_a_client_round_trips_with_its_secret_encrypted(engine, server_id):
     assert records.client(server_id) == _client(server_id)
     with engine.connect() as connection:
         stored = connection.execute(select(mcp_oauth_clients.c.client_secret_ciphertext)).scalar_one()
-    assert stored.startswith("enc:v1:") and "s-1" not in stored
+    assert stored.startswith("enc:v2:") and "s-1" not in stored
 
 
 def test_saving_again_replaces_the_registration(engine, server_id):

@@ -44,6 +44,8 @@ def test_ensure_friend_conversation_is_idempotent_and_returns_persona(tmp_path: 
 
     resp1 = client.post("/v1/conversations/friend/ensure", headers=_AUTH)
     assert resp1.status_code == 200
+    assert resp1.headers.get("deprecation") == "true"
+    assert resp1.headers.get("link") == '</v1/pulses>; rel="successor-version"'
     body1 = resp1.json()
     assert "conversation" in body1
     assert "persona" in body1
@@ -236,7 +238,7 @@ def test_put_friend_persona_customizes_name_nickname_and_look(tmp_path: Path) ->
     assert persona["display_name"] == "Jarvis"
     assert persona["user_nickname"] == "Carlão"
     assert persona["orb_theme"] == "ocean"
-    assert "Seu nome:** Jarvis" in persona["compiled_rubric"]
+    assert "**Name:** Jarvis" in persona["compiled_rubric"]
     assert "Carlão" in persona["compiled_rubric"]
 
     soul = persona_store.soul_file_path("user-1").read_text(encoding="utf-8")
@@ -265,3 +267,55 @@ def test_put_friend_persona_rejects_invalid_identity(tmp_path: Path) -> None:
     ):
         resp = client.put("/v1/friend/persona", headers={**_AUTH, "Idempotency-Key": f"idem-bad-{index}"}, json=body)
         assert resp.status_code in {400, 422}, body
+
+
+def test_put_friend_persona_syncs_primary_pulse_soul_md_and_sha256(tmp_path: Path) -> None:
+    import hashlib
+    from agentos.pulse.soul_sync import PulseSoulSync
+    from agentos.pulse.store import PulseStore
+
+    engine = create_engine("sqlite://", future=True, connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata.create_all(engine)
+    security = InMemorySecurityService()
+    security.add_pat("pat-test", AuthenticatedPrincipal("user-1", "credential-1", frozenset({"api"})))
+
+    chat_store = PostgresChatStore(engine)
+    persona_store = FriendPersonaStore(engine, soul_dir=tmp_path / "friend")
+    soul_sync = PulseSoulSync(profile_files=False, local_user_dir=tmp_path)
+    pulse_store = PulseStore(engine)
+
+    services = ApiServices(
+        security=security,
+        conversation_application=chat_store,
+        friend_persona=persona_store,
+        friend_memory_factory=lambda user_id: PostgresAgentMemoryStore(engine, user_id=user_id),
+        pulse_store=pulse_store,
+        pulse_soul_sync=soul_sync,
+    )
+    client = TestClient(create_app(services))
+
+    resp = client.put(
+        "/v1/friend/persona",
+        headers={**_AUTH, "Idempotency-Key": "idem-m5-soul-sync"},
+        json={
+            "display_name": "Atlas",
+            "user_nickname": "Carlos",
+            "traits": {"humor": 0.77, "candor": 0.88},
+            "style_notes": ["Keep updates crisp and structured"],
+            "orb_theme": "sunset",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+
+    primary = pulse_store.get_primary("user-1")
+    assert primary is not None
+    assert primary.display_name == "Atlas"
+    assert primary.soul_sha256
+
+    disk_soul_path = soul_sync.soul_path("user-1", primary.slug, migrate_legacy=False)
+    assert disk_soul_path.is_file()
+    disk_text = disk_soul_path.read_text(encoding="utf-8")
+    expected_sha = hashlib.sha256(disk_text.encode("utf-8")).hexdigest()
+    assert primary.soul_sha256 == expected_sha
+    assert "display_name: Atlas" in disk_text
+    assert "Keep updates crisp and structured" in disk_text

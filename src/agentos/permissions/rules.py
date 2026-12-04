@@ -22,9 +22,9 @@ _WHEN_INITIATOR_CLAUSE = re.compile(r"\s+when\s+initiator\s*(==|!=)\s*([a-z_]+)\
 _HAS_WHEN = re.compile(r"\bwhen\b", re.IGNORECASE)
 _LEGACY = {"shell": "run_command", "bash": "run_command", "grep": "search_files", "grep_files": "search_files"}
 
-InitiatorKind = Literal["person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory"]
+InitiatorKind = Literal["person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory", "pulse"]
 VALID_INITIATOR_KINDS: frozenset[str] = frozenset({
-    "person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory",
+    "person", "schedule", "handoff", "subagent", "discord", "pipeline", "memory", "pulse",
 })
 
 EDIT_FAMILY: frozenset[str] = frozenset({"edit_file", "write_file", "notebook_edit"})
@@ -53,7 +53,7 @@ class MatchContext:
     workspace_root: Path
     home: Path
     shell: str
-    initiator_kind: InitiatorKind = "person"
+    initiator_kind: InitiatorKind | str = "person"
 
 
 def initiator_clause_matches(rule: PermissionRule, initiator_kind: str) -> bool:

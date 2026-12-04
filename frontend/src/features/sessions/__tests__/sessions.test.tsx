@@ -5,7 +5,7 @@ import { createBrowserApiClient } from '../../../api/client'
 import { WorkspaceNavigation } from '../../projects/WorkspaceNavigation'
 import { PinnedSessionTabs } from '../PinnedSessionTabs'
 import {
-  PINNED_STORAGE_KEY, SESSION_DRAG_TYPE, flushDeleteOnUnload, getSessionStore, pinSession, resetSessionStore, syncSessions, unpinSession,
+  PINNED_STORAGE_KEY, SESSION_DRAG_TYPE, flushDeleteOnUnload, getSessionStore, pinSession, requestDelete, resetSessionStore, syncSessions, unpinSession,
 } from '../sessionStore'
 
 type Call = { method: string; url: string; body: unknown }
@@ -14,6 +14,7 @@ const conversations = [
   { conversation_id: 'c1', title: 'Helpdesk sem assunto', state: 'idle', mode: 'code', permission_mode: 'ask_permissions', updated_at: null },
   { conversation_id: 'c2', title: 'Bot de cobrança', state: 'running', mode: 'chat', permission_mode: 'ask_permissions', updated_at: null },
   { conversation_id: 'friend1', title: 'Orin Friend', state: 'idle', mode: 'friend', permission_mode: 'ask_permissions', updated_at: null },
+  { conversation_id: 'pulse1', title: 'Orin Pulse', state: 'idle', mode: 'pulse', permission_mode: 'ask_permissions', updated_at: null },
 ]
 
 function json(value: unknown, status = 200) {
@@ -273,6 +274,29 @@ describe('session context menu and header tabs', () => {
     renderApp('/')
     await screen.findByText('Bot de cobrança')
     fireEvent.contextMenu(row('friend1'))
+    const menu = await screen.findByTestId('session-context-menu')
+    expect(within(menu).getByText('Apagar').closest('button')).toBeDisabled()
+  })
+
+  it('pulse sessions are protected against deletion in sessionStore and render ◈ in PinnedSessionTabs', async () => {
+    mockApi()
+
+    // Direct store guard: requestDelete refuses mode: 'pulse' (and 'friend') without opening confirmDelete
+    requestDelete({ id: 'pulse1', title: 'Orin Pulse', mode: 'pulse' })
+    expect(getSessionStore().confirmDelete).toBeNull()
+    expect(getSessionStore().toast?.tone).toBe('error')
+
+    // Pinning a pulse session persists mode: 'pulse' and renders ◈ badge in PinnedSessionTabs
+    pinSession({ id: 'pulse1', title: 'Orin Pulse', mode: 'pulse' })
+    renderApp('/')
+    await screen.findByText('Bot de cobrança')
+
+    const pulseTab = screen.getByTestId('session-tab-pulse1')
+    expect(pulseTab).toHaveTextContent('◈')
+    expect(pulseTab).toHaveTextContent('Orin Pulse')
+
+    // Context menu in sidebar disables delete for pulse conversations
+    fireEvent.contextMenu(row('pulse1'))
     const menu = await screen.findByTestId('session-context-menu')
     expect(within(menu).getByText('Apagar').closest('button')).toBeDisabled()
   })

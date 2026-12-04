@@ -1,0 +1,407 @@
+"""Stage-3 (Decide) 7-criterion matrix, contention checks, Quiet Hours, and strict Taint Gate."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Set
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import hashlib
+import re
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .models import DecisionScores, PulseInstance, PulseObjective, ReflectionProposal
+from .store import PulseStore
+
+DEFAULT_DECISION_THRESHOLD = 0.55
+MAX_TOPIC_MODULATION = 0.25
+
+_SCORE_WEIGHTS: dict[str, float] = {
+    "relevance": 0.24,
+    "impact": 0.18,
+    "urgency": 0.14,
+    "confidence": 0.14,
+    "cost_efficiency": 0.10,
+    "user_receptivity": 0.10,
+    "novelty": 0.10,
+}
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9-]+")
+_HHMM_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+_TAINT_SENSITIVE_ACTION_TAGS = frozenset({"network", "mcp", "mutates", "external_write"})
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionOutcome:
+    accepted: bool
+    should_orchestrate: bool
+    target_state: str
+    urgency: str
+    dedupe_key: str
+    scores: DecisionScores
+    composite_score: float
+    tainted: bool
+    skip_reason: str | None = None
+    requires_approval_reason: str | None = None
+    worktree_branch: str | None = None
+
+
+def _utcnow(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(UTC)
+    return now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+
+
+def _clamp01(value: float) -> float:
+    return round(max(0.0, min(1.0, float(value))), 4)
+
+
+def compute_dedupe_key(pulse_id: str, kind: str, title_or_key: str) -> str:
+    """Compute a deterministic 64-char SHA-256 deduplication key scoped to ``(pulse_id, kind, normalized_key)``."""
+    normalized = " ".join(str(title_or_key or "").strip().lower().split())
+    payload = f"{pulse_id}:{str(kind or '').strip().lower()}:{normalized}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:64]
+
+
+def build_pulse_worktree_branch(title_or_slug: str) -> str:
+    """Build a dedicated ``pulse/<slug>`` worktree branch name (never targeting the user's active branch)."""
+    lowered = " ".join(str(title_or_slug or "").strip().lower().split()).replace(" ", "-")
+    slug = _NON_SLUG_RE.sub("-", lowered).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)[:40].strip("-")
+    if not slug:
+        slug = "initiative"
+    return f"pulse/{slug}"
+
+
+def _parse_hhmm(raw: Any) -> int | None:
+    text = str(raw or "").strip()
+    match = _HHMM_RE.fullmatch(text)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def is_in_quiet_hours(quiet_hours: Mapping[str, Any] | None, now: datetime | None = None) -> bool:
+    """Return True when ``now`` falls inside the Pulse's configured ``quiet_hours`` window."""
+    if not isinstance(quiet_hours, Mapping):
+        return False
+    if quiet_hours.get("enabled") is False:
+        return False
+    start_min = _parse_hhmm(quiet_hours.get("start"))
+    end_min = _parse_hhmm(quiet_hours.get("end"))
+    if start_min is None or end_min is None or start_min == end_min:
+        return False
+
+    tz_name = str(quiet_hours.get("timezone") or quiet_hours.get("tz") or "UTC").strip() or "UTC"
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = UTC
+
+    local_now = _utcnow(now).astimezone(tz)
+    cur_min = local_now.hour * 60 + local_now.minute
+    if start_min < end_min:
+        return start_min <= cur_min < end_min
+    # Overnight window (e.g., 22:00 -> 07:00)
+    return cur_min >= start_min or cur_min < end_min
+
+
+def _proposal_action_flags(
+    proposal: ReflectionProposal,
+    *,
+    requires_network: bool = False,
+    requires_mcp: bool = False,
+    mutates: bool = False,
+) -> tuple[bool, bool]:
+    """Return ``(is_mutating, is_network_or_mcp)`` for a proposal and its action schema."""
+    is_mutating = bool(mutates) or proposal.kind == "code_preparation"
+    is_network_or_mcp = bool(requires_network or requires_mcp)
+
+    for action in proposal.actions_schema:
+        if not isinstance(action, Mapping):
+            continue
+        if action.get("mutates") or action.get("requires_mutation") or action.get("external_write"):
+            is_mutating = True
+        if action.get("requires_network") or action.get("requires_mcp"):
+            is_network_or_mcp = True
+        raw_tags = action.get("tags") or action.get("tool_tags") or ()
+        tags = {str(t).strip().lower() for t in raw_tags if str(t).strip()}
+        if tags & {"mutates", "external_write"}:
+            is_mutating = True
+        if tags & {"network", "mcp"}:
+            is_network_or_mcp = True
+        if tags & _TAINT_SENSITIVE_ACTION_TAGS and action.get("kind") == "execute":
+            is_network_or_mcp = True
+
+    return is_mutating, is_network_or_mcp
+
+
+def _compute_scores(
+    proposal: ReflectionProposal,
+    topic_weights: Mapping[str, float],
+) -> DecisionScores:
+    raw = proposal.scores or DecisionScores(
+        relevance=0.65,
+        urgency=0.60 if proposal.urgency == "normal" else (0.90 if proposal.urgency == "immediate" else 0.45),
+        impact=0.65,
+        novelty=0.65,
+        confidence=0.65,
+        user_receptivity=0.65,
+        cost_efficiency=0.70,
+    )
+
+    # Bounded topic-weight modulation ONLY adjusts relevance (clamped to [-0.25, +0.25]),
+    # NEVER modifying autonomy_level or permissions.
+    matched = [
+        float(topic_weights[tag.strip().lower()])
+        for tag in proposal.topic_tags
+        if tag.strip().lower() in topic_weights
+    ]
+    modulation = 0.0
+    if matched:
+        avg_weight = sum(matched) / len(matched)
+        modulation = max(-MAX_TOPIC_MODULATION, min(MAX_TOPIC_MODULATION, avg_weight * MAX_TOPIC_MODULATION))
+
+    relevance = _clamp01(raw.relevance + modulation)
+    impact = _clamp01(raw.impact)
+    urgency = _clamp01(raw.urgency)
+    confidence = _clamp01(raw.confidence)
+    cost_efficiency = _clamp01(raw.cost_efficiency)
+    user_receptivity = _clamp01(raw.user_receptivity)
+    novelty = _clamp01(raw.novelty)
+
+    composite = round(
+        relevance * _SCORE_WEIGHTS["relevance"]
+        + impact * _SCORE_WEIGHTS["impact"]
+        + urgency * _SCORE_WEIGHTS["urgency"]
+        + confidence * _SCORE_WEIGHTS["confidence"]
+        + cost_efficiency * _SCORE_WEIGHTS["cost_efficiency"]
+        + user_receptivity * _SCORE_WEIGHTS["user_receptivity"]
+        + novelty * _SCORE_WEIGHTS["novelty"],
+        4,
+    )
+    return DecisionScores(
+        relevance=relevance,
+        urgency=urgency,
+        impact=impact,
+        novelty=novelty,
+        confidence=confidence,
+        user_receptivity=user_receptivity,
+        cost_efficiency=cost_efficiency,
+        composite=composite,
+    )
+
+
+def evaluate_proposal(
+    store: PulseStore,
+    pulse: PulseInstance,
+    proposal: ReflectionProposal,
+    *,
+    objective: PulseObjective | None = None,
+    autonomy_override: int | None = None,
+    topic_weights: Mapping[str, float] | None = None,
+    now: datetime | None = None,
+    active_code_project_ids: Set[str] = frozenset(),
+    quota_constrained: bool = False,
+    threshold: float = DEFAULT_DECISION_THRESHOLD,
+    requires_network: bool = False,
+    requires_mcp: bool = False,
+    mutates: bool = False,
+) -> DecisionOutcome:
+    """Evaluate a reflection proposal against the 7-criterion matrix, contention, Quiet Hours, and Taint Gate."""
+    utc_now = _utcnow(now)
+    weights = topic_weights or {}
+    scores = _compute_scores(proposal, weights)
+    composite = scores.composite
+    is_tainted = bool(proposal.tainted)
+    dedupe_source = proposal.dedupe_key.strip() or proposal.title
+    dedupe_key = compute_dedupe_key(pulse.pulse_id, proposal.kind, dedupe_source)
+
+    def _skip(reason: str) -> DecisionOutcome:
+        store.emit_event(
+            pulse.user_id,
+            pulse.pulse_id,
+            "pulse.cycle.skipped",
+            {
+                "reason": reason,
+                "proposal_title": proposal.title,
+                "proposal_kind": proposal.kind,
+                "composite_score": composite,
+                "tainted": is_tainted,
+            },
+            created_at=utc_now,
+        )
+        return DecisionOutcome(
+            accepted=False,
+            should_orchestrate=False,
+            target_state="skipped",
+            urgency=proposal.urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=is_tainted,
+            skip_reason=reason,
+        )
+
+    # 1) Autonomy level 0: strictly reactive (objective autonomy_override takes precedence).
+    effective_override = (
+        int(objective.autonomy_override)
+        if (objective is not None and objective.autonomy_override is not None)
+        else (int(autonomy_override) if autonomy_override is not None else None)
+    )
+    autonomy = effective_override if effective_override is not None else int(pulse.autonomy_level)
+    if autonomy <= 0:
+        return _skip("autonomy_reactive")
+
+    # 2) Contention gates: quota constrained or active Orin Code turn on same project.
+    if quota_constrained:
+        return _skip("quota_constrained")
+    if proposal.project_id and proposal.project_id in active_code_project_ids:
+        return _skip("contention_active_code")
+
+    # 3) 7-day deduplication window.
+    if store.has_recent_dedupe_key(pulse.pulse_id, dedupe_key, within_days=7, now=utc_now):
+        return _skip("duplicate_recent")
+
+    # 4) Anti-noise composite score threshold.
+    if composite < float(threshold):
+        return _skip("below_threshold")
+
+    # 5) Quiet Hours conversion (non-immediate -> digest).
+    effective_urgency = str(proposal.urgency or "normal").strip().lower()
+    if effective_urgency not in {"immediate", "normal", "digest"}:
+        effective_urgency = "normal"
+    if is_in_quiet_hours(pulse.quiet_hours, utc_now) and effective_urgency != "immediate":
+        effective_urgency = "digest"
+
+    is_mutating, is_network_or_mcp = _proposal_action_flags(
+        proposal,
+        requires_network=requires_network,
+        requires_mcp=requires_mcp,
+        mutates=mutates,
+    )
+
+    # 6) Strict Taint Gate: tainted inputs NEVER auto-execute network/mcp/mutating actions
+    #    (even at Level 2) and NEVER auto-execute at Level 3/4.
+    if is_tainted and (autonomy >= 3 or is_mutating or is_network_or_mcp):
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=False,
+            target_state="awaiting_approval",
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=True,
+            requires_approval_reason="tainted_untrusted_content",
+        )
+
+    # 7) Autonomy tiers 1..4
+    if autonomy == 1:
+        target_state = "awaiting_approval" if (is_mutating or is_network_or_mcp or is_tainted) else "ready"
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=False,
+            target_state=target_state,
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=is_tainted,
+            requires_approval_reason="autonomy_level_1" if target_state == "awaiting_approval" else None,
+        )
+
+    if autonomy == 2:
+        if is_mutating:
+            return DecisionOutcome(
+                accepted=True,
+                should_orchestrate=False,
+                target_state="awaiting_approval",
+                urgency=effective_urgency,
+                dedupe_key=dedupe_key,
+                scores=scores,
+                composite_score=composite,
+                tainted=is_tainted,
+                requires_approval_reason="mutation_requires_approval",
+            )
+        if is_tainted:
+            return DecisionOutcome(
+                accepted=True,
+                should_orchestrate=False,
+                target_state="ready",
+                urgency=effective_urgency,
+                dedupe_key=dedupe_key,
+                scores=scores,
+                composite_score=composite,
+                tainted=True,
+            )
+        can_auto_read = (
+            proposal.kind in {"discovery", "investigation", "blocked_followup"}
+            and effective_urgency != "digest"
+        )
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=can_auto_read,
+            target_state="running" if can_auto_read else "ready",
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=False,
+        )
+
+    # Autonomy >= 3 and guaranteed not tainted here.
+    if proposal.kind == "code_preparation":
+        if effective_urgency == "digest":
+            return DecisionOutcome(
+                accepted=True,
+                should_orchestrate=False,
+                target_state="awaiting_approval",
+                urgency=effective_urgency,
+                dedupe_key=dedupe_key,
+                scores=scores,
+                composite_score=composite,
+                tainted=False,
+                worktree_branch=build_pulse_worktree_branch(proposal.title),
+            )
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=True,
+            target_state="running",
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=False,
+            worktree_branch=build_pulse_worktree_branch(proposal.title),
+        )
+
+    can_auto_orchestrate = (
+        proposal.kind in {"discovery", "investigation", "blocked_followup"}
+        and effective_urgency != "digest"
+    )
+    return DecisionOutcome(
+        accepted=True,
+        should_orchestrate=can_auto_orchestrate,
+        target_state="running" if can_auto_orchestrate else "ready",
+        urgency=effective_urgency,
+        dedupe_key=dedupe_key,
+        scores=scores,
+        composite_score=composite,
+        tainted=False,
+    )
+
+
+__all__ = [
+    "DEFAULT_DECISION_THRESHOLD",
+    "DecisionOutcome",
+    "MAX_TOPIC_MODULATION",
+    "build_pulse_worktree_branch",
+    "compute_dedupe_key",
+    "evaluate_proposal",
+    "is_in_quiet_hours",
+]

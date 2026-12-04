@@ -59,11 +59,12 @@ class _LocalSupervisor:
 class LocalTerminalAdapter(ReferenceTerminalAdapter):
     """Operational local adapter; all host process details stay inside this module."""
 
-    def __init__(self, cwd_resolver: LocalWorkspaceCwdResolver | None, *, secret_resolver=None, environment_allowlist: tuple[str, ...] = (), allowed_executables: tuple[str, ...] | None = None) -> None:
+    def __init__(self, cwd_resolver: LocalWorkspaceCwdResolver | None, *, secret_resolver=None, environment_allowlist: tuple[str, ...] = (), allowed_executables: tuple[str, ...] | None = None, sandbox_runner=None) -> None:
         super().__init__()
         self.cwd_resolver = cwd_resolver
         self.secret_resolver = secret_resolver or (lambda _reference: {})
         self.environment_allowlist = frozenset(environment_allowlist)
+        self.sandbox_runner = sandbox_runner
         # The local adapter is still an explicit worker boundary: shell
         # parsing is disabled and only named executables may be launched.
         # The interpreter is retained for the adapter's isolated unit tests;
@@ -118,16 +119,39 @@ class LocalTerminalAdapter(ReferenceTerminalAdapter):
         if isinstance(accepted, TerminalError):
             return accepted
         try:
-            process = subprocess.Popen(
-                argv,
-                cwd=physical_cwd,
-                env=self._environment(tuple(str(ref) for ref in request.command.environment_refs)),
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                shell=False,
-                start_new_session=True,
-            )
+            env = self._environment(tuple(str(ref) for ref in request.command.environment_refs))
+            if self.sandbox_runner is not None:
+                from pathlib import Path
+                from agentos.sandbox import SandboxSpawnSpec
+
+                sandbox_user_id = str(
+                    getattr(self.sandbox_runner, "user_id", None)
+                    or getattr(request.command.context, "user_id", None)
+                    or "unknown"
+                )
+                spec = SandboxSpawnSpec(
+                    user_id=sandbox_user_id,
+                    argv=tuple(argv),
+                    cwd_host=Path(physical_cwd),
+                    env=env,
+                )
+                process = self.sandbox_runner.spawn(
+                    spec,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            else:
+                process = subprocess.Popen(
+                    argv,
+                    cwd=physical_cwd,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    shell=False,
+                    start_new_session=True,
+                )
         except (OSError, ValueError):
             session = self._sessions[str(request.command.session_id)]
             state = session.commands[str(request.command.command_id)]

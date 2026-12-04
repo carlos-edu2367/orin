@@ -210,15 +210,17 @@ class McpServerService:
                 if config.tool_allowlist is not None:
                     allowset = frozenset(config.tool_allowlist)
                     tool_rows = [item for item in tool_rows if str(item["name"]) in allowset]
-                secrets = self._decrypt_secrets(row["secrets_ciphertext"])
+                secrets = self._decrypt_secrets(row["secrets_ciphertext"], user_id=user_id)
                 bundles.append((config, tuple(row_to_tool(item) for item in tool_rows), secrets))
         return bundles
 
     @staticmethod
-    def _decrypt_secrets(ciphertext: str | None) -> dict[str, str]:
+    def _decrypt_secrets(ciphertext: str | None, *, user_id: str | None = None) -> dict[str, str]:
         if not ciphertext:
             return {}
-        raw = json.loads(_cipher().decrypt(str(ciphertext)))
+        cipher = _cipher()
+        decrypted = cipher.for_user(user_id).decrypt(str(ciphertext)) if user_id else cipher.decrypt(str(ciphertext))
+        raw = json.loads(decrypted)
         return {str(key): str(value) for key, value in raw.items()}
 
     @staticmethod
@@ -395,7 +397,7 @@ class McpServerService:
 
         merged_secret_names = list(validate_mcp_secret_names((*config.secret_names, *cleaned_secrets.keys())))
         auth_kind = McpAuthKind.STATIC.value if (cleaned_secrets or merged_secret_names) else config.auth_kind.value
-        ciphertext = _cipher().encrypt(json.dumps(dict(cleaned_secrets)))
+        ciphertext = _cipher().for_user(user_id).encrypt(json.dumps(dict(cleaned_secrets)))
         now = _now()
         with self.engine.begin() as connection:
             self._replace_tools(connection, server_id, tools, now, tool_allowlist=config.tool_allowlist)
@@ -477,7 +479,7 @@ class McpServerService:
         server_id = str(row["server_id"])
         config = row_to_config(row)
         self._require_transport(config.transport)
-        secrets = self._decrypt_secrets(row["secrets_ciphertext"])
+        secrets = self._decrypt_secrets(row["secrets_ciphertext"], user_id=user_id)
         try:
             protocol_version, tools = connect(config, secrets)
         except Exception as error:

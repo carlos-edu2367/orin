@@ -68,34 +68,34 @@ class DiscordFileAttachment:
 def validate_discord_attachment_url(url: str) -> str:
     """Strictly validate that an attachment URL uses HTTPS and points to Discord's official CDN hosts."""
     if not isinstance(url, str) or not url.strip():
-        raise DiscordAttachmentError("URL de anexo vazia ou inválida.")
+        raise DiscordAttachmentError("Attachment URL is empty or invalid.")
     cleaned = url.strip()
     try:
         parsed = urlsplit(cleaned)
     except Exception as exc:
-        raise DiscordAttachmentError(f"URL de anexo malformada: {cleaned!r}") from exc
+        raise DiscordAttachmentError(f"Malformed attachment URL: {cleaned!r}") from exc
 
     scheme = (parsed.scheme or "").lower()
     if scheme != "https":
         raise DiscordAttachmentError(
-            f"Esquema de URL não permitido para anexo do Discord ({scheme!r}); apenas 'https' é aceito."
+            f"Disallowed URL scheme for Discord attachment ({scheme!r}); only 'https' is accepted."
         )
     if parsed.username is not None or parsed.password is not None:
-        raise DiscordAttachmentError("Credenciais embutidas na URL do anexo não são permitidas.")
+        raise DiscordAttachmentError("Embedded credentials in attachment URL are not allowed.")
     try:
         port = parsed.port
     except ValueError as exc:
-        raise DiscordAttachmentError("Porta inválida na URL do anexo.") from exc
+        raise DiscordAttachmentError("Invalid port in attachment URL.") from exc
     if port not in (None, 443):
-        raise DiscordAttachmentError(f"Porta não permitida na URL do anexo: {port}")
+        raise DiscordAttachmentError(f"Disallowed port in attachment URL: {port}")
 
     hostname = (parsed.hostname or "").lower().rstrip(".")
     if hostname not in ALLOWED_DISCORD_ATTACHMENT_HOSTS:
         raise DiscordAttachmentError(
-            f"Host de anexo não autorizado ({hostname!r}); permitido apenas {sorted(ALLOWED_DISCORD_ATTACHMENT_HOSTS)}."
+            f"Unauthorized attachment host ({hostname!r}); only {sorted(ALLOWED_DISCORD_ATTACHMENT_HOSTS)} are allowed."
         )
     if not parsed.path or parsed.path == "/":
-        raise DiscordAttachmentError("Caminho de anexo inválido na CDN do Discord.")
+        raise DiscordAttachmentError("Invalid attachment path on Discord CDN.")
     return cleaned
 
 
@@ -109,7 +109,7 @@ def _normalize_outgoing_files(
         if isinstance(item, DiscordFileAttachment):
             normalized.append(item)
         elif isinstance(item, Mapping):
-            filename = str(item.get("filename") or item.get("name") or "arquivo").strip() or "arquivo"
+            filename = str(item.get("filename") or item.get("name") or "file").strip() or "file"
             raw_bytes = item.get("content") if "content" in item else item.get("bytes")
             if isinstance(raw_bytes, str):
                 data = raw_bytes.encode("utf-8")
@@ -466,11 +466,15 @@ class DiscordRestClient:
         url: str,
         *,
         max_bytes: int = MAX_UPLOAD_BYTES,
+        locale: str = "en",
     ) -> bytes:
         """Download a Discord attachment with strict anti-SSRF host validation and streaming size cap."""
+        from agentos.i18n.messages import translate
+
         if isinstance(max_bytes, bool) or int(max_bytes) <= 0:
             raise ValueError("max_bytes must be a positive integer")
         limit = int(max_bytes)
+        max_mb = max(1, round(limit / (1024 * 1024)))
         current_url = validate_discord_attachment_url(url)
         client = self._ensure_client()
 
@@ -484,14 +488,14 @@ class DiscordRestClient:
                 if response.status_code in {301, 302, 303, 307, 308}:
                     location = response.headers.get("Location")
                     if not location:
-                        raise DiscordAttachmentError("Redirecionamento de anexo sem cabeçalho Location.")
+                        raise DiscordAttachmentError("Attachment redirect missing Location header.")
                     next_url = urljoin(current_url, location)
                     current_url = validate_discord_attachment_url(next_url)
                     continue
 
                 if response.status_code != 200:
                     raise DiscordAttachmentError(
-                        f"Falha ao baixar anexo da CDN do Discord (HTTP {response.status_code})."
+                        f"Failed to download attachment from Discord CDN (HTTP {response.status_code})."
                     )
 
                 content_length = response.headers.get("Content-Length")
@@ -502,7 +506,7 @@ class DiscordRestClient:
                         declared_size = None
                     if declared_size is not None and declared_size > limit:
                         raise DiscordAttachmentError(
-                            f"Anexo excede o limite de {limit} bytes (Content-Length: {declared_size})."
+                            translate("discord.attachment_budget", locale=locale, max_mb=max_mb)
                         )
 
                 buffer = bytearray()
@@ -511,15 +515,15 @@ class DiscordRestClient:
                         continue
                     if len(buffer) + len(chunk) > limit:
                         raise DiscordAttachmentError(
-                            f"Anexo excede o limite máximo permitido de {limit} bytes."
+                            translate("discord.attachment_budget", locale=locale, max_mb=max_mb)
                         )
                     buffer.extend(chunk)
 
                 if not buffer:
-                    raise DiscordAttachmentError("O anexo baixado está vazio.")
+                    raise DiscordAttachmentError("Downloaded attachment is empty.")
                 return bytes(buffer)
 
-        raise DiscordAttachmentError("Número máximo de redirecionamentos excedido ao baixar anexo.")
+        raise DiscordAttachmentError("Maximum redirects exceeded while downloading attachment.")
 
 
 __all__ = [

@@ -607,8 +607,14 @@ def register_browser_control_routes(
         if principal_for_websocket is None:
             await websocket.close(code=4401, reason="websocket authentication unavailable")
             return
+        def _call_ws_auth():
+            try:
+                return principal_for_websocket(websocket, expected_purpose="ws.browser")
+            except TypeError:
+                return principal_for_websocket(websocket)
+
         try:
-            auth_result = await run_in_threadpool(principal_for_websocket, websocket)
+            auth_result = await run_in_threadpool(_call_ws_auth)
         except WebSocketAuthError as exc:
             await websocket.close(code=exc.code, reason=exc.reason)
             return
@@ -620,6 +626,21 @@ def register_browser_control_routes(
             principal, chosen_subprotocol = auth_result
         else:
             principal, chosen_subprotocol = auth_result, None
+
+        security = getattr(services, "security", None)
+        if security is not None and callable(getattr(security, "authorize", None)):
+            try:
+                await run_in_threadpool(
+                    lambda: security.authorize(
+                        principal,
+                        action="browser.screen",
+                        resource_id=conversation_id,
+                        purpose="ws.browser",
+                    )
+                )
+            except Exception:
+                await websocket.close(code=4403, reason="forbidden")
+                return
 
         try:
             engine = await run_in_threadpool(

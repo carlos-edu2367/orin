@@ -12,8 +12,14 @@ import {
   MediaModelsSetting,
 } from '../../src/features/providers/MediaModelsSetting';
 import {
-  FriendSoulDrawer,
-} from '../../src/features/conversations/FriendSoulDrawer';
+  PulseStudioDrawer,
+} from '../../src/features/pulse/PulseStudioDrawer';
+import {
+  PulseLiveContext,
+  type PulseLiveContextValue,
+} from '../../src/features/pulse/PulseLiveContext';
+import * as PulsesApi from '../../src/api/pulses';
+import type { PulseInstance, PulseMemoryEntry } from '../../src/api/pulses';
 import {
   LiveVoiceStage,
   LONG_FORM_MIC_CONSTRAINTS,
@@ -50,7 +56,6 @@ import {
 } from '../../src/features/conversations/CodeSessionLiveCard';
 import {
   sendConversationMessage,
-  type FriendMemoryEntry,
   type FriendPersonaState,
   type LiveVoiceServerEvent,
   type LiveVoiceSocketConfig,
@@ -59,7 +64,11 @@ import type { ApiClient } from '../../src/api/client';
 import * as ConversationsApi from '../../src/api/conversations';
 import * as LiveVoiceApi from '../../src/api/liveVoice';
 import * as ChatPageModule from '../../src/features/conversations/ChatPage';
-import { useLiveVoice } from '../../src/features/conversations/live/useLiveVoice';
+import {
+  resolveBrowserRecognitionLocale,
+  resolveVoiceSocketLanguage,
+  useLiveVoice,
+} from '../../src/features/conversations/live/useLiveVoice';
 import {
   matchWakeWord,
   phoneticSkeletonPtBr,
@@ -94,110 +103,266 @@ const SAMPLE_PERSONA: FriendPersonaState = {
   orb_theme: 'aurora',
 };
 
-const SAMPLE_MEMORIES: FriendMemoryEntry[] = [
+const SAMPLE_PULSE: PulseInstance = {
+  pulse_id: 'pulse-primary-1',
+  user_id: 'local-user',
+  slug: 'primary',
+  is_primary: true,
+  display_name: 'Orin',
+  user_nickname: 'Carlos',
+  response_language: 'pt-BR',
+  template_id: null,
+  role_summary: 'Companheiro principal de engenharia',
+  status: 'active',
+  autonomy_level: 2,
+  mascot_family: 'orb',
+  mascot_preset: 'aura',
+  mascot_config: {},
+  traits: SAMPLE_PERSONA.traits,
+  bond_stage: 'close_friend',
+  affinity_score: 68.5,
+  current_mood: 'animado e focado',
+  style_notes: SAMPLE_PERSONA.style_notes,
+  interaction_count: 14,
+  scoped_project_ids: [],
+  reflection_provider: null,
+  reflection_model_id: null,
+  daily_token_budget: 250_000,
+  tokens_used_today: 12_000,
+  check_interval_minutes: 30,
+  deep_reflect_hours: 6,
+  quiet_hours: null,
+  primary_conversation_id: 'pulse-conv-1',
+  pending_initiatives_count: 3,
+  active_objectives_count: 2,
+  suggested_objectives_count: 1,
+  created_at: '2026-10-20T10:00:00Z',
+  updated_at: '2026-10-27T15:00:00Z',
+};
+
+const SAMPLE_PULSE_MEMORIES: PulseMemoryEntry[] = [
   {
     id: 'mem-1',
+    memory_id: 'mem-1',
     kind: 'inside_joke',
+    fact: 'Nunca confie num regex escrito às 3h da manhã',
     content: 'Nunca confie num regex escrito às 3h da manhã',
+    salience: 0.9,
     importance: 0.9,
     emotion_tag: 'humor',
     created_at: '2026-10-25T10:00:00Z',
   },
   {
     id: 'mem-2',
+    memory_id: 'mem-2',
     kind: 'milestone',
+    fact: 'Lançou o Orin Code v2 em produção sem downtime',
     content: 'Lançou o Orin Code v2 em produção sem downtime',
+    salience: 0.95,
     importance: 0.95,
     emotion_tag: 'orgulho',
     created_at: '2026-10-26T18:30:00Z',
   },
 ];
 
-describe('1. WorkspaceNavigation — Orin Friend Fixado', () => {
-  it('renderiza o item fixado "◈ Orin Friend" no topo da barra lateral e aciona onOpenOrinFriend', () => {
-    const onOpenOrinFriend = vi.fn();
+function makePulseLiveContext(pulse: PulseInstance | null): PulseLiveContextValue {
+  const pulses = pulse ? [pulse] : [];
+  const totalPendingCount = pulses.reduce(
+    (sum, item) => sum + (item.pending_initiatives_count ?? 0),
+    0,
+  );
+  return {
+    pulses,
+    primaryPulse: pulse,
+    totalPendingCount,
+    loading: false,
+    refreshPulses: vi.fn().mockResolvedValue(undefined),
+    upsertPulseLocal: vi.fn(),
+    removePulseLocal: vi.fn(),
+  };
+}
+
+describe('1. WorkspaceNavigation — Pulse Link (/pulse), PulseAvatar e Badge de Iniciativas', () => {
+  it('renderiza sidebar-pulse-link (/pulse) com <PulseAvatar /> e sidebar-pulse-badge quando pending_initiatives_count > 0', () => {
+    render(
+      <MemoryRouter initialEntries={['/pulse']}>
+        <PulseLiveContext.Provider value={makePulseLiveContext(SAMPLE_PULSE)}>
+          <WorkspaceNavigation />
+        </PulseLiveContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const pulseLink = screen.getByTestId('sidebar-pulse-link');
+    expect(pulseLink).toBeTruthy();
+    expect(pulseLink.getAttribute('href')).toBe('/pulse');
+    expect(pulseLink.querySelector('.pulse-avatar')).toBeTruthy();
+
+    const badge = screen.getByTestId('sidebar-pulse-badge');
+    expect(badge.textContent).toBe('3');
+  });
+
+  it('oculta sidebar-pulse-badge quando pending_initiatives_count === 0', () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <PulseLiveContext.Provider
+          value={makePulseLiveContext({ ...SAMPLE_PULSE, pending_initiatives_count: 0 })}
+        >
+          <WorkspaceNavigation />
+        </PulseLiveContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const pulseLink = screen.getByTestId('sidebar-pulse-link');
+    expect(pulseLink.getAttribute('href')).toBe('/pulse');
+    expect(pulseLink.querySelector('.pulse-avatar')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-pulse-badge')).toBeNull();
+  });
+});
+
+describe('2. PulseStudioDrawer — identidade, personalidade, piso de sinceridade, SOUL.md, memórias e voz', () => {
+  it('personaliza nome, apelido, família/preset, personalidade, mantém o piso de sinceridade, sincroniza SOUL.md, esquece memórias e inicia voz', async () => {
+    const fakeClient = {
+      request: vi.fn().mockResolvedValue({ items: [] }),
+      createMutationIntent: () => ({ idempotencyKey: 'k-pulse-studio' }),
+    } as unknown as ApiClient;
+
+    vi.spyOn(PulsesApi, 'getPulse').mockResolvedValue({
+      pulse: SAMPLE_PULSE,
+      objectives: [],
+      budget: null,
+      soul_sync: null,
+      audit_events: [],
+    });
+    vi.spyOn(PulsesApi, 'getPulseSoul').mockResolvedValue({
+      pulse_id: SAMPLE_PULSE.pulse_id,
+      path: SAMPLE_PERSONA.soul_markdown_path ?? 'C:/Users/User/.orin/friend/SOUL.md',
+      sha256: 'abc123',
+      content: '# SOUL\nOrin',
+    });
+    vi.spyOn(PulsesApi, 'listPulseMemories').mockResolvedValue({
+      pulse_id: SAMPLE_PULSE.pulse_id,
+      items: SAMPLE_PULSE_MEMORIES,
+      memories: SAMPLE_PULSE_MEMORIES,
+    });
+    const updatePulseSpy = vi.spyOn(PulsesApi, 'updatePulse').mockImplementation(async (_c, _id, payload) => ({
+      ...SAMPLE_PULSE,
+      display_name: payload.display_name ?? SAMPLE_PULSE.display_name,
+      user_nickname: payload.user_nickname ?? SAMPLE_PULSE.user_nickname,
+      mascot_family: payload.mascot_family ?? SAMPLE_PULSE.mascot_family,
+      mascot_preset: payload.mascot_preset ?? SAMPLE_PULSE.mascot_preset,
+      traits: { ...SAMPLE_PULSE.traits, ...(payload.traits ?? {}) },
+    }));
+    const syncSoulSpy = vi.spyOn(PulsesApi, 'syncPulseSoul').mockResolvedValue(SAMPLE_PULSE);
+    const deleteMemorySpy = vi.spyOn(PulsesApi, 'deletePulseMemory').mockResolvedValue({
+      pulse_id: SAMPLE_PULSE.pulse_id,
+      memory_id: 'mem-1',
+      deleted: true,
+    });
+    const onPulseUpdated = vi.fn();
+    const onStartVoice = vi.fn();
 
     render(
       <MemoryRouter>
-        <WorkspaceNavigation
-          onOpenOrinFriend={onOpenOrinFriend}
-          isOrinFriendActive={true}
-          friendBondStage="close_friend"
+        <PulseStudioDrawer
+          isOpen={true}
+          client={fakeClient}
+          pulse={SAMPLE_PULSE}
+          onClose={vi.fn()}
+          onPulseUpdated={onPulseUpdated}
+          onStartVoice={onStartVoice}
         />
       </MemoryRouter>,
     );
 
-    const friendButton = screen.getByTestId('sidebar-orin-friend-button');
-    expect(friendButton).toBeTruthy();
-    expect(friendButton.textContent).toContain('Orin Friend');
+    expect(screen.getByTestId('pulse-studio-drawer')).toBeTruthy();
+    expect(screen.getByTestId('pulse-studio-bond-badge')).toBeTruthy();
+    expect((screen.getByTestId('pulse-studio-name-input') as HTMLInputElement).value).toBe('Orin');
+    expect((screen.getByTestId('pulse-studio-nickname-input') as HTMLInputElement).value).toBe('Carlos');
 
-    fireEvent.click(friendButton);
-    expect(onOpenOrinFriend).toHaveBeenCalledTimes(1);
-  });
-});
+    // Altera nome e avatar na aba Identity
+    fireEvent.change(screen.getByTestId('pulse-studio-name-input'), { target: { value: 'Jarvis' } });
+    fireEvent.click(screen.getByTestId('pulse-studio-family-mascot'));
+    fireEvent.click(screen.getByTestId('pulse-studio-preset-spark_spirit'));
 
-describe('2. FriendSoulDrawer — nome, aparência, personalidade e memórias', () => {
-  it('personaliza nome, apelido, tema e preset, mantém o piso de sinceridade, sincroniza SOUL.md e esquece memórias', async () => {
-    const onUpdatePersona = vi.fn().mockResolvedValue(SAMPLE_PERSONA);
-    const onSyncSoul = vi.fn().mockResolvedValue(SAMPLE_PERSONA);
-    const onDeleteMemory = vi.fn().mockResolvedValue(undefined);
+    // Aba Personality: aplica preset playful e tenta reduzir candor abaixo do piso 0.50
+    fireEvent.click(screen.getByTestId('pulse-studio-tab-personality'));
+    fireEvent.click(screen.getByTestId('pulse-preset-playful'));
+    fireEvent.change(screen.getByTestId('pulse-trait-slider-candor'), { target: { value: '0.20' } });
 
-    render(
-      <FriendSoulDrawer
-        isOpen={true}
-        persona={SAMPLE_PERSONA}
-        memories={SAMPLE_MEMORIES}
-        onClose={vi.fn()}
-        onUpdatePersona={onUpdatePersona}
-        onSyncSoul={onSyncSoul}
-        onDeleteMemory={onDeleteMemory}
-      />,
-    );
-
-    expect(screen.getByTestId('friend-bond-stage').textContent).toBe('Amigo próximo');
-    expect(screen.getByTestId('friend-affinity-score').textContent).toContain('69%');
-    expect((screen.getByTestId('friend-mood-input') as HTMLInputElement).value).toBe('animado e focado');
-    expect((screen.getByTestId('friend-nickname-input') as HTMLInputElement).value).toBe('Carlos');
-
-    // Nada mudou ainda: salvar fica desabilitado.
-    expect((screen.getByTestId('save-friend-persona-button') as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.change(screen.getByTestId('friend-name-input'), { target: { value: 'Jarvis' } });
-    fireEvent.click(screen.getByTestId('friend-theme-ocean'));
-    fireEvent.click(screen.getByTestId('friend-preset-animado'));
-    expect(screen.getByTestId('friend-preset-animado').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Jarvis');
-
-    // O ajuste fino não deixa a sinceridade passar abaixo do piso 0.50.
-    fireEvent.change(screen.getByTestId('friend-trait-slider-candor'), { target: { value: '0.20' } });
-
-    fireEvent.click(screen.getByTestId('save-friend-persona-button'));
-    await waitFor(() => expect(onUpdatePersona).toHaveBeenCalledTimes(1));
-    const payload = onUpdatePersona.mock.calls[0][0];
+    fireEvent.click(screen.getByTestId('pulse-studio-save-button'));
+    await waitFor(() => expect(updatePulseSpy).toHaveBeenCalledTimes(1));
+    const payload = updatePulseSpy.mock.calls[0][2];
     expect(payload.display_name).toBe('Jarvis');
     expect(payload.user_nickname).toBe('Carlos');
-    expect(payload.orb_theme).toBe('ocean');
-    expect(payload.traits.candor).toBeGreaterThanOrEqual(0.5);
-    expect(payload.traits.energy).toBe(0.85);
-    expect(await screen.findByText('Jarvis foi atualizado.')).toBeTruthy();
+    expect(payload.mascot_family).toBe('mascot');
+    expect(payload.mascot_preset).toBe('spark_spirit');
+    expect(payload.traits?.candor).toBeGreaterThanOrEqual(0.5);
+    expect(payload.traits?.energy).toBe(0.85);
+    expect(onPulseUpdated).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('sync-friend-soul-button'));
-    await waitFor(() => expect(onSyncSoul).toHaveBeenCalledTimes(1));
+    // Aba SOUL & Memory: sincroniza SOUL.md e esquece uma memória
+    fireEvent.click(screen.getByTestId('pulse-studio-tab-soul'));
+    expect(await screen.findByText('Nunca confie num regex escrito às 3h da manhã')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('delete-friend-memory-mem-1'));
-    await waitFor(() => expect(onDeleteMemory).toHaveBeenCalledWith('mem-1'));
+    fireEvent.click(screen.getByTestId('pulse-soul-sync-button'));
+    await waitFor(() => expect(syncSoulSpy).toHaveBeenCalledWith(fakeClient, SAMPLE_PULSE.pulse_id));
+
+    fireEvent.click(screen.getByTestId('pulse-memory-delete-mem-1'));
+    await waitFor(() =>
+      expect(deleteMemorySpy).toHaveBeenCalledWith(fakeClient, SAMPLE_PULSE.pulse_id, 'mem-1'),
+    );
+
+    // Botão de voz aciona onStartVoice
+    fireEvent.click(screen.getByTestId('pulse-studio-voice-button'));
+    expect(onStartVoice).toHaveBeenCalledTimes(1);
   });
 
-  it('não salva um nome vazio', async () => {
-    const onUpdatePersona = vi.fn();
+  it('preserva o display_name atual se o input ficar vazio e exibe feedback de erro ao falhar updatePulse', async () => {
+    const fakeClient = {
+      request: vi.fn().mockResolvedValue({ items: [] }),
+      createMutationIntent: () => ({ idempotencyKey: 'k-pulse-empty' }),
+    } as unknown as ApiClient;
+    vi.spyOn(PulsesApi, 'getPulse').mockResolvedValue({
+      pulse: SAMPLE_PULSE,
+      objectives: [],
+      budget: null,
+      soul_sync: null,
+      audit_events: [],
+    });
+    vi.spyOn(PulsesApi, 'getPulseSoul').mockResolvedValue({
+      pulse_id: SAMPLE_PULSE.pulse_id,
+      path: SAMPLE_PERSONA.soul_markdown_path ?? 'C:/Users/User/.orin/friend/SOUL.md',
+      sha256: 'abc123',
+      content: '# SOUL',
+    });
+    vi.spyOn(PulsesApi, 'listPulseMemories').mockResolvedValue({
+      pulse_id: SAMPLE_PULSE.pulse_id,
+      items: [],
+      memories: [],
+    });
+    const updatePulseSpy = vi
+      .spyOn(PulsesApi, 'updatePulse')
+      .mockRejectedValueOnce(new Error('network_error'));
+
     render(
-      <FriendSoulDrawer isOpen persona={SAMPLE_PERSONA} memories={[]} onClose={vi.fn()} onUpdatePersona={onUpdatePersona} onSyncSoul={vi.fn()} onDeleteMemory={vi.fn()} />,
+      <MemoryRouter>
+        <PulseStudioDrawer
+          isOpen
+          client={fakeClient}
+          pulse={SAMPLE_PULSE}
+          onClose={vi.fn()}
+        />
+      </MemoryRouter>,
     );
-    fireEvent.change(screen.getByTestId('friend-name-input'), { target: { value: '   ' } });
-    fireEvent.click(screen.getByTestId('save-friend-persona-button'));
-    expect(await screen.findByTestId('friend-save-status')).toBeTruthy();
-    expect(screen.getByTestId('friend-save-status').textContent).toContain('Dê um nome');
-    expect(onUpdatePersona).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('pulse-studio-name-input'), { target: { value: '   ' } });
+    fireEvent.click(screen.getByTestId('pulse-studio-save-button'));
+    expect(await screen.findByTestId('pulse-studio-save-error')).toBeTruthy();
+    expect(updatePulseSpy).toHaveBeenCalledWith(
+      fakeClient,
+      SAMPLE_PULSE.pulse_id,
+      expect.objectContaining({ display_name: SAMPLE_PULSE.display_name }),
+    );
   });
 });
 
@@ -289,7 +454,7 @@ describe('3. Composer & LiveVoiceStage — 5 Estados, 4 Barreiras Anti-Eco e Bar
     ).toBe(false);
   });
 
-  it('mostra o nome escolhido, o estado, o medidor do microfone e os controles do palco Live', () => {
+  it('mostra o nome escolhido, PulseAvatar, o estado, o medidor do microfone e os controles do palco Live', () => {
     const onClose = vi.fn();
     render(
       <LiveVoiceStage
@@ -298,6 +463,8 @@ describe('3. Composer & LiveVoiceStage — 5 Estados, 4 Barreiras Anti-Eco e Bar
         companionName="Jarvis"
         userNickname="Carlos"
         orbThemeId="ocean"
+        mascotFamily="mascot"
+        mascotPreset="spark"
         phaseOverride="speaking"
         reducedMotion={true}
         onClose={onClose}
@@ -307,11 +474,12 @@ describe('3. Composer & LiveVoiceStage — 5 Estados, 4 Barreiras Anti-Eco e Bar
     const stage = screen.getByTestId('live-voice-stage');
     expect(stage.getAttribute('data-voice-state')).toBe('speaking');
     expect(stage.getAttribute('data-reduced-motion')).toBe('true');
-    expect(stage.getAttribute('aria-label')).toBe('Conversa por voz com Jarvis');
+    expect(stage.getAttribute('aria-label')).toBe('Voice conversation with Jarvis');
+    expect(screen.getByTestId('live-voice-pulse-avatar')).toBeTruthy();
     expect(screen.getByTestId('live-voice-companion-name').textContent).toBe('Jarvis');
-    expect(screen.getByTestId('live-voice-state-label').textContent).toBe('Jarvis está falando');
+    expect(screen.getByTestId('live-voice-state-label').textContent).toBe('Jarvis is speaking');
     expect(screen.getByTestId('live-mic-meter').getAttribute('role')).toBe('meter');
-    expect(screen.getByTestId('live-voice-captions').textContent).toContain('Oi, Carlos!');
+    expect(screen.getByTestId('live-voice-captions').textContent).toContain('Carlos');
 
     fireEvent.click(screen.getByTestId('live-voice-ptt-button'));
     expect(screen.getByTestId('live-voice-ptt-button').getAttribute('aria-pressed')).toBe('true');
@@ -322,13 +490,19 @@ describe('3. Composer & LiveVoiceStage — 5 Estados, 4 Barreiras Anti-Eco e Bar
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('rotula cada fase da conversa em português', () => {
-    expect(stateLabel('listening')).toBe('Estou ouvindo');
-    expect(stateLabel('hearing')).toBe('Ouvindo você…');
-    expect(stateLabel('transcribing')).toContain('Entendendo');
+  it('rotula cada fase da conversa em en (padrão) e pt-BR via i18n', () => {
+    expect(stateLabel('listening')).toBe('I am listening');
+    expect(stateLabel('hearing')).toBe('Hearing you...');
+    expect(stateLabel('transcribing')).toContain('Understanding');
     expect(stateLabel('working', 'Orin', 'Rodando pytest')).toBe('Rodando pytest');
-    expect(stateLabel('speaking', 'Jarvis')).toBe('Jarvis está falando');
-    expect(stateLabel('muted')).toBe('Microfone desligado');
+    expect(stateLabel('speaking', 'Jarvis')).toBe('Jarvis is speaking');
+    expect(stateLabel('muted')).toBe('Microphone muted');
+
+    expect(stateLabel('listening', 'Orin', undefined, undefined, 'pt-BR')).toBe('Estou ouvindo');
+    expect(stateLabel('hearing', 'Orin', undefined, undefined, 'pt-BR')).toBe('Ouvindo você...');
+    expect(stateLabel('transcribing', 'Orin', undefined, undefined, 'pt-BR')).toContain('Entendendo');
+    expect(stateLabel('speaking', 'Jarvis', undefined, undefined, 'pt-BR')).toBe('Jarvis está falando');
+    expect(stateLabel('muted', 'Orin', undefined, undefined, 'pt-BR')).toBe('Microfone desligado');
   });
 });
 
@@ -782,7 +956,7 @@ describe('7. Correções Anti-Corte, Recuperação de Mudo Permanente, Idioma pt
     });
 
     const output = new SpeechOutput({}, { voiceUri: null, rate: 1.05, pitch: 1 });
-    output.speakSystem('Olá, tudo bem com você?');
+    output.speakSystem('Olá, tudo bem com você?', 'pt-BR');
 
     expect(speakMock).toHaveBeenCalledTimes(1);
     // Não deve chamar cancel() quando speechSynthesis está ocioso antes de speak()
@@ -904,6 +1078,7 @@ describe('7. Correções Anti-Corte, Recuperação de Mudo Permanente, Idioma pt
           assistantSpeech: props.speech,
           assistantBusy: props.busy,
           onUtterance,
+          responseLanguage: 'pt-BR',
           voiceInstructions: 'Fale SEMPRE em português do Brasil (pt-BR) nativo.',
         }),
       { initialProps: { speech: [] as Array<{ id: string; text: string }>, busy: false } },
@@ -1773,7 +1948,10 @@ describe('8. Hardening Cross-Stack Audit 3B (Deduplicação, Histórico/Resync, 
         text: 'Segundo chunk que falhou no servidor.',
       });
     });
-    expect(speakSystemSpy).toHaveBeenCalledWith('Segundo chunk que falhou no servidor.');
+    expect(speakSystemSpy).toHaveBeenCalledWith(
+      'Segundo chunk que falhou no servidor.',
+      expect.any(String),
+    );
 
     // 4. Quando o áudio termina e o WebSocket cai ('closed') com um chunk pendente em trânsito:
     // deve zerar pendingTtsCount e liberar setDucking(false)!
@@ -2263,6 +2441,7 @@ describe('9. Thinking Audio Cue (Web Audio), Ciclo de Vida useLiveVoice e Seleç
         isOpen={true}
         conversationId="conv-stage-ptbr"
         companionName="Orin"
+        responseLanguage="pt-BR"
         assistantSpeech={[{ id: 'speak:stage-1', text: 'Olá, estou aqui!' }]}
         assistantBusy={true}
         reducedMotion={true}
@@ -2272,8 +2451,8 @@ describe('9. Thinking Audio Cue (Web Audio), Ciclo de Vida useLiveVoice e Seleç
 
     await waitFor(() => expect(sendSpeakTextMock).toHaveBeenCalled());
     const stageInstructions = sendSpeakTextMock.mock.calls[0][1] as string;
-    expect(stageInstructions).toContain('estritamente em português do Brasil (pt-BR) nativo');
-    expect(stageInstructions).toContain('Nunca use sotaque de Portugal (pt-PT), espanhol (es) ou italiano (it).');
+    expect(stageInstructions).toContain('You are Orin.');
+    expect(stageInstructions).toContain('Speak naturally in pt-BR');
 
     // Abre as configurações rápidas e clica em "Ouvir amostra"
     fireEvent.click(screen.getByTestId('live-voice-open-settings-button'));
@@ -2731,6 +2910,84 @@ describe('10. Wake Word "Orin" Multissotaque e Ativação Automática do Orin Fr
       confidence: 0.92,
       transcript: 'Oi Orinz.',
     });
+  });
+
+  it('10.5 GlobalWakeWordListener e useLiveVoice parametrizam o locale de reconhecimento de fala sem pt-BR hardcoded', async () => {
+    window.localStorage.removeItem('orin.live-voice.prefs.v1');
+    setLiveVoiceStageOpen(false);
+
+    // Helpers de locale parametrizado respeitam responseLanguage (e nunca forçam pt-BR)
+    expect(resolveBrowserRecognitionLocale('en')).toBe('en-US');
+    expect(resolveBrowserRecognitionLocale('es-MX')).toBe('es-MX');
+    expect(resolveBrowserRecognitionLocale('ja')).toBe('ja-JP');
+    expect(resolveVoiceSocketLanguage('en')).toBe('en');
+    expect(resolveVoiceSocketLanguage(null)).toBe('auto');
+
+    // Simula Web Speech API no navegador para capturar o lang configurado pelo GlobalWakeWordListener
+    const capturedLangs: string[] = [];
+    class FakeSpeechRecognition {
+      lang = '';
+      continuous = false;
+      interimResults = false;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start() {
+        capturedLangs.push(this.lang);
+      }
+      stop() {}
+      abort() {}
+    }
+
+    const w = window as Window & { SpeechRecognition?: unknown };
+    const originalSpeechRec = w.SpeechRecognition;
+    const originalMediaDevices = navigator.mediaDevices;
+    w.SpeechRecognition = FakeSpeechRecognition;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn().mockRejectedValue(new Error('not needed')),
+      },
+    });
+
+    vi.spyOn(MicCapture, 'open').mockResolvedValue({
+      level: 0,
+      deviceLabel: 'Mic Standby',
+      close: vi.fn(),
+    } as unknown as MicCapture);
+    vi.spyOn(LiveVoiceApi, 'getLiveVoiceCapabilities').mockResolvedValue(UNAVAILABLE_CAPABILITIES);
+
+    const fakeClient = {
+      request: vi.fn().mockResolvedValue({ items: [] }),
+      createMutationIntent: () => ({ idempotencyKey: 'k-wake-locale' }),
+    } as unknown as ApiClient;
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <PulseLiveContext.Provider
+            value={makePulseLiveContext({ ...SAMPLE_PULSE, response_language: 'ja' })}
+          >
+            <GlobalWakeWordListener client={fakeClient} />
+          </PulseLiveContext.Provider>
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => expect(capturedLangs.length).toBeGreaterThan(0));
+      expect(capturedLangs[0]).toBe('ja-JP');
+      expect(capturedLangs[0]).not.toBe('pt-BR');
+    } finally {
+      if (originalSpeechRec === undefined) {
+        delete w.SpeechRecognition;
+      } else {
+        w.SpeechRecognition = originalSpeechRec;
+      }
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+      setLiveVoiceStageOpen(false);
+    }
   });
 });
 

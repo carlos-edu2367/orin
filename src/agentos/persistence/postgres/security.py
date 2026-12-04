@@ -79,6 +79,11 @@ class PostgresSecurityService:
                 row = connection.execute(select(security_pats).where(security_pats.c.token_digest == self._digest(bearer_token))).mappings().first()
                 if row is None or row["revoked"]:
                     raise AuthenticationError("credential is invalid")
+                expires_at = row.get("expires_at")
+                if expires_at is not None:
+                    exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+                    if exp <= datetime.now(UTC):
+                        raise AuthenticationError("credential is invalid")
                 return AuthenticatedPrincipal(row["user_id"], row["credential_ref"], frozenset(row["scopes"]), "pat", False)
             if session_id:
                 row = connection.execute(select(security_sessions).where(security_sessions.c.session_id == session_id)).mappings().first()
@@ -134,6 +139,41 @@ class PostgresSecurityService:
         with self._engine.connect() as connection:
             epoch = connection.execute(select(security_revocations.c.epoch).where(security_revocations.c.credential_ref == principal.credential_ref)).scalar_one_or_none()
         return epoch or 0
+
+    def is_credential_active(self, principal: AuthenticatedPrincipal) -> bool:
+        if principal.revoked:
+            return False
+        cred_ref = principal.credential_ref
+        now = datetime.now(UTC)
+        with self._engine.connect() as connection:
+            if cred_ref.startswith("session:"):
+                sid = cred_ref[len("session:") :]
+                row = connection.execute(
+                    select(security_sessions.c.revoked, security_sessions.c.expires_at).where(
+                        security_sessions.c.session_id == sid
+                    )
+                ).mappings().first()
+                if row is None or bool(row["revoked"]):
+                    return False
+                expires_at = row.get("expires_at")
+                if expires_at is not None:
+                    exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+                    if exp <= now:
+                        return False
+                return True
+            pat_row = connection.execute(
+                select(security_pats.c.revoked, security_pats.c.expires_at).where(
+                    security_pats.c.credential_ref == cred_ref
+                )
+            ).mappings().first()
+            if pat_row is None or bool(pat_row["revoked"]):
+                return False
+            expires_at = pat_row.get("expires_at")
+            if expires_at is not None:
+                exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+                if exp <= now:
+                    return False
+            return True
 
     @staticmethod
     def _digest(value: str) -> str:

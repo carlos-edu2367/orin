@@ -471,26 +471,49 @@ def run_shell_command(
     stdin_text: str,
     timeout_seconds: float,
     shell: bool = True,
+    sandbox_runner: object | None = None,
 ) -> ProcessResult:
     """Run a hook's command (a shell line, or with ``shell=False`` an argument list, W5) and collect its output."""
-    options: dict[str, object] = {
-        "shell": shell,
-        "cwd": cwd,
-        "env": {str(key): str(value) for key, value in env.items()},
-        "stdin": subprocess.PIPE,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.PIPE,
-    }
-    if os.name == "nt":
-        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if sandbox_runner is not None:
+        from pathlib import Path
+        from agentos.sandbox import SandboxLimits, SandboxSpawnSpec
+
+        argv = ("/bin/sh", "-lc", command) if isinstance(command, str) else tuple(str(item) for item in command)
+        spec = SandboxSpawnSpec(
+            user_id=str(getattr(sandbox_runner, "user_id", None) or "unknown"),
+            argv=argv,
+            cwd_host=Path(cwd) if cwd else None,
+            env={str(key): str(value) for key, value in env.items()},
+            limits=SandboxLimits(timeout_seconds=max(0.1, float(timeout_seconds))),
+        )
+        try:
+            process = sandbox_runner.spawn(  # type: ignore[attr-defined]
+                spec,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        except (OSError, ValueError) as error:
+            return ProcessResult(None, "", "", False, f"{type(error).__name__}: {error}")
     else:
-        options["start_new_session"] = True
-    try:
-        process = subprocess.Popen(command, **options)  # noqa: S602 - hooks are user-authored shell commands
-    except (OSError, ValueError) as error:
-        return ProcessResult(None, "", "", False, f"{type(error).__name__}: {error}")
+        options: dict[str, object] = {
+            "shell": shell,
+            "cwd": cwd,
+            "env": {str(key): str(value) for key, value in env.items()},
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if os.name == "nt":
+            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            options["start_new_session"] = True
+        try:
+            process = subprocess.Popen(command, **options)  # noqa: S602 - hooks are user-authored shell commands
+        except (OSError, ValueError) as error:
+            return ProcessResult(None, "", "", False, f"{type(error).__name__}: {error}")
     job: _WindowsJob | None = None
-    if os.name == "nt":
+    if os.name == "nt" and sandbox_runner is None:
         try:
             job = _WindowsJob()
             job.assign(process.pid)

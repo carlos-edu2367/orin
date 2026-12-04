@@ -133,7 +133,7 @@ describe('ChatPage', () => {
     renderChat()
 
     expect(await screen.findByRole('link', { name: 'Conversa de teste' })).toBeInTheDocument()
-    await userEvent.setup().click(screen.getByRole('tab', { name: 'Projetos' }))
+    await userEvent.setup().click(screen.getByRole('tab', { name: 'Projects' }))
     expect(await screen.findByText('Projeto de teste')).toBeInTheDocument()
   })
 
@@ -520,11 +520,13 @@ describe('ChatPage', () => {
     emitActivity()
     await screen.findByRole('button', { name: /Ir para o fim/ })
 
+    await user.click(screen.getByTestId('chat-header-more-button'))
     await user.click(screen.getByTestId('chat-view-scene'))
     expect(await screen.findByTestId('scene-view')).toBeInTheDocument()
     expect(scroll.scrollTop).toBe(0)
     expect(screen.queryByRole('button', { name: /Ir para o fim/ })).not.toBeInTheDocument()
 
+    await user.click(screen.getByTestId('chat-header-more-button'))
     await user.click(screen.getByTestId('chat-view-chat'))
     expect(screen.queryByTestId('scene-view')).not.toBeInTheDocument()
     expect(scroll.scrollTop).toBe(200)
@@ -625,10 +627,13 @@ describe('ChatPage', () => {
     renderChat(`/projects/project-e2e/chats/${CONVERSATION_ID}`)
     await screen.findByText('Conversa de teste')
 
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Visão geral' }))
+    const overviewUser = userEvent.setup()
+    await overviewUser.click(screen.getByTestId('chat-header-more-button'))
+    await overviewUser.click(screen.getByTestId('conversation-overview-button'))
     expect(screen.getByTestId('current-path')).toHaveTextContent(`/projects/project-e2e/chats/${CONVERSATION_ID}/overview`)
     expect(screen.getByTestId('chat-composer')).toBeInTheDocument()
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Visão geral' }))
+    await overviewUser.click(screen.getByTestId('chat-header-more-button'))
+    await overviewUser.click(screen.getByTestId('conversation-overview-button'))
     expect(screen.getByTestId('current-path')).toHaveTextContent(`/projects/project-e2e/chats/${CONVERSATION_ID}`)
     expect(screen.getByTestId('chat-composer')).toBeInTheDocument()
   })
@@ -757,6 +762,7 @@ describe('ChatPage', () => {
     expect(screen.getByTestId('orin-code-workspace-chip')).toHaveTextContent('orin')
     expect(screen.queryByRole('button', { name: /Ativar Modo Code|Desativar Modo Code/i })).not.toBeInTheDocument()
     expect(screen.queryByTestId('workspace-files-drawer')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('chat-header-more-button'))
     await user.click(screen.getByTestId('workspace-files-drawer-toggle'))
     const drawer = await screen.findByTestId('workspace-files-drawer')
     expect(drawer).toBeInTheDocument()

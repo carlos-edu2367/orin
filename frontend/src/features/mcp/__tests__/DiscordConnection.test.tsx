@@ -4,6 +4,8 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../../api/client'
 import type { DiscordIntegrationState } from '../../../api/discord'
+import { I18nProvider } from '../../../i18n'
+import { DiscordConnectionPanel } from '../DiscordConnectionPanel'
 import { McpSection } from '../McpSection'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -15,10 +17,11 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('Discord (Orin Friend) connection in McpSection', () => {
   afterEach(() => {
+    window.localStorage.clear()
     vi.restoreAllMocks()
   })
 
-  it('displays Discord (Orin Friend) card, validates Snowflakes/fail-closed rules, saves config, tests DM, and disconnects', async () => {
+  it('displays Discord (Orin Friend) card, validates Snowflakes/fail-closed rules, saves config, tests DM, and disconnects in English', async () => {
     const user = userEvent.setup()
 
     let currentDiscordState: DiscordIntegrationState = {
@@ -89,7 +92,7 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
           dm_sent: true,
           dm_channel_id: '777666555444333222',
           recipient_discord_user_id: '123456789012345678',
-          message: 'Orin conectado a este PC e pronto para comandos via Orin Friend.',
+          message: 'Discord bot token verified successfully.',
           warning: null,
         })
       }
@@ -128,18 +131,15 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
 
     render(
       <MemoryRouter initialEntries={['/connections']}>
-        <McpSection client={client} />
+        <I18nProvider initialLocale="en">
+          <McpSection client={client} />
+        </I18nProvider>
       </MemoryRouter>,
     )
 
     const discordCard = await screen.findByTestId('connection-card-conn-discord')
     expect(within(discordCard).getByText('Discord (Orin Friend)')).toBeInTheDocument()
-    expect(
-      within(discordCard).getByText(
-        'Controle projetos e sessões Chat/Code pelo celular via Orin Friend',
-      ),
-    ).toBeInTheDocument()
-    expect(within(discordCard).getByTestId('discord-card-status')).toHaveTextContent('Desconectado')
+    expect(within(discordCard).getByTestId('discord-card-status')).toHaveTextContent('Disconnected')
 
     // Click Discord card to open the Discord inspector
     await user.click(discordCard)
@@ -147,14 +147,16 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
     const inspector = screen.getByTestId('connections-inspector-panel')
     const scope = within(inspector)
 
-    expect(scope.getByRole('heading', { name: 'Discord (Orin Friend)' })).toBeInTheDocument()
-    expect(scope.getByTestId('discord-setup-guide')).toBeInTheDocument()
+    expect(scope.getByRole('heading', { name: 'Discord bot' })).toBeInTheDocument()
+    expect(scope.getByTestId('discord-setup-guide')).toHaveTextContent('Setup guide')
 
     // Try saving with enabled=true but no token -> fail-closed error
     const enableToggle = scope.getByTestId('discord-enabled-toggle')
     await user.click(enableToggle)
     await user.click(scope.getByTestId('discord-save-button'))
-    expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(/Bot Token/i)
+    expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(
+      'Could not save Discord settings. Check your inputs and try again.',
+    )
     expect(putPayloads).toHaveLength(0)
 
     // Enter token and invalid Snowflake -> validation error
@@ -163,7 +165,9 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
     await user.type(tokenInput, 'MTIzNDU2Nzg5MDEyMzQ1Njc4.fake.a9Xz')
     await user.type(usersInput, 'abc-invalid-id')
     await user.click(scope.getByTestId('discord-save-button'))
-    expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(/17 a 20 dígitos/i)
+    expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(
+      /17 to 20 digits/i,
+    )
     expect(putPayloads).toHaveLength(0)
 
     // Enter valid Snowflake ID and save
@@ -179,12 +183,12 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
       allowed_channel_ids: [],
     })
 
-    // Status badge updates to Conectado · @OrinFriendBot and placeholder shows masked token hint
+    // Status badge updates to Connected · @OrinFriendBot and placeholder shows masked token hint
     expect(await scope.findByTestId('discord-inspector-status')).toHaveTextContent(
-      'Conectado · @OrinFriendBot',
+      'Connected · @OrinFriendBot',
     )
     expect(within(discordCard).getByTestId('discord-card-status')).toHaveTextContent(
-      'Conectado · @OrinFriendBot',
+      'Connected · @OrinFriendBot',
     )
     expect(tokenInput).toHaveValue('')
     expect(tokenInput).toHaveAttribute(
@@ -196,14 +200,75 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
     await user.click(scope.getByTestId('discord-test-button'))
     expect(testPayloads).toHaveLength(1)
     expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(
-      'Orin conectado a este PC e pronto para comandos via Orin Friend.',
+      'Discord bot token verified successfully.',
     )
 
     // Disconnect / remove token
     await user.click(scope.getByTestId('discord-delete-button'))
     expect(deleteCalled).toBe(true)
-    expect(await scope.findByTestId('discord-inspector-status')).toHaveTextContent('Desconectado')
+    expect(await scope.findByTestId('discord-inspector-status')).toHaveTextContent('Disconnected')
+    expect(await scope.findByTestId('discord-feedback')).toHaveTextContent(
+      'Discord integration disconnected and removed.',
+    )
     expect(discordCard).toHaveAttribute('role', 'button')
     expect(discordCard).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('switches all visible DiscordConnectionPanel copy to pt-BR when locale is pt-BR', async () => {
+    const user = userEvent.setup()
+
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({
+        enabled: false,
+        has_bot_token: false,
+        masked_token_hint: null,
+        allowed_discord_user_ids: [],
+        allowed_channel_ids: [],
+        default_notify_channel_id: null,
+        bot_application_id: null,
+        bot_user_id: null,
+        bot_username: null,
+        runtime: {
+          status: 'disconnected',
+          last_connected_at: null,
+          last_error: null,
+          bot_user_id: null,
+          bot_username: null,
+          latency_ms: null,
+        },
+      }),
+    )
+
+    const client = new ApiClient({
+      fetchImpl,
+      csrfToken: 'csrf-test',
+      maxAttempts: 1,
+      createIdempotencyKey: () => 'intent-discord-ptbr',
+    })
+
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <DiscordConnectionPanel client={client} />
+      </I18nProvider>,
+    )
+
+    expect(screen.getByRole('heading', { name: 'Bot do Discord' })).toBeInTheDocument()
+    expect(screen.getByTestId('discord-inspector-status')).toHaveTextContent('Desconectado')
+    expect(screen.getByLabelText('Token do bot')).toBeInTheDocument()
+    expect(screen.getByLabelText('IDs de usuários do Discord autorizados')).toBeInTheDocument()
+    expect(screen.getByLabelText('IDs de canais permitidos')).toBeInTheDocument()
+    expect(screen.getByTestId('discord-setup-guide')).toHaveTextContent('Guia de configuração')
+    expect(screen.getByTestId('discord-save-button')).toHaveTextContent(
+      'Salvar configurações do Discord',
+    )
+    expect(screen.getByTestId('discord-test-button')).toHaveTextContent('Testar conexão')
+    expect(screen.getByTestId('discord-delete-button')).toHaveTextContent('Desconectar')
+
+    // Invalid snowflake validation also appears in pt-BR
+    await user.type(screen.getByTestId('discord-allowed-users-input'), 'invalido')
+    await user.click(screen.getByTestId('discord-save-button'))
+    expect(await screen.findByTestId('discord-feedback')).toHaveTextContent(
+      'ID do Discord inválido. Informe apenas IDs numéricos Snowflake de 17 a 20 dígitos.',
+    )
   })
 })

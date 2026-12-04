@@ -876,7 +876,7 @@ def query_conversation_header(
                 )
             ).scalar_one_or_none()
     raw_conv_mode = str(conv.get("mode") or "chat").strip().lower()
-    conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend"} else "chat"
+    conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend", "pulse"} else "chat"
     conv_perm = str(conv.get("permission_mode") or ("accept_edits" if conv_mode == "code" else "ask_permissions"))
     return {
         "conversation_id": conv["conversation_id"],
@@ -1329,7 +1329,7 @@ def query_conversation_snapshot(
     command_by_message = _serialize_commands(command_rows)
 
     raw_conv_mode = str(conv.get("mode") or "chat").strip().lower()
-    conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend"} else "chat"
+    conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend", "pulse"} else "chat"
     conv_perm = str(conv.get("permission_mode") or ("accept_edits" if conv_mode == "code" else "ask_permissions"))
 
     serialized_messages = [

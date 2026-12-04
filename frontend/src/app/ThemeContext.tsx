@@ -4,16 +4,19 @@ export type ThemeMode = 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 's
 export type ResolvedTheme = 'dark' | 'carbon' | 'midnight' | 'forest' | 'light'
 export type ThemeAccent = 'violet' | 'sapphire' | 'emerald' | 'amber' | 'rose' | 'mono'
 export type ThemeAmbient = 'on' | 'off'
+export type ThemeGlassIntensity = 'subtle' | 'standard' | 'vivid'
 
 const MODE_KEY = 'orin.theme.mode'
 const ACCENT_KEY = 'orin.theme.accent'
 const AMBIENT_KEY = 'orin.theme.ambient'
 const REDUCE_MOTION_KEY = 'orin.theme.reduceMotion'
+export const GLASS_KEY = 'orin.theme.glassIntensity'
 
 const VALID_MODES: readonly ThemeMode[] = ['dark', 'carbon', 'midnight', 'forest', 'light', 'system']
 const VALID_ACCENTS: readonly ThemeAccent[] = ['violet', 'sapphire', 'emerald', 'amber', 'rose', 'mono']
 const VALID_AMBIENTS: readonly ThemeAmbient[] = ['on', 'off']
 const VALID_REDUCE_MOTION = ['true', 'false'] as const
+export const VALID_GLASS_INTENSITIES = ['subtle', 'standard', 'vivid'] as const
 
 function readValid<T extends string>(key: string, valid: readonly T[], fallback: T): T {
   try {
@@ -53,6 +56,7 @@ export function applyThemeAttributes(
   accent: ThemeAccent,
   ambient: ThemeAmbient,
   reduceMotion: boolean = readValid(REDUCE_MOTION_KEY, VALID_REDUCE_MOTION, 'false') === 'true',
+  glassIntensity: ThemeGlassIntensity = readValid(GLASS_KEY, VALID_GLASS_INTENSITIES, 'standard'),
 ): ResolvedTheme {
   const resolved = resolveThemeMode(mode)
   if (typeof document !== 'undefined' && document.documentElement) {
@@ -62,6 +66,10 @@ export function applyThemeAttributes(
     root.setAttribute('data-accent', accent)
     root.setAttribute('data-ambient', ambient)
     root.setAttribute('data-reduce-motion', reduceMotion ? 'true' : 'false')
+    root.setAttribute('data-glass', glassIntensity)
+    if (!root.hasAttribute('data-window-active')) {
+      root.setAttribute('data-window-active', 'true')
+    }
     const hasDesktopBridge =
       typeof window !== 'undefined' && Boolean((window as { orinDesktop?: { isDesktop?: boolean } }).orinDesktop)
     if (hasDesktopBridge) {
@@ -82,7 +90,8 @@ export function initThemeDom(): void {
   const accent = readValid(ACCENT_KEY, VALID_ACCENTS, 'violet')
   const ambient = readValid(AMBIENT_KEY, VALID_AMBIENTS, 'on')
   const reduceMotion = readValid(REDUCE_MOTION_KEY, VALID_REDUCE_MOTION, 'false') === 'true'
-  applyThemeAttributes(mode, accent, ambient, reduceMotion)
+  const glassIntensity = readValid(GLASS_KEY, VALID_GLASS_INTENSITIES, 'standard')
+  applyThemeAttributes(mode, accent, ambient, reduceMotion, glassIntensity)
 }
 
 export type ThemeContextValue = {
@@ -91,10 +100,12 @@ export type ThemeContextValue = {
   accent: ThemeAccent
   ambient: ThemeAmbient
   reduceMotion: boolean
+  glassIntensity: ThemeGlassIntensity
   setMode: (next: ThemeMode) => void
   setAccent: (next: ThemeAccent) => void
   setAmbient: (next: ThemeAmbient) => void
   setReduceMotion: (next: boolean) => void
+  setGlassIntensity: (next: ThemeGlassIntensity) => void
   cycleMode: () => void
 }
 
@@ -106,6 +117,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [ambient, setAmbientState] = useState<ThemeAmbient>(() => readValid(AMBIENT_KEY, VALID_AMBIENTS, 'on'))
   const [reduceMotion, setReduceMotionState] = useState<boolean>(
     () => readValid(REDUCE_MOTION_KEY, VALID_REDUCE_MOTION, 'false') === 'true',
+  )
+  const [glassIntensity, setGlassIntensityState] = useState<ThemeGlassIntensity>(
+    () => readValid(GLASS_KEY, VALID_GLASS_INTENSITIES, 'standard'),
   )
   const [systemTheme, setSystemTheme] = useState<'dark' | 'light'>(() => resolveSystemTheme())
 
@@ -119,6 +133,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       root.setAttribute('data-accent', accent)
       root.setAttribute('data-ambient', ambient)
       root.setAttribute('data-reduce-motion', reduceMotion ? 'true' : 'false')
+      root.setAttribute('data-glass', glassIntensity)
+      if (!root.hasAttribute('data-window-active')) {
+        root.setAttribute('data-window-active', 'true')
+      }
       const hasDesktopBridge =
         typeof window !== 'undefined' && Boolean((window as { orinDesktop?: { isDesktop?: boolean } }).orinDesktop)
       if (hasDesktopBridge) {
@@ -130,7 +148,43 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.toggle('reduce-motion', reduceMotion)
     }
-  }, [mode, resolvedTheme, accent, ambient, reduceMotion])
+  }, [mode, resolvedTheme, accent, ambient, reduceMotion, glassIntensity])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || !document.documentElement) {
+      return
+    }
+    const root = document.documentElement
+    root.setAttribute('data-window-active', document.visibilityState === 'hidden' ? 'false' : 'true')
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        root.setAttribute('data-window-active', 'false')
+      } else if (document.visibilityState === 'visible') {
+        root.setAttribute('data-window-active', 'true')
+      }
+    }
+
+    const onBlur = () => {
+      if (document.activeElement?.tagName !== 'IFRAME') {
+        root.setAttribute('data-window-active', 'false')
+      }
+    }
+
+    const onFocus = () => {
+      root.setAttribute('data-window-active', 'true')
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [])
 
   useEffect(() => {
     if (mode !== 'system' || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
@@ -161,9 +215,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setSystemTheme(resolveSystemTheme())
       }
       writeStorage(MODE_KEY, validNext)
-      applyThemeAttributes(validNext, accent, ambient, reduceMotion)
+      applyThemeAttributes(validNext, accent, ambient, reduceMotion, glassIntensity)
     },
-    [accent, ambient, reduceMotion],
+    [accent, ambient, reduceMotion, glassIntensity],
   )
 
   const setAccent = useCallback(
@@ -171,9 +225,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const validNext = VALID_ACCENTS.includes(next) ? next : 'violet'
       setAccentState(validNext)
       writeStorage(ACCENT_KEY, validNext)
-      applyThemeAttributes(mode, validNext, ambient, reduceMotion)
+      applyThemeAttributes(mode, validNext, ambient, reduceMotion, glassIntensity)
     },
-    [mode, ambient, reduceMotion],
+    [mode, ambient, reduceMotion, glassIntensity],
   )
 
   const setAmbient = useCallback(
@@ -181,9 +235,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const validNext = VALID_AMBIENTS.includes(next) ? next : 'on'
       setAmbientState(validNext)
       writeStorage(AMBIENT_KEY, validNext)
-      applyThemeAttributes(mode, accent, validNext, reduceMotion)
+      applyThemeAttributes(mode, accent, validNext, reduceMotion, glassIntensity)
     },
-    [mode, accent, reduceMotion],
+    [mode, accent, reduceMotion, glassIntensity],
   )
 
   const setReduceMotion = useCallback(
@@ -191,9 +245,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       const validNext = Boolean(next)
       setReduceMotionState(validNext)
       writeStorage(REDUCE_MOTION_KEY, validNext ? 'true' : 'false')
-      applyThemeAttributes(mode, accent, ambient, validNext)
+      applyThemeAttributes(mode, accent, ambient, validNext, glassIntensity)
     },
-    [mode, accent, ambient],
+    [mode, accent, ambient, glassIntensity],
+  )
+
+  const setGlassIntensity = useCallback(
+    (next: ThemeGlassIntensity) => {
+      const validNext = (VALID_GLASS_INTENSITIES as readonly string[]).includes(next) ? next : 'standard'
+      setGlassIntensityState(validNext)
+      writeStorage(GLASS_KEY, validNext)
+      applyThemeAttributes(mode, accent, ambient, reduceMotion, validNext)
+    },
+    [mode, accent, ambient, reduceMotion],
   )
 
   const cycleMode = useCallback(() => {
@@ -210,13 +274,28 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       accent,
       ambient,
       reduceMotion,
+      glassIntensity,
       setMode,
       setAccent,
       setAmbient,
       setReduceMotion,
+      setGlassIntensity,
       cycleMode,
     }),
-    [mode, resolvedTheme, accent, ambient, reduceMotion, setMode, setAccent, setAmbient, setReduceMotion, cycleMode],
+    [
+      mode,
+      resolvedTheme,
+      accent,
+      ambient,
+      reduceMotion,
+      glassIntensity,
+      setMode,
+      setAccent,
+      setAmbient,
+      setReduceMotion,
+      setGlassIntensity,
+      cycleMode,
+    ],
   )
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
@@ -231,10 +310,12 @@ export function useTheme(): ThemeContextValue {
       accent: 'violet',
       ambient: 'on',
       reduceMotion: false,
+      glassIntensity: 'standard',
       setMode: () => {},
       setAccent: () => {},
       setAmbient: () => {},
       setReduceMotion: () => {},
+      setGlassIntensity: () => {},
       cycleMode: () => {},
     }
   }

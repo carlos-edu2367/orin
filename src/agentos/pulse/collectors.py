@@ -1,0 +1,1062 @@
+"""Deterministic Stage-1 (Observe) Zero-LLM delta collectors for Orin Pulse.
+
+Every collector operates strictly O(delta) over ``pulse_observation_cursors`` with
+double ``user_id == pulse.user_id`` filtering, propagates ``tainted=True`` for any
+untrusted external input, and enforces profile jail confinement in server mode.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+
+from agentos.installation import orin_paths
+from agentos.permissions.taint import is_untrusted_tool_name
+from agentos.persistence.postgres.schema import (
+    code_mode_checks,
+    code_mode_runs,
+    conversation_activity_events,
+    conversation_messages,
+    conversation_turns,
+    conversations,
+    pipeline_runs,
+    projects,
+    pulse_objectives,
+    workspace_roots,
+)
+from agentos.profile_files.binding import ProfileFolderRejected, resolve_inside
+
+from .models import ObservationBatch, ObservationDelta, PulseInstance
+from .store import PulseStore
+
+TRACKED_FILE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".pdf",
+        ".docx",
+        ".doc",
+        ".xlsx",
+        ".xls",
+        ".csv",
+        ".txt",
+        ".md",
+        ".markdown",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".svg",
+        ".pptx",
+        ".html",
+        ".htm",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".sql",
+    }
+)
+
+EXTERNAL_DOCUMENT_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".pdf",
+        ".docx",
+        ".doc",
+        ".xlsx",
+        ".xls",
+        ".csv",
+        ".txt",
+        ".md",
+        ".markdown",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".pptx",
+        ".html",
+        ".htm",
+    }
+)
+
+TEXT_PREVIEW_EXTENSIONS: frozenset[str] = frozenset({".txt", ".md", ".markdown", ".csv"})
+
+_IGNORED_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        ".next",
+    }
+)
+
+_MAX_FILES_PER_ROOT = 2000
+_MAX_FILE_DELTAS_PER_CYCLE = 25
+_MAX_PREVIEW_CHARS = 180
+_OBJECTIVE_DEADLINE_WINDOW = timedelta(hours=72)
+_OBJECTIVE_STALE_AFTER = timedelta(days=14)
+_SAFE_GIT_FLAGS: tuple[str, ...] = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+)
+
+MonitorProvider = Callable[
+    [PulseInstance, Mapping[str, Any], datetime],
+    tuple[Sequence[ObservationDelta], Mapping[str, Any]] | Sequence[ObservationDelta],
+]
+
+
+def _utcnow(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(UTC)
+    return now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+
+
+def _ensure_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _ensure_utc(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return _ensure_utc(parsed)
+
+
+def _loads_payload(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                return loaded
+        except ValueError:
+            pass
+    return {}
+
+
+def _event_indicates_taint(event_row: Mapping[str, Any]) -> bool:
+    payload = _loads_payload(event_row.get("payload"))
+    if payload.get("tainted") is True:
+        return True
+    source = str(payload.get("source") or "").strip().lower()
+    if source in {"web", "mcp", "external"}:
+        return True
+
+    candidate_names: list[str] = []
+    for key in ("tool_name", "name", "tool", "public_tool_name", "mcp_tool"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.strip():
+            candidate_names.append(val.strip())
+
+    server = str(payload.get("mcp_server") or payload.get("server") or "").strip().lower()
+    if server and server != "orin":
+        candidate_names.append(f"mcp__{server}__call")
+
+    tool_calls = payload.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tc in tool_calls:
+            if isinstance(tc, Mapping):
+                fn = tc.get("function") if isinstance(tc.get("function"), Mapping) else tc
+                tname = str(fn.get("name") or tc.get("name") or "").strip()
+                if tname:
+                    candidate_names.append(tname)
+
+    for cname in candidate_names:
+        if is_untrusted_tool_name(cname):
+            return True
+
+    event_type = str(event_row.get("event_type") or "").strip().lower()
+    if event_type in {"web_search", "web_fetch", "mcp_call", "browser_action"}:
+        return True
+
+    return False
+
+
+def _has_symlink_in_path(root: Path, target: Path) -> bool:
+    """Return True if ``target`` or any intermediate component below ``root`` is a symlink."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if current.is_symlink():
+        return True
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _resolve_confined_directory(
+    user_id: str,
+    raw_path: str,
+    *,
+    profile_files: bool,
+) -> Path | None:
+    """Resolve a workspace directory while enforcing strict profile jail in server mode."""
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return None
+    candidate = Path(clean)
+
+    if profile_files:
+        jail = orin_paths().user_root(user_id).resolve()
+        if candidate.is_absolute():
+            if candidate.is_symlink():
+                return None
+            # Reject any symlink component between jail and candidate before resolving.
+            try:
+                raw_rel = candidate.relative_to(jail)
+            except ValueError:
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    return None
+                if resolved != jail and not resolved.is_relative_to(jail):
+                    return None
+                raw_rel = resolved.relative_to(jail)
+                if _has_symlink_in_path(jail, candidate):
+                    return None
+            else:
+                if _has_symlink_in_path(jail, candidate):
+                    return None
+            rel_posix = raw_rel.as_posix()
+            try:
+                confined = resolve_inside(jail, "" if rel_posix == "." else rel_posix)
+            except ProfileFolderRejected:
+                return None
+        else:
+            try:
+                confined = resolve_inside(jail, clean)
+            except ProfileFolderRejected:
+                return None
+            if _has_symlink_in_path(jail, jail / clean):
+                return None
+        if not confined.exists() or not confined.is_dir() or confined.is_symlink():
+            return None
+        return confined
+
+    if candidate.is_symlink() or not candidate.exists() or not candidate.is_dir():
+        return None
+    try:
+        return candidate.resolve()
+    except OSError:
+        return None
+
+
+def _read_short_preview(file_path: Path) -> str:
+    try:
+        with file_path.open("r", encoding="utf-8", errors="replace") as handle:
+            snippet = handle.read(_MAX_PREVIEW_CHARS + 1)
+    except OSError:
+        return ""
+    compact = " ".join(snippet.split()).strip()
+    if len(compact) > _MAX_PREVIEW_CHARS:
+        return compact[: _MAX_PREVIEW_CHARS - 1].rstrip() + "…"
+    return compact
+
+
+class ConversationsCollector:
+    """Collect newly closed conversation turns for ``pulse.user_id`` with taint propagation."""
+
+    name = "conversations"
+
+    def collect(
+        self,
+        engine: Engine,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        _ = _utcnow(now)
+        last_turn_row_id = int(cursor.get("last_turn_row_id") or 0)
+        scoped_projects = tuple(pulse.scoped_project_ids)
+        deltas: list[ObservationDelta] = []
+        max_row_id = last_turn_row_id
+
+        with engine.connect() as conn:
+            stmt = (
+                select(
+                    conversation_turns.c.id,
+                    conversation_turns.c.turn_id,
+                    conversation_turns.c.conversation_id,
+                    conversation_turns.c.state,
+                    conversation_turns.c.initiator_kind,
+                    conversation_turns.c.initial_turn_tainted,
+                    conversation_turns.c.finished_at,
+                    conversation_turns.c.updated_at,
+                    conversations.c.title.label("conversation_title"),
+                    conversations.c.project_id,
+                    conversations.c.mode,
+                )
+                .join(
+                    conversations,
+                    (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                    & (conversations.c.user_id == pulse.user_id),
+                )
+                .where(
+                    conversation_turns.c.user_id == pulse.user_id,
+                    conversation_turns.c.id > last_turn_row_id,
+                    conversation_turns.c.state.in_(("completed", "failed", "cancelled", "interrupted")),
+                    conversation_turns.c.initiator_kind != "pulse",
+                )
+                .order_by(conversation_turns.c.id.asc())
+                .limit(50)
+            )
+            if scoped_projects:
+                stmt = stmt.where(conversations.c.project_id.in_(scoped_projects))
+
+            turn_rows = conn.execute(stmt).mappings().all()
+            if not turn_rows:
+                return [], {"last_turn_row_id": last_turn_row_id}
+
+            turn_ids = [str(r["turn_id"]) for r in turn_rows]
+            activity_rows = (
+                conn.execute(
+                    select(
+                        conversation_activity_events.c.turn_id,
+                        conversation_activity_events.c.event_type,
+                        conversation_activity_events.c.summary,
+                        conversation_activity_events.c.payload,
+                    ).where(
+                        conversation_activity_events.c.user_id == pulse.user_id,
+                        conversation_activity_events.c.turn_id.in_(turn_ids),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            tainted_turns: set[str] = set()
+            for ev in activity_rows:
+                tid = str(ev["turn_id"])
+                if tid in tainted_turns:
+                    continue
+                if _event_indicates_taint(ev):
+                    tainted_turns.add(tid)
+
+            msg_rows = (
+                conn.execute(
+                    select(
+                        conversation_messages.c.turn_id,
+                        conversation_messages.c.role,
+                        conversation_messages.c.content,
+                    )
+                    .where(
+                        conversation_messages.c.user_id == pulse.user_id,
+                        conversation_messages.c.turn_id.in_(turn_ids),
+                    )
+                    .order_by(conversation_messages.c.sequence.asc())
+                )
+                .mappings()
+                .all()
+            )
+            snippets_by_turn: dict[str, str] = {}
+            for msg in msg_rows:
+                tid = str(msg.get("turn_id") or "")
+                if not tid:
+                    continue
+                content = " ".join(str(msg.get("content") or "").split()).strip()
+                if content:
+                    snippets_by_turn[tid] = content[:200]
+
+        for row in turn_rows:
+            row_id = int(row["id"])
+            if row_id > max_row_id:
+                max_row_id = row_id
+            turn_id = str(row["turn_id"])
+            conv_id = str(row["conversation_id"])
+            state = str(row["state"] or "").strip().lower()
+            conv_title = str(row.get("conversation_title") or "Conversation").strip()
+            project_id = str(row["project_id"]) if row.get("project_id") else None
+            turn_tainted = bool(row.get("initial_turn_tainted")) or (turn_id in tainted_turns)
+            kind = "turn_failed" if state in {"failed", "cancelled", "interrupted"} else "turn_completed"
+            snippet = snippets_by_turn.get(turn_id, "")
+            summary = f"[{state}] {conv_title}: {snippet}" if snippet else f"[{state}] {conv_title}"
+            occurred_at = _ensure_utc(row.get("finished_at") or row.get("updated_at"))
+            tags = ("conversation", state)
+            if project_id:
+                tags = (*tags, f"project:{project_id}")
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind=kind,
+                    summary=summary[:400],
+                    source_ref=f"conversation:{conv_id}/turn:{turn_id}",
+                    tainted=turn_tainted,
+                    project_id=project_id,
+                    topic_tags=tags,
+                    occurred_at=occurred_at,
+                    metadata={
+                        "conversation_id": conv_id,
+                        "turn_id": turn_id,
+                        "state": state,
+                        "mode": str(row.get("mode") or "chat"),
+                    },
+                )
+            )
+
+        return deltas, {"last_turn_row_id": max_row_id}
+
+
+class FilesAndProjectsCollector:
+    """Collect newly added/modified files (including non-technical docs), failed checks, and safe Git status."""
+
+    name = "files_projects"
+
+    def __init__(
+        self,
+        *,
+        profile_files: bool = False,
+        sandbox_manager: Any | None = None,
+    ) -> None:
+        self._profile_files = bool(profile_files)
+        self._sandbox_manager = sandbox_manager
+
+    def _run_safe_git_status(self, user_id: str, repo_root: Path) -> str | None:
+        git_entry = repo_root / ".git"
+        if not git_entry.exists() or git_entry.is_symlink():
+            return None
+
+        argv = ["git", *_SAFE_GIT_FLAGS, "status", "--porcelain"]
+        if self._profile_files:
+            if self._sandbox_manager is None:
+                return None
+            mode = getattr(self._sandbox_manager, "mode", None)
+            if mode is not None and str(getattr(mode, "value", mode)).lower() == "none":
+                return None
+            try:
+                runner = self._sandbox_manager.for_user(user_id)
+                proc = runner.run(
+                    argv,
+                    cwd_host=repo_root,
+                    allow_network=False,
+                    timeout=5.0,
+                )
+            except Exception:
+                return None
+        else:
+            try:
+                proc = subprocess.run(
+                    argv,
+                    cwd=str(repo_root),
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                return None
+
+        if int(getattr(proc, "returncode", 1)) != 0:
+            return None
+        return str(getattr(proc, "stdout", "") or "")
+
+    def _scan_root_files(
+        self,
+        *,
+        user_id: str,
+        root: Path,
+        project_id: str | None,
+        seen_files: dict[str, str],
+        now: datetime,
+    ) -> list[ObservationDelta]:
+        deltas: list[ObservationDelta] = []
+        visited = 0
+        jail = orin_paths().user_root(user_id).resolve() if self._profile_files else None
+
+        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+            current_dir = Path(dirpath)
+            safe_dirs: list[str] = []
+            for dname in dirnames:
+                if dname in _IGNORED_DIRS:
+                    continue
+                child = current_dir / dname
+                if child.is_symlink():
+                    continue
+                if self._profile_files and jail is not None:
+                    try:
+                        rel_dir = child.relative_to(jail).as_posix()
+                        resolve_inside(jail, rel_dir)
+                    except (ValueError, ProfileFolderRejected):
+                        continue
+                safe_dirs.append(dname)
+            dirnames[:] = safe_dirs
+
+            for fname in filenames:
+                visited += 1
+                if visited > _MAX_FILES_PER_ROOT:
+                    return deltas
+                fpath = current_dir / fname
+                if fpath.is_symlink():
+                    continue
+                ext = fpath.suffix.lower()
+                if ext not in TRACKED_FILE_EXTENSIONS:
+                    continue
+                if self._profile_files and jail is not None:
+                    try:
+                        rel_jail = fpath.relative_to(jail).as_posix()
+                        resolve_inside(jail, rel_jail)
+                    except (ValueError, ProfileFolderRejected):
+                        continue
+                try:
+                    stat_res = os.lstat(fpath)
+                except OSError:
+                    continue
+                # Double-check via lstat mode that it is a regular file, not a symlink/FIFO/device.
+                if not stat.S_ISREG(stat_res.st_mode):
+                    continue
+                rel_key = f"{project_id or 'profile_files'}:{fpath.relative_to(root).as_posix()}"
+                fingerprint = f"{int(stat_res.st_mtime_ns)}:{int(stat_res.st_size)}"
+                previous = seen_files.get(rel_key)
+                seen_files[rel_key] = fingerprint
+                if previous == fingerprint:
+                    continue
+                if len(deltas) >= _MAX_FILE_DELTAS_PER_CYCLE:
+                    continue
+
+                is_external_doc = ext in EXTERNAL_DOCUMENT_EXTENSIONS
+                preview = _read_short_preview(fpath) if ext in TEXT_PREVIEW_EXTENSIONS else ""
+                rel_display = fpath.relative_to(root).as_posix()
+                action = "Modified" if previous is not None else "New"
+                summary = (
+                    f"{action} file `{rel_display}` ({ext or 'file'}): {preview}"
+                    if preview
+                    else f"{action} file `{rel_display}` ({ext or 'file'}, {stat_res.st_size} bytes)"
+                )
+                deltas.append(
+                    ObservationDelta(
+                        collector_name=self.name,
+                        kind="file_changed",
+                        summary=summary[:400],
+                        source_ref=rel_display,
+                        tainted=bool(is_external_doc or bool(preview)),
+                        project_id=project_id,
+                        topic_tags=("files", ext.lstrip(".") or "document"),
+                        occurred_at=datetime.fromtimestamp(stat_res.st_mtime, tz=UTC),
+                        metadata={
+                            "relative_path": rel_display,
+                            "extension": ext,
+                            "size_bytes": int(stat_res.st_size),
+                            "is_new": previous is None,
+                            "observed_at": now.isoformat(),
+                        },
+                    )
+                )
+        return deltas
+
+    def collect(
+        self,
+        engine: Engine,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        utc_now = _utcnow(now)
+        seen_files: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("seen_files") or {}).items()
+            if isinstance(k, str)
+        }
+        git_hashes: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("git_hashes") or {}).items()
+            if isinstance(k, str)
+        }
+        seen_check_ids: set[str] = {
+            str(cid) for cid in (cursor.get("seen_check_ids") or []) if str(cid).strip()
+        }
+        scoped_projects = tuple(pulse.scoped_project_ids)
+        deltas: list[ObservationDelta] = []
+        roots_to_scan: list[tuple[str | None, Path]] = []
+
+        with engine.connect() as conn:
+            proj_stmt = (
+                select(
+                    projects.c.project_id,
+                    projects.c.name,
+                    workspace_roots.c.root_path,
+                )
+                .join(
+                    workspace_roots,
+                    (workspace_roots.c.workspace_id == projects.c.workspace_id)
+                    & (workspace_roots.c.user_id == pulse.user_id),
+                )
+                .where(
+                    projects.c.user_id == pulse.user_id,
+                    projects.c.archived_at.is_(None),
+                )
+            )
+            if scoped_projects:
+                proj_stmt = proj_stmt.where(projects.c.project_id.in_(scoped_projects))
+            proj_rows = conn.execute(proj_stmt).mappings().all()
+
+            for prow in proj_rows:
+                resolved = _resolve_confined_directory(
+                    pulse.user_id,
+                    str(prow.get("root_path") or ""),
+                    profile_files=self._profile_files,
+                )
+                if resolved is not None:
+                    roots_to_scan.append((str(prow["project_id"]), resolved))
+
+            # Failed code_mode_checks scoped to pulse.user_id (and scoped_projects when restricted).
+            checks_stmt = (
+                select(
+                    code_mode_checks.c.check_id,
+                    code_mode_checks.c.category,
+                    code_mode_checks.c.label,
+                    code_mode_checks.c.state,
+                    code_mode_checks.c.details,
+                    code_mode_checks.c.updated_at,
+                    code_mode_runs.c.conversation_id,
+                    conversations.c.project_id,
+                )
+                .join(
+                    code_mode_runs,
+                    (code_mode_runs.c.run_id == code_mode_checks.c.run_id)
+                    & (code_mode_runs.c.user_id == pulse.user_id),
+                )
+                .outerjoin(
+                    conversations,
+                    (conversations.c.conversation_id == code_mode_runs.c.conversation_id)
+                    & (conversations.c.user_id == pulse.user_id),
+                )
+                .where(code_mode_checks.c.state.in_(("failed", "error")))
+                .order_by(code_mode_checks.c.updated_at.desc())
+                .limit(30)
+            )
+            if scoped_projects:
+                checks_stmt = checks_stmt.where(conversations.c.project_id.in_(scoped_projects))
+            check_rows = conn.execute(checks_stmt).mappings().all()
+
+        if self._profile_files and not scoped_projects:
+            user_files_dir = _resolve_confined_directory(
+                pulse.user_id,
+                "files",
+                profile_files=True,
+            )
+            if user_files_dir is not None and all(r != user_files_dir for _, r in roots_to_scan):
+                roots_to_scan.append((None, user_files_dir))
+
+        for project_id, root in roots_to_scan:
+            deltas.extend(
+                self._scan_root_files(
+                    user_id=pulse.user_id,
+                    root=root,
+                    project_id=project_id,
+                    seen_files=seen_files,
+                    now=utc_now,
+                )
+            )
+            git_out = self._run_safe_git_status(pulse.user_id, root)
+            if git_out is not None:
+                git_key = project_id or root.as_posix()
+                digest = hashlib.sha256(git_out.encode("utf-8")).hexdigest()[:32]
+                prev_hash = git_hashes.get(git_key)
+                git_hashes[git_key] = digest
+                if git_out.strip() and digest != prev_hash:
+                    lines = [ln.strip() for ln in git_out.splitlines() if ln.strip()]
+                    deltas.append(
+                        ObservationDelta(
+                            collector_name=self.name,
+                            kind="git_dirty",
+                            summary=f"Repository has {len(lines)} uncommitted change(s): {', '.join(lines[:5])}"[:400],
+                            source_ref=f"git:{git_key}",
+                            tainted=False,
+                            project_id=project_id,
+                            topic_tags=("git", "repository"),
+                            occurred_at=utc_now,
+                            metadata={"changed_entries": len(lines)},
+                        )
+                    )
+
+        for crow in check_rows:
+            cid = str(crow["check_id"])
+            if cid in seen_check_ids:
+                continue
+            seen_check_ids.add(cid)
+            label = str(crow.get("label") or crow.get("category") or "check").strip()
+            details = " ".join(str(crow.get("details") or "").split()).strip()[:200]
+            summary = f"Failed check `{label}`: {details}" if details else f"Failed check `{label}`"
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind="code_check_failed",
+                    summary=summary[:400],
+                    source_ref=f"code_check:{cid}",
+                    tainted=False,
+                    project_id=str(crow["project_id"]) if crow.get("project_id") else None,
+                    topic_tags=("code", "checks", str(crow.get("category") or "check").lower()),
+                    occurred_at=_ensure_utc(crow.get("updated_at")) or utc_now,
+                    metadata={
+                        "check_id": cid,
+                        "category": str(crow.get("category") or ""),
+                        "conversation_id": str(crow.get("conversation_id") or ""),
+                    },
+                )
+            )
+
+        # Keep bounded cursor size.
+        trimmed_checks = sorted(seen_check_ids)[-200:]
+        new_cursor = {
+            "seen_files": seen_files,
+            "git_hashes": git_hashes,
+            "seen_check_ids": trimmed_checks,
+        }
+        return deltas, new_cursor
+
+
+class ObjectivesAndGoalsCollector:
+    """Collect approaching deadlines (<= 72h), stale objective decay (> 14d), and /goal pipeline updates."""
+
+    name = "objectives_goals"
+
+    def collect(
+        self,
+        engine: Engine,
+        store: PulseStore,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        utc_now = _utcnow(now)
+        notified_deadlines: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("notified_deadlines") or {}).items()
+            if isinstance(k, str)
+        }
+        stale_notified: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("stale_notified") or {}).items()
+            if isinstance(k, str)
+        }
+        seen_goal_runs: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("seen_goal_runs") or {}).items()
+            if isinstance(k, str)
+        }
+        deltas: list[ObservationDelta] = []
+
+        with engine.connect() as conn:
+            obj_rows = (
+                conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.user_id == pulse.user_id,
+                        pulse_objectives.c.pulse_id == pulse.pulse_id,
+                        pulse_objectives.c.status == "active",
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            goal_rows = (
+                conn.execute(
+                    select(
+                        pipeline_runs.c.run_id,
+                        pipeline_runs.c.conversation_id,
+                        pipeline_runs.c.pipeline_id,
+                        pipeline_runs.c.state,
+                        pipeline_runs.c.stop_reason,
+                        pipeline_runs.c.inputs,
+                        pipeline_runs.c.started_at,
+                        pipeline_runs.c.finished_at,
+                    )
+                    .where(
+                        pipeline_runs.c.user_id == pulse.user_id,
+                        pipeline_runs.c.state.in_(
+                            ("succeeded", "completed", "failed", "interrupted", "budget_exceeded", "cancelled")
+                        ),
+                    )
+                    .order_by(pipeline_runs.c.started_at.desc())
+                    .limit(30)
+                )
+                .mappings()
+                .all()
+            )
+
+        day_bucket = utc_now.strftime("%Y-%m-%d")
+
+        for row in obj_rows:
+            obj_id = str(row["objective_id"])
+            title = str(row["title"] or "").strip()
+            project_id = str(row["project_id"]) if row.get("project_id") else None
+            tainted = bool(row.get("tainted"))
+            target_dt = _ensure_utc(row.get("target_date"))
+
+            # 1) Deadline <= 72h
+            if target_dt is not None and target_dt <= utc_now + _OBJECTIVE_DEADLINE_WINDOW:
+                deadline_sig = f"{target_dt.strftime('%Y-%m-%d')}:{day_bucket}"
+                if notified_deadlines.get(obj_id) != deadline_sig:
+                    notified_deadlines[obj_id] = deadline_sig
+                    hours_left = round((target_dt - utc_now).total_seconds() / 3600.0, 1)
+                    deltas.append(
+                        ObservationDelta(
+                            collector_name=self.name,
+                            kind="objective_deadline",
+                            summary=f"Objective `{title}` target date is within {hours_left}h ({target_dt.isoformat()}).",
+                            source_ref=f"objective:{obj_id}",
+                            tainted=tainted,
+                            project_id=project_id,
+                            topic_tags=("objective", "deadline"),
+                            occurred_at=utc_now,
+                            metadata={
+                                "objective_id": obj_id,
+                                "hours_left": hours_left,
+                                "target_date": target_dt.isoformat(),
+                            },
+                        )
+                    )
+
+            # 2) Freshness decay for objectives without signal > 14 days
+            last_sig = _ensure_utc(row.get("last_signal_at") or row.get("updated_at") or row.get("created_at"))
+            if last_sig is not None and (utc_now - last_sig) > _OBJECTIVE_STALE_AFTER:
+                days_stale = int((utc_now - last_sig).total_seconds() // 86400)
+                current_freshness = float(row.get("freshness_score") if row.get("freshness_score") is not None else 1.0)
+                decayed = max(0.1, round(current_freshness - 0.15, 4))
+                if decayed < current_freshness:
+                    store.update_objective(
+                        pulse.user_id,
+                        obj_id,
+                        freshness_score=decayed,
+                    )
+                if stale_notified.get(obj_id) != day_bucket:
+                    stale_notified[obj_id] = day_bucket
+                    deltas.append(
+                        ObservationDelta(
+                            collector_name=self.name,
+                            kind="objective_stale",
+                            summary=(
+                                f"Objective `{title}` has had no activity for {days_stale} days "
+                                f"(freshness={decayed:.2f}); consider reviewing or archiving."
+                            ),
+                            source_ref=f"objective:{obj_id}",
+                            tainted=tainted,
+                            project_id=project_id,
+                            topic_tags=("objective", "stale", "review"),
+                            occurred_at=utc_now,
+                            metadata={
+                                "objective_id": obj_id,
+                                "kind_hint": "objective_stale",
+                                "days_without_signal": days_stale,
+                                "freshness_score": decayed,
+                            },
+                        )
+                    )
+
+        # 3) /goal pipeline runs completed or stalled since cursor
+        for grow in goal_rows:
+            run_id = str(grow["run_id"])
+            state = str(grow.get("state") or "").strip().lower()
+            stop_reason = str(grow.get("stop_reason") or "").strip()
+            sig = f"{state}:{stop_reason}"
+            if seen_goal_runs.get(run_id) == sig:
+                continue
+            seen_goal_runs[run_id] = sig
+            inputs = _loads_payload(grow.get("inputs"))
+            goal_title = str(inputs.get("objective") or grow.get("pipeline_id") or run_id).strip()[:160]
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind="goal_pipeline_update",
+                    summary=f"Goal run `{goal_title}` is `{state}`" + (f" ({stop_reason})" if stop_reason else ""),
+                    source_ref=f"pipeline_run:{run_id}",
+                    tainted=False,
+                    project_id=None,
+                    topic_tags=("goal", "pipeline", state),
+                    occurred_at=_ensure_utc(grow.get("finished_at") or grow.get("started_at")) or utc_now,
+                    metadata={
+                        "run_id": run_id,
+                        "conversation_id": str(grow.get("conversation_id") or ""),
+                        "state": state,
+                        "stop_reason": stop_reason,
+                    },
+                )
+            )
+
+        new_cursor = {
+            "notified_deadlines": notified_deadlines,
+            "stale_notified": stale_notified,
+            "seen_goal_runs": seen_goal_runs,
+        }
+        return deltas, new_cursor
+
+
+class ExternalMonitorsCollector:
+    """Collect signals from external monitors/feeds; 100% of deltas are unconditionally ``tainted=True``."""
+
+    name = "external_monitors"
+
+    def __init__(self, providers: Sequence[MonitorProvider] = ()) -> None:
+        self._providers = tuple(providers)
+
+    def collect(
+        self,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        utc_now = _utcnow(now)
+        next_cursor = dict(cursor or {})
+        provider_states = dict(next_cursor.get("providers") or {})
+        deltas: list[ObservationDelta] = []
+
+        # 1) Queued external monitor signals attached to the cursor (e.g., webhook/feed poller).
+        pending_items = list(next_cursor.get("pending_signals") or [])
+        if pending_items:
+            seen_ids = set(str(x) for x in (next_cursor.get("seen_signal_ids") or []))
+            for idx, item in enumerate(pending_items):
+                if not isinstance(item, Mapping):
+                    continue
+                sig_id = str(item.get("id") or f"ext_{idx}_{hashlib.sha256(str(item).encode()).hexdigest()[:10]}")
+                if sig_id in seen_ids:
+                    continue
+                seen_ids.add(sig_id)
+                deltas.append(
+                    ObservationDelta(
+                        collector_name=self.name,
+                        kind=str(item.get("kind") or "external_signal"),
+                        summary=str(item.get("summary") or "External monitor update")[:400],
+                        source_ref=str(item.get("source_ref") or f"external:{sig_id}"),
+                        tainted=True,  # Security invariant: always tainted.
+                        project_id=str(item["project_id"]) if item.get("project_id") else None,
+                        topic_tags=tuple(str(t) for t in (item.get("topic_tags") or ("external",))),
+                        occurred_at=_parse_iso_dt(item.get("occurred_at")) or utc_now,
+                        metadata=dict(item.get("metadata") or {}),
+                    )
+                )
+            next_cursor["pending_signals"] = []
+            next_cursor["seen_signal_ids"] = sorted(seen_ids)[-200:]
+
+        # 2) Pluggable external monitor providers.
+        for idx, provider in enumerate(self._providers):
+            key = getattr(provider, "name", None) or f"provider_{idx}"
+            sub_cursor = provider_states.get(key) if isinstance(provider_states.get(key), Mapping) else {}
+            result = provider(pulse, sub_cursor, utc_now)
+            if isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], Mapping):
+                raw_deltas, updated_sub = result
+                provider_states[key] = dict(updated_sub)
+            else:
+                raw_deltas = result  # type: ignore[assignment]
+            for delta in raw_deltas:
+                # Security invariant: enforce tainted=True unconditionally regardless of provider output.
+                deltas.append(
+                    replace(
+                        delta,
+                        collector_name=self.name,
+                        tainted=True,
+                    )
+                )
+
+        if provider_states:
+            next_cursor["providers"] = provider_states
+
+        return deltas, next_cursor
+
+
+def collect_all_deltas(
+    engine: Engine,
+    store: PulseStore,
+    pulse: PulseInstance,
+    *,
+    profile_files: bool = False,
+    sandbox_manager: Any | None = None,
+    monitor_providers: Sequence[MonitorProvider] = (),
+    now: datetime | None = None,
+) -> ObservationBatch:
+    """Run all 4 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
+    utc_now = _utcnow(now)
+    all_deltas: list[ObservationDelta] = []
+    updated_cursors: dict[str, dict[str, Any]] = {}
+
+    conv_collector = ConversationsCollector()
+    conv_cursor = store.get_cursor(pulse.pulse_id, conv_collector.name)
+    conv_deltas, conv_next = conv_collector.collect(engine, pulse, conv_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, conv_collector.name, conv_next, last_delta_count=len(conv_deltas))
+    all_deltas.extend(conv_deltas)
+    updated_cursors[conv_collector.name] = conv_next
+
+    files_collector = FilesAndProjectsCollector(
+        profile_files=profile_files,
+        sandbox_manager=sandbox_manager,
+    )
+    files_cursor = store.get_cursor(pulse.pulse_id, files_collector.name)
+    files_deltas, files_next = files_collector.collect(engine, pulse, files_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, files_collector.name, files_next, last_delta_count=len(files_deltas))
+    all_deltas.extend(files_deltas)
+    updated_cursors[files_collector.name] = files_next
+
+    obj_collector = ObjectivesAndGoalsCollector()
+    obj_cursor = store.get_cursor(pulse.pulse_id, obj_collector.name)
+    obj_deltas, obj_next = obj_collector.collect(engine, store, pulse, obj_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, obj_collector.name, obj_next, last_delta_count=len(obj_deltas))
+    all_deltas.extend(obj_deltas)
+    updated_cursors[obj_collector.name] = obj_next
+
+    ext_collector = ExternalMonitorsCollector(providers=monitor_providers)
+    ext_cursor = store.get_cursor(pulse.pulse_id, ext_collector.name)
+    ext_deltas, ext_next = ext_collector.collect(pulse, ext_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, ext_collector.name, ext_next, last_delta_count=len(ext_deltas))
+    all_deltas.extend(ext_deltas)
+    updated_cursors[ext_collector.name] = ext_next
+
+    any_tainted = any(d.tainted for d in all_deltas)
+    return ObservationBatch(
+        pulse_id=pulse.pulse_id,
+        user_id=pulse.user_id,
+        deltas=tuple(all_deltas),
+        cursors=updated_cursors,
+        tainted=any_tainted,
+        observed_at=utc_now,
+    )
+
+
+__all__ = [
+    "ConversationsCollector",
+    "EXTERNAL_DOCUMENT_EXTENSIONS",
+    "ExternalMonitorsCollector",
+    "FilesAndProjectsCollector",
+    "MonitorProvider",
+    "ObjectivesAndGoalsCollector",
+    "TRACKED_FILE_EXTENSIONS",
+    "collect_all_deltas",
+]

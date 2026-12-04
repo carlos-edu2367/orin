@@ -146,7 +146,7 @@ def resolve_lightweight_model_caller(engine: Engine | None, user_id: str) -> Mod
             is_claude_cli_bridge_url,
         )
         from agentos.persistence.postgres.provider_api_keys import PostgresProviderApiKeyAdapter
-        from agentos.provider_credentials.crypto import ProviderSecretCipher
+        from agentos.persistence.provider_secrets import ProviderSecretCipher
 
         if provider_name in {"openai-codex", "google-antigravity"}:
             from agentos.providers.claude_cli.provider import ClaudeCliProvider

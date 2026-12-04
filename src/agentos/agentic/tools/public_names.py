@@ -111,6 +111,9 @@ PUBLIC_NAMES: dict[str, str] = {
     "generate_image": "GenerateImage",
     "generate_audio": "GenerateAudio",
     "generate_video": "GenerateVideo",
+    "set_language_preference": "SetLanguagePreference",
+    "declare_pulse_objective": "DeclarePulseObjective",
+    "list_pulse_objectives": "ListPulseObjectives",
 }
 
 _INTERNAL_BY_PUBLIC: dict[str, str] = {public: internal for internal, public in PUBLIC_NAMES.items()}

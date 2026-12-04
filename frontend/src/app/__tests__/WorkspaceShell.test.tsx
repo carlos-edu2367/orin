@@ -56,39 +56,43 @@ describe('WorkspaceShell & Sidebar Hubs', () => {
     expect(container.querySelector('.workspace-shell__canvas')).not.toBeNull()
     expect(container.querySelector('.canvas-stage')).not.toBeNull()
 
-    // Primary CTA "+ Nova conversa" and primary nav items ("Início", "Friend", "Ações agendadas")
+    // Primary CTA "+ New chat" and primary nav items ("Home", "Pulse", "Schedules")
     const newConvBtn = screen.getByTestId('sidebar-new-chat')
-    expect(newConvBtn).toHaveTextContent(/\+\s*Nova conversa/i)
-    expect(screen.getByRole('link', { name: /^Início$/i })).toHaveAttribute('href', '/')
-    expect(screen.getByTestId('sidebar-orin-friend-button')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Ações agendadas/i })).toHaveAttribute('href', '/schedules')
+    expect(newConvBtn).toHaveTextContent(/\+\s*New chat/i)
+    expect(screen.getByRole('link', { name: /^Home$/i })).toHaveAttribute('href', '/')
+    const pulseLink = screen.getByTestId('sidebar-pulse-link')
+    expect(pulseLink).toBeInTheDocument()
+    expect(pulseLink).toHaveAttribute('href', '/pulse')
+    expect(pulseLink.querySelector('.pulse-avatar')).not.toBeNull()
+    expect(screen.getByRole('link', { name: /Schedules/i })).toHaveAttribute('href', '/schedules')
 
-    // Sidebar footer links ("Biblioteca", "Conexões", "Configurações") and local ProfileMenu
+    // Sidebar footer links ("Library", "Connections", "Settings") and local ProfileMenu
     expect(screen.queryByRole('heading', { name: /Seu espaço/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Biblioteca/i })).toHaveAttribute('href', '/library/skills')
-    expect(screen.getByRole('link', { name: /Conexões/i })).toHaveAttribute('href', '/integrations/providers')
-    expect(screen.getByRole('link', { name: /Configurações/i })).toHaveAttribute('href', '/settings/general')
+    expect(screen.getByRole('link', { name: /Library/i })).toHaveAttribute('href', '/library/skills')
+    expect(screen.getByRole('link', { name: /Connections/i })).toHaveAttribute('href', '/integrations/providers')
+    expect(screen.getByRole('link', { name: /Settings/i })).toHaveAttribute('href', '/settings/general')
     expect(screen.getByTestId('sidebar-profile-menu')).toBeInTheDocument()
 
-    // Topbar right includes "Conversar por voz" button and OrinMascot (size 30) with online status dot
+    // Topbar right includes "Voice" button and OrinMascot (size 30) inside ActivityCenter
     const voiceBtn = screen.getByTestId('topbar-voice-button')
-    expect(voiceBtn).toHaveTextContent(/Conversar por voz/i)
+    expect(voiceBtn).toHaveTextContent(/Voice/i)
+    expect(voiceBtn).toHaveAttribute('aria-label', 'Switch to live voice view')
     expect(header.querySelector('[data-testid="orin-activity-center-trigger"]')).not.toBeNull()
     expect(header.querySelector('[data-testid="orin-mascot-status-dot"]')).toBeNull()
     expect(header.querySelector('[data-testid="orin-mascot"]')).toHaveStyle({ width: '30px', height: '30px' })
 
-    // Local ProfileMenu defaults to "Você" when orin.user.displayName is unset, and closes on Escape / outside click
+    // Local ProfileMenu defaults to "You" when orin.user.displayName is unset, and closes on Escape / outside click
     const profileTrigger = screen.getByTestId('sidebar-profile-trigger')
-    expect(profileTrigger).toHaveTextContent(/Você/i)
+    expect(profileTrigger).toHaveTextContent(/You/i)
     await user.click(profileTrigger)
-    expect(screen.getByRole('menu', { name: /Conta/i })).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: /Account/i })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByRole('menu', { name: /Conta/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: /Account/i })).not.toBeInTheDocument()
 
     await user.click(profileTrigger)
-    expect(screen.getByRole('menu', { name: /Conta/i })).toBeInTheDocument()
+    expect(screen.getByRole('menu', { name: /Account/i })).toBeInTheDocument()
     fireEvent.pointerDown(document.body)
-    expect(screen.queryByRole('menu', { name: /Conta/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: /Account/i })).not.toBeInTheDocument()
 
     // Toggle sidebar rail collapse and persist in localStorage
     const shell = container.querySelector('.workspace-shell')
@@ -114,9 +118,17 @@ describe('WorkspaceShell & Sidebar Hubs', () => {
     await user.click(themeToggle)
     expect(document.documentElement.getAttribute('data-theme')).toBe('carbon')
 
-    // Open PreferencesModal from sidebar footer
-    await user.click(screen.getByTestId('open-preferences-modal'))
-    expect(screen.getByRole('dialog', { name: /Preferências/i })).toBeInTheDocument()
+    // Open PreferencesModal (UnifiedSettingsCenter 6 Hubs) from sidebar footer
+    const preferencesBtn = screen.getByTestId('open-preferences-modal')
+    expect(preferencesBtn).toHaveAttribute('aria-label', 'Preferences')
+    await user.click(preferencesBtn)
+    expect(screen.getByRole('dialog', { name: /^Settings$/i })).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-general')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-pulse-voice')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-ai-models')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-channels-mobile')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-capabilities')).toBeInTheDocument()
+    expect(screen.getByTestId('settings-hub-tab-privacy-server')).toBeInTheDocument()
   })
 
   it('opens PreferencesModal via Ctrl+, and Meta+, keyboard shortcuts and closes on Escape', async () => {
@@ -132,19 +144,19 @@ describe('WorkspaceShell & Sidebar Hubs', () => {
       </MemoryRouter>,
     )
 
-    expect(screen.queryByRole('dialog', { name: /Preferências/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: /^Settings$/i })).not.toBeInTheDocument()
 
     // Ctrl+, opens PreferencesModal
     fireEvent.keyDown(window, { key: ',', ctrlKey: true })
-    expect(screen.getByRole('dialog', { name: /Preferências/i })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: /^Settings$/i })).toBeInTheDocument()
 
     // Escape closes PreferencesModal
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByRole('dialog', { name: /Preferências/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: /^Settings$/i })).not.toBeInTheDocument()
 
     // Meta+, also opens PreferencesModal
     fireEvent.keyDown(window, { key: ',', metaKey: true })
-    expect(screen.getByRole('dialog', { name: /Preferências/i })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: /^Settings$/i })).toBeInTheDocument()
   })
 
   it('restores rail collapsed state from localStorage and falls back safely on invalid or throwing storage', () => {
@@ -279,16 +291,16 @@ describe('WorkspaceShell & Sidebar Hubs', () => {
     )
 
     const chatTime = await screen.findByTestId('conversation-time-chat-rel-1')
-    expect(chatTime).toHaveTextContent(/há 2\s*h/i)
+    expect(chatTime).toHaveTextContent(/2h ago/i)
 
-    await user.click(screen.getByRole('tab', { name: 'Projetos' }))
+    await user.click(screen.getByRole('tab', { name: 'Projects' }))
     const projectCount = await screen.findByTestId('project-count-proj-rel-1')
-    expect(projectCount).toHaveTextContent(/2 conversas/i)
+    expect(projectCount).toHaveTextContent(/2 conversations/i)
     expect(screen.getByTestId('project-folder-icon-proj-rel-1')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Novo projeto' }))
-    expect(screen.getByRole('dialog', { name: 'Criar projeto' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create project' }))
+    expect(screen.getByRole('dialog', { name: 'Create project' })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(screen.queryByRole('dialog', { name: 'Criar projeto' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Create project' })).not.toBeInTheDocument()
   })
 })

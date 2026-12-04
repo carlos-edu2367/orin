@@ -16,9 +16,11 @@ import threading
 import time
 import wave
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
+
+from agentos.i18n.language import resolve_stt_language_code
 
 if TYPE_CHECKING:
     import numpy as np
@@ -83,16 +85,20 @@ def close_http_clients() -> None:
             pass
 
 
-def normalize_ptbr_instructions(
+def normalize_tts_instructions(
     instructions: str | None = None,
     *,
-    language: str = "pt-BR",
+    language: str = "auto",
     previous_text: str | None = None,
 ) -> str:
+    """Normalize TTS instructions; inject PT-BR accent guards only when language is Portuguese."""
     raw = (instructions or "").strip()
-    lang_norm = (language or "pt-BR").strip().lower()
+    lang_norm = (language or "auto").strip().lower()
     if not lang_norm.startswith("pt"):
-        return raw
+        prev = (previous_text or "").strip()
+        if prev and raw and "preceding spoken context" not in raw.lower():
+            return f'{raw} Immediately preceding spoken context (keep the same tone and rhythm): "{prev[-160:]}"'[:500]
+        return raw[:500]
 
     raw_lower = raw.lower()
     has_pt_guard = "nunca use sotaque de portugal" in raw_lower
@@ -122,6 +128,20 @@ def normalize_ptbr_instructions(
     return combined[:500]
 
 
+def normalize_ptbr_instructions(
+    instructions: str | None = None,
+    *,
+    language: str = "pt-BR",
+    previous_text: str | None = None,
+) -> str:
+    """Backward-compatible alias delegating to ``normalize_tts_instructions``."""
+    return normalize_tts_instructions(
+        instructions,
+        language=language,
+        previous_text=previous_text,
+    )
+
+
 class VoiceEngineError(RuntimeError):
     """A speech engine could not run; `code` and `message` are safe to show the person."""
 
@@ -143,6 +163,7 @@ class CloudCredential:
     provider: str
     base_url: str
     api_key: str
+    source: Literal["user", "shared_pool"] = "user"
 
 
 def pcm16_to_wav(pcm_bytes: bytes, sample_rate: int) -> bytes:
@@ -236,26 +257,26 @@ class LocalWhisperEngine:
         pcm_bytes: bytes,
         *,
         sample_rate: int,
-        language: str = "pt-BR",
+        language: str = "auto",
         model_id: str = "",
         prompt_hint: str | None = None,
     ) -> str:
         from agentos.live_voice.local_runtime import LocalEngineError
 
+        lang_code = resolve_stt_language_code(language)
         runtime = self._rt()
         if runtime.is_installed("whisper"):
+            req: dict[str, Any] = {
+                "op": "transcribe",
+                "model": model_id,
+                "sample_rate": sample_rate,
+                "pcm_base64": base64.b64encode(pcm_bytes).decode("ascii"),
+                "prompt_hint": prompt_hint or "",
+            }
+            if lang_code is not None:
+                req["language"] = lang_code
             try:
-                response = runtime.call(
-                    "whisper",
-                    {
-                        "op": "transcribe",
-                        "model": model_id,
-                        "language": language,
-                        "sample_rate": sample_rate,
-                        "pcm_base64": base64.b64encode(pcm_bytes).decode("ascii"),
-                        "prompt_hint": prompt_hint or "",
-                    },
-                )
+                response = runtime.call("whisper", req)
             except LocalEngineError as exc:
                 raise VoiceEngineError("local_stt_failed", exc.message) from exc
             return str(response.get("text") or "").strip()
@@ -269,7 +290,7 @@ class LocalWhisperEngine:
             model = self._load_in_process(model_id)
             segments, _info = model.transcribe(
                 pcm16_to_float32(pcm_bytes, sample_rate),
-                language=(language or "pt").split("-")[0],
+                language=lang_code,
                 beam_size=1,
                 vad_filter=True,
                 condition_on_previous_text=False,
@@ -303,22 +324,20 @@ class LocalWhisperEngine:
         from agentos.live_voice.local_runtime import LocalEngineError
 
         resolved = str(_Path(str(audio_path)).resolve())
-        lang_clean = str(language or "").strip()
-        lang_code = None if not lang_clean or lang_clean.lower() == "auto" else lang_clean.split("-")[0]
+        lang_code = resolve_stt_language_code(language or "auto")
 
         runtime = self._rt()
         if runtime.is_installed("whisper"):
+            req: dict[str, Any] = {
+                "op": "transcribe",
+                "model": model_id,
+                "audio_path": resolved,
+                "prompt_hint": prompt_hint or "",
+            }
+            if lang_code is not None:
+                req["language"] = lang_code
             try:
-                response = runtime.call(
-                    "whisper",
-                    {
-                        "op": "transcribe",
-                        "model": model_id,
-                        "language": lang_clean or "auto",
-                        "audio_path": resolved,
-                        "prompt_hint": prompt_hint or "",
-                    },
-                )
+                response = runtime.call("whisper", req)
             except LocalEngineError as exc:
                 raise VoiceEngineError("local_stt_failed", exc.message) from exc
             return str(response.get("text") or "").strip()
@@ -361,18 +380,25 @@ def synthesize_local(
     *,
     voice: str,
     speed: float,
-    language: str = "pt-BR",
+    language: str = "auto",
 ) -> tuple[bytes, int]:
     """Kokoro or Chatterbox through the isolated runtime: raw PCM16 and its sample rate."""
     from agentos.live_voice.local_runtime import LocalEngineError
 
-    lang_norm = (language or "pt-BR").strip().lower()
+    lang_norm = (language or "auto").strip().lower()
+    lang_code = resolve_stt_language_code(language or "auto")
     payload: dict[str, Any] = {"op": "synthesize", "text": text, "speed": speed}
     if engine == "kokoro":
-        payload.update({"voice": voice or "pf_dora", "language": "pt-br" if lang_norm.startswith("pt") else language})
+        if lang_norm.startswith("pt"):
+            kokoro_lang = "pt-br"
+            default_voice = "pf_dora"
+        else:
+            kokoro_lang = lang_code or "en"
+            default_voice = "af_heart"
+        payload.update({"voice": voice or default_voice, "language": kokoro_lang})
     else:
         clip = runtime.voice_clip_path(voice) if voice and voice != "default" else None
-        payload.update({"voice_path": str(clip) if clip else "", "language": lang_norm.split("-")[0] or "pt"})
+        payload.update({"voice_path": str(clip) if clip else "", "language": lang_code or "en"})
     try:
         response = runtime.call(engine, payload)
     except LocalEngineError as exc:
@@ -400,16 +426,18 @@ def transcribe_openai_compatible(
     pcm_bytes: bytes,
     *,
     sample_rate: int,
-    language: str = "pt-BR",
+    language: str = "auto",
     model_id: str = "gpt-4o-mini-transcribe",
     prompt_hint: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> str:
     data: dict[str, str] = {
         "model": model_id,
-        "language": (language or "pt").split("-")[0],
         "response_format": "json",
     }
+    lang_code = resolve_stt_language_code(language)
+    if lang_code is not None:
+        data["language"] = lang_code
     if prompt_hint:
         data["prompt"] = prompt_hint[:400]
     url = f"{credential.base_url.rstrip('/')}/audio/transcriptions"
@@ -449,9 +477,9 @@ def transcribe_audio_file_openai_compatible(
         "model": model_id,
         "response_format": "json",
     }
-    lang_clean = str(language or "").strip()
-    if lang_clean and lang_clean.lower() != "auto":
-        data["language"] = lang_clean.split("-")[0]
+    lang_code = resolve_stt_language_code(language or "auto")
+    if lang_code is not None:
+        data["language"] = lang_code
     if prompt_hint:
         data["prompt"] = prompt_hint[:400]
 
@@ -496,14 +524,14 @@ def synthesize_openai_speech(
     model_id: str = "gpt-4o-mini-tts",
     voice: str = "coral",
     speed: float = 1.0,
-    language: str = "pt-BR",
+    language: str = "auto",
     instructions: str | None = None,
     previous_text: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> bytes:
     """Return raw 24 kHz mono PCM16 for `text`."""
     effective_model = (model_id or "gpt-4o-mini-tts").strip()
-    if (language or "pt-BR").strip().lower().startswith("pt") and effective_model in {"tts-1", "tts-1-hd"}:
+    if (language or "auto").strip().lower().startswith("pt") and effective_model in {"tts-1", "tts-1-hd"}:
         effective_model = "gpt-4o-mini-tts"
 
     body: dict[str, Any] = {
@@ -513,7 +541,7 @@ def synthesize_openai_speech(
         "response_format": "pcm",
         "speed": max(0.5, min(2.0, float(speed or 1.0))),
     }
-    norm_instructions = normalize_ptbr_instructions(
+    norm_instructions = normalize_tts_instructions(
         instructions,
         language=language,
         previous_text=previous_text,
@@ -661,7 +689,7 @@ def synthesize_openrouter_speech(
     model_id: str,
     voice: str | None,
     speed: float = 1.0,
-    language: str = "pt-BR",
+    language: str = "auto",
     instructions: str | None = None,
     previous_text: str | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -672,7 +700,8 @@ def synthesize_openrouter_speech(
     only produce PCM (Gemini, HeyGen) answer 400 and are retried as 16-bit PCM
     and remembered in `_OPENROUTER_PCM_ONLY_MODELS`.
     """
-    lang_norm = (language or "pt-BR").strip().lower()
+    lang_norm = (language or "auto").strip().lower()
+    lang_code = resolve_stt_language_code(language or "auto")
     effective_model = (model_id or "").strip()
     if lang_norm.startswith("pt") and effective_model in _PTBR_OPENROUTER_MODEL_UPGRADES:
         effective_model = _PTBR_OPENROUTER_MODEL_UPGRADES[effective_model]
@@ -683,7 +712,7 @@ def synthesize_openrouter_speech(
     if effective_model.startswith("openai/") and abs(float(speed or 1.0) - 1.0) > 0.01:
         minimal_body["speed"] = max(0.5, min(2.0, float(speed)))
 
-    norm_instructions = normalize_ptbr_instructions(
+    norm_instructions = normalize_tts_instructions(
         instructions,
         language=language,
         previous_text=previous_text,
@@ -694,8 +723,8 @@ def synthesize_openrouter_speech(
 
     body: dict[str, Any] = dict(instructed_body)
     if effective_model.startswith("elevenlabs/"):
-        if lang_norm.startswith("pt"):
-            body["language_code"] = "pt"
+        if lang_code is not None:
+            body["language_code"] = lang_code
         if previous_text and previous_text.strip():
             body["previous_text"] = previous_text.strip()[:300]
 
@@ -756,7 +785,7 @@ def transcribe_openrouter(
     pcm_bytes: bytes,
     *,
     sample_rate: int,
-    language: str = "pt-BR",
+    language: str = "auto",
     model_id: str = "openai/whisper-large-v3-turbo",
     prompt_hint: str | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -764,8 +793,10 @@ def transcribe_openrouter(
     body: dict[str, Any] = {
         "model": model_id,
         "input_audio": {"data": base64.b64encode(pcm16_to_wav(pcm_bytes, sample_rate)).decode("ascii"), "format": "wav"},
-        "language": (language or "pt").split("-")[0],
     }
+    lang_code = resolve_stt_language_code(language)
+    if lang_code is not None:
+        body["language"] = lang_code
     if prompt_hint:
         body["prompt"] = prompt_hint[:400]
     url = f"{credential.base_url.rstrip('/')}/audio/transcriptions"
@@ -810,9 +841,9 @@ def transcribe_audio_file_openrouter(
             "format": fmt or "ogg",
         },
     }
-    lang_clean = str(language or "").strip()
-    if lang_clean and lang_clean.lower() != "auto":
-        body["language"] = lang_clean.split("-")[0]
+    lang_code = resolve_stt_language_code(language or "auto")
+    if lang_code is not None:
+        body["language"] = lang_code
     if prompt_hint:
         body["prompt"] = prompt_hint[:400]
     url = f"{credential.base_url.rstrip('/')}/audio/transcriptions"
@@ -856,6 +887,7 @@ __all__ = [
     "_get_http_client",
     "close_http_clients",
     "normalize_ptbr_instructions",
+    "normalize_tts_instructions",
     "pcm16_to_float32",
     "pcm16_to_wav",
     "synthesize_local",

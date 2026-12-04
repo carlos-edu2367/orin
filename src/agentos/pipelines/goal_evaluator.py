@@ -30,6 +30,8 @@ from agentos.agentic.structured_output import (
     output_instruction,
     validate_instance,
 )
+from agentos.i18n.language import build_language_policy_block, normalize_response_language
+from agentos.i18n.messages import translate
 
 logger = logging.getLogger("agentos.pipelines.goal_evaluator")
 
@@ -204,11 +206,22 @@ def evaluate_goal(
     tools: Sequence[ToolUse],
     *,
     nonce: str | None = None,
+    response_language: str | None = None,
+    locale: str = "en",
 ) -> Evaluation:
     """Ask for a verdict, correcting an invalid answer in the same conversation up to ``MAX_EVALUATION_ATTEMPTS`` times."""
     transcript = build_transcript(objective, final_text, tools, nonce=nonce)
+    system_prompt = EVALUATOR_SYSTEM
+    if response_language is not None:
+        norm_lang = normalize_response_language(response_language)
+        policy_block = build_language_policy_block(
+            norm_lang,
+            auto_match=(norm_lang == "auto"),
+            channel="goal",
+        )
+        system_prompt = f"{EVALUATOR_SYSTEM}\n\n{policy_block}"
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": EVALUATOR_SYSTEM},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": _question(transcript)},
     ]
     input_tokens = output_tokens = 0
@@ -220,7 +233,7 @@ def evaluate_goal(
         except Exception as exc:  # noqa: BLE001 - any transport failure is "the evaluator is down"
             raise EvaluatorFailed(
                 "EVALUATOR_UNAVAILABLE",
-                f"O avaliador não respondeu: {type(exc).__name__}",
+                f"{translate('EVALUATOR_INVALID_OUTPUT', locale=locale)} ({type(exc).__name__})",
                 input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost,
             ) from exc
         input_tokens += max(0, int(reply.input_tokens or 0))
@@ -241,11 +254,16 @@ def evaluate_goal(
         last_errors = errors
         messages.append({"role": "assistant", "content": _clip(reply.text, 4000)})
         messages.append({"role": "user", "content": correction_message(errors, code=code)})
+    base_msg = translate("EVALUATOR_INVALID_OUTPUT", locale=locale)
+    detail = "; ".join(last_errors[:3])
     raise EvaluatorFailed(
         "EVALUATOR_INVALID_OUTPUT",
-        "O avaliador não devolveu um veredito válido: " + "; ".join(last_errors[:3]),
+        f"{base_msg} ({detail})" if detail else base_msg,
         input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost,
     )
+
+
+evaluate = evaluate_goal
 
 
 # ---------------------------------------------------------------------------------------- the real adapter
@@ -329,5 +347,6 @@ __all__ = [
     "TransportEvaluatorModel",
     "build_transcript",
     "choose_evaluator_model",
+    "evaluate",
     "evaluate_goal",
 ]

@@ -679,7 +679,7 @@ async def test_session_watch_coordinator_debounced_progress_buttons_interaction_
         progress_card = rest.sent_messages[0]
         progress_msg_id = progress_card["id"]
         assert "🔄" in progress_card["embeds"][0]["title"]
-        assert progress_card["components"][0]["components"][0]["label"] == "Parar sessão"
+        assert progress_card["components"][0]["components"][0]["label"] == "Stop session"
 
         # Emit an activity event (TodoWrite + file edit) 2 seconds later (< 5s debounce)
         chat_store._activity(
@@ -718,7 +718,7 @@ async def test_session_watch_coordinator_debounced_progress_buttons_interaction_
         # A Decision Card message with 3 buttons (allow_once, allow_always, deny) was sent
         assert len(rest.sent_messages) == 2
         decision_msg = rest.sent_messages[1]
-        assert "Permissão de Ferramenta" in decision_msg["embeds"][0]["title"]
+        assert "Tool Permission" in decision_msg["embeds"][0]["title"]
         buttons = decision_msg["components"][0]["components"]
         assert len(buttons) == 3
         allow_once_custom_id = buttons[0]["custom_id"]

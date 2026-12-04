@@ -132,6 +132,27 @@ def _wait_until_reachable(url: str, timeout: float) -> bool:
 class PreviewTools:
     """Mixed into ``AgentToolset``; ``self`` is the toolset."""
 
+    def _preview_manager(self):
+        from agentos.code_mode.preview_server import PreviewServerManager
+
+        user_id = (
+            str(
+                getattr(self, "_user_id", None)
+                or getattr(self, "_project_user_id", None)
+                or getattr(self, "_mcp_user_id", None)
+                or ""
+            ).strip()
+            or None
+        )
+        conversation_id = str(getattr(self, "conversation_id", None) or "").strip() or None
+        return PreviewServerManager(
+            self.workspace.root,
+            browser=self._browser,
+            sandbox_runner=getattr(self, "_sandbox_runner", None),
+            user_id=user_id,
+            conversation_id=conversation_id,
+        )
+
     def preview_start(
         self,
         name: str | None = None,
@@ -141,12 +162,11 @@ class PreviewTools:
         from agentos.code_mode.preview_server import (
             OPAQUE_LAUNCH_WARNING,
             PreviewServerError,
-            PreviewServerManager,
             PreviewSpecChangedError,
         )
         from agentos.permissions.trust import WorkspaceTrustStore
 
-        manager = PreviewServerManager(self.workspace.root, browser=self._browser)
+        manager = self._preview_manager()
         try:
             spec = manager.resolve_spec(name)
         except PreviewServerError as error:
@@ -316,9 +336,9 @@ class PreviewTools:
         self,
         name: str | None = None,
     ) -> ToolOutcome:
-        from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager
+        from agentos.code_mode.preview_server import PreviewServerError
 
-        manager = PreviewServerManager(self.workspace.root, browser=self._browser)
+        manager = self._preview_manager()
         try:
             result = manager.stop_server(name=name)
         except PreviewServerError as error:
@@ -336,9 +356,9 @@ class PreviewTools:
         name: str | None = None,
         tail_lines: int = 100,
     ) -> ToolOutcome:
-        from agentos.code_mode.preview_server import PreviewServerError, PreviewServerManager
+        from agentos.code_mode.preview_server import PreviewServerError
 
-        manager = PreviewServerManager(self.workspace.root, browser=self._browser)
+        manager = self._preview_manager()
         try:
             result = manager.read_logs(name=name, tail_lines=int(tail_lines))
         except PreviewServerError as error:

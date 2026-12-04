@@ -25,11 +25,15 @@ from pydantic_settings import SettingsConfigDict
 
 from sqlalchemy.engine import Engine
 
+from agentos.accounts.devices import DeviceSessionStore
+from agentos.accounts.invites import InviteStore
 from agentos.accounts.login_guard import LoginGuard
+from agentos.accounts.pats import PatManagementService
 from agentos.accounts.services import AccountServices
 from agentos.accounts.session_security import SessionSecurityService, derive_csrf_secret
 from agentos.accounts.setup import SetupTokens
 from agentos.accounts.store import UserStore
+from agentos.accounts.stream_tickets import StreamTicketStore
 from agentos.api.gateway import ApiServices, create_app
 from agentos.api.security import AuthenticationError, LoopbackSecurityService
 from agentos.conversations.chat import ChatApplication, PostgresChatStore
@@ -218,7 +222,7 @@ class _LocalTerminalCwd:
         return self.resolver.revalidate(root, fs_context) and self.resolve(context, path) is not None
 
 
-def compose_agentic_tool_runtime(*, workspace_root: str | Path | None = None, engine: Engine | None = None) -> tuple[ResourceManagerService, ProductionToolRuntime]:
+def compose_agentic_tool_runtime(*, workspace_root: str | Path | None = None, engine: Engine | None = None, sandbox_runner=None) -> tuple[ResourceManagerService, ProductionToolRuntime]:
     """Compose real local filesystem, terminal and browser tool bindings."""
     resource_manager = ResourceManagerService()
     resolver = LocalWorkspaceRootResolver(Path(workspace_root) if workspace_root is not None else orin_paths().workspaces)
@@ -232,6 +236,7 @@ def compose_agentic_tool_runtime(*, workspace_root: str | Path | None = None, en
         adapter=LocalTerminalAdapter(
             _LocalTerminalCwd(resolver),
             allowed_executables=("echo", "printf", "pwd", "dir", "type", "rg"),
+            sandbox_runner=sandbox_runner,
         ),
     )
     browser = BrowserService(
@@ -265,7 +270,26 @@ def unavailable_production_services() -> ApiServices:
     )
 
 
-def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool = False, activity_cursor_secret: str | None = None, multi_agent_coordinator=None, mode: RuntimeMode = RuntimeMode.LOCAL, public_origin: str | None = None) -> ApiServices:
+def _require_sandbox_enabled() -> bool:
+    """Return True when server startup must abort if sandbox self-test fails."""
+    raw = os.getenv("ORIN_REQUIRE_SANDBOX")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return os.getenv("AGENTOS_ENV", "").strip().lower() == "production"
+
+
+def _resolved_backend_port(backend_port: int | None) -> int:
+    if isinstance(backend_port, int) and not isinstance(backend_port, bool) and 1 <= backend_port <= 65535:
+        return backend_port
+    raw = str(os.getenv("ORIN_BACKEND_PORT") or "").strip()
+    if raw.isdigit():
+        parsed = int(raw)
+        if 1 <= parsed <= 65535:
+            return parsed
+    return 49200
+
+
+def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool = False, activity_cursor_secret: str | None = None, multi_agent_coordinator=None, mode: RuntimeMode = RuntimeMode.LOCAL, public_origin: str | None = None, sandbox_manager=None, backend_port: int | None = None) -> ApiServices:
     """Durable composition for the frontend-facing surface (Fase 0/D).
 
     Executions and their public event stream are backed by the real
@@ -278,7 +302,34 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
     IMPLEMENTATION_PLAN.md, Fase D "Decisões locais").
     """
     unavailable = _UnavailableApplicationPort()
-    capabilities = InstanceCapabilities.for_mode(mode)
+    active_sandbox_manager = None
+    sandbox_self_test = None
+    if mode is RuntimeMode.SERVER:
+        from agentos.sandbox import ProfileSandboxManager, SandboxVerificationError
+
+        active_sandbox_manager = sandbox_manager if sandbox_manager is not None else ProfileSandboxManager(paths=orin_paths())
+        sandbox_self_test = active_sandbox_manager.self_test(backend_port=_resolved_backend_port(backend_port))
+        if sandbox_self_test.ok:
+            capabilities = InstanceCapabilities.for_mode(mode, sandbox_verified=True)
+        else:
+            diagnostics_text = "; ".join(sandbox_self_test.diagnostics) or "sandbox self-test failed"
+            remediation_text = sandbox_self_test.remediation or "Install and configure bubblewrap/passt or rootless podman."
+            if _require_sandbox_enabled():
+                raise SandboxVerificationError(
+                    f"Per-profile sandbox verification failed (mode={sandbox_self_test.mode.value}): "
+                    f"{diagnostics_text}. Remediation: {remediation_text}"
+                )
+            logging.getLogger("orin.sandbox").warning(
+                "Per-profile sandbox self-test failed (mode=%s); running fail-closed with shell=False and mcp_stdio=False. "
+                "Diagnostics: %s | Remediation: %s",
+                sandbox_self_test.mode.value,
+                diagnostics_text,
+                remediation_text,
+            )
+            active_sandbox_manager = None
+            capabilities = InstanceCapabilities.for_mode(mode, sandbox_verified=False)
+    else:
+        capabilities = InstanceCapabilities.for_mode(mode)
     # Optional Postgres integration tests use a process-scoped ephemeral key;
     # deployed profiles must provide a stable key through the environment.
     provider_cipher = ProviderSecretCipher.from_environment(required=not bool(os.getenv("AGENTOS_TEST_POSTGRES_DSN")))
@@ -305,9 +356,32 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         if not public_origin:
             raise ValueError("server mode requires the public origin")
         users = UserStore(engine)
-        encryption_key = os.getenv("AGENTOS_PROVIDER_ENCRYPTION_KEY", "").strip() or os.getenv("APP_MASTER_KEY", "").strip()
-        sessions = SessionSecurityService(engine, users=users, public_origin=public_origin, csrf_secret=derive_csrf_secret(encryption_key))
-        accounts = AccountServices(users=users, setup=SetupTokens(engine), guard=LoginGuard(engine), sessions=sessions)
+        from agentos.persistence.master_key import resolve_instance_master_secret
+
+        encryption_key = resolve_instance_master_secret(required=True)
+        assert encryption_key is not None
+        devices = DeviceSessionStore(engine, cipher=provider_cipher)
+        invites = InviteStore(engine)
+        pats = PatManagementService(engine)
+        stream_tickets = StreamTicketStore(engine)
+        sessions = SessionSecurityService(
+            engine,
+            users=users,
+            public_origin=public_origin,
+            csrf_secret=derive_csrf_secret(encryption_key),
+            devices=devices,
+            stream_tickets=stream_tickets,
+        )
+        accounts = AccountServices(
+            users=users,
+            setup=SetupTokens(engine),
+            guard=LoginGuard(engine),
+            sessions=sessions,
+            devices=devices,
+            invites=invites,
+            pats=pats,
+            stream_tickets=stream_tickets,
+        )
         security = sessions
     else:
         security = LoopbackSecurityService() if localhost_trust_enabled else PostgresSecurityService(engine)
@@ -349,7 +423,20 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
 
     quota_service = QuotaService(quota_store, active_probes=default_active_probes())
     quota_poller = QuotaPoller(quota_service)
-    return ApiServices(
+    from agentos.pulse.engine import PulseEngine
+    from agentos.pulse.soul_sync import PulseSoulSync
+    from agentos.pulse.store import PulseStore
+
+    pulse_store = PulseStore(engine)
+    pulse_soul_sync = PulseSoulSync(profile_files=capabilities.profile_files)
+    pulse_engine = PulseEngine(
+        engine,
+        store=pulse_store,
+        soul_sync=pulse_soul_sync,
+        profile_files=capabilities.profile_files,
+        sandbox_manager=active_sandbox_manager,
+    )
+    services = ApiServices(
         security=security,
         accounts=accounts,
         capabilities=capabilities,
@@ -381,7 +468,13 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         quota_poller=quota_poller,
         context_observations=context_observations,
         verification_reviews=verification_reviews,
+        pulse_store=pulse_store,
+        pulse_soul_sync=pulse_soul_sync,
+        pulse_engine=pulse_engine,
     )
+    services.sandbox_manager = active_sandbox_manager
+    services.sandbox_self_test = sandbox_self_test
+    return services
 
 
 class _EventLoopLagMonitor:

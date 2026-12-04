@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Location, NavigateFunction } from 'react-router-dom'
 import type { ApiClient } from '../../../api/client'
 import {
   getFriendPersona,
-  listFriendMemories,
+  isPulseOrFriendMode,
   type Conversation,
   type ConversationMessage,
   type ConversationMode,
-  type FriendMemoryEntry,
   type FriendPersonaState,
 } from '../../../api/conversations'
+import { listPulses, type PulseInstance } from '../../../api/pulses'
+import {
+  resolveMascotFromLegacyOrbTheme,
+  resolvePulseAvatarIdentity,
+} from '../../../components/PulseAvatar'
+import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
+import { usePulseLive } from '../../pulse/PulseLiveContext'
 import type { ConversationActivityEvent } from '../activityTypes'
 import type { LiveVoiceTranscriptItem } from '../LiveVoiceStage'
-import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
 
 export type UseChatVoiceAndSceneOptions = {
   client: ApiClient
@@ -41,15 +46,68 @@ export function useChatVoiceAndScene({
   navigate,
   wakeWordEnabled = false,
 }: UseChatVoiceAndSceneOptions) {
-  const [friendSoulOpen, setFriendSoulOpen] = useState(false)
+  const { pulses, primaryPulse, upsertPulseLocal } = usePulseLive()
+  const [pulseStudioOpen, setPulseStudioOpen] = useState(false)
+  const [fetchedPulse, setFetchedPulse] = useState<PulseInstance | null>(null)
+  const [localPulseOverride, setLocalPulseOverride] = useState<PulseInstance | null>(null)
   const [friendPersona, setFriendPersona] = useState<FriendPersonaState | null>(null)
-  const [friendMemories, setFriendMemories] = useState<FriendMemoryEntry[]>([])
   const [liveVoiceOpen, setLiveVoiceOpen] = useState(false)
   const [liveVoiceSettingsOpen, setLiveVoiceSettingsOpen] = useState(false)
   const pendingWakeUtteranceRef = useRef<string | null>(null)
 
-  const friendDisplayName =
-    friendPersona?.display_name || (conversationMode === 'friend' ? conversation?.title : undefined) || 'Orin'
+  const isPulseConversation = isPulseOrFriendMode(conversationMode)
+
+  const activePulse: PulseInstance | null = useMemo(() => {
+    const fromContext =
+      pulses.find((p) => p.primary_conversation_id === conversationId) ??
+      primaryPulse ??
+      null
+    if (
+      localPulseOverride &&
+      (!fromContext || localPulseOverride.pulse_id === fromContext.pulse_id)
+    ) {
+      return localPulseOverride
+    }
+    return fromContext ?? fetchedPulse
+  }, [conversationId, fetchedPulse, localPulseOverride, primaryPulse, pulses])
+
+  const setActivePulse = useCallback(
+    (pulse: PulseInstance | null) => {
+      setLocalPulseOverride(pulse)
+      if (pulse) {
+        setFetchedPulse(pulse)
+        upsertPulseLocal(pulse)
+      }
+    },
+    [upsertPulseLocal],
+  )
+
+  const pulseDisplayName =
+    activePulse?.display_name ||
+    friendPersona?.display_name ||
+    (isPulseConversation ? conversation?.title : undefined) ||
+    'Orin'
+
+  const pulseUserNickname =
+    activePulse?.user_nickname || friendPersona?.user_nickname || ''
+
+  const legacyOrbTheme = friendPersona?.orb_theme ?? null
+  const resolvedAvatar = useMemo(() => {
+    if (activePulse) {
+      return resolvePulseAvatarIdentity(
+        activePulse.mascot_family,
+        activePulse.mascot_preset,
+      )
+    }
+    if (legacyOrbTheme) {
+      return resolveMascotFromLegacyOrbTheme(legacyOrbTheme)
+    }
+    return resolvePulseAvatarIdentity('orb', 'aura')
+  }, [activePulse, legacyOrbTheme])
+
+  const pulseMascotFamily = resolvedAvatar.family
+  const pulseMascotPreset = resolvedAvatar.preset
+  const pulseResponseLanguage = activePulse?.response_language ?? null
 
   const voiceActive = Boolean(liveVoiceOpen || wakeWordEnabled)
 
@@ -91,21 +149,48 @@ export function useChatVoiceAndScene({
     return () => window.removeEventListener('orin:open-friend-live', onOpenFriendLive)
   }, [conversationId])
 
-  // The persona is the friend conversation's identity: load it with the conversation or when live voice opens.
+  // Load the active Pulse when not already populated by PulseLiveProvider, with silent
+  // fallback to legacy `/v1/friend/persona` so isolated tests without `/v1/pulses` still pass.
   useEffect(() => {
-    if (conversationMode !== 'friend' && !liveVoiceOpen) return
+    if (!isPulseConversation && !liveVoiceOpen && !pulseStudioOpen) return
+    if (pulses.length > 0) return
     const controller = new AbortController()
-    getFriendPersona(client, controller.signal).then(setFriendPersona).catch(() => {})
-    return () => controller.abort()
-  }, [client, conversationMode, conversationId, liveVoiceOpen])
+    let active = true
 
-  useEffect(() => {
-    if (!friendSoulOpen) return
-    const controller = new AbortController()
-    getFriendPersona(client, controller.signal).then(setFriendPersona).catch(() => {})
-    listFriendMemories(client, controller.signal).then(setFriendMemories).catch(() => {})
-    return () => controller.abort()
-  }, [client, friendSoulOpen])
+    const fallbackToFriendPersona = () => {
+      getFriendPersona(client, controller.signal)
+        .then((persona) => {
+          if (active && !controller.signal.aborted) {
+            setFriendPersona(persona)
+          }
+        })
+        .catch(() => {})
+    }
+
+    listPulses(client, { signal: controller.signal })
+      .then((res) => {
+        if (!active || controller.signal.aborted) return
+        const matched =
+          res.items.find((p) => p.primary_conversation_id === conversationId) ??
+          res.items.find((p) => p.is_primary) ??
+          res.items[0] ??
+          null
+        if (matched) {
+          setFetchedPulse(matched)
+          return
+        }
+        fallbackToFriendPersona()
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return
+        fallbackToFriendPersona()
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [client, conversationId, isPulseConversation, liveVoiceOpen, pulseStudioOpen, pulses.length])
 
   const liveVoiceTranscriptItems = useMemo<LiveVoiceTranscriptItem[]>(() => {
     const turnMap = new Map((conversation?.turns ?? []).map((t) => [t.turn_id, t]))
@@ -140,18 +225,25 @@ export function useChatVoiceAndScene({
   }, [events, running])
 
   return {
-    friendSoulOpen,
-    setFriendSoulOpen,
+    activePulse,
+    setActivePulse,
+    pulseStudioOpen,
+    setPulseStudioOpen,
+    pulseDisplayName,
+    pulseUserNickname,
+    pulseMascotFamily,
+    pulseMascotPreset,
+    pulseResponseLanguage,
+    friendSoulOpen: pulseStudioOpen,
+    setFriendSoulOpen: setPulseStudioOpen,
     friendPersona,
     setFriendPersona,
-    friendMemories,
-    setFriendMemories,
     liveVoiceOpen,
     setLiveVoiceOpen,
     liveVoiceSettingsOpen,
     setLiveVoiceSettingsOpen,
     pendingWakeUtteranceRef,
-    friendDisplayName,
+    friendDisplayName: pulseDisplayName,
     voiceActive,
     liveVoiceTranscriptItems,
     latestDelegatedCodeSession,
