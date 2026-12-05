@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 510" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bgLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#faf9f6"/>
+      <stop offset="50%" stop-color="#f5f3ef"/>
+      <stop offset="100%" stop-color="#f3f0ff"/>
+    </linearGradient>
+    <radialGradient id="glowVioletL" cx="26%" cy="40%" r="48%">
+      <stop offset="0%" stop-color="#B4A4EF" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#8b5cf6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCyanL" cx="80%" cy="35%" r="45%">
+      <stop offset="0%" stop-color="#B4A4EF" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mascotHaloL" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#B4A4EF" stop-opacity="0.42"/>
+      <stop offset="60%" stop-color="#8b5cf6" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGradL" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#181623"/>
+      <stop offset="55%" stop-color="#282333"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
+    </linearGradient>
+    <pattern id="gridL" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#181623" stroke-width="1" stroke-opacity="0.04"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="510" rx="24" fill="url(#bgLight)"/>
+  <rect width="1280" height="510" rx="24" fill="url(#glowVioletL)"/>
+  <rect width="1280" height="510" rx="24" fill="url(#glowCyanL)"/>
+  <rect width="1280" height="510" rx="24" fill="url(#gridL)"/>
+  <rect x="1" y="1" width="1278" height="508" rx="23" fill="none" stroke="#d8d2eb" stroke-width="1.5"/>
+
+  <!-- Top Version Pill -->
+  <g transform="translate(80, 46)">
+    <rect x="0" y="0" width="452" height="32" rx="16" fill="#ffffff" stroke="#B4A4EF" stroke-width="1.2"/>
+    <circle cx="18" cy="16" r="4.5" fill="#10b981"/>
+    <text x="32" y="20.5" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="600" letter-spacing="0.6">ORIN v1.0.0 · COMPANHEIRO DE IA, WORKSPACE E SERVIDOR</text>
+  </g>
+
+  <!-- Left Hero Typography -->
+  <g transform="translate(80, 148)">
+    <text x="0" y="0" fill="url(#titleGradL)" font-family="Georgia, 'Times New Roman', -apple-system, BlinkMacSystemFont, 'Segoe UI', serif" font-size="76" font-weight="700" letter-spacing="-1.5">Orin</text>
+    <text x="184" y="-12" fill="#6d28d9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="19" font-weight="700">✦ Pulse · Chat · Code</text>
+
+    <text x="0" y="44" fill="#1e293b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="21" font-weight="600">
+      Seu companheiro de IA proativo, workspace Liquid Glass
+    </text>
+    <text x="0" y="74" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="20" font-weight="400">
+      e bancada de engenharia com sandbox — no PC, na VPS Linux e no Android.
+    </text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 104)">
+      <rect x="0" y="0" width="146" height="28" rx="14" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+      <text x="14" y="18.5" fill="#5b21b6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">● Liquid Glass UI</text>
+
+      <rect x="158" y="0" width="174" height="28" rx="14" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+      <text x="172" y="18.5" fill="#5b21b6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">● Sandbox por Perfil</text>
+
+      <rect x="344" y="0" width="198" height="28" rx="14" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+      <text x="358" y="18.5" fill="#5b21b6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">● App Android &amp; Discord</text>
+
+      <rect x="554" y="0" width="156" height="28" rx="14" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.2"/>
+      <text x="568" y="18.5" fill="#5b21b6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">● Máquina do Tempo</text>
+    </g>
+  </g>
+
+  <!-- Right Official Orin Mascot & Live Aura -->
+  <g transform="translate(1045, 182)">
+    <circle cx="0" cy="0" r="145" fill="url(#mascotHaloL)"/>
+    <circle cx="0" cy="0" r="110" fill="none" stroke="#7c3aed" stroke-opacity="0.25" stroke-width="1.2" stroke-dasharray="6 8"/>
+    <circle cx="0" cy="0" r="88" fill="none" stroke="#7c3aed" stroke-opacity="0.35" stroke-width="1.5"/>
+
+    <!-- Radial Particles -->
+    <circle cx="-78" cy="-58" r="4.5" fill="#8b5cf6" fill-opacity="0.8"/>
+    <circle cx="84" cy="-52" r="3.5" fill="#0284c7" fill-opacity="0.8"/>
+    <circle cx="-94" cy="18" r="3.5" fill="#ec4899" fill-opacity="0.7"/>
+    <circle cx="92" cy="24" r="4.5" fill="#7c3aed" fill-opacity="0.8"/>
+    <circle cx="0" cy="-98" r="3.5" fill="#f59e0b" fill-opacity="0.85"/>
+
+    <!-- Official OrinMascot SVG -->
+    <g transform="translate(-84, -88) scale(1.05)">
+      <path d="
+          M 55 46
+          C 48 29, 58 21, 68 35
+          C 74 14, 95 18, 87 37
+          C 115 38, 137 66, 139 96
+          C 142 125, 121 138, 81 139
+          C 42 140, 20 128, 21 102
+          C 22 77, 35 55, 55 46
+          Z
+        " fill="#B4A4EF" stroke="#8b5cf6" stroke-opacity="0.35" stroke-width="1.5"/>
+      <ellipse cx="61" cy="88" rx="5" ry="11" fill="#282333" transform="rotate(-5 61 88)"/>
+      <ellipse cx="101" cy="86" rx="5" ry="11" fill="#282333" transform="rotate(-5 101 86)"/>
+      <path d="M 76 105 Q 81 112 87 104" stroke="#282333" stroke-width="3.2" stroke-linecap="round" fill="none"/>
+    </g>
+
+    <!-- Live Voice Waveform Badge -->
+    <g transform="translate(-112, 86)">
+      <rect x="0" y="0" width="224" height="30" rx="15" fill="#ffffff" stroke="#8b5cf6" stroke-opacity="0.55" stroke-width="1.2"/>
+      <circle cx="18" cy="15" r="4.5" fill="#10b981"/>
+      <text x="32" y="19.5" fill="#181623" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700">((•)) PULSE · VOZ AO VIVO</text>
+    </g>
+  </g>
+
+  <!-- Bottom 3 Pillar Cards -->
+  <g transform="translate(80, 344)">
+    <!-- Card 1: Orin Pulse -->
+    <g transform="translate(0, 0)">
+      <rect width="360" height="118" rx="16" fill="#ffffff" fill-opacity="0.95" stroke="#d8d2eb" stroke-width="1.2"/>
+      <rect x="18" y="18" width="36" height="36" rx="10" fill="#f3e8ff" stroke="#c4b5fd"/>
+      <path d="M36 26 L38.5 33.5 L46 36 L38.5 38.5 L36 46 L33.5 38.5 L26 36 L33.5 33.5 Z" fill="#6d28d9"/>
+      <text x="66" y="34" fill="#181623" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="700">Orin Pulse &amp; Voz ao Vivo</text>
+      <text x="66" y="56" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">Companheiro proativo com avatares modulares,</text>
+      <text x="66" y="74" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">voz full-duplex, metas e feed de aprovação.</text>
+      <text x="66" y="98" fill="#6d28d9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">Especialistas · APK Android · Discord 2.0</text>
+    </g>
+
+    <!-- Card 2: Orin Chat & VPS -->
+    <g transform="translate(380, 0)">
+      <rect width="360" height="118" rx="16" fill="#ffffff" fill-opacity="0.95" stroke="#d8d2eb" stroke-width="1.2"/>
+      <rect x="18" y="18" width="36" height="36" rx="10" fill="#e0f2fe" stroke="#7dd3fc"/>
+      <path d="M27 29 C27 27.3 28.3 26 30 26 H42 C43.7 26 45 27.3 45 29 V38 C45 39.7 43.7 41 42 41 H34 L29 45 V41 H30 C28.3 41 27 39.7 27 38 Z" fill="none" stroke="#0284c7" stroke-width="2" stroke-linejoin="round"/>
+      <text x="66" y="34" fill="#181623" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="700">Chat, Shared Pool &amp; VPS</text>
+      <text x="66" y="56" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">Docs, visão, busca web, roteamento Orin Auto</text>
+      <text x="66" y="74" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">e Convites Mágicos por QR para família e times.</text>
+      <text x="66" y="98" fill="#0284c7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">orin serve · Bubblewrap · Zero-Leak</text>
+    </g>
+
+    <!-- Card 3: Orin Code -->
+    <g transform="translate(760, 0)">
+      <rect width="360" height="118" rx="16" fill="#ffffff" fill-opacity="0.95" stroke="#d8d2eb" stroke-width="1.2"/>
+      <rect x="18" y="18" width="36" height="36" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
+      <text x="25" y="41" fill="#b45309" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="15" font-weight="700">&gt;_</text>
+      <text x="66" y="34" fill="#181623" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="16" font-weight="700">Orin Code &amp; Máquina do Tempo</text>
+      <text x="66" y="56" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">Split Workbench (Prévia, Diffs e Terminal),</text>
+      <text x="66" y="74" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">checkpoints SHA-256, pipelines e 33 hooks.</text>
+      <text x="66" y="98" fill="#b45309" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">orin code · Claude Agent SDK · AST Shell</text>
+    </g>
+  </g>
+</svg>

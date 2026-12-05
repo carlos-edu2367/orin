@@ -15,6 +15,6 @@
     <text x="16" y="40" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="800">&gt;_</text>
     <text x="82" y="16" fill="#fbbf24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.8">TERMINAL &amp; HEADLESS SDK</text>
     <text x="82" y="40" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="20" font-weight="800">Orin Code CLI</text>
-    <text x="82" y="60" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">orin code · Compatível com Claude SDK</text>
+    <text x="82" y="60" fill="#94a3b8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12.5">orin code · Claude Agent SDK compatible</text>
   </g>
 </svg>

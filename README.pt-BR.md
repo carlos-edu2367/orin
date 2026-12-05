@@ -5,18 +5,16 @@
 <br/>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/banner-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/banner-light.svg">
-  <img alt="Orin v1.0.0 — Companheiro de IA Proativo, Chat e Bancada de Engenharia com Sandbox" src="docs/images/readme/banner-dark.svg" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/banner-pt-br-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/banner-pt-br-light.svg">
+  <img alt="Orin v1.0.0 — Companheiro de IA Proativo, Workspace Liquid Glass e Bancada de Engenharia com Sandbox" src="docs/images/readme/banner-pt-br-dark.svg" width="100%">
 </picture>
 
 <br/>
 
-<img src="docs/images/readme/orin-mascot.svg" alt="Mascote Orin" width="76" height="76" />
-
-# Orin `v1.0.0`
-
 **Seu companheiro de IA proativo, workspace limpo e bancada de engenharia com sandbox — rodando com privacidade no seu computador, no seu servidor Linux e no seu celular Android.**
+
+<br/>
 
 [![Release](https://img.shields.io/github/v/release/carlos-edu2367/orin?style=for-the-badge&color=B4A4EF&logo=github&logoColor=white&label=release)](https://github.com/carlos-edu2367/orin/releases/latest)
 [![Arquitetura](https://img.shields.io/badge/arquitetura-Local--First%20%2B%20VPS-10b981?style=for-the-badge&logo=sqlite&logoColor=white)](#arquitetura-e-segurança)
@@ -24,9 +22,11 @@
 [![Idiomas](https://img.shields.io/badge/UI-EN%20%2B%20PT--BR%20%7C%20IA%20Qualquer%20Idioma-0ea5e9?style=for-the-badge)](#arquitetura-de-idiomas)
 [![License: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-64748b?style=for-the-badge)](LICENSE)
 
+<br/>
+
 [**O que é o Orin**](#o-que-é-o-orin-100) ·
 [**Início Rápido**](#início-rápido-zero-config) ·
-[**Orin Pulse para Android**](#orin-pulse-para-android-apk) ·
+[**App Android**](#orin-pulse-para-android-apk) ·
 [**Discord 2.0**](#discord-20) ·
 [**Orin Code & Provedores**](#para-desenvolvedores-e-usuários-avançados) ·
 [**Segurança e Isolamento**](#arquitetura-e-segurança) ·
@@ -36,30 +36,41 @@
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="50%">
       <a href="https://github.com/carlos-edu2367/orin/releases/latest/download/OrinSetup.exe">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-windows-dark.svg">
-          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-windows-light.svg">
-          <img alt="Download para Windows (OrinSetup.exe)" src="docs/images/readme/download-windows-dark.svg" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-windows-pt-br-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-windows-pt-br-light.svg">
+          <img alt="Baixar para Windows (OrinSetup.exe)" src="docs/images/readme/download-windows-pt-br-dark.svg" width="100%">
         </picture>
       </a>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="50%">
       <a href="#servidor-linux-vps-auto-hospedado-1-comando">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-linux-dark.svg">
-          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-linux-light.svg">
-          <img alt="Download para Linux (install.sh / install-server.sh)" src="docs/images/readme/download-linux-dark.svg" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-linux-pt-br-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-linux-pt-br-light.svg">
+          <img alt="Linux Desktop e Servidor VPS Auto-Hospedado" src="docs/images/readme/download-linux-pt-br-dark.svg" width="100%">
         </picture>
       </a>
     </td>
-    <td align="center" width="33%">
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="#orin-pulse-para-android-apk">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-android-pt-br-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-android-pt-br-light.svg">
+          <img alt="Baixar Orin Pulse para Android (APK Assinado)" src="docs/images/readme/download-android-pt-br-dark.svg" width="100%">
+        </picture>
+      </a>
+    </td>
+    <td align="center" width="50%">
       <a href="#orin-code-e-pipelines">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-cli-dark.svg">
-          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-cli-light.svg">
-          <img alt="Orin Code CLI & SDK" src="docs/images/readme/download-cli-dark.svg" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/download-cli-pt-br-dark.svg">
+          <source media="(prefers-color-scheme: light)" srcset="docs/images/readme/download-cli-pt-br-light.svg">
+          <img alt="Orin Code CLI & SDK" src="docs/images/readme/download-cli-pt-br-dark.svg" width="100%">
         </picture>
       </a>
     </td>
@@ -249,6 +260,28 @@ orin --uninstall                            # Remove a instalação e o runtime 
 ## Arquitetura e Segurança
 
 O Orin `1.0.0` foi projetado com defesa em profundidade tanto para computadores pessoais quanto para servidores multiperfil expostos na internet:
+
+```mermaid
+flowchart LR
+  subgraph Surfaces["Superfícies de Acesso"]
+    Web["Web / Desktop Electron"]
+    Android["Orin Pulse Android (.apk)"]
+    Discord["Discord 2.0 Bot"]
+    CLI["orin code CLI / SDK"]
+  end
+
+  subgraph Core["Núcleo Orin (Local ou VPS Linux)"]
+    API["Gateway FastAPI + Auth"]
+    Pulse["Motor Pulse + Orin Auto"]
+    Store["SQLite WAL + Segredos HKDF"]
+    Sandbox["Sandbox por Perfil (bwrap / podman)"]
+  end
+
+  Web & Android & Discord & CLI --> API
+  API --> Pulse
+  API --> Store
+  Pulse --> Sandbox
+```
 
 - **Sandbox Linux por Perfil (`ProfileSandboxManager`):** em modo servidor, comandos shell, CLIs de código (`claude`, `codex`, `agy`), servidores `mcp_stdio`, hooks e verificadores de projeto rodam dentro de um sandbox isolado por perfil usando **`bwrap` (Bubblewrap)** ou **`podman` rootless** opcional, com limites de memória/CPU/PID via **`cgroups v2`** e isolamento de rede em user-mode (**`pasta` / `slirp4netns`**) bloqueando loopback do host, faixas LAN privadas RFC1918 e metadados de nuvem (`169.254.169.254`). A inicialização executa um auto-teste fail-closed obrigatório do sandbox.
 - **Isolamento Criptográfico de Segredos por Perfil:** chaves de API de provedores, tokens OAuth e credenciais de push são cifrados em repouso com `ProviderSecretCipher` usando **chaves HKDF derivadas por perfil** (`user_id`), *write-only* na API e redigidos automaticamente dos logs.
