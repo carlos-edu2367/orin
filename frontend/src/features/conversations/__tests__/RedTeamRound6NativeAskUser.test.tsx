@@ -209,28 +209,28 @@ describe('Red team round 6: composer while a live turn waits for an answer', () 
     vi.restoreAllMocks()
   })
 
-  it('text with a file: the text goes to the queue, nothing posts /messages, the file stays', async () => {
+  it('text with a file: both go to the queue, nothing posts /messages, and staged attachment clears', async () => {
     const posted = installFetch(waitingScenario())
     renderChat()
     await waitFor(() => expect(cards()[0]).toHaveAttribute('data-active', 'true'))
     await attach(posted)
     send('Postgres, veja o print')
     await waitFor(() => expect(queuePosts(posted)).toHaveLength(1))
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(JSON.parse(queuePosts(posted)[0].body)).toEqual({ message: 'Postgres, veja o print', attachments: ['up-1'] })
     expect(messagePosts(posted)).toHaveLength(0)
-    expect(screen.getAllByText(/shot\.png/).length).toBeGreaterThan(0)
   })
 
-  it('a file alone is blocked with a notice and nothing is posted', async () => {
+  it('a file alone goes to the queue and never posts /messages', async () => {
     const posted = installFetch(waitingScenario())
     renderChat()
     await waitFor(() => expect(cards()[0]).toHaveAttribute('data-active', 'true'))
     await attach(posted)
     const input = screen.getByRole('textbox', { name: 'Mensagem' }) as HTMLTextAreaElement
     fireEvent.submit(input.closest('form') as HTMLFormElement)
-    await new Promise((resolve) => setTimeout(resolve, 300))
+    await waitFor(() => expect(queuePosts(posted)).toHaveLength(1))
+    expect(JSON.parse(queuePosts(posted)[0].body)).toEqual({ message: '', attachments: ['up-1'] })
     expect(messagePosts(posted)).toHaveLength(0)
-    expect(queuePosts(posted)).toHaveLength(0)
     expect(userBubbles()).toHaveLength(1)
   })
 

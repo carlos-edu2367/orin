@@ -57,7 +57,7 @@ The same `orin` multi-call binary powers both personal desktop usage and multi-p
 
 | Step | What It Is | Ready When |
 | :--- | :--- | :--- |
-| **Services** | Local SQLite database and Alembic schema migrations | SQLite answers `SELECT 1` and migrations reach linear head (`0083_discord_multi_pulse_and_mobile_push`) |
+| **Services** | Local SQLite database and Alembic schema migrations | SQLite answers `SELECT 1` and migrations reach linear head (`0085_discord_multi_pulse_and_mobile_push`) |
 | **Backend** | HTTP API, SSE streams, Live Voice WebSocket, and static web bundle | `/healthz` responds, then `/readyz` confirms database and queue health |
 | **Workers** | Durable concurrent turn worker, scheduled-chat worker, and Pulse loop | The chat worker writes a fresh heartbeat |
 | **OmniRouter** | Optional local gateway — **only started if enabled in Settings** | `GET <gateway>/v1/models` returns 2xx |

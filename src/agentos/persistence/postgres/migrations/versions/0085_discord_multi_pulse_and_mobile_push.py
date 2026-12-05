@@ -1,7 +1,7 @@
 """Add Discord Multi-Pulse routing, cross-channel notification deliveries, presence heartbeats, and mobile push columns.
 
-Revision ID: 0083_discord_multi_pulse_and_mobile_push
-Revises: 0082_pulse_core_and_friend_migration
+Revision ID: 0085_discord_multi_pulse_and_mobile_push
+Revises: 0084_pulse_core_and_friend_migration
 Create Date: 2026-12-04
 """
 
@@ -10,8 +10,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0083_discord_multi_pulse_and_mobile_push"
-down_revision = "0082_pulse_core_and_friend_migration"
+revision = "0085_discord_multi_pulse_and_mobile_push"
+down_revision = "0084_pulse_core_and_friend_migration"
 branch_labels = None
 depends_on = None
 

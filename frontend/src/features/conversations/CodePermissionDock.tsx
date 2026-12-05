@@ -34,8 +34,21 @@ export function isPreviewWorkspaceTrustRequest(request: DockToolPermissionReques
   return tool === 'preview_start' || Boolean(request.launchSpec)
 }
 
+/** Whether the secondary "allow again / trust workspace" action is permitted for this request (R-22 / B-07). */
+export function canAllowAgain(request: DockToolPermissionRequest): boolean {
+  if (isSensitiveRequest(request)) return false
+  if (isEditRequest(request)) return request.offersStandingRule !== false
+  if (isPreviewWorkspaceTrustRequest(request)) {
+    if (request.offersWorkspaceTrust === true) return true
+    if (request.launchSpec?.workspaceTrusted === true && !request.ruleSuggestion) return false
+    if (!request.ruleSuggestion) return request.launchSpec?.workspaceTrusted !== true
+    return request.offersStandingRule !== false
+  }
+  return request.offersStandingRule !== false
+}
+
 function allowAgain(request: DockToolPermissionRequest): CodePermissionDockDecision {
-  if (isSensitiveRequest(request)) return { behavior: 'allow', scope: 'once' }
+  if (!canAllowAgain(request)) return { behavior: 'allow', scope: 'once' }
   if (isEditRequest(request)) return { behavior: 'allow', scope: 'session', kind: 'edits' }
   if (isPreviewWorkspaceTrustRequest(request) && !request.ruleSuggestion) {
     return { behavior: 'allow', scope: 'project' }
@@ -545,7 +558,7 @@ export function CodePermissionDock({
               <span>Sim</span>
             </button>
 
-            {!isSensitiveRequest(current) && !(isPreviewWorkspaceTrustRequest(current) && current.launchSpec?.workspaceTrusted === true && !current.ruleSuggestion) && (
+            {canAllowAgain(current) && (
             <button
               type="button"
               disabled={busy}

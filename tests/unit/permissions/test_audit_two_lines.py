@@ -383,3 +383,140 @@ def test_gateway_http_404_on_scope_mismatch_and_durable_web_and_discord_resoluti
     assert events[1]["payload"]["actor_id"] == "local-user"
     assert events[1]["payload"]["attempt_id"] == "att_disc_1"
     assert events[1]["payload"]["decision"] == "deny"
+
+
+def test_broker_notifies_on_timeout_and_cancel_and_gateway_returns_409_for_settled_turn_requests(
+    tmp_path: Path,
+) -> None:
+    from agentos.agentic.settings import AgentRuntimeSettingsStore
+    from agentos.api.gateway import ApiServices, create_app
+    from agentos.api.security import AuthenticatedPrincipal, InMemorySecurityService
+    from agentos.agentic.workspace import resolve_workspace
+
+    engine = _sqlite_engine(tmp_path, "perm_timeout_409.db")
+    chat_store = PostgresChatStore(engine, activity_store=PostgresAgenticActivityStore(engine, "test-secret"))
+    chat_app = ChatApplication(chat_store)
+    created = chat_store.create(
+        user_id="local-user",
+        message="check prod credentials",
+        provider="openrouter",
+        model_id="test-model",
+        idempotency_key="perm-timeout-409-1",
+    )
+    conv_id = created.conversation_id
+    turn_id = created.turn_id
+
+    workspaces_base = tmp_path / "workspaces"
+    security = InMemorySecurityService()
+    security.add_pat(
+        "pat-local",
+        AuthenticatedPrincipal(user_id="local-user", credential_ref="pat-1", scopes=frozenset({"api"})),
+    )
+    services = ApiServices(
+        security=security,
+        conversation_application=chat_app,
+        agentic_runtime=AgentRuntimeSettingsStore(tmp_path / "runtime.json"),
+        workspace_root=workspaces_base,
+    )
+    ws_root = resolve_workspace(conv_id, managed_root=services.managed_root_for("local-user"), local_root=None).root
+    ws_root.mkdir(parents=True, exist_ok=True)
+
+    resolved_callbacks: list[dict[str, Any]] = []
+
+    def _on_resolved(rec: dict[str, Any]) -> None:
+        resolved_callbacks.append(rec)
+        chat_store.record_permission_resolved(
+            conversation_id=conv_id,
+            turn_id=turn_id,
+            request_id=str(rec.get("request_id") or ""),
+            tool_name=str(rec.get("tool_name") or ""),
+            decision=str(rec.get("decision") or "deny"),
+            channel=str(rec.get("channel") or "timeout"),
+            actor_kind="system",
+            layer=str(rec.get("channel") or "timeout"),
+            reason=str(rec.get("resolution_reason") or ""),
+            user_id="local-user",
+        )
+
+    broker = ToolPermissionBroker(ws_root, on_resolved=_on_resolved)
+
+    # 1. Timeout notifies on_resolved and cleans up disk file.
+    timed_out = broker.request_and_wait(
+        tool_name="run_command",
+        arguments={"command": "npx supabase projects api-keys"},
+        conversation_id=conv_id,
+        turn_id=turn_id,
+        poll_interval_seconds=0.01,
+        timeout_seconds=0.03,
+    )
+    assert timed_out["status"] == "timed_out"
+    assert timed_out["decision"] == "deny"
+    assert timed_out["channel"] == "timeout"
+    assert len(resolved_callbacks) == 1
+    assert resolved_callbacks[0]["request_id"] == timed_out["request_id"]
+    assert not broker.request_path(timed_out["request_id"]).exists()
+
+    # 2. Cancellation notifies on_resolved as well.
+    cancelled_res = broker.request_and_wait(
+        tool_name="run_command",
+        arguments={"command": "npm publish"},
+        conversation_id=conv_id,
+        turn_id=turn_id,
+        cancelled=lambda: True,
+        poll_interval_seconds=0.01,
+        timeout_seconds=1.0,
+    )
+    assert cancelled_res["status"] == "cancelled"
+    assert cancelled_res["channel"] == "cancelled"
+    assert len(resolved_callbacks) == 2
+
+    # 3. A resolved request whose file was subsequently cleaned up returns 409 already_resolved.
+    chat_store.record_permission_resolved(
+        conversation_id=conv_id,
+        turn_id=turn_id,
+        request_id="perm_answered_elsewhere",
+        tool_name="run_command",
+        decision="allow_once",
+        channel="discord",
+        actor_id="local-user",
+        actor_kind="user",
+        layer="human_approval",
+        user_id="local-user",
+    )
+
+    app = create_app(services)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer pat-local"}
+
+    # Timed-out request in THIS turn -> 409 permission_request_expired
+    expired_resp = client.post(
+        f"/v1/conversations/{conv_id}/turns/{turn_id}/tool-permission",
+        headers=headers,
+        json={"request_id": timed_out["request_id"], "decision": "allow_once"},
+    )
+    assert expired_resp.status_code == 409
+    assert expired_resp.json()["error"]["code"] == "permission_request_expired"
+
+    # Answered request in THIS turn -> 409 permission_request_already_resolved
+    answered_resp = client.post(
+        f"/v1/conversations/{conv_id}/turns/{turn_id}/tool-permission",
+        headers=headers,
+        json={"request_id": "perm_answered_elsewhere", "decision": "deny"},
+    )
+    assert answered_resp.status_code == 409
+    assert answered_resp.json()["error"]["code"] == "permission_request_already_resolved"
+
+    # Wrong turn_id or unknown request_id STILL returns 404 (R-21: zero existence leak)
+    wrong_turn_resp = client.post(
+        f"/v1/conversations/{conv_id}/turns/turn-wrong/tool-permission",
+        headers=headers,
+        json={"request_id": timed_out["request_id"], "decision": "allow_once"},
+    )
+    assert wrong_turn_resp.status_code == 404
+    unknown_resp = client.post(
+        f"/v1/conversations/{conv_id}/turns/{turn_id}/tool-permission",
+        headers=headers,
+        json={"request_id": "perm_never_existed", "decision": "allow_once"},
+    )
+    assert unknown_resp.status_code == 404
+

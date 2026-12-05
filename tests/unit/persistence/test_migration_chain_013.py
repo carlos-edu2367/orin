@@ -43,8 +43,11 @@ EXPECTED_013_CHAIN = [
     "0078_scheduled_chat_tasks_goal_bridge",
     "0079_browser_handoff_requests",
     "0080_discord_channel_routes",
-    "0081_server_devices_invites_and_shared_pool",
-    "0082_pulse_core_and_friend_migration",
+    "0081_activity_user_id_index",
+    "0082_input_queue_attachments",
+    "0083_server_devices_invites_and_shared_pool",
+    "0084_pulse_core_and_friend_migration",
+    "0085_discord_multi_pulse_and_mobile_push",
 ]
 
 

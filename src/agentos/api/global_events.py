@@ -27,13 +27,21 @@ from agentos.persistence.postgres.schema import (
 
 _APPROVAL_EVENT_TYPES = frozenset({
     "tool.permission.requested",
+    "tool.permission_required",
     "tool.approval.requested",
     "plan.approval.requested",
+    "code_mode.plan_ready",
     "workspace.trust.requested",
+    "workspace.trust_required",
     "mcp.approval.requested",
+    "mcp.approval_required",
     "plugin.approval.requested",
+    "plugin.approval_required",
     "browser.handoff.requested",
+    "browser.handoff_required",
     "user.question.requested",
+    "user.question_required",
+    "user.question_asked",
 })
 
 _NOTIFICATION_EVENT_TYPES = frozenset({
@@ -41,7 +49,36 @@ _NOTIFICATION_EVENT_TYPES = frozenset({
     "friend.delivery",
     "turn.completed",
     "turn.failed",
+    "turn.cancelled",
     "code.session.completed",
+})
+
+# High-frequency per-conversation streaming/tool events that belong exclusively to the
+# conversation-scoped SSE stream (/v1/conversations/{id}/events), not the global shell SSE.
+# Filtering them out prevents refresh storms across OrinActivityCenter while advancing the
+# high-water cursor past them in O(log N) via ix_conversation_activity_user_id_cursor.
+_GLOBAL_NOISY_EVENT_TYPES = frozenset({
+    "assistant.delta",
+    "agent.thought_delta",
+    "agent.progress",
+    "tool.requested",
+    "tool.started",
+    "tool.progressed",
+    "tool.finished",
+    "tool.completed",
+    "tool.failed",
+    "context.updated",
+    "context.compacted",
+    "artifact.created",
+    "code_mode.stage_changed",
+    "code_mode.validation_started",
+    "code_mode.validation_finished",
+    "speak.block_started",
+    "speak.delta",
+    "speak.chunk_ready",
+    "speak.filler_triggered",
+    "speak.interrupted",
+    "speak.finished",
 })
 
 
@@ -129,7 +166,16 @@ def _iso(value: Any) -> str | None:
 
 def _classify_activity_event(event_type: str) -> str:
     lowered = event_type.strip().lower()
-    if lowered in _APPROVAL_EVENT_TYPES or "approval" in lowered or "permission" in lowered:
+    if (
+        lowered in _APPROVAL_EVENT_TYPES
+        or "approval" in lowered
+        or "permission" in lowered
+        or "trust_required" in lowered
+        or "plan_ready" in lowered
+        or "handoff_required" in lowered
+        or "question_required" in lowered
+        or "question_asked" in lowered
+    ):
         return "approval.pending"
     if lowered in _NOTIFICATION_EVENT_TYPES:
         return "notification.pushed"
@@ -150,46 +196,60 @@ def poll_global_events_batch(
 ) -> list[dict[str, Any]]:
     """Fetch new user-scoped global events strictly beyond the high-water cursors."""
     emitted: list[dict[str, Any]] = []
+    effective_activity_limit = max(1, min(activity_limit, 200))
     with engine.connect() as conn:
-        # 1. Indexed high-water query on conversation_activity_events.id (user-scoped)
-        act_rows = conn.execute(
-            select(
-                conversation_activity_events.c.id,
-                conversation_activity_events.c.event_id,
-                conversation_activity_events.c.conversation_id,
-                conversation_activity_events.c.execution_id,
-                conversation_activity_events.c.event_type,
-                conversation_activity_events.c.summary,
-                conversation_activity_events.c.created_at,
+        # 1. Indexed high-water query on conversation_activity_events (user_id, id).
+        # First check MAX(id) in O(log N) so idle/noisy-only bursts advance the cursor without
+        # re-scanning or broadcasting per-token/per-tool streaming chatter globally.
+        latest_act_id = conn.execute(
+            select(func.max(conversation_activity_events.c.id)).where(
+                conversation_activity_events.c.user_id == user_id
             )
-            .where(
-                conversation_activity_events.c.user_id == user_id,
-                conversation_activity_events.c.id > cursors.last_activity_id,
-            )
-            .order_by(conversation_activity_events.c.id.asc())
-            .limit(max(1, min(activity_limit, 200)))
-        ).mappings().all()
+        ).scalar()
+        max_act_id = int(latest_act_id or 0)
+        if max_act_id > cursors.last_activity_id:
+            act_rows = conn.execute(
+                select(
+                    conversation_activity_events.c.id,
+                    conversation_activity_events.c.event_id,
+                    conversation_activity_events.c.conversation_id,
+                    conversation_activity_events.c.execution_id,
+                    conversation_activity_events.c.event_type,
+                    conversation_activity_events.c.summary,
+                    conversation_activity_events.c.created_at,
+                )
+                .where(
+                    conversation_activity_events.c.user_id == user_id,
+                    conversation_activity_events.c.id > cursors.last_activity_id,
+                    conversation_activity_events.c.id <= max_act_id,
+                    conversation_activity_events.c.event_type.notin_(_GLOBAL_NOISY_EVENT_TYPES),
+                )
+                .order_by(conversation_activity_events.c.id.asc())
+                .limit(effective_activity_limit)
+            ).mappings().all()
 
-        for row in act_rows:
-            row_id = int(row["id"])
-            if row_id > cursors.last_activity_id:
-                cursors.last_activity_id = row_id
-            ev_type = str(row["event_type"] or "")
-            sse_event = _classify_activity_event(ev_type)
-            emitted.append({
-                "id": f"act:{row_id}",
-                "event": sse_event,
-                "data": {
-                    "kind": sse_event,
-                    "activity_id": row_id,
-                    "event_id": str(row["event_id"] or ""),
-                    "conversation_id": str(row["conversation_id"] or ""),
-                    "execution_id": str(row["execution_id"] or ""),
-                    "event_type": ev_type,
-                    "summary": str(row["summary"] or ""),
-                    "created_at": _iso(row["created_at"]),
-                },
-            })
+            for row in act_rows:
+                row_id = int(row["id"])
+                if row_id > cursors.last_activity_id:
+                    cursors.last_activity_id = row_id
+                ev_type = str(row["event_type"] or "")
+                sse_event = _classify_activity_event(ev_type)
+                emitted.append({
+                    "id": f"act:{row_id}",
+                    "event": sse_event,
+                    "data": {
+                        "kind": sse_event,
+                        "activity_id": row_id,
+                        "event_id": str(row["event_id"] or ""),
+                        "conversation_id": str(row["conversation_id"] or ""),
+                        "execution_id": str(row["execution_id"] or ""),
+                        "event_type": ev_type,
+                        "summary": str(row["summary"] or ""),
+                        "created_at": _iso(row["created_at"]),
+                    },
+                })
+            if len(act_rows) < effective_activity_limit and max_act_id > cursors.last_activity_id:
+                cursors.last_activity_id = max_act_id
 
         # 2. Indexed high-water query on scheduled_chat_tasks.updated_at (user-scoped)
         sched_stmt = (

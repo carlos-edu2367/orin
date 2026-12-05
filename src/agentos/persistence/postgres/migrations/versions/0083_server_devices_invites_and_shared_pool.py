@@ -1,7 +1,7 @@
 """Add server devices, pairing codes, magic invites, stream tickets, shared AI pool and user locale/mode preferences.
 
-Revision ID: 0081_server_devices_invites_and_shared_pool
-Revises: 0080_discord_channel_routes
+Revision ID: 0083_server_devices_invites_and_shared_pool
+Revises: 0082_input_queue_attachments
 Create Date: 2026-12-03
 """
 from __future__ import annotations
@@ -9,8 +9,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0081_server_devices_invites_and_shared_pool"
-down_revision = "0080_discord_channel_routes"
+revision = "0083_server_devices_invites_and_shared_pool"
+down_revision = "0082_input_queue_attachments"
 branch_labels = None
 depends_on = None
 

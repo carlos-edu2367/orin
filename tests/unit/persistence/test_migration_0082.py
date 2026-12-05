@@ -13,8 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from agentos.persistence.postgres.migrate import downgrade, upgrade
 from agentos.persistence.postgres.schema import metadata
 
-REV_0081 = "0081_server_devices_invites_and_shared_pool"
-REV_0082 = "0082_pulse_core_and_friend_migration"
+REV_0081 = "0083_server_devices_invites_and_shared_pool"
+REV_0082 = "0084_pulse_core_and_friend_migration"
 
 NEW_TABLES = {
     "user_language_preferences",

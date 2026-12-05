@@ -1,3 +1,4 @@
+import type { MessageAttachment } from '../../api/conversations'
 import type { ActivityGroup, ActivityState, ConversationActivityEvent } from './activityTypes'
 
 /**
@@ -1055,6 +1056,34 @@ export function codeModeRunGroup(events: ConversationActivityEvent[], anchor: Co
   }
 }
 
+const QUESTION_ANSWERS_PREFIX = 'Respostas às perguntas do agente:'
+
+export function extractQueuedInputAttachments(event: ConversationActivityEvent): MessageAttachment[] {
+  const raw = event.payload?.attachments
+  if (!Array.isArray(raw)) return []
+  const items: MessageAttachment[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const path = typeof rec.path === 'string' ? rec.path.trim() : ''
+    if (!path) continue
+    items.push({
+      path,
+      original_name:
+        typeof rec.original_name === 'string' && rec.original_name.trim()
+          ? rec.original_name.trim()
+          : (path.split('/').at(-1) || path),
+      media_type:
+        typeof rec.media_type === 'string' && rec.media_type.trim()
+          ? rec.media_type.trim()
+          : 'application/octet-stream',
+      kind: typeof rec.kind === 'string' && rec.kind.trim() ? rec.kind.trim() : 'text',
+      bytes: typeof rec.bytes === 'number' && Number.isFinite(rec.bytes) ? rec.bytes : 0,
+    })
+  }
+  return items
+}
+
 export function isFriendQueuedInputEvent(event: ConversationActivityEvent): boolean {
   const origin = typeof event.payload?.origin === 'string' ? event.payload.origin.trim().toLowerCase() : ''
   if (origin !== 'friend') return false
@@ -1066,12 +1095,27 @@ export function isFriendQueuedInputEvent(event: ConversationActivityEvent): bool
   )
 }
 
+export function isUserQueuedInputEvent(event: ConversationActivityEvent): boolean {
+  if (isFriendQueuedInputEvent(event)) return false
+  const queueId = typeof event.payload?.queue_id === 'string' ? event.payload.queue_id.trim() : ''
+  const payloadState = typeof event.payload?.state === 'string' ? event.payload.state.trim().toLowerCase() : ''
+  const isQueueEvent =
+    event.type === 'turn.queued_input' ||
+    event.type === 'queued_input' ||
+    ((event.type === 'turn.started' || event.type === 'TURN_STARTED') && (queueId.length > 0 || payloadState === 'queued_input'))
+  if (!isQueueEvent) return false
+  const text = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
+  if (text.startsWith(QUESTION_ANSWERS_PREFIX)) return false
+  return text.length > 0 || extractQueuedInputAttachments(event).length > 0
+}
+
 export function isRenderable(event: ConversationActivityEvent, settled: Set<string>): boolean {
   if (event.type === 'agent.thought_delta' || event.type === 'AGENT_THOUGHT_DELTA') return true
   if (event.type === 'friend.delivery_status') return false
   if (event.type === 'agent.progress') return false
   if (isMergeEvent(event)) return true
   if (isFriendQueuedInputEvent(event)) return true
+  if (isUserQueuedInputEvent(event)) return true
   if (event.type.startsWith('context.')) return false
   if (event.kind === 'message') return false
   // A lifecycle "turn started/working" line adds nothing next to the tool rows
@@ -1118,6 +1162,10 @@ export function groupingKey(event: ConversationActivityEvent): string {
   if (isFriendQueuedInputEvent(event)) {
     const queueId = typeof event.payload?.queue_id === 'string' ? event.payload.queue_id : event.eventId
     return `queued-input:friend:${event.agentId}:${event.turnId ?? ''}:${queueId}`
+  }
+  if (isUserQueuedInputEvent(event)) {
+    const queueId = typeof event.payload?.queue_id === 'string' ? event.payload.queue_id : event.eventId
+    return `queued-input:user:${event.agentId}:${event.turnId ?? ''}:${queueId}`
   }
   if (event.toolPermission) {
     return `approval:tool:${event.agentId}:${event.turnId ?? ''}:${event.toolPermission.requestId}`

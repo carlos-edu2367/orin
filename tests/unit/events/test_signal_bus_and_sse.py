@@ -193,3 +193,82 @@ def test_poll_global_events_batch_uses_high_water_cursors_without_replaying_old_
 
     # Second poll with unchanged table must return nothing (high-water cursor advanced)
     assert poll_global_events_batch(engine, "user-hw", cursors) == []
+
+
+def test_poll_global_events_batch_skips_noisy_streaming_events_and_uses_user_id_index() -> None:
+    engine = sa.create_engine("sqlite+pysqlite:///:memory:")
+    metadata.create_all(engine)
+    store = PostgresAgenticActivityStore(engine, cursor_secret="secret-key")
+    now = datetime.now(UTC)
+
+    # Verify SQLite uses ix_conversation_activity_user_id_cursor with zero temp B-tree
+    with engine.connect() as conn:
+        plan = conn.execute(
+            sa.text(
+                "EXPLAIN QUERY PLAN SELECT id FROM conversation_activity_events "
+                "WHERE user_id = :u AND id > 0 AND id <= 100 ORDER BY id ASC LIMIT 50"
+            ),
+            {"u": "user-noisy"},
+        ).fetchall()
+        plan_text = " ".join(str(row[-1]) for row in plan)
+        assert "ix_conversation_activity_user_id_cursor" in plan_text
+        assert "TEMP B-TREE" not in plan_text.upper()
+
+    for seq, ev_type in enumerate(
+        (
+            AgentActivityEventType.ASSISTANT_DELTA,
+            AgentActivityEventType.TOOL_REQUESTED,
+            AgentActivityEventType.TOOL_STARTED,
+            AgentActivityEventType.TOOL_PROGRESSED,
+            AgentActivityEventType.TOOL_FINISHED,
+            AgentActivityEventType.AGENT_PROGRESS,
+        ),
+        start=1,
+    ):
+        store.record_event(
+            AgentActivityEvent(
+                event_id=f"ev-noisy-{seq}",
+                conversation_id="conv-noisy",
+                turn_id="turn-noisy",
+                execution_id="exec-noisy",
+                user_id="user-noisy",
+                workspace_id=None,
+                agent_id="agent:main",
+                parent_agent_id=None,
+                event_type=ev_type,
+                sequence=seq,
+                summary=f"noisy {seq}",
+                payload={},
+                visibility=ActivityVisibility.PUBLIC,
+                created_at=now,
+            )
+        )
+
+    cursors = GlobalEventCursors(last_activity_id=0)
+    # All noisy events are skipped AND high-water cursor advances past them
+    assert poll_global_events_batch(engine, "user-noisy", cursors) == []
+    assert cursors.last_activity_id >= 6
+
+    # Important approval/lifecycle event still comes through immediately
+    store.record_event(
+        AgentActivityEvent(
+            event_id="ev-approval-7",
+            conversation_id="conv-noisy",
+            turn_id="turn-noisy",
+            execution_id="exec-noisy",
+            user_id="user-noisy",
+            workspace_id=None,
+            agent_id="agent:main",
+            parent_agent_id=None,
+            event_type=AgentActivityEventType.TOOL_PERMISSION_REQUIRED,
+            sequence=7,
+            summary="Permissão necessária",
+            payload={},
+            visibility=ActivityVisibility.PUBLIC,
+            created_at=now,
+        )
+    )
+    batch = poll_global_events_batch(engine, "user-noisy", cursors)
+    assert len(batch) == 1
+    assert batch[0]["event"] == "approval.pending"
+    assert batch[0]["data"]["event_id"] == "ev-approval-7"

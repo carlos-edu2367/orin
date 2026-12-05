@@ -2,31 +2,74 @@
  * A Code session's tools beyond sending a message (W7): the message queue, /compact, /context, the file history and
  * per-message rewind, background tasks, the command catalog and the status line.
  */
-import type { ApiClient } from './client'
+import type { ApiClient, MutationIntent } from './client'
+import type { MessageAttachment } from './conversations'
 import { parseApiErrorResponse } from './errors'
 import { bool, list, num, optStr, rec, str, strings } from './parse'
 
 const base = (conversationId: string) => `/v1/conversations/${encodeURIComponent(conversationId)}`
 
-export type QueuedInput = { queueId: string; content: string; createdAt: string | null }
+export type QueuedInput = {
+  queueId: string
+  content: string
+  createdAt: string | null
+  attachments?: MessageAttachment[]
+}
+
+function parseQueuedAttachment(value: unknown): MessageAttachment | null {
+  const item = rec(value)
+  const path = str(item.path)
+  if (!path) return null
+  return {
+    path,
+    original_name: str(item.original_name) || path.split('/').at(-1) || path,
+    media_type: str(item.media_type) || 'application/octet-stream',
+    kind: str(item.kind) || 'text',
+    bytes: Math.max(0, num(item.bytes)),
+  }
+}
 
 function queued(value: unknown): QueuedInput | null {
   const item = rec(value)
-  return str(item.queue_id) ? { queueId: str(item.queue_id), content: str(item.content), createdAt: optStr(item.created_at) } : null
+  if (!str(item.queue_id)) return null
+  const attachments = list(item.attachments, parseQueuedAttachment)
+  return {
+    queueId: str(item.queue_id),
+    content: str(item.content),
+    createdAt: optStr(item.created_at),
+    ...(attachments.length > 0 ? { attachments } : {}),
+  }
 }
 
 export function listQueue(client: ApiClient, conversationId: string): Promise<QueuedInput[]> {
   return client.request({ path: `${base(conversationId)}/queue`, parse: (value) => list(rec(value).items, queued) })
 }
 
-/** Sends now when the conversation is idle, or queues the text for the running turn. */
-export function enqueueMessage(client: ApiClient, conversationId: string, message: string, intent = client.createMutationIntent()):
-  Promise<{ queued: boolean; queueId: string | null; turnId: string | null }> {
+/** Sends now when the conversation is idle, or queues the text (and optional upload IDs) for the running turn. */
+export function enqueueMessage(
+  client: ApiClient,
+  conversationId: string,
+  message: string,
+  attachmentsOrIntent?: string[] | MutationIntent,
+  intentArg?: MutationIntent,
+): Promise<{ queued: boolean; queueId: string | null; turnId: string | null; attachments: MessageAttachment[] }> {
+  const attachments = Array.isArray(attachmentsOrIntent) ? attachmentsOrIntent : []
+  const intent = Array.isArray(attachmentsOrIntent)
+    ? (intentArg ?? client.createMutationIntent())
+    : (attachmentsOrIntent ?? client.createMutationIntent())
   return client.request({
-    path: `${base(conversationId)}/queue`, method: 'POST', intent, body: { message },
+    path: `${base(conversationId)}/queue`,
+    method: 'POST',
+    intent,
+    body: attachments.length > 0 ? { message, attachments } : { message },
     parse: (value) => {
       const data = rec(value)
-      return { queued: bool(data.queued), queueId: optStr(data.queue_id), turnId: optStr(data.turn_id) }
+      return {
+        queued: bool(data.queued),
+        queueId: optStr(data.queue_id),
+        turnId: optStr(data.turn_id),
+        attachments: list(data.attachments, parseQueuedAttachment),
+      }
     },
   })
 }

@@ -864,7 +864,7 @@ class RuntimeToolExecutor(ToolExecutor):
         self.messages: list[dict[str, object]] = messages if messages is not None else []
         self.deadline: datetime | float | None = deadline
         self.abort_code: str | None = None
-        self._deferred_queued_records: list[tuple[str, str]] | None = None
+        self._deferred_queued_records: list[tuple[Any, ...]] | None = None
         self.stop_reason: str | None = None
         self.action_count: int = 0
         self._reserved_actions: int = 0
@@ -1588,6 +1588,7 @@ class RuntimeToolExecutor(ToolExecutor):
 
     def _claim_queued_texts(self) -> list[str]:
         from agentos.agentic.tools.orin.session_delivery import format_friend_injected_text
+        from agentos.conversations.chat import _normalize_queue_attachments, format_queued_attachments_note
 
         claim = getattr(self.runtime.store, "claim_queued_inputs", None)
         if not callable(claim):
@@ -1601,15 +1602,22 @@ class RuntimeToolExecutor(ToolExecutor):
                 items = list(claim(self.turn) or ())
         except Exception:  # noqa: BLE001
             return []
+        ws_root = self.turn.get("workspace_root_path") or getattr(
+            getattr(self.runtime.toolset, "workspace", None), "root", None
+        )
+        provider_name = str(self.turn.get("provider") or "")
+        model_name = str(self.turn.get("model_id") or "")
         claimed: list[str] = []
         for item in items:
             text = str((item or {}).get("content") or "").strip()
+            attachments = _normalize_queue_attachments((item or {}).get("attachments"))
             queue_id = str((item or {}).get("queue_id") or "")
             origin = str((item or {}).get("origin") or "user").strip().lower() or "user"
             origin_cid = (item or {}).get("origin_conversation_id") or None
-            if not text:
+            if not text and not attachments:
                 continue
-            decision = self.runtime._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=text)
+            hook_prompt = text or ", ".join(str(a["original_name"]) for a in attachments)
+            decision = self.runtime._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=hook_prompt)
             if decision is not None and (decision.blocked or decision.stop):
                 reason = decision.reason or decision.stop_reason or "blocked by hook"
                 marker = getattr(self.runtime.store, "mark_queued_input_blocked", None)
@@ -1631,7 +1639,18 @@ class RuntimeToolExecutor(ToolExecutor):
                 for entry in (decision.additional_context if decision is not None else [])
                 if entry
             ]
-            injected_text = format_friend_injected_text(text) if origin in {"friend", "pulse"} else text
+            base_injected = format_friend_injected_text(text) if origin in {"friend", "pulse"} else text
+            attachment_note = (
+                format_queued_attachments_note(
+                    attachments,
+                    workspace_root=ws_root,
+                    provider=provider_name,
+                    model_id=model_name,
+                )
+                if attachments
+                else ""
+            )
+            injected_text = f"{base_injected}{attachment_note}" if base_injected else attachment_note.lstrip()
             content = (
                 f"{injected_text}\n\n{system_reminder(chr(10).join(extra))}"
                 if extra
@@ -1640,18 +1659,21 @@ class RuntimeToolExecutor(ToolExecutor):
             if self._deferred_queued_records is not None:
                 # Claimed while an ask_user batch is open: recorded after that batch's tool call and results,
                 # so the transcript never shows the answer before the question.
-                self._deferred_queued_records.append((content, injected_text, origin, origin_cid))
+                self._deferred_queued_records.append((content, injected_text, origin, origin_cid, attachments))
             else:
                 self._record_queued_input(
                     content,
                     injected_text,
                     origin=origin,
                     origin_conversation_id=origin_cid,
+                    attachments=attachments,
                 )
             life_kwargs: dict[str, object] = {
-                "queued_text": text[:2000],
+                "queued_text": text[:16000],
                 "queue_id": queue_id,
             }
+            if attachments:
+                life_kwargs["attachments"] = attachments
             if origin in {"friend", "pulse"}:
                 life_kwargs["origin"] = origin
                 life_kwargs["origin_conversation_id"] = origin_cid
@@ -1695,10 +1717,13 @@ class RuntimeToolExecutor(ToolExecutor):
         *,
         origin: str = "user",
         origin_conversation_id: str | None = None,
+        attachments: Sequence[Mapping[str, object]] = (),
     ) -> None:
         self.messages.append({"role": "user", "content": content})
         self.runtime._queued_turn_count += 1
         payload: dict[str, object] = {"content": text}
+        if attachments:
+            payload["attachments"] = [dict(a) for a in attachments]
         if origin in {"friend", "pulse"}:
             payload["origin"] = origin
             if origin_conversation_id:
@@ -1839,7 +1864,10 @@ class RuntimeToolExecutor(ToolExecutor):
                 if self._deferred_queued_records is not None:  # an earlier batch broke off before recording them
                     leftover, self._deferred_queued_records = self._deferred_queued_records, None
                     for entry in leftover:
-                        if len(entry) == 4:
+                        if len(entry) == 5:
+                            content, text, origin, origin_cid, atts = entry
+                            self._record_queued_input(content, text, origin=origin, origin_conversation_id=origin_cid, attachments=atts)
+                        elif len(entry) == 4:
                             content, text, origin, origin_cid = entry
                             self._record_queued_input(content, text, origin=origin, origin_conversation_id=origin_cid)
                         else:
@@ -2143,7 +2171,10 @@ class RuntimeToolExecutor(ToolExecutor):
                     None,
                 )
                 for entry in deferred_records or ():
-                    if len(entry) == 4:
+                    if len(entry) == 5:
+                        content, text, origin, origin_cid, atts = entry
+                        self._record_queued_input(content, text, origin=origin, origin_conversation_id=origin_cid, attachments=atts)
+                    elif len(entry) == 4:
                         content, text, origin, origin_cid = entry
                         self._record_queued_input(content, text, origin=origin, origin_conversation_id=origin_cid)
                     else:

@@ -184,6 +184,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           items={timeline}
           conversationId={conversationId}
           client={client}
+          userInitial={userInitial}
           defaultProvider={defaultProvider}
           defaultModelId={defaultModelId}
           models={models}

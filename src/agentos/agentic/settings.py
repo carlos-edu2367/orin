@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from threading import RLock
 
 from agentos.installation import orin_paths
 from agentos.code_mode.models import CodeAutonomy, CodeModeSettings
+from agentos.providers.cli_queue import (
+    CLI_MAX_PROCESSES_ENV,
+    DEFAULT_MAX_CLI_PROCESSES,
+    _parse_optional_limit,
+)
 
 
 _UNSET = object()
@@ -33,7 +39,28 @@ class AgentRuntimeSettingsStore:
                 result["subagent_max_iterations"] = (
                     sub_val if isinstance(sub_val, int) and not isinstance(sub_val, bool) and sub_val > 0 else None
                 )
+            if "cli_max_processes" in record:
+                cli_val = record.get("cli_max_processes")
+                result["cli_max_processes"] = (
+                    cli_val if isinstance(cli_val, int) and not isinstance(cli_val, bool) and cli_val > 0 else None
+                )
             return result
+
+    def effective_cli_max_processes(self, user_id: str) -> int | None:
+        """Resolve the active CLI process cap for `user_id` (saved pref -> env -> default 24)."""
+        self._validate_user(user_id)
+        with self._lock:
+            raw = self._read().get(user_id, {})
+            record = raw if isinstance(raw, dict) else {}
+            if "cli_max_processes" in record:
+                cli_val = record.get("cli_max_processes")
+                return (
+                    cli_val if isinstance(cli_val, int) and not isinstance(cli_val, bool) and cli_val > 0 else None
+                )
+        return _parse_optional_limit(
+            os.environ.get(CLI_MAX_PROCESSES_ENV),
+            default=DEFAULT_MAX_CLI_PROCESSES,
+        )
 
     def set_max_iterations(
         self,
@@ -41,6 +68,7 @@ class AgentRuntimeSettingsStore:
         max_iterations: int | None,
         *,
         subagent_max_iterations: int | None | object = _UNSET,
+        cli_max_processes: int | None | object = _UNSET,
     ) -> dict[str, int | None]:
         self._validate_user(user_id)
         if max_iterations is not None and (not isinstance(max_iterations, int) or isinstance(max_iterations, bool) or max_iterations < 1):
@@ -49,6 +77,10 @@ class AgentRuntimeSettingsStore:
             not isinstance(subagent_max_iterations, int) or isinstance(subagent_max_iterations, bool) or subagent_max_iterations < 1
         ):
             raise ValueError("subagent_max_iterations must be a positive integer or null")
+        if cli_max_processes is not _UNSET and cli_max_processes is not None and (
+            not isinstance(cli_max_processes, int) or isinstance(cli_max_processes, bool) or cli_max_processes < 1
+        ):
+            raise ValueError("cli_max_processes must be a positive integer or null")
         with self._lock:
             values = self._read()
             current = values.get(user_id)
@@ -56,6 +88,8 @@ class AgentRuntimeSettingsStore:
             record["max_iterations"] = max_iterations
             if subagent_max_iterations is not _UNSET:
                 record["subagent_max_iterations"] = subagent_max_iterations
+            if cli_max_processes is not _UNSET:
+                record["cli_max_processes"] = cli_max_processes
             values[user_id] = record
             self._write(values)
             result: dict[str, int | None] = {"max_iterations": max_iterations}
@@ -63,6 +97,11 @@ class AgentRuntimeSettingsStore:
                 sub_val = record.get("subagent_max_iterations")
                 result["subagent_max_iterations"] = (
                     sub_val if isinstance(sub_val, int) and not isinstance(sub_val, bool) and sub_val > 0 else None
+                )
+            if "cli_max_processes" in record:
+                cli_val = record.get("cli_max_processes")
+                result["cli_max_processes"] = (
+                    cli_val if isinstance(cli_val, int) and not isinstance(cli_val, bool) and cli_val > 0 else None
                 )
             return result
 

@@ -176,6 +176,7 @@ export const parseReceipt = parseConversationReceipt
 export type GetConversationOptions = {
   messageLimit?: number
   signal?: AbortSignal
+  timeoutMs?: number
 }
 
 export function getConversation(
@@ -187,6 +188,7 @@ export function getConversation(
     path: `/v1/conversations/${encodeURIComponent(id)}`,
     ...(options?.messageLimit !== undefined ? { query: { message_limit: options.messageLimit } } : {}),
     ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     parse: parseConversation,
   })
 }
@@ -334,8 +336,8 @@ export function parseConversationSummary(value: unknown): Required<Pick<Conversa
   }
 }
 
-export function listConversations(client: ApiClient): Promise<{ items: Array<Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null }> }> {
-  return client.request({ path: '/v1/conversations', parse: (value) => {
+export function listConversations(client: ApiClient, signal?: AbortSignal): Promise<{ items: Array<Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null }> }> {
+  return client.request({ path: '/v1/conversations', ...(signal ? { signal } : {}), parse: (value) => {
     if (typeof value !== 'object' || value === null || !Array.isArray((value as { items?: unknown }).items)) throw invalidResponseError()
     return { items: (value as { items: unknown[] }).items.map(parseConversationSummary) }
   } })
@@ -1100,6 +1102,17 @@ export async function streamConversationEvents(
   const decoder = new TextDecoder()
   let buffer = ''
   let record: SseRecord = { data: [], event: '', id: '' }
+  let streamClosed = false
+
+  // Ensure the underlying HTTP/1.1 connection is torn down promptly on tab switches/unmount.
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  if (signal?.aborted) {
+    onAbort()
+  } else {
+    signal?.addEventListener('abort', onAbort, { once: true })
+  }
 
   const consumeLine = (line: string) => {
     if (line === '') {
@@ -1130,16 +1143,35 @@ export async function streamConversationEvents(
     else if (line.startsWith('id:')) record.id = line.slice(3).trimStart()
   }
 
-  while (true) {
-    const chunk = await reader.read()
-    buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() ?? ''
-    lines.forEach(consumeLine)
-    if (chunk.done) {
-      if (buffer) consumeLine(buffer)
-      consumeLine('')
-      break
+  try {
+    while (true) {
+      if (signal?.aborted) break
+      const chunk = await reader.read()
+      if (signal?.aborted) break
+      buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ''
+      lines.forEach(consumeLine)
+      if (chunk.done) {
+        streamClosed = true
+        if (buffer) consumeLine(buffer)
+        consumeLine('')
+        break
+      }
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    if (!streamClosed) {
+      try {
+        await reader.cancel()
+      } catch {
+        // Ignore cancel errors on already-closed or aborted streams
+      }
+    }
+    try {
+      reader.releaseLock()
+    } catch {
+      // Ignore releaseLock errors
     }
   }
 }
@@ -1300,7 +1332,30 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   const callId = optionalText(payload.call_id, 255)
   const payloadToolName = optionalText(payload.tool_name, 64)
   const queueId = optionalText(payload.queue_id, 255)
-  const queuedText = optionalText(payload.queued_text, 2000)
+  const queuedText = optionalText(payload.queued_text, 16000)
+  const rawQueuedAttachments = Array.isArray(payload.attachments)
+    ? payload.attachments
+        .map((entry) => {
+          if (!entry || typeof entry !== 'object') return null
+          const att = entry as Record<string, unknown>
+          const attPath = typeof att.path === 'string' ? att.path.trim() : ''
+          if (!attPath) return null
+          return {
+            path: attPath,
+            original_name:
+              typeof att.original_name === 'string' && att.original_name.trim()
+                ? att.original_name.trim()
+                : (attPath.split('/').at(-1) || attPath),
+            media_type:
+              typeof att.media_type === 'string' && att.media_type.trim()
+                ? att.media_type.trim()
+                : 'application/octet-stream',
+            kind: typeof att.kind === 'string' && att.kind.trim() ? att.kind.trim() : 'text',
+            bytes: typeof att.bytes === 'number' && Number.isFinite(att.bytes) ? att.bytes : 0,
+          }
+        })
+        .filter((entry): entry is MessageAttachment => entry !== null)
+    : []
   const source = optionalText(payload.source, 32)
   const senderName = optionalText(payload.sender_name, 120)
   const recipientName = optionalText(payload.recipient_name, 120)
@@ -1311,8 +1366,31 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (phase) extraPayload.phase = phase
   if (callId) extraPayload.call_id = callId
   if (payloadToolName) extraPayload.tool_name = payloadToolName
+  const permissionRequestId = optionalText(payload.permission_request_id, 128)
+  if (permissionRequestId) extraPayload.permission_request_id = permissionRequestId
+  if (type === 'tool.permission_resolved' || type === 'code_mode.permission_resolved') {
+    const resolvedReqId =
+      optionalText(payload.request_id, 128) ??
+      (typeof payload.permission_request === 'object' &&
+      payload.permission_request !== null &&
+      !Array.isArray(payload.permission_request)
+        ? optionalText((payload.permission_request as Record<string, unknown>).request_id, 128)
+        : undefined)
+    const resolvedDecision = optionalText(payload.decision, 64)
+    const resolvedChannel = optionalText(payload.channel, 64)
+    const resolvedStatus = optionalText(payload.status, 32)
+    const resolvedLayer = optionalText(payload.layer, 64)
+    const resolvedReason = optionalText(payload.reason, 500)
+    if (resolvedReqId) extraPayload.request_id = resolvedReqId
+    if (resolvedDecision) extraPayload.decision = resolvedDecision
+    if (resolvedChannel) extraPayload.channel = resolvedChannel
+    if (resolvedStatus) extraPayload.status = resolvedStatus
+    if (resolvedLayer) extraPayload.layer = resolvedLayer
+    if (resolvedReason) extraPayload.reason = resolvedReason
+  }
   if (queueId) extraPayload.queue_id = queueId
   if (queuedText) extraPayload.queued_text = queuedText
+  if (rawQueuedAttachments.length > 0) extraPayload.attachments = rawQueuedAttachments
   if (source) extraPayload.source = source
   if (senderName) extraPayload.sender_name = senderName
   if (recipientName) extraPayload.recipient_name = recipientName

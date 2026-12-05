@@ -791,6 +791,7 @@ conversation_input_queue = Table(
     Column("turn_id", String(255), nullable=True), Column("idempotency_key", String(255), nullable=True),
     Column("origin", String(16), nullable=False, server_default="user"),
     Column("origin_conversation_id", String(255), nullable=True),
+    Column("attachments_json", Text(), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 Index("ix_conversation_input_queue_pending", conversation_input_queue.c.conversation_id, conversation_input_queue.c.state, conversation_input_queue.c.id)
@@ -975,6 +976,7 @@ conversation_activity_events = Table(
 Index("ix_conversation_activity_conversation_cursor", conversation_activity_events.c.conversation_id, conversation_activity_events.c.id)
 Index("ix_conversation_activity_conv_type_id", conversation_activity_events.c.conversation_id, conversation_activity_events.c.event_type, conversation_activity_events.c.id)
 Index("ix_conversation_activity_user_created", conversation_activity_events.c.user_id, conversation_activity_events.c.created_at)
+Index("ix_conversation_activity_user_id_cursor", conversation_activity_events.c.user_id, conversation_activity_events.c.id)
 Index("ix_conversation_activity_turn_sequence", conversation_activity_events.c.turn_id, conversation_activity_events.c.sequence)
 
 agent_memories = Table(

@@ -2225,6 +2225,14 @@ class ChatWorker:
         if hasattr(skill_library, "_sync_personal_disk_skills"):
             skill_library._sync_personal_disk_skills = bool(self._capabilities.plugin_hooks)
         configured_limits = self._runtime_settings.get(str(turn["user_id"]))
+        if hasattr(self._runtime_settings, "effective_cli_max_processes"):
+            from agentos.providers.cli_queue import sync_cli_slot_limit
+
+            sync_cli_slot_limit(
+                self._runtime_settings.effective_cli_max_processes(str(turn["user_id"])),
+                settings_path=getattr(self._runtime_settings, "_path", None),
+                user_id=str(turn["user_id"]),
+            )
         turn = self._hydrate_scheduled_turn(turn)
         turn = self._hydrate_code_mode(turn)
         turn = self._hydrate_language_and_pulse(turn)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import ctypes
 import inspect
+import json
 import os
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ from typing import Literal
 
 CLI_MAX_PROCESSES_ENV = "ORIN_CLI_MAX_PROCESSES"
 CLI_MIN_FREE_MEMORY_ENV = "ORIN_CLI_MIN_FREE_MEMORY_MB"
-DEFAULT_MAX_CLI_PROCESSES = 8
+DEFAULT_MAX_CLI_PROCESSES = 24
 DEFAULT_MIN_FREE_MEMORY_MB = 1024
 
 
@@ -146,6 +147,11 @@ class CliSlotQueue:
         self._released_total: int = 0
         self._reaped_total: int = 0
         self._compat_tickets: list[CliSlotTicket] = []
+        self._allow_settings_sync: bool = False
+        self._settings_path: Path | None = None
+        self._settings_user_id: str | None = None
+        self._settings_mtime_ns: int | None = None
+        self._last_sync_check_mono: float = 0.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> CliSlotQueue:
@@ -159,6 +165,85 @@ class CliSlotQueue:
             default=DEFAULT_MIN_FREE_MEMORY_MB,
         )
         return cls(limit=limit, min_free_memory_mb=min_mem)
+
+    def set_limit(self, limit: int | None) -> int | None:
+        """Update the concurrent CLI process cap dynamically and wake waiting tickets."""
+        normalized = (
+            int(limit)
+            if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1
+            else None
+        )
+        with self._cond:
+            self.limit = normalized
+            self._try_grant_locked()
+            self._cond.notify_all()
+            return self.limit
+
+    def bind_runtime_settings(
+        self,
+        *,
+        limit: int | None,
+        settings_path: Path | None = None,
+        user_id: str | None = None,
+    ) -> int | None:
+        """Apply a persisted runtime limit and remember its file for live wait-loop refresh."""
+        with self._cond:
+            if settings_path is not None:
+                self._settings_path = Path(settings_path)
+                try:
+                    self._settings_mtime_ns = self._settings_path.stat().st_mtime_ns
+                except OSError:
+                    self._settings_mtime_ns = None
+            if user_id:
+                self._settings_user_id = str(user_id)
+            self._last_sync_check_mono = time.monotonic()
+        return self.set_limit(limit)
+
+    def refresh_limit_if_changed(self, min_interval_seconds: float = 1.0) -> int | None:
+        """Hot-reload `cli_max_processes` from disk when a queued ticket is waiting on the cap."""
+        with self._cond:
+            if not self._allow_settings_sync or self._settings_path is None or not self._settings_user_id:
+                return self.limit
+            now = time.monotonic()
+            if now - self._last_sync_check_mono < min_interval_seconds:
+                return self.limit
+            self._last_sync_check_mono = now
+            settings_path = self._settings_path
+            user_id = self._settings_user_id
+            prev_mtime = self._settings_mtime_ns
+
+        try:
+            current_mtime = settings_path.stat().st_mtime_ns
+        except OSError:
+            return self.limit
+        if prev_mtime is not None and current_mtime == prev_mtime:
+            return self.limit
+
+        try:
+            raw = json.loads(settings_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return self.limit
+
+        record = raw.get(user_id) if isinstance(raw, dict) else None
+        if isinstance(record, dict) and "cli_max_processes" in record:
+            saved = record.get("cli_max_processes")
+            resolved = (
+                saved
+                if isinstance(saved, int) and not isinstance(saved, bool) and saved >= 1
+                else None
+            )
+        else:
+            resolved = _parse_optional_limit(
+                os.environ.get(CLI_MAX_PROCESSES_ENV),
+                default=DEFAULT_MAX_CLI_PROCESSES,
+            )
+
+        with self._cond:
+            self._settings_mtime_ns = current_mtime
+            self.limit = resolved
+            self._try_grant_locked()
+            self._cond.notify_all()
+            return self.limit
 
     def active_count(self) -> int:
         with self._cond:
@@ -375,7 +460,9 @@ def cli_slot_queue() -> CliSlotQueue:
     global _GLOBAL_QUEUE
     with _QUEUE_LOCK:
         if _GLOBAL_QUEUE is None:
-            _GLOBAL_QUEUE = CliSlotQueue.from_env()
+            queue = CliSlotQueue.from_env()
+            queue._allow_settings_sync = True
+            _GLOBAL_QUEUE = queue
         return _GLOBAL_QUEUE
 
 
@@ -384,6 +471,19 @@ def set_cli_slot_queue(queue: CliSlotQueue | None) -> None:
     global _GLOBAL_QUEUE
     with _QUEUE_LOCK:
         _GLOBAL_QUEUE = queue
+
+
+def sync_cli_slot_limit(
+    limit: int | None,
+    *,
+    settings_path: Path | None = None,
+    user_id: str | None = None,
+) -> int | None:
+    """Apply a user-configured CLI cap to the default singleton queue (no-op for test overrides)."""
+    q = cli_slot_queue()
+    if not getattr(q, "_allow_settings_sync", False):
+        return q.limit
+    return q.bind_runtime_settings(limit=limit, settings_path=settings_path, user_id=user_id)
 
 
 def _invoke_on_wait(
@@ -443,6 +543,15 @@ def acquire_cli_slot(
                 return None
             pos = ticket.position()
             reason = ticket.wait_reason()
+            if reason == "limit":
+                q.refresh_limit_if_changed()
+                if ticket.wait(0.0):
+                    if cancel_check is not None and cancel_check():
+                        ticket.release()
+                        return None
+                    return ticket
+                pos = ticket.position()
+                reason = ticket.wait_reason()
             if pos > 0 and (pos, reason) != last_wait_state:
                 last_wait_state = (pos, reason)
                 if on_wait is not None:
@@ -460,6 +569,7 @@ def acquire_cli_slot(
 __all__ = [
     "CLI_MAX_PROCESSES_ENV",
     "CLI_MIN_FREE_MEMORY_ENV",
+    "DEFAULT_MAX_CLI_PROCESSES",
     "DEFAULT_MIN_FREE_MEMORY_MB",
     "CliSlotQueue",
     "CliSlotTicket",
@@ -467,4 +577,5 @@ __all__ = [
     "cli_slot_queue",
     "free_memory_mb",
     "set_cli_slot_queue",
+    "sync_cli_slot_limit",
 ]

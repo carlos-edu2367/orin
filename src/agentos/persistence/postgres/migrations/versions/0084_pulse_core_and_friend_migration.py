@@ -1,7 +1,7 @@
 """Add Pulse core tables, universal user language preferences, and migrate legacy Friend personas.
 
-Revision ID: 0082_pulse_core_and_friend_migration
-Revises: 0081_server_devices_invites_and_shared_pool
+Revision ID: 0084_pulse_core_and_friend_migration
+Revises: 0083_server_devices_invites_and_shared_pool
 Create Date: 2026-12-04
 """
 
@@ -14,8 +14,8 @@ from datetime import UTC, datetime
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0082_pulse_core_and_friend_migration"
-down_revision = "0081_server_devices_invites_and_shared_pool"
+revision = "0084_pulse_core_and_friend_migration"
+down_revision = "0083_server_devices_invites_and_shared_pool"
 branch_labels = None
 depends_on = None
 

@@ -70,7 +70,8 @@ def test_migration_0063_upgrade_preserves_rows_is_idempotent_and_downgrades_clea
         ctrl_cols_after = {col["name"] for col in inspector.get_columns("conversation_agent_controls")}
         queue_cols_after = {col["name"] for col in inspector.get_columns("conversation_input_queue")}
         assert ctrl_cols_after == {col.name for col in conversation_agent_controls.columns}
-        assert queue_cols_after == {col.name for col in conversation_input_queue.columns}
+        assert queue_cols_after == queue_cols_before | NEW_QUEUE_COLS
+        assert queue_cols_after <= {col.name for col in conversation_input_queue.columns}
         assert NEW_CONTROL_COLS <= ctrl_cols_after
         assert NEW_QUEUE_COLS <= queue_cols_after
 

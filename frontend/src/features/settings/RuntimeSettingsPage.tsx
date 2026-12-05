@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ApiClient, createBrowserApiClient } from '../../api/client'
 import { getInstallationStatus, removeInstalledVersion, type InstallationStatus } from '../../api/installation'
-import { getAgentRuntimeSettings, setAgentRuntimeSettings } from '../../api/runtime'
+import { DEFAULT_CLI_MAX_PROCESSES, getAgentRuntimeSettings, setAgentRuntimeSettings } from '../../api/runtime'
 import { getCodeModeSettings, setCodeModeSettings, type CodeAutonomy, type CodeModeSettings } from '../../api/codeMode'
 import { useTheme } from '../../app/ThemeContext'
 import { CustomSelect } from '../../components/CustomSelect'
@@ -36,6 +36,9 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
   const [subagentMaxIterations, setSubagentMaxIterations] = useState<number | null>(null)
   const [subagentDraft, setSubagentDraft] = useState('48')
   const [subagentConfigured, setSubagentConfigured] = useState(false)
+  const [cliMaxProcesses, setCliMaxProcesses] = useState<number | null>(DEFAULT_CLI_MAX_PROCESSES)
+  const [cliDraft, setCliDraft] = useState(String(DEFAULT_CLI_MAX_PROCESSES))
+  const [cliConfigured, setCliConfigured] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -57,6 +60,13 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
       const resolvedSub = hasSub ? (settings.subagent_max_iterations ?? null) : settings.max_iterations
       setSubagentMaxIterations(resolvedSub)
       if (resolvedSub !== null) setSubagentDraft(String(resolvedSub))
+      const hasCli = settings.cli_max_processes !== undefined
+      setCliConfigured(hasCli)
+      const resolvedCli = hasCli
+        ? (settings.cli_max_processes ?? null)
+        : (settings.effective_cli_max_processes !== undefined ? settings.effective_cli_max_processes : DEFAULT_CLI_MAX_PROCESSES)
+      setCliMaxProcesses(resolvedCli)
+      if (resolvedCli !== null) setCliDraft(String(resolvedCli))
     }).catch(() => setNotice('Não foi possível carregar o limite atual.')).finally(() => setLoading(false))
     return () => controller.abort()
   }, [apiClient])
@@ -113,15 +123,34 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
       setNotice('Informe um número inteiro maior que zero para subagentes.')
       return
     }
+    const nextCli = cliMaxProcesses === null ? null : Number(cliDraft)
+    if (cliConfigured && nextCli !== null && (!Number.isInteger(nextCli) || nextCli < 1)) {
+      setNotice('Informe um número inteiro maior que zero para o teto de processos CLI.')
+      return
+    }
     setSaving(true)
     setNotice(null)
     try {
-      const settings = await setAgentRuntimeSettings(apiClient, next, subagentConfigured ? nextSub : undefined)
+      const settings = await setAgentRuntimeSettings(
+        apiClient,
+        next,
+        subagentConfigured ? nextSub : undefined,
+        undefined,
+        cliConfigured ? nextCli : undefined,
+      )
       setMaxIterations(settings.max_iterations)
       if (settings.max_iterations !== null) setDraft(String(settings.max_iterations))
       const resolvedSub = settings.subagent_max_iterations !== undefined ? settings.subagent_max_iterations : settings.max_iterations
       setSubagentMaxIterations(resolvedSub)
       if (resolvedSub !== null) setSubagentDraft(String(resolvedSub))
+      if (settings.cli_max_processes !== undefined) {
+        setCliConfigured(true)
+        setCliMaxProcesses(settings.cli_max_processes)
+        if (settings.cli_max_processes !== null) setCliDraft(String(settings.cli_max_processes))
+      } else if (settings.effective_cli_max_processes !== undefined) {
+        setCliMaxProcesses(settings.effective_cli_max_processes)
+        if (settings.effective_cli_max_processes !== null) setCliDraft(String(settings.effective_cli_max_processes))
+      }
       setNotice('Limite salvo.')
     } catch {
       setNotice('Não foi possível salvar o limite.')
@@ -210,6 +239,9 @@ export function RuntimeSettingsPage({ client, embedded = false }: { client?: Api
       <label className="runtime-settings__field">Máximo de interações por turno<input aria-label="Máximo de interações por turno" type="number" min="1" step="1" value={draft} disabled={loading || saving || maxIterations === null} onChange={(event) => setDraft(event.target.value)} /></label>
       <label className="provider-panel__toggle"><input type="checkbox" data-testid="subagent-unlimited-toggle" checked={subagentMaxIterations === null} disabled={loading || saving} onChange={(event) => { setSubagentConfigured(true); setSubagentMaxIterations(event.target.checked ? null : Number(subagentDraft) || 48) }} />Sem limite de interações em subagentes</label>
       <label className="runtime-settings__field">Máximo de interações por subagente<input aria-label="Máximo de interações por subagente" data-testid="subagent-max-iterations-input" type="number" min="1" step="1" value={subagentDraft} disabled={loading || saving || subagentMaxIterations === null} onChange={(event) => { setSubagentConfigured(true); setSubagentDraft(event.target.value) }} /></label>
+      <label className="provider-panel__toggle"><input type="checkbox" data-testid="cli-max-processes-unlimited-toggle" checked={cliMaxProcesses === null} disabled={loading || saving} onChange={(event) => { setCliConfigured(true); setCliMaxProcesses(event.target.checked ? null : Number(cliDraft) || DEFAULT_CLI_MAX_PROCESSES) }} />Sem limite de processos CLI simultâneos</label>
+      <label className="runtime-settings__field">Máximo de processos CLI simultâneos<input aria-label="Máximo de processos CLI simultâneos" data-testid="cli-max-processes-input" type="number" min="1" step="1" value={cliDraft} disabled={loading || saving || cliMaxProcesses === null} onChange={(event) => { setCliConfigured(true); setCliDraft(event.target.value) }} /></label>
+      <p>Controla quantas CLIs (Antigravity, Claude, Codex) podem rodar em paralelo (padrão: {DEFAULT_CLI_MAX_PROCESSES}). A proteção automática de RAM livre continua ativa mesmo sem teto fixo.</p>
       <p>Uma interação é uma nova rodada do agente após receber o resultado de uma ferramenta. O limite não interrompe uma resposta já em texto.</p>
       <button type="button" className="button button--primary" disabled={loading || saving} onClick={() => void save()}>Salvar limite</button>
       {notice && <p role="status" className="runtime-settings__notice">{notice}</p>}

@@ -628,6 +628,7 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
         ("conversation_input_queue", "idempotency_key", "VARCHAR(255)"),
         ("conversation_input_queue", "origin", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_input_queue", "origin_conversation_id", "VARCHAR(255)"),
+        ("conversation_input_queue", "attachments_json", "TEXT"),
         ("conversation_agent_controls", "sender_kind", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_agent_controls", "sender_agent_id", "VARCHAR(64)"),
         ("conversation_agent_controls", "delivered_at", timestamp),
@@ -658,6 +659,67 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
                     conn.execute(text("CREATE UNIQUE INDEX ux_conversation_input_queue_idempotency ON conversation_input_queue (conversation_id, idempotency_key)"))
     except Exception:
         _LOGGER.exception("could not add the queue idempotency index")
+
+
+def _normalize_queue_attachments(attachments: Sequence[Mapping[str, object]] | None) -> list[dict[str, object]]:
+    normalized: list[dict[str, object]] = []
+    for item in attachments or ():
+        if not isinstance(item, Mapping):
+            continue
+        raw_path = str(item.get("path") or "").strip()
+        if not raw_path:
+            continue
+        original_name = str(item.get("original_name") or Path(raw_path).name).strip() or Path(raw_path).name
+        media_type = str(item.get("media_type") or "application/octet-stream").strip() or "application/octet-stream"
+        kind = str(item.get("kind") or "text").strip() or "text"
+        raw_bytes = item.get("bytes")
+        size = int(raw_bytes) if isinstance(raw_bytes, int) and not isinstance(raw_bytes, bool) and raw_bytes >= 0 else 0
+        normalized.append({
+            "path": raw_path,
+            "original_name": original_name,
+            "media_type": media_type,
+            "kind": kind,
+            "bytes": size,
+        })
+    return normalized
+
+
+def _serialize_queue_attachments(attachments: Sequence[Mapping[str, object]] | None) -> str | None:
+    normalized = _normalize_queue_attachments(attachments)
+    return fast_json.dumps_str(normalized) if normalized else None
+
+
+def _parse_queue_attachments(raw: object) -> list[dict[str, object]]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        try:
+            parsed = fast_json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        return _normalize_queue_attachments(parsed if isinstance(parsed, Sequence) and not isinstance(parsed, (str, bytes)) else ())
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return _normalize_queue_attachments(raw)
+    return []
+
+
+def format_queued_attachments_note(
+    attachments: Sequence[Mapping[str, object]] | None,
+    *,
+    workspace_root: Path | str | None = None,
+    provider: str | None = None,
+    model_id: str | None = None,
+) -> str:
+    """Format attachment instructions for a queued user input injected mid-turn or replayed."""
+    normalized = _normalize_queue_attachments(attachments)
+    if not normalized:
+        return ""
+    return _attachment_marker(
+        normalized,
+        workspace_root=workspace_root,
+        provider=provider,
+        model_id=model_id,
+    )
 
 
 def _same_queued_text(earlier: dict[str, object], text: str) -> dict[str, object]:
@@ -2753,15 +2815,17 @@ class PostgresChatStore:
         idempotency_key: str | None = None,
         origin: str = "user",
         origin_conversation_id: str | None = None,
+        attachments: Sequence[Mapping[str, object]] = (),
     ) -> dict[str, object]:
-        """Keep text typed while a turn runs; the turn reads it between tool rounds.
+        """Keep text (and optional promoted attachments) typed while a turn runs; the turn reads it between tool rounds.
 
         A repeated ``idempotency_key`` in the conversation returns the row the first call made: a retried POST
         queues its text once. The unique index settles a race between two identical requests. The same key with
         different text is refused rather than dropping that text silently.
         """
         text = str(content or "").strip()
-        if not text or len(text) > 16000:
+        norm_attachments = _normalize_queue_attachments(attachments)
+        if (not text and not norm_attachments) or len(text) > 16000:
             raise ValueError("message must be a bounded non-blank string")
         clean_origin = (str(origin or "user").strip().lower() or "user")[:16]
         clean_origin_cid = (
@@ -2782,6 +2846,7 @@ class PostgresChatStore:
                 key=key,
                 origin=clean_origin,
                 origin_conversation_id=clean_origin_cid,
+                attachments=norm_attachments,
             )
         except IntegrityError:
             earlier = self.queued_input_for_key(conversation_id, user_id, key) if key is not None else None
@@ -2812,6 +2877,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.turn_id,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
+                conversation_input_queue.c.attachments_json,
             ).where(
                 conversation_input_queue.c.conversation_id == conversation_id,
                 conversation_input_queue.c.idempotency_key == idempotency_key,
@@ -2825,6 +2891,7 @@ class PostgresChatStore:
             "turn_id": row["turn_id"],
             "origin": str(row.get("origin") or "user"),
             "origin_conversation_id": row.get("origin_conversation_id") or None,
+            "attachments": _parse_queue_attachments(row.get("attachments_json")),
         }
 
     def _insert_queued_input(
@@ -2836,9 +2903,11 @@ class PostgresChatStore:
         key: str | None,
         origin: str = "user",
         origin_conversation_id: str | None = None,
+        attachments: Sequence[Mapping[str, object]] = (),
     ) -> dict[str, object]:
         now = datetime.now(UTC)
         queue_id = _id("queue")
+        norm_attachments = _normalize_queue_attachments(attachments)
         with self._engine.begin() as c:
             self._owned(c, conversation_id, user_id)
             pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
@@ -2851,6 +2920,7 @@ class PostgresChatStore:
                 queue_id=queue_id, conversation_id=conversation_id, user_id=user_id, content=text,
                 state="pending", turn_id=None, idempotency_key=key,
                 origin=origin, origin_conversation_id=origin_conversation_id,
+                attachments_json=_serialize_queue_attachments(norm_attachments),
                 created_at=now, updated_at=now,
             ))
         return {
@@ -2859,6 +2929,7 @@ class PostgresChatStore:
             "content": text,
             "origin": origin,
             "origin_conversation_id": origin_conversation_id,
+            "attachments": norm_attachments,
         }
 
     def has_queued_inputs(self, turn: Mapping[str, object]) -> bool:
@@ -2879,6 +2950,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.content,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
+                conversation_input_queue.c.attachments_json,
                 conversation_input_queue.c.created_at,
             ).where(
                 conversation_input_queue.c.conversation_id == conversation_id,
@@ -2891,6 +2963,7 @@ class PostgresChatStore:
                 "content": str(row["content"]),
                 "origin": str(row.get("origin") or "user"),
                 "origin_conversation_id": row.get("origin_conversation_id") or None,
+                "attachments": _parse_queue_attachments(row.get("attachments_json")),
                 "created_at": row["created_at"].isoformat(),
             }
             for row in rows
@@ -2910,6 +2983,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.turn_id,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
+                conversation_input_queue.c.attachments_json,
             ).where(conversation_input_queue.c.queue_id.in_(ids)).order_by(conversation_input_queue.c.id)).mappings().all()
         return [
             {
@@ -2921,6 +2995,7 @@ class PostgresChatStore:
                 "turn_id": row.get("turn_id") or None,
                 "origin": str(row.get("origin") or "user"),
                 "origin_conversation_id": row.get("origin_conversation_id") or None,
+                "attachments": _parse_queue_attachments(row.get("attachments_json")),
             }
             for row in rows
         ]
@@ -2953,6 +3028,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.turn_id,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
+                conversation_input_queue.c.attachments_json,
             ).where(
                 conversation_input_queue.c.queue_id == str(queue_id),
                 conversation_input_queue.c.conversation_id == conversation_id,
@@ -2984,6 +3060,7 @@ class PostgresChatStore:
             "turn_id": row.get("turn_id") or None,
             "origin": str(row.get("origin") or "user"),
             "origin_conversation_id": row.get("origin_conversation_id") or None,
+            "attachments": _parse_queue_attachments(row.get("attachments_json")),
         }
 
     def restore_cancelled_queued_input(self, queue_id: str) -> None:
@@ -3027,6 +3104,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.content,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
+                conversation_input_queue.c.attachments_json,
             ).where(
                 conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
                 conversation_input_queue.c.user_id == str(turn["user_id"]),
@@ -3042,6 +3120,7 @@ class PostgresChatStore:
                         "content": str(row["content"]),
                         "origin": str(row.get("origin") or "user"),
                         "origin_conversation_id": row.get("origin_conversation_id") or None,
+                        "attachments": _parse_queue_attachments(row.get("attachments_json")),
                     })
         if state == "injected" and notify_friend:
             for item in claimed:
@@ -3083,7 +3162,8 @@ class PostgresChatStore:
         items = self.claim_queued_inputs(turn, state="promoted")
         if not items:
             return None
-        return "\n\n".join(str(item["content"]) for item in items)[:16000], [str(item["queue_id"]) for item in items]
+        parts = [str(item.get("content") or "").strip() for item in items if str(item.get("content") or "").strip()]
+        return "\n\n".join(parts)[:16000], [str(item["queue_id"]) for item in items]
 
     def restore_queued_inputs(self, queue_ids: Sequence[str]) -> None:
         ids = [str(item) for item in queue_ids]
@@ -3446,12 +3526,26 @@ class PostgresChatStore:
             _LOGGER.exception("could not read the queued inputs of %s", turn["conversation_id"])
             return {}
         texts: dict[str, list[str]] = {}
+        workspace_root = turn.get("workspace_root_path")
+        provider_name = str(turn.get("provider") or "")
+        model_name = str(turn.get("model_id") or "")
         for row in rows:
             try:
                 payload = fast_json.loads(str(row["payload"]))
             except (TypeError, ValueError):
                 continue
-            content = str(payload.get("content") or "").strip() if isinstance(payload, Mapping) else ""
+            if not isinstance(payload, Mapping):
+                continue
+            content = str(payload.get("content") or "").strip()
+            step_attachments = _parse_queue_attachments(payload.get("attachments"))
+            if step_attachments and "[anexos enviados pela pessoa:" not in content:
+                marker = format_queued_attachments_note(
+                    step_attachments,
+                    workspace_root=workspace_root if isinstance(workspace_root, (str, Path)) else None,
+                    provider=provider_name,
+                    model_id=model_name,
+                )
+                content = f"{content}{marker}" if content else marker.lstrip()
             if content:
                 texts.setdefault(str(row["turn_id"]), []).append(content)
         replay: dict[str, list[dict[str, object]]] = {}
@@ -4850,9 +4944,11 @@ class ChatApplication:
         *,
         origin: str = "user",
         origin_conversation_id: str | None = None,
+        attachments: Sequence[Mapping[str, object]] = (),
     ) -> dict[str, object]:
-        """Queue text for the running turn, or send it now when nothing is running."""
+        """Queue text (and optional promoted attachments) for the running turn, or send it now when idle."""
         text = str(message or "").strip()
+        norm_attachments = _normalize_queue_attachments(attachments)
         if idempotency_key:
             # A retry of a request that already sent its text as a turn must not queue it into that turn.
             sent = self.store.turn_for_idempotency_key(user_id, idempotency_key)
@@ -4867,7 +4963,7 @@ class ChatApplication:
             if earlier is not None:
                 return {"queued": True, **_same_queued_text(earlier, text)}
         if not self._has_live_turn(conversation_id, user_id):
-            receipt = self.send(user_id, conversation_id, message, idempotency_key)
+            receipt = self.send(user_id, conversation_id, message, idempotency_key, attachments=norm_attachments)
             return {"queued": False, "turn_id": receipt.turn_id, "message_id": receipt.message_id, "state": receipt.state}
         item = self.store.enqueue_input(
             user_id=user_id,
@@ -4876,6 +4972,7 @@ class ChatApplication:
             idempotency_key=idempotency_key or None,
             origin=origin,
             origin_conversation_id=origin_conversation_id,
+            attachments=norm_attachments,
         )
         if not self._has_live_turn(conversation_id, user_id):
             # The turn ended between the check and the insert: nothing would read the queue now.
@@ -4904,17 +5001,24 @@ class ChatApplication:
         if taken is None:
             return None
         message, ids = taken
+        lookup_by_ids = getattr(self.store, "queued_inputs_by_ids", None)
+        promoted_items = list(lookup_by_ids(ids)) if callable(lookup_by_ids) else []
+        combined_attachments: list[dict[str, object]] = []
+        for item in promoted_items:
+            combined_attachments.extend(_normalize_queue_attachments(item.get("attachments")))
         try:
-            receipt = self.send(user_id, conversation_id, message, f"queue:{ids[0]}")
+            receipt = self.send(
+                user_id, conversation_id, message, f"queue:{ids[0]}",
+                attachments=combined_attachments,
+            )
         except Exception:
             self.store.restore_queued_inputs(ids)
             raise
-        lookup_by_ids = getattr(self.store, "queued_inputs_by_ids", None)
-        if callable(lookup_by_ids):
+        if promoted_items:
             try:
                 from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_promoted
 
-                for item in lookup_by_ids(ids):
+                for item in promoted_items:
                     if str(item.get("origin") or "user").strip().lower() in {"friend", "pulse"}:
                         notify_friend_delivery_promoted(
                             user_id=user_id,
@@ -4937,8 +5041,12 @@ class ChatApplication:
     ) -> dict[str, object]:
         """Atomically cancel a pending queued input and schedule it as the next queued turn."""
         cancelled = self.store.cancel_pending_queued_input_for_defer(conversation_id, user_id, queue_id)
+        cancelled_attachments = _normalize_queue_attachments(cancelled.get("attachments"))
         try:
-            receipt = self.send(user_id, conversation_id, str(cancelled["content"]), f"defer:{queue_id}")
+            receipt = self.send(
+                user_id, conversation_id, str(cancelled["content"]), f"defer:{queue_id}",
+                attachments=cancelled_attachments,
+            )
         except Exception:
             restore = getattr(self.store, "restore_cancelled_queued_input", None)
             if callable(restore):

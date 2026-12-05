@@ -285,7 +285,8 @@ class UpdateMemoryRequest(_RequestModel):
 
 
 class QueueConversationInputRequest(_RequestModel):
-    message: str = Field(min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
+    attachments: list[str] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
 
 
 class SendConversationAgentMessageRequest(_RequestModel):
@@ -405,6 +406,7 @@ class OmniRouteRuntimeActionRequest(_RequestModel):
 class AgentRuntimeSettingsRequest(_RequestModel):
     max_iterations: int | None = Field(default=None, ge=1)
     subagent_max_iterations: int | None = Field(default=None, ge=1)
+    cli_max_processes: int | None = Field(default=None, ge=1)
 
 
 class CodeModeSettingsRequest(_RequestModel):
@@ -2123,10 +2125,28 @@ def create_app(services: ApiServices) -> FastAPI:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             services.security.authorize(principal, action="conversation.send", resource_id=conversation_id, purpose="conversation.queue")
+            require_content(payload.message, payload.attachments)
             idempotency = _idempotency(request)
-            result = require_port(services.conversation_application).enqueue(  # type: ignore[union-attr]
-                principal.user_id, conversation_id, payload.message, idempotency,
-            )
+            attachments: list[dict[str, object]] = []
+            workspace_id = conversation_id
+            if payload.attachments:
+                workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
+                attachments = promote(workspace_id, principal, payload.attachments)
+            app_port = require_port(services.conversation_application)
+            try:
+                if attachments:
+                    result = app_port.enqueue(  # type: ignore[union-attr]
+                        principal.user_id, conversation_id, payload.message, idempotency,
+                        attachments=attachments,
+                    )
+                else:
+                    result = app_port.enqueue(  # type: ignore[union-attr]
+                        principal.user_id, conversation_id, payload.message, idempotency,
+                    )
+            except Exception:
+                if attachments:
+                    discard_promoted(workspace_for(workspace_id, principal), attachments)
+                raise
             return JSONResponse(_jsonable(result), status_code=201)
 
         return await run_in_threadpool(_sync)
@@ -2291,6 +2311,7 @@ def create_app(services: ApiServices) -> FastAPI:
 
             workspace = conversation_workspace(conversation_id, principal)
             broker = ToolPermissionBroker(workspace)
+            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
             try:
                 result = broker.submit_decision(
                     payload.request_id,
@@ -2301,9 +2322,15 @@ def create_app(services: ApiServices) -> FastAPI:
                 )
             except PermissionDecisionNotAllowedError as err:
                 return _error(400, "VALIDATION", str(err), retryable=False)
-            except (PermissionRequestScopeError, LookupError):
+            except PermissionRequestScopeError:
                 return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
-            chat_store = getattr(services.conversation_application, "store", services.conversation_application)
+            except LookupError:
+                settled_code = _settled_permission_error_code(
+                    chat_store, conversation_id, turn_id, payload.request_id
+                )
+                if settled_code is not None:
+                    return _error(409, "CONFLICT", settled_code, retryable=False)
+                return _error(404, "NOT_FOUND", "Permission request not found", retryable=False)
             if payload.decision == "allow_conversation":
                 _grant_engine = getattr(chat_store, "_engine", None)
                 if _grant_engine is not None:
@@ -3424,7 +3451,11 @@ def create_app(services: ApiServices) -> FastAPI:
     def get_agent_runtime_settings(request: Request) -> JSONResponse:
         principal = principal_for(request)
         services.security.authorize(principal, action="runtime.inspect", resource_id="agentic", purpose="runtime.inspect")
-        return JSONResponse(_require_port(services.agentic_runtime).get(principal.user_id))
+        port = _require_port(services.agentic_runtime)
+        result = dict(port.get(principal.user_id))
+        if hasattr(port, "effective_cli_max_processes"):
+            result["effective_cli_max_processes"] = port.effective_cli_max_processes(principal.user_id)
+        return JSONResponse(result)
 
     @app.put("/v1/runtime/settings")
     def update_agent_runtime_settings(payload: AgentRuntimeSettingsRequest, request: Request) -> JSONResponse:
@@ -3432,18 +3463,45 @@ def create_app(services: ApiServices) -> FastAPI:
         services.security.authorize(principal, action="runtime.configure", resource_id="agentic", purpose="runtime.configure")
         _idempotency(request)
         port = _require_port(services.agentic_runtime)
+        extra_kwargs: dict[str, int | None] = {}
         if "subagent_max_iterations" in payload.model_fields_set:
+            extra_kwargs["subagent_max_iterations"] = payload.subagent_max_iterations
+        if "cli_max_processes" in payload.model_fields_set:
+            extra_kwargs["cli_max_processes"] = payload.cli_max_processes
+        saved: dict[str, int | None] | None = None
+        if extra_kwargs:
             try:
-                return JSONResponse(
-                    port.set_max_iterations(
-                        principal.user_id,
-                        payload.max_iterations,
-                        subagent_max_iterations=payload.subagent_max_iterations,
-                    )
-                )
+                saved = dict(port.set_max_iterations(principal.user_id, payload.max_iterations, **extra_kwargs))
             except TypeError:
-                pass
-        return JSONResponse(port.set_max_iterations(principal.user_id, payload.max_iterations))
+                if "subagent_max_iterations" in extra_kwargs:
+                    try:
+                        saved = dict(
+                            port.set_max_iterations(
+                                principal.user_id,
+                                payload.max_iterations,
+                                subagent_max_iterations=extra_kwargs["subagent_max_iterations"],
+                            )
+                        )
+                    except TypeError:
+                        saved = None
+        if saved is None:
+            saved = dict(port.set_max_iterations(principal.user_id, payload.max_iterations))
+        if "cli_max_processes" in payload.model_fields_set:
+            from agentos.providers.cli_queue import sync_cli_slot_limit
+
+            effective_cli = (
+                port.effective_cli_max_processes(principal.user_id)
+                if hasattr(port, "effective_cli_max_processes")
+                else payload.cli_max_processes
+            )
+            sync_cli_slot_limit(
+                effective_cli,
+                settings_path=getattr(port, "_path", None),
+                user_id=principal.user_id,
+            )
+        if hasattr(port, "effective_cli_max_processes"):
+            saved["effective_cli_max_processes"] = port.effective_cli_max_processes(principal.user_id)
+        return JSONResponse(saved)
 
     @app.get("/v1/code-mode/settings")
     def get_code_mode_settings(request: Request) -> JSONResponse:
@@ -4093,11 +4151,12 @@ def create_app(services: ApiServices) -> FastAPI:
                     events = await run_in_threadpool(
                         lambda: poll_global_events_batch(engine, principal.user_id, cursors)
                     )
-                    for item in events:
+                    if events:
                         ok = await run_in_threadpool(_still_authorized)
                         if not ok:
                             return
-                        yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
+                        for item in events:
+                            yield f"id: {item['id']}\nevent: {item['event']}\ndata: {json_dumps(item['data'])}\n\n"
                 hb_payload = {
                     "last_activity_id": cursors.last_activity_id if cursors is not None else 0,
                     "last_lint_report_id": cursors.last_lint_report_id if cursors is not None else 0,
@@ -4608,6 +4667,77 @@ def _jsonable(value: object) -> Any:
 
 def json_dumps(value: object) -> str:
     return fast_json.dumps_str(value)
+
+
+def _settled_permission_error_code(
+    chat_store: object,
+    conversation_id: str,
+    turn_id: str,
+    request_id: str,
+) -> str | None:
+    """Return a conflict code only if ``request_id`` belonged to ``(conversation_id, turn_id)`` and already settled."""
+    engine = getattr(chat_store, "_engine", None)
+    clean_req_id = str(request_id or "").strip()
+    if engine is None or not clean_req_id:
+        return None
+    try:
+        import json as _json
+        from sqlalchemy import select as _select
+        from agentos.persistence.postgres.schema import conversation_activity_events as _act_tbl
+
+        with engine.connect() as conn:
+            rows = conn.execute(
+                _select(_act_tbl.c.event_type, _act_tbl.c.payload)
+                .where(
+                    _act_tbl.c.conversation_id == str(conversation_id),
+                    _act_tbl.c.turn_id == str(turn_id),
+                    _act_tbl.c.event_type.in_(
+                        (
+                            "tool.permission_resolved",
+                            "code_mode.permission_resolved",
+                            "code_mode.decision_required",
+                            "tool.permission_required",
+                            "tool.finished",
+                        )
+                    ),
+                )
+                .order_by(_act_tbl.c.id.desc())
+                .limit(200)
+            ).all()
+    except Exception:
+        return None
+
+    saw_request = False
+    for ev_type, raw_payload in rows:
+        if isinstance(raw_payload, str):
+            try:
+                payload = _json.loads(raw_payload)
+            except Exception:
+                continue
+        elif isinstance(raw_payload, Mapping):
+            payload = raw_payload
+        else:
+            continue
+        if not isinstance(payload, Mapping):
+            continue
+        nested = payload.get("permission_request")
+        nested_req_id = str(nested.get("request_id") or "").strip() if isinstance(nested, Mapping) else ""
+        row_req_id = str(
+            payload.get("request_id")
+            or payload.get("permission_request_id")
+            or nested_req_id
+            or ""
+        ).strip()
+        if row_req_id != clean_req_id:
+            continue
+        if ev_type in {"tool.permission_resolved", "code_mode.permission_resolved"}:
+            channel = str(payload.get("channel") or "").strip().lower()
+            status = str(payload.get("status") or "").strip().lower()
+            if channel in {"timeout", "cancelled"} or status in {"timed_out", "cancelled"}:
+                return "permission_request_expired"
+            return "permission_request_already_resolved"
+        saw_request = True
+    return "permission_request_expired" if saw_request else None
 
 
 def _error(status: int, category: str, code: str, *, retryable: bool, retry_after: int | None = None, details: object | None = None) -> JSONResponse:

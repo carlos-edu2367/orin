@@ -75,3 +75,26 @@ def test_code_mode_notification_suboptions_persist_and_default_on_legacy_records
         "notify_completion": True,
         "notification_sound": False,
     }
+
+
+def test_cli_max_processes_defaults_to_24_persists_and_supports_unlimited(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("ORIN_CLI_MAX_PROCESSES", raising=False)
+    store = AgentRuntimeSettingsStore(tmp_path / "runtime.json")
+
+    assert store.effective_cli_max_processes("user-1") == 24
+    assert store.get("user-1") == {"max_iterations": None}
+
+    saved = store.set_max_iterations("user-1", None, cli_max_processes=32)
+    assert saved == {"max_iterations": None, "cli_max_processes": 32}
+    assert AgentRuntimeSettingsStore(tmp_path / "runtime.json").effective_cli_max_processes("user-1") == 32
+
+    unlimited = store.set_max_iterations("user-1", None, cli_max_processes=None)
+    assert unlimited == {"max_iterations": None, "cli_max_processes": None}
+    assert AgentRuntimeSettingsStore(tmp_path / "runtime.json").effective_cli_max_processes("user-1") is None
+
+    try:
+        store.set_max_iterations("user-1", None, cli_max_processes=0)
+    except ValueError as error:
+        assert "cli_max_processes" in str(error)
+    else:
+        raise AssertionError("zero must not be accepted as cli_max_processes")

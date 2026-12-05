@@ -134,6 +134,25 @@ _TOOL_ENRICH_KEYS = (
 )
 
 
+_EV_CONTEXT_UPDATED = AgentActivityEventType.CONTEXT_UPDATED.value
+_EV_CONTEXT_COMPACTED = AgentActivityEventType.CONTEXT_COMPACTED.value
+_EV_CODE_MODE_VALIDATION_STARTED = AgentActivityEventType.CODE_MODE_VALIDATION_STARTED.value
+_EV_AGENT_PROGRESS = AgentActivityEventType.AGENT_PROGRESS.value
+_EV_TURN_STARTED = AgentActivityEventType.TURN_STARTED.value
+_EV_ARTIFACT_CREATED = AgentActivityEventType.ARTIFACT_CREATED.value
+_EV_ASSISTANT_DELTA = AgentActivityEventType.ASSISTANT_DELTA.value
+_EV_AGENT_THOUGHT_DELTA = AgentActivityEventType.AGENT_THOUGHT_DELTA.value
+_EV_TOOL_STARTED = AgentActivityEventType.TOOL_STARTED.value
+_EV_TOOL_PROGRESSED = AgentActivityEventType.TOOL_PROGRESSED.value
+_VALIDATION_EVENT_TYPES = frozenset({"code_mode.validation_started", "code_mode.validation_finished"})
+_CONTEXT_EVENT_TYPES = frozenset({_EV_CONTEXT_UPDATED, _EV_CONTEXT_COMPACTED})
+_ESTIMATE_ABSORBED_EVENT_TYPES = frozenset({
+    _EV_TOOL_STARTED,
+    _EV_TOOL_PROGRESSED,
+    _EV_AGENT_PROGRESS,
+    _EV_CONTEXT_UPDATED,
+})
+
 _PLAIN_PRIMITIVES = (str, int, float, bool, type(None))
 
 
@@ -195,7 +214,13 @@ def _prepare_activity_batch(desc_batch: Sequence[Mapping[str, object]]) -> list[
         r_id = int(row["id"])
         seq = int(row["sequence"])
         raw_payload = row["payload"]
-        payload = dict(plain_payload(raw_payload)) if isinstance(raw_payload, Mapping) else {}
+        # Fast path: SQLAlchemy JSON columns already materialize fresh native dicts.
+        if type(raw_payload) is dict:
+            payload = raw_payload
+        elif isinstance(raw_payload, Mapping):
+            payload = dict(plain_payload(raw_payload))
+        else:
+            payload = {}
         occurred_at = _format_occurred_at(row["created_at"])
 
         if prepared and ev_type in (assistant_delta_type, thought_delta_type):
@@ -244,10 +269,71 @@ def _prepare_activity_batch(desc_batch: Sequence[Mapping[str, object]]) -> list[
             merged = "".join(chunks)
             p = item["payload"]
             if isinstance(p, dict):
+                p = dict(p)
                 p["content"] = merged
                 if item["event_type"] == thought_delta_type:
                     p["delta"] = merged
+                item["payload"] = p
     return prepared
+
+
+def _estimate_batch_survivor_counts(
+    prepared_batch: Sequence[Mapping[str, object]],
+    settled_turns: set[str],
+) -> tuple[int, int]:
+    """Cheap O(N) estimate of (total_survivors, tier1_survivors) in a batch without cloning payloads."""
+    total_est = 0
+    tier1_est = 0
+    last_delta_by_stream: dict[tuple[str, str], tuple[str, str]] = {}
+    settled_artifacts: dict[str, set[str]] = {}
+    settled_artifact_counts: dict[str, int] = {}
+    for item in prepared_batch:
+        ev_type = str(item["event_type"])
+        t_id = str(item["turn_id"])
+        if ev_type in _ALWAYS_SKIP_EVENTS_SET:
+            continue
+        if t_id in settled_turns and ev_type in _SETTLED_SKIP_EVENTS_SET:
+            continue
+        if ev_type in _ESTIMATE_ABSORBED_EVENT_TYPES:
+            if ev_type == _EV_TOOL_STARTED or ev_type == _EV_TOOL_PROGRESSED:
+                last_delta_by_stream.pop((t_id, str(item["agent_id"])), None)
+            continue
+        if ev_type == _EV_TURN_STARTED:
+            payload = item.get("payload")
+            if not _is_structural_turn_started(str(item.get("summary") or ""), payload if isinstance(payload, Mapping) else {}):
+                continue
+        if ev_type == _EV_ARTIFACT_CREATED:
+            payload = item.get("payload")
+            raw_art_path = (
+                str(payload.get("path") or payload.get("file_path") or "").replace("\\", "/").strip()
+                if isinstance(payload, Mapping)
+                else ""
+            )
+            if raw_art_path.startswith(".orin/") or "/.orin/" in raw_art_path:
+                continue
+            if t_id in settled_turns:
+                seen_paths = settled_artifacts.setdefault(t_id, set())
+                if raw_art_path and raw_art_path in seen_paths:
+                    continue
+                if settled_artifact_counts.get(t_id, 0) >= 10:
+                    continue
+                if raw_art_path:
+                    seen_paths.add(raw_art_path)
+                settled_artifact_counts[t_id] = settled_artifact_counts.get(t_id, 0) + 1
+        stream_key = (t_id, str(item["agent_id"]))
+        if ev_type == _EV_ASSISTANT_DELTA or ev_type == _EV_AGENT_THOUGHT_DELTA:
+            payload = item.get("payload")
+            seg_id = str(payload.get("segment_id") or "") if isinstance(payload, Mapping) else ""
+            delta_sig = (ev_type, seg_id)
+            if last_delta_by_stream.get(stream_key) == delta_sig:
+                continue
+            last_delta_by_stream[stream_key] = delta_sig
+        elif ev_type not in _NON_BREAKING_DELTA_EVENTS:
+            last_delta_by_stream.pop(stream_key, None)
+        total_est += 1
+        if not _is_tier2_activity(item):
+            tier1_est += 1
+    return total_est, tier1_est
 
 
 def _is_structural_turn_started(summary: str, payload: Mapping[str, object]) -> bool:
@@ -259,6 +345,8 @@ def _is_structural_turn_started(summary: str, payload: Mapping[str, object]) -> 
     if payload.get("from_model") or payload.get("to_model"):
         return True
     if payload.get("queue_id"):
+        return True
+    if str(payload.get("state") or "").strip().lower() == "queued_input":
         return True
     if summary.startswith(_STRUCTURAL_RESUME_SUMMARY_PREFIX):
         return True
@@ -452,24 +540,27 @@ def compact_snapshot_activities(
     last_agent_progress_idx: dict[tuple[str, str], int] = {}
     for idx, row in enumerate(rows):
         ev_type = str(row["event_type"])
-        t_id = str(row["turn_id"])
-        r_id = int(row["id"])
-        if ev_type == AgentActivityEventType.CONTEXT_UPDATED.value:
-            last_context_id_by_turn[t_id] = r_id
+        if ev_type == _EV_CONTEXT_UPDATED:
+            t_id = str(row["turn_id"])
+            last_context_id_by_turn[t_id] = int(row["id"])
             context_count_by_turn[t_id] = context_count_by_turn.get(t_id, 0) + 1
-        elif ev_type == AgentActivityEventType.CODE_MODE_VALIDATION_STARTED.value:
-            last_validation_id_by_turn[t_id] = r_id
-        elif ev_type == AgentActivityEventType.AGENT_PROGRESS.value and t_id not in settled_turns:
-            last_agent_progress_idx[(t_id, str(row["agent_id"]))] = idx
-        elif ev_type == AgentActivityEventType.TURN_STARTED.value and t_id not in settled_turns:
-            raw_payload = row.get("payload")
-            payload_map = raw_payload if isinstance(raw_payload, Mapping) else {}
-            if not _is_structural_turn_started(str(row.get("summary") or ""), payload_map):
-                last_turn_started_idx[(t_id, str(row["agent_id"]))] = idx
+        elif ev_type == _EV_CODE_MODE_VALIDATION_STARTED:
+            last_validation_id_by_turn[str(row["turn_id"])] = int(row["id"])
+        elif ev_type == _EV_AGENT_PROGRESS:
+            t_id = str(row["turn_id"])
+            if t_id not in settled_turns:
+                last_agent_progress_idx[(t_id, str(row["agent_id"]))] = idx
+        elif ev_type == _EV_TURN_STARTED:
+            t_id = str(row["turn_id"])
+            if t_id not in settled_turns:
+                raw_payload = row.get("payload")
+                payload_map = raw_payload if isinstance(raw_payload, Mapping) else {}
+                if not _is_structural_turn_started(str(row.get("summary") or ""), payload_map):
+                    last_turn_started_idx[(t_id, str(row["agent_id"]))] = idx
 
     compacted: list[dict[str, object]] = []
-    last_assistant_delta_idx: dict[tuple[str, str, str], int] = {}
-    last_thought_delta_idx: dict[tuple[str, str, str], int] = {}
+    last_assistant_delta_by_stream: dict[tuple[str, str], dict[str, int]] = {}
+    last_thought_delta_by_stream: dict[tuple[str, str], dict[str, int]] = {}
     open_tool_started_by_turn: dict[tuple[str, str], list[int]] = {}
     open_tool_progressed_by_turn: dict[tuple[str, str], list[int]] = {}
     seen_artifacts_by_turn: dict[str, set[str]] = {}
@@ -490,7 +581,7 @@ def compact_snapshot_activities(
         stream_key = (t_id, agent_id)
         summary_str = str(row["summary"])
 
-        if ev_type == AgentActivityEventType.AGENT_PROGRESS.value:
+        if ev_type == _EV_AGENT_PROGRESS:
             if t_id in settled_turns or idx != last_agent_progress_idx.get(stream_key):
                 continue
 
@@ -501,13 +592,13 @@ def compact_snapshot_activities(
             payload = dict(plain_payload(raw_payload)) if isinstance(raw_payload, Mapping) else {}
 
         is_structural_turn_started = False
-        if ev_type == AgentActivityEventType.TURN_STARTED.value:
+        if ev_type == _EV_TURN_STARTED:
             is_structural_turn_started = _is_structural_turn_started(summary_str, payload)
             if not is_structural_turn_started:
                 if t_id in settled_turns or idx != last_turn_started_idx.get(stream_key):
                     continue
 
-        if ev_type == AgentActivityEventType.ARTIFACT_CREATED.value:
+        if ev_type == _EV_ARTIFACT_CREATED:
             raw_art_path = str(payload.get("path") or payload.get("file_path") or "").replace("\\", "/").strip()
             if raw_art_path.startswith(".orin/") or "/.orin/" in raw_art_path:
                 continue
@@ -521,20 +612,17 @@ def compact_snapshot_activities(
                     seen_paths.add(raw_art_path)
                 artifact_count_by_turn[t_id] = artifact_count_by_turn.get(t_id, 0) + 1
         if (
-            ev_type == AgentActivityEventType.CONTEXT_UPDATED.value
+            ev_type == _EV_CONTEXT_UPDATED
             and context_count_by_turn.get(t_id, 0) > 3
             and r_id != last_context_id_by_turn.get(t_id)
         ):
             continue
         if (
-            ev_type in {"code_mode.validation_started", "code_mode.validation_finished"}
+            ev_type in _VALIDATION_EVENT_TYPES
             and r_id < last_validation_id_by_turn.get(t_id, 0)
         ):
             continue
-        if ev_type in {
-            AgentActivityEventType.CONTEXT_UPDATED.value,
-            AgentActivityEventType.CONTEXT_COMPACTED.value,
-        } and isinstance(payload, dict):
+        if ev_type in _CONTEXT_EVENT_TYPES and isinstance(payload, dict):
             payload = repair_context_usage(payload)
 
         occurred_at = (
@@ -544,12 +632,11 @@ def compact_snapshot_activities(
         )
         seq = int(row["sequence"])
         seg_id = str(payload.get("segment_id") or "")
-        delta_key = (t_id, agent_id, seg_id)
 
-        if ev_type == AgentActivityEventType.ASSISTANT_DELTA.value:
-            for k in [k for k in last_thought_delta_idx if k[0] == t_id and k[1] == agent_id]:
-                last_thought_delta_idx.pop(k, None)
-            prev_idx = last_assistant_delta_idx.get(delta_key)
+        if ev_type == _EV_ASSISTANT_DELTA:
+            last_thought_delta_by_stream.pop(stream_key, None)
+            seg_map = last_assistant_delta_by_stream.get(stream_key)
+            prev_idx = seg_map.get(seg_id) if seg_map is not None else None
             if prev_idx is not None:
                 prev_entry = compacted[prev_idx]
                 prev_payload = prev_entry.get("payload")
@@ -568,10 +655,10 @@ def compact_snapshot_activities(
                     prev_entry["occurred_at"] = occurred_at
                     continue
 
-        elif ev_type == AgentActivityEventType.AGENT_THOUGHT_DELTA.value:
-            for k in [k for k in last_assistant_delta_idx if k[0] == t_id and k[1] == agent_id]:
-                last_assistant_delta_idx.pop(k, None)
-            prev_idx = last_thought_delta_idx.get(delta_key)
+        elif ev_type == _EV_AGENT_THOUGHT_DELTA:
+            last_assistant_delta_by_stream.pop(stream_key, None)
+            seg_map = last_thought_delta_by_stream.get(stream_key)
+            prev_idx = seg_map.get(seg_id) if seg_map is not None else None
             if prev_idx is not None:
                 prev_entry = compacted[prev_idx]
                 prev_payload = prev_entry.get("payload")
@@ -591,15 +678,13 @@ def compact_snapshot_activities(
                     continue
 
         elif ev_type not in _NON_BREAKING_DELTA_EVENTS and not (
-            ev_type == AgentActivityEventType.TURN_STARTED.value and not is_structural_turn_started
+            ev_type == _EV_TURN_STARTED and not is_structural_turn_started
         ):
-            for k in [k for k in last_assistant_delta_idx if k[0] == t_id and k[1] == agent_id]:
-                last_assistant_delta_idx.pop(k, None)
-            for k in [k for k in last_thought_delta_idx if k[0] == t_id and k[1] == agent_id]:
-                last_thought_delta_idx.pop(k, None)
+            last_assistant_delta_by_stream.pop(stream_key, None)
+            last_thought_delta_by_stream.pop(stream_key, None)
 
         absorbed_started_db_id: int | None = None
-        if ev_type == AgentActivityEventType.TOOL_PROGRESSED.value:
+        if ev_type == _EV_TOOL_PROGRESSED:
             open_prog_list = open_tool_progressed_by_turn.get(stream_key)
             if open_prog_list:
                 inv_id = str(payload.get("invocation_id") or payload.get("call_id") or "")
@@ -680,13 +765,13 @@ def compact_snapshot_activities(
                 entry["_absorbed_started_db_id"] = absorbed_started_db_id
         compacted.append(entry)
         new_idx = len(compacted) - 1
-        if ev_type == AgentActivityEventType.ASSISTANT_DELTA.value:
-            last_assistant_delta_idx[delta_key] = new_idx
-        elif ev_type == AgentActivityEventType.AGENT_THOUGHT_DELTA.value:
-            last_thought_delta_idx[delta_key] = new_idx
-        elif ev_type == AgentActivityEventType.TOOL_STARTED.value:
+        if ev_type == _EV_ASSISTANT_DELTA:
+            last_assistant_delta_by_stream.setdefault(stream_key, {})[seg_id] = new_idx
+        elif ev_type == _EV_AGENT_THOUGHT_DELTA:
+            last_thought_delta_by_stream.setdefault(stream_key, {})[seg_id] = new_idx
+        elif ev_type == _EV_TOOL_STARTED:
             open_tool_started_by_turn.setdefault(stream_key, []).append(new_idx)
-        elif ev_type == AgentActivityEventType.TOOL_PROGRESSED.value:
+        elif ev_type == _EV_TOOL_PROGRESSED:
             open_tool_progressed_by_turn.setdefault(stream_key, []).append(new_idx)
 
     survivors: list[dict[str, object]] = []
@@ -699,7 +784,7 @@ def compact_snapshot_activities(
             p = item.get("payload")
             if isinstance(p, dict):
                 p["content"] = merged_text
-                if item.get("event_type") == AgentActivityEventType.AGENT_THOUGHT_DELTA.value:
+                if item.get("event_type") == _EV_AGENT_THOUGHT_DELTA:
                     p["delta"] = merged_text
         if not defer_cursor_encoding:
             cid = int(item.pop("_cursor_id"))
@@ -750,6 +835,8 @@ def query_activity_window(
     reached_start = False
     stopped_at_turn_boundary = False
     total_rows_scanned = 0
+    approx_total_survivors = 0
+    approx_tier1_survivors = 0
     compacted: list[dict[str, object]] = []
 
     while True:
@@ -782,6 +869,7 @@ def query_activity_window(
                 reached_start = True
         total_rows_scanned += len(desc_batch)
 
+        new_prepared: list[dict[str, object]] = []
         if allowed_turn_ids is not None:
             filtered_desc: list[Mapping[str, object]] = []
             for idx_row, row in enumerate(desc_batch):
@@ -799,10 +887,54 @@ def query_activity_window(
                         stopped_at_turn_boundary = True
                         break
             if filtered_desc:
-                batches_reversed.append(_prepare_activity_batch(filtered_desc))
+                new_prepared = _prepare_activity_batch(filtered_desc)
+                batches_reversed.append(new_prepared)
         else:
-            batches_reversed.append(_prepare_activity_batch(desc_batch))
+            new_prepared = _prepare_activity_batch(desc_batch)
+            batches_reversed.append(new_prepared)
         cursor_before = int(desc_batch[-1]["id"])
+
+        if new_prepared:
+            b_total, b_tier1 = _estimate_batch_survivor_counts(new_prepared, settled_turns)
+            approx_total_survivors += b_total
+            approx_tier1_survivors += b_tier1
+
+        must_stop = (
+            reached_start
+            or stopped_at_turn_boundary
+            or (is_initial_window and total_rows_scanned >= MAX_INITIAL_SCAN_ROWS)
+        )
+        # Avoid quadratic re-compaction across fetch iterations: only run full compaction once
+        # the cheap survivor estimate meets the target window or we hit a hard boundary.
+        ready_to_compact = (
+            must_stop
+            or (approx_tier1_survivors >= limit if is_initial_window else approx_total_survivors > limit)
+        )
+        if ready_to_compact:
+            collected_rows = [
+                row
+                for batch in reversed(batches_reversed)
+                for row in batch
+            ]
+            compacted = compact_snapshot_activities(
+                collected_rows,
+                turns,
+                keep_db_id=True,
+                encode_cursor=encode_cursor,
+                defer_cursor_encoding=True,
+            )
+            if is_initial_window:
+                tier1_count = sum(1 for item in compacted if not _is_tier2_activity(item))
+                approx_tier1_survivors = tier1_count
+                if tier1_count >= limit or must_stop:
+                    break
+            else:
+                approx_total_survivors = len(compacted)
+                if len(compacted) > limit or must_stop:
+                    break
+        fetch_limit = min(fetch_limit * 3, 6000)
+
+    if not compacted and batches_reversed:
         collected_rows = [
             row
             for batch in reversed(batches_reversed)
@@ -815,19 +947,6 @@ def query_activity_window(
             encode_cursor=encode_cursor,
             defer_cursor_encoding=True,
         )
-        if is_initial_window:
-            tier1_count = sum(1 for item in compacted if not _is_tier2_activity(item))
-            if (
-                tier1_count >= limit
-                or reached_start
-                or stopped_at_turn_boundary
-                or total_rows_scanned >= MAX_INITIAL_SCAN_ROWS
-            ):
-                break
-        else:
-            if len(compacted) > limit or reached_start or stopped_at_turn_boundary:
-                break
-        fetch_limit = min(fetch_limit * 3, 6000)
 
     if not compacted:
         return [], False, None

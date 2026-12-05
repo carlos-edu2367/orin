@@ -29,6 +29,7 @@ import {
   OPAQUE_LAUNCH_WARNING,
   type LaunchSpecPreview,
 } from '../features/conversations/activityTypes'
+import { collectDurableSettledPermissions } from '../features/conversations/permissionState'
 import { oneRowPerAttempt, type AuditAttemptRow } from '../lib/auditRows'
 import { notifySystem, type SystemNotice } from '../features/notifications/systemNotify'
 import { hasPendingApprovalOnActiveScreen } from '../features/notifications/pendingAttention'
@@ -41,6 +42,32 @@ import { PulseAvatar, type PulseSemanticState } from './PulseAvatar'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
 const POLL_INTERVAL_MS = 12_000
+const GLOBAL_EVENT_URGENT_DEBOUNCE_MS = 250
+const GLOBAL_EVENT_NORMAL_DEBOUNCE_MS = 2_000
+
+const NOISY_GLOBAL_ACTIVITY_TYPES = new Set([
+  'assistant.delta',
+  'agent.thought_delta',
+  'agent.progress',
+  'tool.requested',
+  'tool.started',
+  'tool.progressed',
+  'tool.finished',
+  'tool.completed',
+  'tool.failed',
+  'context.updated',
+  'context.compacted',
+  'artifact.created',
+  'code_mode.stage_changed',
+  'code_mode.validation_started',
+  'code_mode.validation_finished',
+  'speak.block_started',
+  'speak.delta',
+  'speak.chunk_ready',
+  'speak.filler_triggered',
+  'speak.interrupted',
+  'speak.finished',
+])
 
 const ACTIVE_SESSION_STATES = new Set([
   'running',
@@ -399,6 +426,9 @@ function extractPendingApprovalsFromConversation(
       }
     }
   }
+  for (const reqId of collectDurableSettledPermissions(snapshot.activities).keys()) {
+    resolvedRequestIds.add(reqId)
+  }
 
   const fallbackTurnId =
     snapshot.turns[snapshot.turns.length - 1]?.turn_id ??
@@ -541,7 +571,14 @@ export function OrinActivityCenter({
 
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
-  const [unreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
+  const [rawUnreadUpdates, setUnreadUpdates] = useState<UnreadSessionUpdate[]>([])
+  const unreadUpdates = useMemo(
+    () =>
+      activeConversationId
+        ? rawUnreadUpdates.filter((item) => item.conversationId !== activeConversationId)
+        : rawUnreadUpdates,
+    [activeConversationId, rawUnreadUpdates],
+  )
   const [runningCount, setRunningCount] = useState(0)
   const [auditRows, setAuditRows] = useState<ActivityCenterAuditRow[]>([])
   const [scheduleAlerts, setScheduleAlerts] = useState<ScheduleAlertItem[]>([])
@@ -591,6 +628,9 @@ export function OrinActivityCenter({
   const mountedRef = useRef<boolean>(true)
   const refreshSeqRef = useRef<number>(0)
   const abortControllerRef = useRef<AbortController | null>(null)
+  const globalRefreshTimerRef = useRef<number | null>(null)
+  const globalRefreshUrgentRef = useRef<boolean>(false)
+  const activeConversationIdRef = useRef<string | undefined>(activeConversationId)
   const suppressSelfRefreshEventRef = useRef<boolean>(false)
   const detailCacheRef = useRef<
     Map<
@@ -696,11 +736,12 @@ export function OrinActivityCenter({
       }
     }
 
+    const currentActiveId = activeConversationIdRef.current
     const catalog = Array.from(catalogMap.values())
     latestCatalogRef.current = catalog
 
     for (const cachedId of detailCacheRef.current.keys()) {
-      if (!catalogMap.has(cachedId) && cachedId !== activeConversationId) {
+      if (!catalogMap.has(cachedId) && cachedId !== currentActiveId) {
         detailCacheRef.current.delete(cachedId)
       }
     }
@@ -718,7 +759,7 @@ export function OrinActivityCenter({
       hasSeededInitialRef.current = true
       for (const entry of catalog) {
         if (ACTIVE_SESSION_STATES.has(entry.state)) {
-          if (entry.conversationId !== activeConversationId) {
+          if (entry.conversationId !== currentActiveId) {
             activeBackgroundIdsRef.current.add(entry.conversationId)
           }
         } else if (entry.state === 'completed' || entry.state === 'failed') {
@@ -730,16 +771,16 @@ export function OrinActivityCenter({
       hasSeededInitialRef.current = true
     }
 
-    if (activeConversationId) {
-      const activeEntry = catalogMap.get(activeConversationId)
+    if (currentActiveId) {
+      const activeEntry = catalogMap.get(currentActiveId)
       if (activeEntry) {
         const stamp = sessionVersionStamp(activeEntry)
-        if (lastSeen[activeConversationId] !== stamp) {
-          lastSeen[activeConversationId] = stamp
+        if (lastSeen[currentActiveId] !== stamp) {
+          lastSeen[currentActiveId] = stamp
           lastSeenMutated = true
         }
       }
-      activeBackgroundIdsRef.current.delete(activeConversationId)
+      activeBackgroundIdsRef.current.delete(currentActiveId)
     }
 
     if (lastSeenMutated) {
@@ -749,9 +790,9 @@ export function OrinActivityCenter({
     const inspectCandidates = catalog.filter((entry) =>
       INSPECTABLE_SESSION_STATES.has(entry.state),
     )
-    if (activeConversationId && !catalogMap.has(activeConversationId)) {
+    if (currentActiveId && !catalogMap.has(currentActiveId)) {
       inspectCandidates.push({
-        conversationId: activeConversationId,
+        conversationId: currentActiveId,
         title: 'Conversa atual',
         state: 'waiting_user',
         updatedAt: '',
@@ -889,8 +930,9 @@ export function OrinActivityCenter({
     }
 
     const nextUnread: UnreadSessionUpdate[] = []
+    const activeIdNow = activeConversationIdRef.current
     for (const entry of catalog) {
-      if (entry.conversationId === activeConversationId) continue
+      if (entry.conversationId === activeIdNow) continue
 
       if (ACTIVE_SESSION_STATES.has(entry.state)) {
         activeBackgroundIdsRef.current.add(entry.conversationId)
@@ -946,10 +988,50 @@ export function OrinActivityCenter({
         })
       }
     }
-  }, [apiClient, activeConversationId, enqueueCoalescedSystemNotice])
+  }, [apiClient, enqueueCoalescedSystemNotice])
+
+  // Updating the viewed conversation must mark it seen locally without restarting the
+  // global SSE stream or triggering a burst of conversation snapshot fetches on every tab switch.
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId
+    if (!activeConversationId) return
+    activeBackgroundIdsRef.current.delete(activeConversationId)
+    const entry = latestCatalogRef.current.find((item) => item.conversationId === activeConversationId)
+    if (entry) {
+      const lastSeen = readLastSeenMap()
+      const stamp = sessionVersionStamp(entry)
+      if (lastSeen[activeConversationId] !== stamp) {
+        lastSeen[activeConversationId] = stamp
+        writeLastSeenMap(lastSeen)
+      }
+    }
+  }, [activeConversationId])
 
   useEffect(() => {
     mountedRef.current = true
+    const clearScheduledRefresh = () => {
+      if (globalRefreshTimerRef.current !== null) {
+        window.clearTimeout(globalRefreshTimerRef.current)
+        globalRefreshTimerRef.current = null
+      }
+      globalRefreshUrgentRef.current = false
+    }
+    const scheduleGlobalRefresh = (urgent: boolean) => {
+      if (!mountedRef.current) return
+      if (globalRefreshTimerRef.current !== null) {
+        if (!urgent || globalRefreshUrgentRef.current) return
+        window.clearTimeout(globalRefreshTimerRef.current)
+      }
+      globalRefreshUrgentRef.current = urgent
+      const delayMs = urgent ? GLOBAL_EVENT_URGENT_DEBOUNCE_MS : GLOBAL_EVENT_NORMAL_DEBOUNCE_MS
+      globalRefreshTimerRef.current = window.setTimeout(() => {
+        globalRefreshTimerRef.current = null
+        globalRefreshUrgentRef.current = false
+        if (!mountedRef.current) return
+        void refreshActivityCenter()
+      }, delayMs)
+    }
+
     void refreshActivityCenter()
     const globalEvents = createGlobalEventsClient({
       client: apiClient,
@@ -958,17 +1040,31 @@ export function OrinActivityCenter({
         if (!mountedRef.current) return
         if (isPulseGlobalEventKind(event.kind)) {
           emitPulseUpdatedEvent(event)
+          scheduleGlobalRefresh(true)
+          return
         }
-        void refreshActivityCenter()
+        const rawEventType = typeof event.payload.event_type === 'string' ? event.payload.event_type : ''
+        if (event.kind === 'activity.updated' && rawEventType && NOISY_GLOBAL_ACTIVITY_TYPES.has(rawEventType)) {
+          return
+        }
+        const urgent =
+          event.kind === 'approval.pending' ||
+          event.kind === 'schedule.alert' ||
+          event.kind === 'notification.pushed' ||
+          rawEventType === 'tool.permission_resolved' ||
+          rawEventType === 'code_mode.permission_resolved'
+        scheduleGlobalRefresh(urgent)
       },
       onPollTick: () => {
         if (!mountedRef.current) return
+        clearScheduledRefresh()
         void refreshActivityCenter()
       },
     })
 
     const handleRefreshEvent = () => {
       if (suppressSelfRefreshEventRef.current) return
+      clearScheduledRefresh()
       void refreshActivityCenter()
     }
 
@@ -978,6 +1074,7 @@ export function OrinActivityCenter({
 
     return () => {
       mountedRef.current = false
+      clearScheduledRefresh()
       globalEvents.stop()
       if (coalesceTimerRef.current !== null) {
         window.clearTimeout(coalesceTimerRef.current)
@@ -1121,13 +1218,22 @@ export function OrinActivityCenter({
   ) {
     detailCacheRef.current.delete(item.conversationId)
     void runGuardedAction(item.key, async () => {
-      await submitToolPermission(
-        apiClient,
-        item.conversationId,
-        item.turnId,
-        item.requestId,
-        decision,
-      )
+      try {
+        await submitToolPermission(
+          apiClient,
+          item.conversationId,
+          item.turnId,
+          item.requestId,
+          decision,
+        )
+      } catch (caught) {
+        if (caught instanceof ApiError && (caught.status === 404 || caught.status === 409)) {
+          // Request already expired or was answered elsewhere; dismiss it cleanly on refresh.
+          detailCacheRef.current.delete(item.conversationId)
+          return
+        }
+        throw caught
+      }
       detailCacheRef.current.delete(item.conversationId)
     })
   }

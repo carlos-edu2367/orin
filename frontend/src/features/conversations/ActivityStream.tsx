@@ -20,9 +20,10 @@ import {
 import { McpApprovalCard } from './McpApprovalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MemoryLearnedCard } from './MemoryLearnedCard'
+import { MessageAttachments } from './MessageAttachments'
 import { PluginApprovalCard } from './PluginApprovalCard'
 import { ToolPermissionCard } from './ToolPermissionCard'
-import { isFriendQueuedInputEvent, isMergeEvent, summarizeActivities } from './activitySummary'
+import { extractQueuedInputAttachments, isFriendQueuedInputEvent, isMergeEvent, isUserQueuedInputEvent, summarizeActivities } from './activitySummary'
 import type { ActivityGroup, ConversationActivityEvent, ToolPermissionDecision } from './activityTypes'
 import { UserQuestionCard, type UserQuestionAnswer } from './UserQuestionCard'
 import { WorkspaceTrustCard } from './WorkspaceTrustCard'
@@ -259,6 +260,31 @@ export function renderActivityGroup(
   }
   if (first.type === 'memory.learned') {
     return <>{group.events.map((event) => <MemoryLearnedCard key={event.eventId} event={event} />)}</>
+  }
+  if (isUserQueuedInputEvent(first)) {
+    const content = typeof first.payload?.queued_text === 'string' ? first.payload.queued_text.trim() : ''
+    const attachments = extractQueuedInputAttachments(first)
+    const queueId = typeof first.payload?.queue_id === 'string' ? first.payload.queue_id : undefined
+    return (
+      <article
+        className="bubble bubble--user bubble--queued-delivered"
+        data-testid="queued-user-message"
+        data-queue-id={queueId}
+      >
+        <span className="chat__user-avatar" data-testid="user-message-avatar" aria-hidden="true">
+          V
+        </span>
+        {content && <p>{content}</p>}
+        {attachments.length > 0 && conversationId && (
+          <MessageAttachments
+            conversationId={conversationId}
+            items={attachments}
+            client={codeSessionContext?.client}
+            onPreview={onPreview}
+          />
+        )}
+      </article>
+    )
   }
   if (isFriendQueuedInputEvent(first)) {
     const rawText = typeof first.payload?.queued_text === 'string' ? first.payload.queued_text : ''

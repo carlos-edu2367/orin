@@ -834,4 +834,46 @@ describe('OrinActivityCenter & WorkspaceNavigation HTTP/1.1 socket discipline', 
     expect(clientBCalls).toBe(1)
     expect(observedTitles).toEqual([['Fresh B']])
   })
+
+  it('does NOT refetch or reopen global SSE when activeConversationId changes on tab switches', async () => {
+    let listCalls = 0
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      if (url.endsWith('/v1/conversations')) {
+        listCalls += 1
+        return jsonResponse({
+          items: [
+            { conversation_id: 'tab_a', title: 'Tab A', state: 'completed', updated_at: '2026-12-04T10:00:00Z' },
+            { conversation_id: 'tab_b', title: 'Tab B', state: 'completed', updated_at: '2026-12-04T10:01:00Z' },
+          ],
+        })
+      }
+      if (url.endsWith('/v1/projects/sidebar')) {
+        return jsonResponse({ items: [] })
+      }
+      return jsonResponse({})
+    })
+
+    const client = new ApiClient({ baseUrl: 'http://localhost:8000', fetchImpl, maxAttempts: 1 })
+    const { rerender } = render(
+      <MemoryRouter>
+        <OrinActivityCenter client={client} activeConversationId="tab_a" />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(listCalls).toBe(1))
+
+    rerender(
+      <MemoryRouter>
+        <OrinActivityCenter client={client} activeConversationId="tab_b" />
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Switching tabs must not trigger another global activity refresh burst
+    expect(listCalls).toBe(1)
+  })
 })

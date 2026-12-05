@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import type { Conversation, ConversationMessage, ConversationTurn } from '../../../api/conversations'
 import type { ConversationActivityEvent } from '../activityTypes'
 import { buildMessageTimelines } from '../turnTimelineFold'
+import { collectDurableSettledPermissions } from '../permissionState'
 
 export const QUESTION_ANSWERS_HEADER = 'Respostas às perguntas do agente:'
 export const QUEUED_ANSWER_MESSAGE_PREFIX = 'queued-answer-'
@@ -16,7 +17,12 @@ export function queuedInputId(event: ConversationActivityEvent): string | null {
 
 export function isQueuedInputEvent(event: ConversationActivityEvent): boolean {
   if (event.type === 'turn.queued_input') return true
-  return (event.type === 'turn.started' || event.type === 'TURN_STARTED') && queuedInputId(event) !== null
+  if (event.type === 'turn.started' || event.type === 'TURN_STARTED') {
+    if (queuedInputId(event) !== null) return true
+    const state = typeof event.payload?.state === 'string' ? event.payload.state.trim().toLowerCase() : ''
+    return state === 'queued_input'
+  }
+  return false
 }
 
 export function isQueuedAnswerMessage(message: ConversationMessage): boolean {
@@ -111,12 +117,9 @@ export function useTurnProjection({
       if (!content || !event.turnId || content.startsWith(QUESTION_ANSWERS_HEADER)) continue
       const turnId = event.turnId
       const anchor = lastAssistantIndexByTurn.get(turnId)
-      const persisted =
-        anchor !== undefined &&
-        base.slice(anchor + 1).some(
-          (item) => item.role === 'user' && (!item.turn_id || item.turn_id === turnId) && item.content.trim() === content,
-        )
-      if (persisted) continue
+      // When the turn has an assistant message, TurnTimeline renders the delivered queued_input inline
+      // as a normal user bubble at the exact moment the agent read it — no duplicate synthetic row needed.
+      if (anchor !== undefined) continue
       const answer: ConversationMessage = {
         message_id: `${QUEUED_ANSWER_MESSAGE_PREFIX}${event.eventId}`,
         role: 'user',
@@ -146,6 +149,20 @@ export function useTurnProjection({
       ? [...withAnswers, pendingUserMessage]
       : withAnswers
   }, [answerDeliveries, conversation?.messages, pendingUserMessage])
+
+  const durableSettledPermissions = useMemo(
+    () => collectDurableSettledPermissions(events),
+    [events],
+  )
+  const effectiveResolvedPermissions = useMemo(() => {
+    if (durableSettledPermissions.size === 0) return resolvedPermissionDecisions
+    if (resolvedPermissionDecisions.size === 0) return durableSettledPermissions
+    const merged = new Map<string, 'allowed' | 'denied'>(resolvedPermissionDecisions)
+    for (const [reqId, state] of durableSettledPermissions) {
+      merged.set(reqId, state)
+    }
+    return merged
+  }, [durableSettledPermissions, resolvedPermissionDecisions])
 
   const consolidatedEvents = useMemo(() => {
     const lastTerminalLifecycleByTurn = new Map<string, string>()
@@ -206,7 +223,7 @@ export function useTurnProjection({
           }
         }
         const reqId = event.toolPermission?.requestId
-        const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
+        const resolvedState = reqId ? effectiveResolvedPermissions.get(reqId) : undefined
         if (!resolvedState || !event.toolPermission) return event
         return {
           ...event,
@@ -217,10 +234,10 @@ export function useTurnProjection({
           },
         }
       })
-  }, [cancelledTurnIds, closedQuestionEventIds, conversation?.messages, events, resolvedPermissionDecisions, terminalConversationState])
+  }, [cancelledTurnIds, closedQuestionEventIds, conversation?.messages, effectiveResolvedPermissions, events, terminalConversationState])
 
   const sceneEvents = useMemo(() => {
-    if (closedQuestionEventIds.size === 0 && resolvedPermissionDecisions.size === 0) {
+    if (closedQuestionEventIds.size === 0 && effectiveResolvedPermissions.size === 0) {
       return events
     }
     return events.map((event): ConversationActivityEvent => {
@@ -228,7 +245,7 @@ export function useTurnProjection({
         return { ...event, questionsAnswered: true }
       }
       const reqId = event.toolPermission?.requestId
-      const resolvedState = reqId ? resolvedPermissionDecisions.get(reqId) : undefined
+      const resolvedState = reqId ? effectiveResolvedPermissions.get(reqId) : undefined
       if (resolvedState && event.toolPermission) {
         return {
           ...event,
@@ -241,7 +258,7 @@ export function useTurnProjection({
       }
       return event
     })
-  }, [closedQuestionEventIds, events, resolvedPermissionDecisions])
+  }, [closedQuestionEventIds, effectiveResolvedPermissions, events])
 
   const hiddenMessageCount = Math.max(0, messages.length - visibleMessageCount)
   const visibleMessages = useMemo(
@@ -339,11 +356,13 @@ export function useTurnProjection({
       }
       if (isSubagentPlanEvent(event)) continue
       const permReq = event.toolPermission
+      const permReqId =
+        permReq?.requestId ??
+        (typeof event.payload?.permission_request_id === 'string' ? event.payload.permission_request_id.trim() : '')
       const isResolvedPerm = Boolean(
-        permReq?.requestId &&
-          (resolvedPermissionDecisions.has(permReq.requestId) ||
-            permReq.state === 'allowed' ||
-            permReq.state === 'denied'),
+        (permReqId && effectiveResolvedPermissions.has(permReqId)) ||
+          permReq?.state === 'allowed' ||
+          permReq?.state === 'denied',
       )
       if (
         !isResolvedPerm &&
@@ -385,7 +404,7 @@ export function useTurnProjection({
       ids.delete(key)
     }
     return ids
-  }, [answerDeliveryEventIds, cancelledTurnIds, conversation?.turns, decidedPlanKeys, events, resolvedPermissionDecisions])
+  }, [answerDeliveryEventIds, cancelledTurnIds, conversation?.turns, decidedPlanKeys, effectiveResolvedPermissions, events])
 
   return {
     closedQuestionEventIds,

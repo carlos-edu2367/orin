@@ -12,8 +12,8 @@ from agentos.accounts.store import UserStore
 from agentos.persistence.postgres.migrate import downgrade, upgrade
 from agentos.persistence.postgres.schema import metadata
 
-REV_0080 = "0080_discord_channel_routes"
-REV_0081 = "0081_server_devices_invites_and_shared_pool"
+REV_0080 = "0082_input_queue_attachments"
+REV_0081 = "0083_server_devices_invites_and_shared_pool"
 
 NEW_TABLES = {
     "security_devices",
@@ -119,10 +119,20 @@ def test_migration_0081_upgrade_preserves_existing_users_pt_br_and_creates_all_t
             assert pat_row["expires_at"] is None
 
         # Check every new table matches SQLAlchemy schema.metadata columns
+        # (excluding columns added by later migration 0085 on security_devices)
+        later_push_cols = {
+            "push_mode",
+            "push_endpoint_url",
+            "push_urgency_policy",
+            "push_locale",
+            "push_updated_at",
+        }
         for table_name in NEW_TABLES:
             assert table_name in metadata.tables
             actual_cols = {c["name"] for c in insp.get_columns(table_name)}
             expected_cols = set(metadata.tables[table_name].c.keys())
+            if table_name == "security_devices":
+                expected_cols -= later_push_cols
             assert actual_cols == expected_cols, f"column mismatch in {table_name}: {actual_cols} vs {expected_cols}"
 
         # Check composite PK on instance_shared_usage_daily

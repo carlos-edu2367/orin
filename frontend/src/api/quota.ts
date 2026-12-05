@@ -381,6 +381,16 @@ export async function streamQuotaUpdates(
   let buffer = ''
   let currentEvent = ''
   let dataLines: string[] = []
+  let streamClosed = false
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  if (signal?.aborted) {
+    onAbort()
+  } else {
+    signal?.addEventListener('abort', onAbort, { once: true })
+  }
 
   const flushRecord = () => {
     const eventName = currentEvent
@@ -416,18 +426,29 @@ export async function streamQuotaUpdates(
 
   try {
     while (true) {
+      if (signal?.aborted) break
       const chunk = await reader.read()
+      if (signal?.aborted) break
       buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: !chunk.done })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() ?? ''
       for (const line of lines) consumeLine(line)
       if (chunk.done) {
+        streamClosed = true
         if (buffer) consumeLine(buffer)
         flushRecord()
         break
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort)
+    if (!streamClosed) {
+      try {
+        await reader.cancel()
+      } catch {
+        // Ignore cancel errors on already-closed or aborted streams
+      }
+    }
     try {
       reader.releaseLock()
     } catch {

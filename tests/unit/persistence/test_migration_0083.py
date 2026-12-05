@@ -12,8 +12,8 @@ from sqlalchemy.exc import IntegrityError
 from agentos.persistence.postgres.migrate import downgrade, upgrade
 from agentos.persistence.postgres.schema import metadata
 
-REV_0082 = "0082_pulse_core_and_friend_migration"
-REV_0083 = "0083_discord_multi_pulse_and_mobile_push"
+REV_0082 = "0084_pulse_core_and_friend_migration"
+REV_0083 = "0085_discord_multi_pulse_and_mobile_push"
 
 NEW_TABLES = {
     "discord_pulse_routes",
@@ -363,7 +363,7 @@ def test_migration_0083_is_idempotent_on_already_upgraded_schema(tmp_path: Path)
     try:
         upgrade(engine, REV_0083)
         mod = importlib.import_module(
-            "agentos.persistence.postgres.migrations.versions.0083_discord_multi_pulse_and_mobile_push"
+            "agentos.persistence.postgres.migrations.versions.0085_discord_multi_pulse_and_mobile_push"
         )
         # Running upgrade() a second time against an already-0083 database must be a clean no-op
         with engine.begin() as conn:

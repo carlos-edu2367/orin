@@ -351,6 +351,7 @@ class ToolPermissionBroker:
         cli_settings: Mapping[str, Any] | None = None,
         setting_sources: Collection[str] | None = None,
         event_emitter: Callable[[str, str, dict[str, Any]], None] | None = None,
+        on_resolved: Callable[[dict[str, Any]], None] | None = None,
         cancelled: Callable[[], bool] | None = None,
         poll_interval_seconds: float = 0.2,
         timeout_seconds: float = 300.0,
@@ -364,6 +365,7 @@ class ToolPermissionBroker:
         # W6 `--setting-sources`: which file layers the engine reads (None: all of them).
         self.setting_sources = tuple(setting_sources) if setting_sources is not None else None
         self.event_emitter = event_emitter
+        self.on_resolved = on_resolved
         self.cancelled = cancelled
         self.poll_interval_seconds = max(0.01, float(poll_interval_seconds))
         self.timeout_seconds = max(0.1, float(timeout_seconds))
@@ -822,6 +824,13 @@ class ToolPermissionBroker:
         except Exception:
             pass
 
+    def _notify_resolved(self, record: Mapping[str, Any]) -> None:
+        if callable(self.on_resolved):
+            try:
+                self.on_resolved(dict(record))
+            except Exception:
+                pass
+
     def resolve_request(
         self,
         request_id: str,
@@ -949,6 +958,10 @@ class ToolPermissionBroker:
                     record["status"] = "cancelled"
                     record["decision"] = "deny"
                     record["allowed"] = False
+                    record["channel"] = "cancelled"
+                    record["actor_kind"] = "system"
+                    record["resolved_at"] = datetime.now(UTC).isoformat()
+                    self._notify_resolved({**record, "resolution_reason": "turno cancelado antes da resposta"})
                     return record
 
                 current = self.get_request(req_id)
@@ -970,6 +983,10 @@ class ToolPermissionBroker:
                     record["status"] = "timed_out"
                     record["decision"] = "deny"
                     record["allowed"] = False
+                    record["channel"] = "timeout"
+                    record["actor_kind"] = "system"
+                    record["resolved_at"] = datetime.now(UTC).isoformat()
+                    self._notify_resolved({**record, "resolution_reason": "a aprovação expirou sem resposta"})
                     return record
 
                 time.sleep(poll_interval)
