@@ -256,8 +256,8 @@ describe('ChatPage: a live turn asking behind a queued turn, and a subagent plan
     const posted = installFetch(scenario)
     renderChat()
 
-    // The turn queued behind says why it does not start, instead of a bare "Na fila…" that looks stuck.
-    expect(await screen.findByText('Na fila: o agente ainda espera a resposta da pergunta acima')).toBeInTheDocument()
+    // The turn queued behind says why it does not start, instead of a bare "Queued…" that looks stuck.
+    expect(await screen.findByText('Queued: waiting for your answer to the question above')).toBeInTheDocument()
     fireEvent.click(await screen.findByLabelText(/Bugs primeiro/))
     fireEvent.click(screen.getByRole('button', { name: 'Enviar respostas' }))
 

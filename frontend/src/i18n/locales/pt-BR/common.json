@@ -224,5 +224,12 @@
     "loading": "Carregando conteúdo",
     "breadcrumb": "Localização da conversa",
     "search": "Buscar"
+  },
+  "chat": {
+    "thinking": "Pensando…",
+    "queued": "Na fila…",
+    "queuedBehindQuestion": "Na fila: o agente ainda espera a resposta da pergunta acima",
+    "copyReply": "Copiar resposta",
+    "copied": "Copiado"
   }
 }

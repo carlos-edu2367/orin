@@ -453,5 +453,10 @@
       "loud": "Strong signal",
       "deviceFallback": "Microphone {{index}}"
     }
+  },
+  "chat": {
+    "inputPlaceholder": "Message {{name}}",
+    "today": "Today",
+    "yesterday": "Yesterday"
   }
 }

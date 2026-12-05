@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import quote
 from uuid import uuid4
 
 from sqlalchemy import insert, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from agentos.persistence.postgres.schema import security_invite_acceptances, security_invites
 
@@ -242,6 +242,7 @@ class InviteStore:
         preferred_language: str | None = None,
         ui_locale: str | None = None,
         experience_mode: str = DEFAULT_EXPERIENCE_MODE,
+        on_user_created: Callable[[Connection, UserRecord, InviteRecord], Any] | None = None,
     ) -> tuple[UserRecord, InviteRecord]:
         clean_token = str(token or "").strip()
         if not clean_token:
@@ -310,7 +311,10 @@ class InviteStore:
                 select(security_invites).where(security_invites.c.invite_id == invite.invite_id)
             ).mappings().first()
             assert updated_row is not None
-            return created_user, _record(updated_row)
+            updated_invite = _record(updated_row)
+            if on_user_created is not None:
+                on_user_created(connection, created_user, updated_invite)
+            return created_user, updated_invite
 
     def list_all(self) -> list[InviteRecord]:
         with self._engine.connect() as connection:

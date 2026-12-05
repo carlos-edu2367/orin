@@ -11,7 +11,7 @@ from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 from sqlalchemy import and_, insert, or_, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from agentos.persistence.postgres.schema import security_devices, security_pairing_codes
 from agentos.persistence.provider_secrets import ProviderSecretCipher
@@ -20,7 +20,7 @@ from .clock import aware, utcnow
 from .errors import AccountError, InvalidCredentials
 from .passwords import burn_password_check, verify_password
 from .pats import enforce_scope_delegation, validate_scopes
-from .store import UserStore
+from .store import UserRecord, UserStore
 
 PAIRING_CODE_TTL = timedelta(seconds=120)
 ACCESS_TOKEN_TTL = timedelta(minutes=15)
@@ -307,6 +307,62 @@ class DeviceSessionStore:
             access_expires_at=access_expires_at,
             refresh_expires_at=refresh_expires_at,
         )
+
+    def issue_for_user_in_connection(
+        self,
+        connection: Connection,
+        user: UserRecord,
+        *,
+        device_name: str,
+        platform: str,
+        scopes: Sequence[str] | None = None,
+        public_key_pem: str | None = None,
+        push_token: str | None = None,
+        ip: str | None = None,
+        allow_admin: bool = False,
+    ) -> DeviceTokenPair:
+        if not user.active:
+            raise InvalidCredentials("account is disabled")
+        resolved_scopes = validate_scopes(
+            scopes if scopes is not None else DEFAULT_DEVICE_SCOPES,
+            allow_admin=allow_admin,
+        )
+        return self._issue_device(
+            connection,
+            user_id=user.user_id,
+            device_name=device_name,
+            platform=platform,
+            scopes=resolved_scopes,
+            public_key_pem=public_key_pem,
+            push_token=push_token,
+            ip=ip,
+            now=self._clock(),
+        )
+
+    def issue_for_user(
+        self,
+        user: UserRecord,
+        *,
+        device_name: str,
+        platform: str,
+        scopes: Sequence[str] | None = None,
+        public_key_pem: str | None = None,
+        push_token: str | None = None,
+        ip: str | None = None,
+        allow_admin: bool = False,
+    ) -> DeviceTokenPair:
+        with self._engine.begin() as connection:
+            return self.issue_for_user_in_connection(
+                connection,
+                user,
+                device_name=device_name,
+                platform=platform,
+                scopes=scopes,
+                public_key_pem=public_key_pem,
+                push_token=push_token,
+                ip=ip,
+                allow_admin=allow_admin,
+            )
 
     def pair_with_code(
         self,

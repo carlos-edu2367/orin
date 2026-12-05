@@ -4,7 +4,10 @@ import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
 import type { ConversationMessage, ConversationMode } from '../../api/conversations'
 import type { ProviderModel, ProviderName } from '../../api/providers'
+import type { PulseMascotFamily } from '../../api/pulses'
 import { OrinMascot } from '../../components/OrinMascot'
+import { PulseAvatar, type PulseAvatarPreset } from '../../components/PulseAvatar'
+import { useI18n } from '../../i18n'
 import type { ConversationActivityEvent, ToolPermissionDecision } from './activityTypes'
 import type { AgentMessagesState } from './agentMessages'
 import type { AgentProgressMap } from './agentTree'
@@ -86,6 +89,14 @@ export type ChatMessageRowProps = {
   onOpenBrowserTab?: () => void
   browserHumanHandoffEnabled?: boolean
   isScheduled?: boolean
+  isPulseMode?: boolean
+  hideWorkDuration?: boolean
+  pulseAvatar?: {
+    family: PulseMascotFamily
+    preset: PulseAvatarPreset
+    mascotConfig?: Record<string, unknown> | null
+    displayName: string
+  }
 }
 
 export const ChatMessageRow = memo(function ChatMessageRow({
@@ -138,7 +149,11 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   onOpenBrowserTab,
   browserHumanHandoffEnabled = false,
   isScheduled = false,
+  isPulseMode = false,
+  hideWorkDuration = false,
+  pulseAvatar,
 }: ChatMessageRowProps) {
+  const { t } = useI18n()
   let bodyContent: ReactNode
   if (timeline) {
     const timelineTextSegments = timeline.filter(
@@ -175,8 +190,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           mode={conversationMode}
           permissionMode={codePermissionMode}
           turnCompleted={isTurnFinished}
-          turnStartedAt={turnStartedAt}
-          turnFinishedAt={turnFinishedAt}
+          turnStartedAt={hideWorkDuration ? null : turnStartedAt}
+          turnFinishedAt={hideWorkDuration ? null : turnFinishedAt}
           dockActive={true}
           onPreview={onPreview}
           openQuestionTurnIds={openQuestionTurnIds}
@@ -222,7 +237,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           client={client}
           onPreview={onPreview}
         />
-        {turnWorkDurationLabel && (
+        {!hideWorkDuration && turnWorkDurationLabel && (
           <div
             className="turn-timeline__work-duration font-mono text-[11px] text-[var(--text-secondary)] pt-1"
             data-testid="turn-work-duration"
@@ -240,8 +255,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
         <span className="agent-pulse__dot" aria-hidden="true" />
         <span className="agent-pulse__label--shimmer">
           {item.status === 'queued'
-            ? (queuedBehindQuestion ? 'Na fila: o agente ainda espera a resposta da pergunta acima' : 'Na fila…')
-            : 'Pensando…'}
+            ? (queuedBehindQuestion ? t('common.chat.queuedBehindQuestion') : t('common.chat.queued'))
+            : t('common.chat.thinking')}
         </span>
       </div>
     )
@@ -253,7 +268,19 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     <>
       {item.role === 'assistant' && (
         <div className="chat__assistant-mascot" data-testid="assistant-turn-mascot">
-          <OrinMascot size={28} variant="flat" ariaHidden />
+          {isPulseMode && pulseAvatar ? (
+            <PulseAvatar
+              family={pulseAvatar.family}
+              preset={pulseAvatar.preset}
+              config={pulseAvatar.mascotConfig}
+              name={pulseAvatar.displayName}
+              size={28}
+              state={item.status === 'streaming' ? 'speaking' : 'idle'}
+              decorative
+            />
+          ) : (
+            <OrinMascot size={28} variant="flat" ariaHidden />
+          )}
         </div>
       )}
       {item.role === 'user' && (
@@ -288,12 +315,12 @@ export const ChatMessageRow = memo(function ChatMessageRow({
           <button
             type="button"
             className="ghost-button"
-            aria-label="Copiar resposta"
+            aria-label={t('common.chat.copyReply')}
             data-testid={`copy-message-${item.message_id}`}
             onClick={() => onCopy(item.message_id, item.content)}
             style={{ fontSize: '11px', padding: '2px 8px' }}
           >
-            {isCopied ? 'Copiado' : 'Copiar resposta'}
+            {isCopied ? t('common.chat.copied') : t('common.chat.copyReply')}
           </button>
         </div>
       )}

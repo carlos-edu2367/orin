@@ -453,5 +453,10 @@
       "loud": "Sinal forte",
       "deviceFallback": "Microfone {{index}}"
     }
+  },
+  "chat": {
+    "inputPlaceholder": "Envie uma mensagem para {{name}}",
+    "today": "Hoje",
+    "yesterday": "Ontem"
   }
 }

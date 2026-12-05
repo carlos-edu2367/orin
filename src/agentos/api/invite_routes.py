@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Callable
+from typing import Callable, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from agentos.accounts.devices import DEFAULT_DEVICE_SCOPES, DeviceTokenPair
 from agentos.accounts.errors import InviteNotFound, InviteUnavailable, UsernameTaken
 from agentos.accounts.session_security import SESSION_COOKIE, SESSION_TTL
 from agentos.accounts.store import UserRecord
@@ -41,6 +42,24 @@ class AcceptInviteRequest(_Model):
     ui_locale: str | None = Field(default=None, max_length=16)
     preferred_language: str | None = Field(default=None, max_length=32)
     experience_mode: str = Field(default="auto", pattern="^(auto|standard|developer)$")
+    device_name: str | None = Field(default=None, max_length=128)
+    platform: Literal["android", "ios", "desktop", "cli"] | None = None
+    push_token: str | None = Field(default=None, max_length=4096)
+
+    @model_validator(mode="after")
+    def _validate_native_device_fields(self) -> AcceptInviteRequest:
+        if self.device_name is not None and not self.device_name.strip():
+            raise ValueError("device_name must not be empty or whitespace-only")
+        has_device_name = self.device_name is not None
+        has_platform = self.platform is not None
+        if has_device_name != has_platform:
+            raise ValueError("device_name and platform must both be provided together")
+        if self.push_token is not None:
+            if not (has_device_name and has_platform):
+                raise ValueError("push_token requires both device_name and platform")
+            if not self.push_token.strip():
+                raise ValueError("push_token must not be empty or whitespace-only")
+        return self
 
 
 def register_invite_routes(
@@ -101,11 +120,68 @@ def register_invite_routes(
 
     @app.post("/v1/auth/invites/{token}/accept", status_code=201)
     async def accept_invite(token: str, payload: AcceptInviteRequest, request: Request) -> Response:
-        def _accept() -> tuple[dict[str, object], str]:
+        is_native_device_request = payload.device_name is not None and payload.platform is not None
+
+        def _accept() -> tuple[dict[str, object], str | None]:
             bundle = accounts()
-            require_public_origin(request)
             ip = client_ip(request)
             guard_key = f"invite_accept:{ip}"
+            if is_native_device_request:
+                if not (
+                    "origin" not in request.headers
+                    and "cookie" not in request.headers
+                    and "sec-fetch-site" not in request.headers
+                    and "sec-fetch-mode" not in request.headers
+                ):
+                    raise AuthorizationError("origin is not allowed")
+                if bundle.devices is None:
+                    raise RuntimeError("server mode was composed without device session services")
+                bundle.guard.check(username=guard_key, ip=ip)
+                issued_holder: list[DeviceTokenPair] = []
+
+                def _issue_device(connection, created_user: UserRecord, _updated_invite) -> None:
+                    assert payload.device_name is not None and payload.platform is not None
+                    issued_holder.append(
+                        bundle.devices.issue_for_user_in_connection(
+                            connection,
+                            created_user,
+                            device_name=payload.device_name,
+                            platform=payload.platform,
+                            scopes=DEFAULT_DEVICE_SCOPES,
+                            push_token=payload.push_token,
+                            ip=ip,
+                            allow_admin=False,
+                        )
+                    )
+
+                try:
+                    user, _invite = bundle.invites.accept(
+                        token,
+                        username=payload.username,
+                        password=payload.password,
+                        users=bundle.users,
+                        display_name=payload.display_name,
+                        preferred_language=payload.preferred_language,
+                        ui_locale=payload.ui_locale,
+                        experience_mode=payload.experience_mode,
+                        on_user_created=_issue_device,
+                    )
+                except (InviteNotFound, InviteUnavailable, UsernameTaken):
+                    bundle.guard.record(username=guard_key, ip=ip, succeeded=False)
+                    raise
+                bundle.guard.record(username=guard_key, ip=ip, succeeded=True)
+                assert len(issued_holder) == 1
+                issued = issued_holder[0]
+                return (
+                    {
+                        **issued.public(),
+                        "user": user.public(),
+                        "capabilities": services.capabilities.as_dict(),
+                    },
+                    None,
+                )
+
+            require_public_origin(request)
             bundle.guard.check(username=guard_key, ip=ip)
             try:
                 user, _invite = bundle.invites.accept(
@@ -126,7 +202,10 @@ def register_invite_routes(
             return session_body(user, csrf), session_id
 
         body, session_id = await run_in_threadpool(_accept)
-        return with_cookie(JSONResponse(body, status_code=201, headers=_NO_STORE), session_id)
+        response = JSONResponse(body, status_code=201, headers=_NO_STORE)
+        if session_id is not None:
+            return with_cookie(response, session_id)
+        return response
 
     @app.get("/v1/admin/invites")
     async def list_invites(request: Request) -> JSONResponse:

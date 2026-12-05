@@ -1,0 +1,1207 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { OrinMobileClient } from '../api/OrinMobileClient';
+import { SseFrameParser, type SseFrame } from '../api/mobileStreamClient';
+import type {
+  ConversationMessage,
+  ConversationTurn,
+  PulseInstance,
+} from '../api/types';
+import { LinkedContextCard, type LinkedContextItem } from '../components/LinkedContextCard';
+import { LiquidGlassCard } from '../components/LiquidGlassCard';
+import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
+import { useI18n, type SupportedLocale } from '../i18n';
+import { useTheme } from '../theme/ThemeContext';
+
+const LONG_MESSAGE_THRESHOLD = 420;
+
+export interface PulseChatScreenProps {
+  readonly activePulse: PulseInstance;
+  readonly conversationId: string | null;
+  readonly activityCursor?: string | null;
+  readonly messages: readonly ConversationMessage[];
+  readonly turns?: readonly ConversationTurn[];
+  readonly client: OrinMobileClient | null;
+  readonly pulses?: readonly PulseInstance[];
+  readonly isTyping?: boolean;
+  readonly initialDraft?: string;
+  readonly onMessageSent?: (text: string, conversationId: string) => void | Promise<void>;
+  readonly onTurnCompleted?: (conversationId: string) => void;
+  readonly onOpenVoice: () => void;
+  readonly onOpenHub?: () => void;
+  readonly onSelectPulse?: (pulseId: string) => void;
+  readonly onOpenLinkedContext?: (item: LinkedContextItem) => void;
+  readonly onAttach?: (source: 'camera' | 'gallery' | 'document') => void;
+}
+
+function formatTime12Hour(date: Date, locale: SupportedLocale): string {
+  const hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  if (locale === 'pt-BR') {
+    return `${String(hours).padStart(2, '0')}:${minutes}`;
+  }
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const hour12 = hours % 12 === 0 ? 12 : hours % 12;
+  return `${hour12}:${minutes} ${suffix}`;
+}
+
+export function formatChatTimestampDivider(
+  iso: string | null | undefined,
+  locale: SupportedLocale,
+  t: (key: string) => string,
+  now: Date = new Date(),
+): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfMsgDay = new Date(
+    parsed.getFullYear(),
+    parsed.getMonth(),
+    parsed.getDate(),
+  ).getTime();
+  const dayDiff = Math.round((startOfToday - startOfMsgDay) / 86_400_000);
+  const timePart = formatTime12Hour(parsed, locale);
+
+  if (dayDiff === 0) {
+    return `${t('chat.today')} ${timePart}`;
+  }
+  if (dayDiff === 1) {
+    return `${t('chat.yesterday')} ${timePart}`;
+  }
+  const month = parsed.getMonth() + 1;
+  const day = parsed.getDate();
+  return locale === 'pt-BR' ? `${day}/${month} ${timePart}` : `${month}/${day} ${timePart}`;
+}
+
+function extractLinkedContext(message: ConversationMessage): LinkedContextItem | null {
+  const meta = message.metadata;
+  if (!meta) return null;
+  const rawLinked = (meta.linked_context ?? meta.linked_session) as
+    | Record<string, unknown>
+    | undefined;
+  if (rawLinked && typeof rawLinked === 'object') {
+    const title = typeof rawLinked.title === 'string' ? rawLinked.title : '';
+    if (!title) return null;
+    return {
+      id:
+        typeof rawLinked.id === 'string'
+          ? rawLinked.id
+          : message.message_id ?? message.id ?? title,
+      title,
+      branch: typeof rawLinked.branch === 'string' ? rawLinked.branch : null,
+      relativeTime: typeof rawLinked.relative_time === 'string' ? rawLinked.relative_time : null,
+      conversationId:
+        typeof rawLinked.conversation_id === 'string' ? rawLinked.conversation_id : null,
+      initiativeId: typeof rawLinked.initiative_id === 'string' ? rawLinked.initiative_id : null,
+    };
+  }
+  if (typeof meta.worktree_branch === 'string' && meta.worktree_branch.trim()) {
+    return {
+      id: message.message_id ?? message.id ?? meta.worktree_branch,
+      title:
+        typeof meta.linked_title === 'string' && meta.linked_title.trim()
+          ? meta.linked_title
+          : meta.worktree_branch,
+      branch: meta.worktree_branch,
+      relativeTime:
+        typeof meta.relative_time === 'string' ? meta.relative_time : null,
+    };
+  }
+  return null;
+}
+
+interface OptimisticMessageEntry {
+  readonly message: ConversationMessage;
+  readonly baselineCount: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function extractFrameEventType(frame: SseFrame): string {
+  if (frame.event && frame.event !== 'message') {
+    return frame.event;
+  }
+  if (isRecord(frame.parsedData)) {
+    if (typeof frame.parsedData.event_type === 'string' && frame.parsedData.event_type) {
+      return frame.parsedData.event_type;
+    }
+    if (typeof frame.parsedData.type === 'string' && frame.parsedData.type) {
+      return frame.parsedData.type;
+    }
+  }
+  return frame.event || 'message';
+}
+
+const ACTIVE_TURN_STATES = new Set(['running', 'queued', 'starting', 'streaming']);
+
+function extractFramePayload(frame: SseFrame): Record<string, unknown> {
+  if (!isRecord(frame.parsedData)) {
+    return {};
+  }
+  if (isRecord(frame.parsedData.payload)) {
+    return frame.parsedData.payload;
+  }
+  return frame.parsedData;
+}
+
+function extractFrameTurnId(frame: SseFrame, payload: Record<string, unknown>): string | null {
+  if (typeof payload.turn_id === 'string' && payload.turn_id.trim()) {
+    return payload.turn_id.trim();
+  }
+  if (
+    isRecord(payload.data) &&
+    typeof payload.data.turn_id === 'string' &&
+    payload.data.turn_id.trim()
+  ) {
+    return payload.data.turn_id.trim();
+  }
+  if (isRecord(frame.parsedData)) {
+    if (typeof frame.parsedData.turn_id === 'string' && frame.parsedData.turn_id.trim()) {
+      return frame.parsedData.turn_id.trim();
+    }
+    if (
+      isRecord(frame.parsedData.data) &&
+      typeof frame.parsedData.data.turn_id === 'string' &&
+      frame.parsedData.data.turn_id.trim()
+    ) {
+      return frame.parsedData.data.turn_id.trim();
+    }
+  }
+  return null;
+}
+
+export function PulseChatScreen({
+  activePulse,
+  conversationId,
+  activityCursor = null,
+  messages,
+  turns = [],
+  client,
+  pulses = [],
+  isTyping = false,
+  initialDraft = '',
+  onMessageSent,
+  onTurnCompleted,
+  onOpenVoice,
+  onOpenHub,
+  onSelectPulse,
+  onOpenLinkedContext,
+  onAttach,
+}: PulseChatScreenProps): React.ReactElement {
+  const { tokens } = useTheme();
+  const { t, locale } = useI18n();
+  const insets = useSafeAreaInsets();
+
+  const [draft, setDraft] = useState(initialDraft);
+  const [optimisticEntries, setOptimisticEntries] = useState<OptimisticMessageEntry[]>([]);
+  const [streamingReply, setStreamingReply] = useState<string | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const activeStreamConvRef = useRef<string | null>(null);
+  const activityCursorRef = useRef<string | null>(activityCursor);
+  activityCursorRef.current = activityCursor;
+  const localMsgSeqRef = useRef(0);
+  const onTurnCompletedRef = useRef(onTurnCompleted);
+  onTurnCompletedRef.current = onTurnCompleted;
+
+  useEffect(() => {
+    if (initialDraft.trim().length > 0) {
+      setDraft(initialDraft);
+    }
+  }, [initialDraft]);
+
+  const stopActiveStream = useCallback(() => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    activeStreamConvRef.current = null;
+    setIsStreaming(false);
+  }, []);
+
+  // Abort active SSE stream and reset transient chat state on unmount or conversation/pulse switch.
+  useEffect(() => {
+    setOptimisticEntries([]);
+    setStreamingReply(null);
+    return () => {
+      stopActiveStream();
+    };
+  }, [activePulse.pulse_id, conversationId, stopActiveStream]);
+
+  const startConversationStream = useCallback(
+    async (
+      targetConversationId: string,
+      options?: { readonly expectedTurnId?: string | null; readonly after?: string | null },
+    ) => {
+      if (!client || typeof client.openConversationEvents !== 'function') {
+        return;
+      }
+
+      stopActiveStream();
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+      activeStreamConvRef.current = targetConversationId;
+      setIsStreaming(true);
+      setStreamingReply('');
+
+      const expectedTurnId = options?.expectedTurnId?.trim() || null;
+      const afterCursor = options?.after ?? activityCursorRef.current ?? undefined;
+      let accumulated = '';
+      let turnFinished = false;
+
+      const handleFrame = (frame: SseFrame): boolean => {
+        const eventType = extractFrameEventType(frame);
+        const payload = extractFramePayload(frame);
+        const frameTurnId = extractFrameTurnId(frame, payload);
+
+        if (expectedTurnId && frameTurnId && frameTurnId !== expectedTurnId) {
+          return false;
+        }
+
+        if (
+          eventType === 'message.delta' ||
+          eventType === 'assistant.delta' ||
+          eventType === 'text.delta' ||
+          eventType === 'text_delta' ||
+          eventType === 'response.delta' ||
+          (eventType === 'message' && typeof payload.delta === 'string')
+        ) {
+          const chunk =
+            typeof payload.delta === 'string'
+              ? payload.delta
+              : typeof payload.content === 'string'
+                ? payload.content
+                : typeof payload.text === 'string'
+                  ? payload.text
+                  : '';
+          if (chunk) {
+            accumulated += chunk;
+            setStreamingReply(accumulated);
+          }
+          return false;
+        }
+
+        if (eventType === 'message.reset') {
+          const full =
+            typeof payload.content === 'string'
+              ? payload.content
+              : typeof payload.text === 'string'
+                ? payload.text
+                : null;
+          if (full !== null) {
+            accumulated = full;
+            setStreamingReply(full);
+          }
+          return false;
+        }
+
+        if (
+          eventType === 'turn.completed' ||
+          eventType === 'message.completed' ||
+          eventType === 'turn.failed' ||
+          eventType === 'turn.cancelled'
+        ) {
+          const finalText =
+            typeof payload.content === 'string'
+              ? payload.content
+              : typeof payload.text === 'string'
+                ? payload.text
+                : null;
+          if (finalText && !accumulated) {
+            accumulated = finalText;
+            setStreamingReply(finalText);
+          }
+          turnFinished = true;
+          return true;
+        }
+
+        return false;
+      };
+
+      try {
+        const response = await client.openConversationEvents(targetConversationId, {
+          after: afterCursor,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        const parser = new SseFrameParser();
+        const streamable = response as Response & {
+          body?: {
+            getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> };
+          } | null;
+        };
+
+        if (streamable.body && typeof streamable.body.getReader === 'function') {
+          const reader = streamable.body.getReader();
+          const DecoderCtor = (
+            globalThis as unknown as {
+              TextDecoder?: new () => {
+                decode(input: Uint8Array, opts?: { stream?: boolean }): string;
+              };
+            }
+          ).TextDecoder;
+          const decoder = DecoderCtor ? new DecoderCtor() : null;
+
+          while (!controller.signal.aborted && !turnFinished) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              const text = decoder
+                ? decoder.decode(value, { stream: true })
+                : String.fromCharCode(...Array.from(value));
+              for (const frame of parser.feed(text)) {
+                if (handleFrame(frame)) {
+                  break;
+                }
+              }
+            }
+          }
+        } else if (typeof response.text === 'function') {
+          const text = await response.text();
+          for (const frame of parser.feed(text)) {
+            if (handleFrame(frame)) {
+              break;
+            }
+          }
+        }
+      } catch {
+        // Ignore abort / transient stream disconnects; refetch reconciles persisted state.
+      } finally {
+        if (streamAbortRef.current === controller) {
+          streamAbortRef.current = null;
+          activeStreamConvRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setIsStreaming(false);
+          onTurnCompletedRef.current?.(targetConversationId);
+        }
+      }
+    },
+    [client, stopActiveStream],
+  );
+
+  // If the loaded conversation already has an active running/queued turn, attach to its SSE stream.
+  const activeRunningTurn = useMemo(
+    () =>
+      [...turns]
+        .reverse()
+        .find((turn) => {
+          const turnState = turn.state ?? turn.status;
+          return typeof turnState === 'string' && ACTIVE_TURN_STATES.has(turnState);
+        }) ?? null,
+    [turns],
+  );
+
+  useEffect(() => {
+    if (
+      activeRunningTurn &&
+      conversationId &&
+      client &&
+      activeStreamConvRef.current !== conversationId
+    ) {
+      void startConversationStream(conversationId, {
+        expectedTurnId: activeRunningTurn.turn_id ?? null,
+      });
+    }
+  }, [activeRunningTurn, client, conversationId, startConversationStream]);
+
+  // Prune optimistic entries once server messages include them (by id or content count).
+  useEffect(() => {
+    setOptimisticEntries((prev) => {
+      if (prev.length === 0) return prev;
+      const serverIds = new Set(
+        messages.map((m) => m.message_id ?? m.id).filter((id): id is string => Boolean(id)),
+      );
+      const serverUserContentCounts = new Map<string, number>();
+      for (const msg of messages) {
+        if (msg.role === 'user') {
+          const key = msg.content.trim();
+          serverUserContentCounts.set(key, (serverUserContentCounts.get(key) ?? 0) + 1);
+        }
+      }
+      const next = prev.filter((entry) => {
+        const msgId = entry.message.message_id ?? entry.message.id;
+        if (msgId && serverIds.has(msgId)) return false;
+        const count = serverUserContentCounts.get(entry.message.content.trim()) ?? 0;
+        return count <= entry.baselineCount;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [messages]);
+
+  // Clear finished streaming preview once server assistant message arrives with the same content.
+  useEffect(() => {
+    if (isStreaming || !streamingReply) return;
+    const trimmedReply = streamingReply.trim();
+    if (!trimmedReply) {
+      setStreamingReply(null);
+      return;
+    }
+    const alreadyInServer = messages.some(
+      (msg) => msg.role === 'assistant' && msg.content.trim() === trimmedReply,
+    );
+    if (alreadyInServer) {
+      setStreamingReply(null);
+    }
+  }, [isStreaming, messages, streamingReply]);
+
+  const turnById = useMemo(() => {
+    const map = new Map<string, ConversationTurn>();
+    for (const turn of turns) {
+      map.set(turn.turn_id, turn);
+    }
+    return map;
+  }, [turns]);
+
+  const visibleMessages = useMemo(() => {
+    const filtered = messages.filter((msg) => msg.role === 'user' || msg.role === 'assistant');
+    const serverIds = new Set(
+      filtered.map((m) => m.message_id ?? m.id).filter((id): id is string => Boolean(id)),
+    );
+    const serverUserContentCounts = new Map<string, number>();
+    for (const msg of filtered) {
+      if (msg.role === 'user') {
+        const key = msg.content.trim();
+        serverUserContentCounts.set(key, (serverUserContentCounts.get(key) ?? 0) + 1);
+      }
+    }
+
+    const dedupedOptimistic = optimisticEntries
+      .filter((entry) => {
+        const msgId = entry.message.message_id ?? entry.message.id;
+        if (msgId && serverIds.has(msgId)) return false;
+        const count = serverUserContentCounts.get(entry.message.content.trim()) ?? 0;
+        return count <= entry.baselineCount;
+      })
+      .map((entry) => entry.message);
+
+    const combined: ConversationMessage[] = [...filtered, ...dedupedOptimistic];
+
+    const trimmedStreaming = streamingReply?.trim() ?? '';
+    if (trimmedStreaming) {
+      const lastAssistant = [...filtered].reverse().find((m) => m.role === 'assistant');
+      const alreadyRendered =
+        !isStreaming && lastAssistant && lastAssistant.content.trim() === trimmedStreaming;
+      if (!alreadyRendered) {
+        combined.push({
+          message_id: 'streaming-assistant',
+          role: 'assistant',
+          content: streamingReply ?? '',
+        });
+      }
+    }
+
+    return combined;
+  }, [isStreaming, messages, optimisticEntries, streamingReply]);
+
+  const hasText = draft.trim().length > 0;
+
+  const handleSend = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || sending) return;
+    setSendError(null);
+    setSending(true);
+    setDraft('');
+
+    const serverMatchingCount = messages.filter(
+      (msg) => msg.role === 'user' && msg.content.trim() === trimmed,
+    ).length;
+
+    localMsgSeqRef.current += 1;
+    const localMsg: ConversationMessage = {
+      message_id: `local-${Date.now()}-${localMsgSeqRef.current}`,
+      role: 'user',
+      content: trimmed,
+      created_at: new Date().toISOString(),
+    };
+    setOptimisticEntries((prev) => {
+      const pendingMatchingCount = prev.filter(
+        (entry) => entry.message.role === 'user' && entry.message.content.trim() === trimmed,
+      ).length;
+      return [
+        ...prev,
+        { message: localMsg, baselineCount: serverMatchingCount + pendingMatchingCount },
+      ];
+    });
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined);
+
+    try {
+      let targetConversationId = conversationId;
+      if (!targetConversationId && client) {
+        const ensured = await client.ensurePulseConversation(activePulse.pulse_id);
+        targetConversationId = ensured.conversation_id;
+      }
+      if (client && targetConversationId) {
+        const sent = await client.sendPulseMessage(targetConversationId, { message: trimmed });
+        await onMessageSent?.(trimmed, targetConversationId);
+        void startConversationStream(targetConversationId, {
+          expectedTurnId: sent?.turn_id ?? null,
+        });
+      } else if (targetConversationId) {
+        await onMessageSent?.(trimmed, targetConversationId);
+      }
+    } catch {
+      setSendError(t('chat.sendFailed'));
+      setDraft(trimmed);
+      setOptimisticEntries((prev) =>
+        prev.filter((item) => item.message.message_id !== localMsg.message_id),
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const toggleExpand = (key: string) => {
+    setExpandedIds((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const resolveMessageTimestamp = (msg: ConversationMessage, index: number): string | null => {
+    if (msg.created_at) return msg.created_at;
+    if (msg.turn_id) {
+      return turnById.get(msg.turn_id)?.created_at ?? null;
+    }
+    if (msg.role === 'user') {
+      const nextMsg = visibleMessages[index + 1];
+      if (nextMsg?.turn_id) {
+        return turnById.get(nextMsg.turn_id)?.created_at ?? null;
+      }
+      if (nextMsg?.created_at) {
+        return nextMsg.created_at;
+      }
+    }
+    return null;
+  };
+
+  const renderMessageItem = ({
+    item,
+    index,
+  }: {
+    item: ConversationMessage;
+    index: number;
+  }): React.ReactElement => {
+    const msgKey = item.message_id ?? item.id ?? `msg-${index}`;
+    const isUser = item.role === 'user';
+    const currentTs = resolveMessageTimestamp(item, index);
+    const prevTs = index > 0 ? resolveMessageTimestamp(visibleMessages[index - 1], index - 1) : null;
+    const showDivider =
+      Boolean(currentTs) &&
+      (index === 0 ||
+        !prevTs ||
+        Math.abs(new Date(currentTs as string).getTime() - new Date(prevTs).getTime()) >
+          25 * 60_000);
+    const dividerLabel = showDivider ? formatChatTimestampDivider(currentTs, locale, t) : null;
+
+    const isLongAssistant = !isUser && item.content.length > LONG_MESSAGE_THRESHOLD;
+    const isExpanded = Boolean(expandedIds[msgKey]);
+    const displayText =
+      isLongAssistant && !isExpanded
+        ? `${item.content.slice(0, LONG_MESSAGE_THRESHOLD).trimEnd()}...`
+        : item.content;
+
+    const linkedContext = extractLinkedContext(item);
+
+    return (
+      <View style={styles.messageGroup}>
+        {dividerLabel ? (
+          <View style={styles.dividerRow}>
+            <Text
+              testID="chat-timestamp-divider"
+              style={[
+                styles.dividerText,
+                {
+                  color: tokens.colors.textMuted,
+                  fontSize: tokens.typography.size.xs,
+                },
+              ]}
+            >
+              {dividerLabel}
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowPulse]}>
+          <View
+            testID={isUser ? 'chat-bubble-user' : 'chat-bubble-pulse'}
+            style={[
+              styles.bubble,
+              {
+                borderRadius: tokens.radii.bubble,
+                backgroundColor: isUser ? tokens.colors.userBubble : tokens.colors.pulseBubble,
+                borderColor: isUser ? 'transparent' : tokens.colors.glassBorder,
+                borderWidth: isUser ? 0 : 1,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.bubbleText,
+                {
+                  color: isUser ? tokens.colors.userBubbleText : tokens.colors.pulseBubbleText,
+                  fontSize: tokens.typography.size.md,
+                  lineHeight: tokens.typography.lineHeight.md,
+                },
+              ]}
+            >
+              {displayText}
+            </Text>
+
+            {isLongAssistant ? (
+              <Pressable
+                testID="chat-show-more-button"
+                accessibilityRole="button"
+                onPress={() => toggleExpand(msgKey)}
+                style={styles.showMoreButton}
+              >
+                <Text style={[styles.showMoreText, { color: tokens.colors.accent }]}>
+                  {isExpanded ? t('chat.showLess') : t('chat.showMore')}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {linkedContext ? (
+              <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={[styles.screen, { backgroundColor: tokens.colors.background }]}
+    >
+      {/* Floating Dot-Inspired Top Header */}
+      <View
+        style={[
+          styles.header,
+          {
+            paddingTop: Math.max(insets.top + 8, 16),
+          },
+        ]}
+      >
+        <Pressable
+          testID="chat-menu-button"
+          accessibilityRole="button"
+          accessibilityLabel={t('chat.openMenu')}
+          onPress={() => setDrawerOpen(true)}
+          style={[
+            styles.circleButton,
+            {
+              backgroundColor: tokens.colors.glassTint,
+              borderColor: tokens.colors.glassBorder,
+            },
+          ]}
+        >
+          <View style={styles.menuLines}>
+            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
+            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
+            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
+          </View>
+        </Pressable>
+
+        <View style={styles.headerCenter}>
+          <PulseAvatarSkia
+            family={activePulse.mascot_family}
+            preset={activePulse.mascot_preset}
+            mascotConfig={activePulse.mascot_config}
+            state={
+              isTyping || isStreaming
+                ? 'reflecting'
+                : activePulse.status === 'paused'
+                  ? 'paused'
+                  : 'idle'
+            }
+            size={54}
+            name={activePulse.display_name}
+          />
+          <LiquidGlassCard
+            testID="chat-pulse-name-pill"
+            radius={tokens.radii.pill}
+            style={styles.namePill}
+            contentStyle={styles.namePillContent}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.namePillText,
+                {
+                  color: tokens.colors.textPrimary,
+                  fontSize: tokens.typography.size.xs,
+                },
+              ]}
+            >
+              {activePulse.display_name}
+            </Text>
+          </LiquidGlassCard>
+        </View>
+
+        <Pressable
+          testID="chat-voice-call-button"
+          accessibilityRole="button"
+          accessibilityLabel={t('chat.startVoice')}
+          onPress={onOpenVoice}
+          style={[
+            styles.circleButton,
+            {
+              backgroundColor: tokens.colors.glassTint,
+              borderColor: tokens.colors.glassBorder,
+            },
+          ]}
+        >
+          <View style={styles.voiceGlyph}>
+            <View style={[styles.voiceBarShort, { backgroundColor: tokens.colors.textPrimary }]} />
+            <View style={[styles.voiceBarTall, { backgroundColor: tokens.colors.textPrimary }]} />
+            <View style={[styles.voiceBarShort, { backgroundColor: tokens.colors.textPrimary }]} />
+          </View>
+        </Pressable>
+      </View>
+
+      {/* Message Thread */}
+      <FlatList
+        testID="chat-message-list"
+        data={visibleMessages}
+        keyExtractor={(item, idx) => item.message_id ?? item.id ?? `msg-${idx}`}
+        renderItem={renderMessageItem}
+        contentContainerStyle={styles.threadContent}
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Text
+              style={[
+                styles.emptyTitle,
+                {
+                  color: tokens.colors.textPrimary,
+                  fontSize: tokens.typography.size.xl,
+                },
+              ]}
+            >
+              {t('chat.emptyTitle', { name: activePulse.display_name })}
+            </Text>
+            <Text
+              style={[
+                styles.emptySubtitle,
+                {
+                  color: tokens.colors.textSecondary,
+                  fontSize: tokens.typography.size.sm,
+                },
+              ]}
+            >
+              {t('chat.emptySubtitle')}
+            </Text>
+          </View>
+        }
+        ListFooterComponent={
+          isTyping || (isStreaming && !streamingReply) ? (
+            <View style={styles.typingRow}>
+              <Text style={{ color: tokens.colors.textMuted, fontSize: 13 }}>
+                {t('chat.typing', { name: activePulse.display_name })}
+              </Text>
+            </View>
+          ) : null
+        }
+      />
+
+      {sendError ? (
+        <View style={styles.sendErrorBar}>
+          <Text style={{ color: tokens.colors.danger, fontSize: 12 }}>{sendError}</Text>
+        </View>
+      ) : null}
+
+      {/* Floating Pill Composer */}
+      <View style={styles.composerOuter}>
+        <LiquidGlassCard
+          testID="chat-composer-pill"
+          radius={tokens.radii.pill}
+          contentStyle={styles.composerContent}
+        >
+          <Pressable
+            testID="chat-attach-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.attachFile')}
+            onPress={() => setAttachOpen(true)}
+            style={[styles.composerCircle, { backgroundColor: tokens.colors.surfaceSubtle }]}
+          >
+            <Text style={[styles.plusSymbol, { color: tokens.colors.textPrimary }]}>+</Text>
+          </Pressable>
+
+          <TextInput
+            testID="chat-message-input"
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={t('chat.inputPlaceholder', { name: activePulse.display_name })}
+            placeholderTextColor={tokens.colors.textMuted}
+            multiline
+            style={[
+              styles.composerInput,
+              {
+                color: tokens.colors.textPrimary,
+                fontSize: tokens.typography.size.md,
+              },
+            ]}
+          />
+
+          {hasText ? (
+            <Pressable
+              testID="chat-send-button"
+              accessibilityRole="button"
+              accessibilityLabel={t('chat.send')}
+              disabled={sending}
+              onPress={() => void handleSend()}
+              style={[styles.composerCircle, { backgroundColor: tokens.colors.accent }]}
+            >
+              <Text style={[styles.sendArrow, { color: tokens.colors.accentContrast }]}>^</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              testID="chat-mic-button"
+              accessibilityRole="button"
+              accessibilityLabel={t('chat.voiceDictation')}
+              onPress={onOpenVoice}
+              style={[styles.composerCircle, { backgroundColor: tokens.colors.surfaceSubtle }]}
+            >
+              <View style={styles.micGlyph}>
+                <View style={[styles.micHead, { backgroundColor: tokens.colors.textPrimary }]} />
+                <View style={[styles.micStem, { backgroundColor: tokens.colors.textPrimary }]} />
+              </View>
+            </Pressable>
+          )}
+        </LiquidGlassCard>
+      </View>
+
+      {/* Quick Pulse & Account Drawer Modal */}
+      <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setDrawerOpen(false)}>
+          <LiquidGlassCard
+            testID="chat-pulse-drawer"
+            radius={tokens.radii.sheet}
+            style={styles.sheetCard}
+            contentStyle={styles.sheetContent}
+          >
+            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+              {t('chat.drawerTitle')}
+            </Text>
+            {(pulses.length > 0 ? pulses : [activePulse]).map((pulse) => (
+              <Pressable
+                key={pulse.pulse_id}
+                testID={`chat-drawer-pulse-${pulse.pulse_id}`}
+                onPress={() => {
+                  onSelectPulse?.(pulse.pulse_id);
+                  setDrawerOpen(false);
+                }}
+                style={[
+                  styles.drawerItem,
+                  {
+                    backgroundColor:
+                      pulse.pulse_id === activePulse.pulse_id
+                        ? tokens.colors.accentSoft
+                        : tokens.colors.surfaceSubtle,
+                  },
+                ]}
+              >
+                <PulseAvatarSkia
+                  family={pulse.mascot_family}
+                  preset={pulse.mascot_preset}
+                  mascotConfig={pulse.mascot_config}
+                  size={34}
+                  name={pulse.display_name}
+                />
+                <View style={styles.drawerTextWrap}>
+                  <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 15 }}>
+                    {pulse.display_name}
+                  </Text>
+                  {pulse.role_summary ? (
+                    <Text numberOfLines={1} style={{ color: tokens.colors.textSecondary, fontSize: 12 }}>
+                      {pulse.role_summary}
+                    </Text>
+                  ) : null}
+                </View>
+              </Pressable>
+            ))}
+
+            {onOpenHub ? (
+              <Pressable
+                testID="chat-drawer-open-hub"
+                onPress={() => {
+                  setDrawerOpen(false);
+                  onOpenHub();
+                }}
+                style={[styles.drawerHubBtn, { borderColor: tokens.colors.glassBorder }]}
+              >
+                <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
+                  {t('chat.openHub')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </LiquidGlassCard>
+        </Pressable>
+      </Modal>
+
+      {/* Attachment Sheet Modal */}
+      <Modal visible={attachOpen} transparent animationType="fade" onRequestClose={() => setAttachOpen(false)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setAttachOpen(false)}>
+          <LiquidGlassCard
+            testID="chat-attach-sheet"
+            radius={tokens.radii.sheet}
+            style={styles.sheetCard}
+            contentStyle={styles.sheetContent}
+          >
+            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+              {t('chat.attachmentsTitle')}
+            </Text>
+            {(['camera', 'gallery', 'document'] as const).map((source) => (
+              <Pressable
+                key={source}
+                testID={`chat-attach-${source}`}
+                onPress={() => {
+                  setAttachOpen(false);
+                  onAttach?.(source);
+                }}
+                style={[styles.drawerItem, { backgroundColor: tokens.colors.surfaceSubtle }]}
+              >
+                <Text style={{ color: tokens.colors.textPrimary, fontWeight: '500', fontSize: 15 }}>
+                  {source === 'camera'
+                    ? t('chat.cameraOption')
+                    : source === 'gallery'
+                      ? t('chat.galleryOption')
+                      : t('chat.documentOption')}
+                </Text>
+              </Pressable>
+            ))}
+          </LiquidGlassCard>
+        </Pressable>
+      </Modal>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: {
+    flex: 1,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingBottom: 10,
+  },
+  circleButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+  },
+  menuLines: {
+    gap: 4,
+    alignItems: 'center',
+  },
+  menuLine: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+  },
+  headerCenter: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  namePill: {
+    marginTop: -4,
+  },
+  namePillContent: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+  },
+  namePillText: {
+    fontWeight: '600',
+  },
+  voiceGlyph: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  voiceBarShort: {
+    width: 3,
+    height: 9,
+    borderRadius: 2,
+  },
+  voiceBarTall: {
+    width: 3,
+    height: 16,
+    borderRadius: 2,
+  },
+  threadContent: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 18,
+    flexGrow: 1,
+  },
+  messageGroup: {
+    marginBottom: 12,
+  },
+  dividerRow: {
+    alignItems: 'center',
+    marginVertical: 12,
+  },
+  dividerText: {
+    fontWeight: '500',
+  },
+  bubbleRow: {
+    flexDirection: 'row',
+  },
+  bubbleRowUser: {
+    justifyContent: 'flex-end',
+  },
+  bubbleRowPulse: {
+    justifyContent: 'flex-start',
+  },
+  bubble: {
+    maxWidth: '84%',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  bubbleText: {
+    fontWeight: '400',
+  },
+  showMoreButton: {
+    marginTop: 8,
+    alignSelf: 'flex-start',
+  },
+  showMoreText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  emptyState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 64,
+    paddingHorizontal: 28,
+    gap: 8,
+  },
+  emptyTitle: {
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  emptySubtitle: {
+    textAlign: 'center',
+    lineHeight: 21,
+  },
+  typingRow: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  sendErrorBar: {
+    paddingHorizontal: 20,
+    paddingBottom: 6,
+  },
+  composerOuter: {
+    paddingHorizontal: 14,
+    paddingBottom: 8,
+  },
+  composerContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  composerCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  plusSymbol: {
+    fontSize: 20,
+    fontWeight: '500',
+    lineHeight: 22,
+  },
+  sendArrow: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  composerInput: {
+    flex: 1,
+    maxHeight: 110,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+  },
+  micGlyph: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+  },
+  micHead: {
+    width: 8,
+    height: 12,
+    borderRadius: 4,
+  },
+  micStem: {
+    width: 10,
+    height: 2,
+    borderRadius: 1,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+    padding: 16,
+  },
+  sheetCard: {
+    width: '100%',
+  },
+  sheetContent: {
+    padding: 18,
+    gap: 10,
+  },
+  sheetTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  drawerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 16,
+    gap: 12,
+  },
+  drawerTextWrap: {
+    flex: 1,
+  },
+  drawerHubBtn: {
+    marginTop: 6,
+    paddingVertical: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+});

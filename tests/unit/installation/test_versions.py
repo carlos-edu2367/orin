@@ -22,10 +22,17 @@ def _profile(tmp_path: Path, version: str = "0.1.12") -> tuple[RuntimeProfile, P
 def test_release_version_is_aligned_across_runtime_and_desktop_metadata() -> None:
     root = Path(__file__).resolve().parents[3]
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    uv_lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
     desktop = json.loads((root / "desktop" / "package.json").read_text(encoding="utf-8"))
     desktop_lock = json.loads((root / "desktop" / "package-lock.json").read_text(encoding="utf-8"))
 
     assert pyproject["project"]["version"] == __version__
+    agentos_lock_versions = [
+        pkg["version"]
+        for pkg in uv_lock.get("package", [])
+        if pkg.get("name") == "agentos"
+    ]
+    assert agentos_lock_versions == [__version__]
     assert desktop["version"] == __version__
     assert desktop_lock["version"] == __version__
     assert desktop_lock["packages"][""]["version"] == __version__
@@ -35,6 +42,14 @@ def test_release_version_is_aligned_across_runtime_and_desktop_metadata() -> Non
     assert frontend["version"] == __version__
     assert frontend_lock["version"] == __version__
     assert frontend_lock["packages"][""]["version"] == __version__
+    # Wave 6: the Android mobile app manifests follow the exact release version.
+    mobile = json.loads((root / "mobile" / "package.json").read_text(encoding="utf-8"))
+    mobile_lock = json.loads((root / "mobile" / "package-lock.json").read_text(encoding="utf-8"))
+    mobile_app = json.loads((root / "mobile" / "app.json").read_text(encoding="utf-8"))
+    assert mobile["version"] == __version__
+    assert mobile_lock["version"] == __version__
+    assert mobile_lock["packages"][""]["version"] == __version__
+    assert mobile_app["expo"]["version"] == __version__
 
 
 def test_frontend_dependencies_are_pinned() -> None:
@@ -43,6 +58,19 @@ def test_frontend_dependencies_are_pinned() -> None:
     frontend = json.loads((root / "frontend" / "package.json").read_text(encoding="utf-8"))
     floating = {name: spec for section in ("dependencies", "devDependencies")
                 for name, spec in frontend.get(section, {}).items() if spec.strip() in {"", "*", "latest", "next"}}
+    assert floating == {}
+
+
+def test_mobile_dependencies_are_pinned() -> None:
+    """Wave 6: no mobile dependency floats or uses unpinned range specifiers."""
+    root = Path(__file__).resolve().parents[3]
+    mobile = json.loads((root / "mobile" / "package.json").read_text(encoding="utf-8"))
+    floating = {
+        name: spec
+        for section in ("dependencies", "devDependencies")
+        for name, spec in mobile.get(section, {}).items()
+        if spec.strip() in {"", "*", "latest", "next"} or spec.strip().startswith(("^", "~"))
+    }
     assert floating == {}
 
 

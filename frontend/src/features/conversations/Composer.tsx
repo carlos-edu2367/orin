@@ -113,6 +113,8 @@ export type ComposerProps = {
   queuedPreview?: string
   onInterruptAndResend?: () => void
   onTriggerBtw?: () => void
+  /** Applies the serene, pill-capsule messaging styling used in Pulse chats. */
+  pulseFriendly?: boolean
 }
 
 const MAX_ROWS_HEIGHT = 260
@@ -151,6 +153,7 @@ export function Composer({
   queuedPreview,
   onInterruptAndResend,
   onTriggerBtw,
+  pulseFriendly = false,
   isLiveVoiceActive = false, onToggleLiveVoice,
 }: ComposerProps) {
   const externalMode: 'chat' | 'code' =
@@ -487,7 +490,7 @@ export function Composer({
   const sendDisabled = Boolean(disabled || !canSend || (!value.trim() && attachments.length === 0))
 
   return (
-    <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
+    <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}${pulseFriendly ? ' composer--pulse-friendly' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
       {todos && todos.length > 0 && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
       <div className="composer__surface orin-glass-composer">
         <label className="visually-hidden" htmlFor="composer-message">Mensagem</label>

@@ -72,7 +72,7 @@ export function ChatHeaderCenterPill({
 
   return (
     <div
-      className="orin-glass-pill chat-header-center-pill"
+      className={`orin-glass-pill chat-header-center-pill${isPulseConversation ? ' chat-header-center-pill--pulse' : ''}`}
       data-testid="chat-header-center-pill"
     >
       {isPulseConversation && (
@@ -85,12 +85,14 @@ export function ChatHeaderCenterPill({
             preset={resolvedPulseIdentity.preset}
             config={pulseMascotConfig}
             state={resolvedPulseState}
-            size={20}
+            size={22}
             layoutId={pulseAvatarLayoutId}
             decorative
             testId="chat-header-pulse-avatar"
           />
-          <span>{t('header.modelPill.pulseWithName', { name: resolvedPulseName })}</span>
+          <span className="chat-header-center-pill__pulse-name">
+            {t('header.modelPill.pulseWithName', { name: resolvedPulseName })}
+          </span>
         </span>
       )}
 

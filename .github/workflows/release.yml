@@ -49,9 +49,18 @@ jobs:
           fi
           # The installed runtime reports these with `orin --version`; the updater's smoke test rejects a mismatch.
           python_version="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          uv_lock_version="$(python3 -c 'import tomllib; data = tomllib.load(open("uv.lock","rb")); print(next(p["version"] for p in data.get("package", []) if p.get("name") == "agentos"))')"
           module_version="$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("src/agentos/version.py").read()).group(1))')"
           frontend_version="$(python3 -c 'import json; print(json.load(open("frontend/package.json"))["version"])')"
-          for pair in "pyproject.toml:$python_version" "src/agentos/version.py:$module_version" "frontend/package.json:$frontend_version"; do
+          mobile_pkg_version="$(python3 -c 'import json; print(json.load(open("mobile/package.json"))["version"])')"
+          mobile_app_version="$(python3 -c 'import json; print(json.load(open("mobile/app.json"))["expo"]["version"])')"
+          for pair in \
+            "pyproject.toml:$python_version" \
+            "uv.lock:$uv_lock_version" \
+            "src/agentos/version.py:$module_version" \
+            "frontend/package.json:$frontend_version" \
+            "mobile/package.json:$mobile_pkg_version" \
+            "mobile/app.json:$mobile_app_version"; do
             if [ "${pair##*:}" != "$version" ]; then
               echo "Tag version $version does not match ${pair%%:*} version ${pair##*:}." >&2
               exit 1
@@ -239,8 +248,120 @@ jobs:
           name: linux-installer
           path: install.sh
 
+  build-android:
+    needs: [resolve-version, ci-gate]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+    env:
+      ORIN_RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Typecheck, lint, and test mobile
+        run: |
+          npm --prefix mobile run typecheck
+          npm --prefix mobile run lint
+          npm --prefix mobile test
+      - name: Validate and decode Android release keystore
+        shell: bash
+        env:
+          ORIN_ANDROID_KEYSTORE_BASE64: ${{ secrets.ORIN_ANDROID_KEYSTORE_BASE64 }}
+          ORIN_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ORIN_ANDROID_KEYSTORE_PASSWORD }}
+          ORIN_ANDROID_KEY_ALIAS: ${{ secrets.ORIN_ANDROID_KEY_ALIAS }}
+          ORIN_ANDROID_KEY_PASSWORD: ${{ secrets.ORIN_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ORIN_ANDROID_KEYSTORE_BASE64 ORIN_ANDROID_KEYSTORE_PASSWORD ORIN_ANDROID_KEY_ALIAS ORIN_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "Missing required Android release signing secret: $var" >&2
+              exit 1
+            fi
+          done
+          keystore_path="$RUNNER_TEMP/orin-release.keystore"
+          printf '%s' "$ORIN_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+          if [ ! -s "$keystore_path" ]; then
+            echo "Decoded Android release keystore is empty." >&2
+            exit 1
+          fi
+          echo "ORIN_ANDROID_KEYSTORE_PATH=$keystore_path" >> "$GITHUB_ENV"
+      - name: Build signed Android APKs
+        shell: bash
+        env:
+          ORIN_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ORIN_ANDROID_KEYSTORE_PASSWORD }}
+          ORIN_ANDROID_KEY_ALIAS: ${{ secrets.ORIN_ANDROID_KEY_ALIAS }}
+          ORIN_ANDROID_KEY_PASSWORD: ${{ secrets.ORIN_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export ORIN_ANDROID_KEYSTORE_PATH
+          export ORIN_ANDROID_KEYSTORE_PASSWORD
+          export ORIN_ANDROID_KEY_ALIAS
+          export ORIN_ANDROID_KEY_PASSWORD
+          npm --prefix mobile run prebuild:android
+          (cd mobile/android && chmod +x gradlew && ./gradlew assembleRelease)
+      - name: Verify APK signatures and build Android manifest fragment
+        shell: bash
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$ORIN_RELEASE_VERSION"
+          mkdir -p dist
+          arm64_apk="dist/orin-pulse-v${version}-arm64-v8a.apk"
+          universal_apk="dist/orin-pulse-v${version}-universal.apk"
+          cp mobile/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "$arm64_apk"
+          cp mobile/android/app/build/outputs/apk/release/app-universal-release.apk "$universal_apk"
+          APKSIGNER="$(ls -1d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "apksigner binary not found under ANDROID_HOME=$ANDROID_HOME" >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$arm64_apk"
+          "$APKSIGNER" verify --verbose "$universal_apk"
+          python3 -c '
+          import hashlib, json, os
+          version = os.environ["ORIN_RELEASE_VERSION"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base_url = f"https://github.com/{repo}/releases/download/v{version}"
+          payload = {}
+          for abi in ("arm64-v8a", "universal"):
+              filename = f"orin-pulse-v{version}-{abi}.apk"
+              path = os.path.join("dist", filename)
+              digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+              payload[abi] = {
+                  "apk_url": f"{base_url}/{filename}",
+                  "apk_sha256": digest,
+              }
+          with open("dist/android-release.json", "w", encoding="utf-8") as handle:
+              json.dump(payload, handle, indent=2)
+          '
+      - name: Clean up temporary Android keystore
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/orin-release.keystore"
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-release
+          path: |
+            dist/orin-pulse-v${{ env.ORIN_RELEASE_VERSION }}-arm64-v8a.apk
+            dist/orin-pulse-v${{ env.ORIN_RELEASE_VERSION }}-universal.apk
+            dist/android-release.json
+          if-no-files-found: error
+
   publish:
-    needs: [resolve-version, ci-gate, build-windows, build-linux]
+    needs: [resolve-version, ci-gate, build-windows, build-linux, build-android]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -268,6 +389,10 @@ jobs:
         with:
           name: linux-installer
           path: dist/linux
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: android-release
+          path: dist/android
       - name: Merge the release manifest
         run: |
           version="$ORIN_RELEASE_VERSION"
@@ -285,25 +410,50 @@ jobs:
               'archive_sig_url': linux_url + '.sig',
           }
           json.dump(fragment, open('dist/linux-release-final.json', 'w'))
+          android_in = json.load(open('dist/android/android-release.json'))
+          android_final = {}
+          for abi in ('arm64-v8a', 'universal'):
+              entry = dict(android_in[abi])
+              entry['apk_sig_url'] = entry['apk_url'] + '.sig'
+              android_final[abi] = entry
+          json.dump(android_final, open('dist/android/android-release-final.json', 'w'))
           "
-          python3 scripts/merge_release_manifest.py dist/windows/release-final.json dist/linux-release-final.json "$release_url" > dist/release.json
+          python3 scripts/merge_release_manifest.py \
+            dist/windows/release-final.json \
+            dist/linux-release-final.json \
+            "$release_url" \
+            --android dist/android/android-release-final.json > dist/release.json
       - name: Sign and verify release artifacts with Ed25519
         run: |
           PYTHONPATH=src uv run --with cryptography python scripts/sign_release.py \
             --manifest dist/release.json \
             --archive "dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip" \
             --archive "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz" \
+            --archive "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-arm64-v8a.apk" \
+            --archive "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-universal.apk" \
             --verify
       - name: Verify the merged manifest
         run: |
           python3 -c "
-          import hashlib, json
+          import hashlib, json, os
           manifest = json.load(open('dist/release.json'))
           assert manifest['version'] == '$ORIN_RELEASE_VERSION'
-          windows_hash = hashlib.sha256(open('dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip', 'rb').read()).hexdigest()
+          assert os.path.isfile('dist/release.json.sig'), 'missing release.json.sig'
+          win_path = 'dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip'
+          windows_hash = hashlib.sha256(open(win_path, 'rb').read()).hexdigest()
           assert windows_hash == manifest['archive_sha256'], 'windows hash mismatch'
-          linux_hash = hashlib.sha256(open('dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz', 'rb').read()).hexdigest()
+          assert os.path.isfile(win_path + '.sig'), 'missing windows .sig'
+          linux_path = 'dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz'
+          linux_hash = hashlib.sha256(open(linux_path, 'rb').read()).hexdigest()
           assert linux_hash == manifest['platforms']['linux-x64']['archive_sha256'], 'linux hash mismatch'
+          assert os.path.isfile(linux_path + '.sig'), 'missing linux .sig'
+          android_manifest = manifest['platforms']['android-apk']
+          for abi in ('arm64-v8a', 'universal'):
+              apk_path = f'dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-{abi}.apk'
+              apk_hash = hashlib.sha256(open(apk_path, 'rb').read()).hexdigest()
+              assert apk_hash == android_manifest[abi]['apk_sha256'], f'android {abi} hash mismatch'
+              assert android_manifest[abi]['apk_sig_url'].endswith('.apk.sig'), f'android {abi} sig url missing'
+              assert os.path.isfile(apk_path + '.sig'), f'missing android {abi} .sig'
           print('manifest OK')
           "
       - name: Assemble release notes
@@ -326,6 +476,10 @@ jobs:
             "dist/windows/Orin-$ORIN_RELEASE_VERSION-windows-x64.zip.sig" \
             "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz" \
             "dist/linux/Orin-$ORIN_RELEASE_VERSION-linux-x64.tar.gz.sig" \
+            "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-arm64-v8a.apk" \
+            "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-arm64-v8a.apk.sig" \
+            "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-universal.apk" \
+            "dist/android/orin-pulse-v$ORIN_RELEASE_VERSION-universal.apk.sig" \
             dist/release.json \
             dist/release.json.sig \
             dist/windows/install.ps1 \

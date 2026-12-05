@@ -1,0 +1,160 @@
+/* frontend/src/features/conversations/pulseChat.css
+   Dot-inspired warm, calm messaging polish scoped strictly to Pulse text chats
+   (.chat--pulse-friendly, .composer--pulse-friendly, and Pulse header modifiers).
+   Uses exclusively Orin semantic CSS custom properties (zero raw colors). */
+
+/* ==========================================================================
+   1. Centered Date / Time Separators
+   ========================================================================== */
+
+.pulse-chat__timestamp {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 18px auto 6px;
+  padding: 2px 12px;
+  font-size: 0.75rem;
+  font-weight: var(--orin-font-weight-medium);
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--orin-text-muted);
+  user-select: none;
+}
+
+.pulse-chat__timestamp:first-child {
+  margin-top: 4px;
+}
+
+/* ==========================================================================
+   2. Comfortable Centered Reading Column & Warm Rounded Bubbles
+   ========================================================================== */
+
+.chat--pulse-friendly .chat__thread {
+  width: min(100%, 680px);
+  padding: 24px 24px 36px;
+  gap: 16px;
+}
+
+.chat--pulse-friendly .bubble {
+  border-radius: 22px;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.chat--pulse-friendly .bubble p,
+.chat--pulse-friendly .markdown-message {
+  font-size: 0.96875rem;
+  line-height: 1.6;
+}
+
+.chat--pulse-friendly .bubble--user {
+  align-self: flex-end;
+  max-width: min(80%, 520px);
+  padding: 13px 18px;
+  border-radius: 22px;
+  border-bottom-right-radius: 8px;
+  border: 1px solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  box-shadow: var(--orin-glass-shadow-sm);
+}
+
+.chat--pulse-friendly .bubble--assistant {
+  align-self: flex-start;
+  max-width: min(88%, 600px);
+  padding: 14px 18px;
+  border-radius: 22px;
+  border-bottom-left-radius: 8px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  color: var(--orin-text-primary);
+  box-shadow: var(--orin-glass-shadow-sm);
+}
+
+.chat--pulse-friendly .bubble--assistant .chat__assistant-mascot {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.chat--pulse-friendly .bubble .bubble__actions {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.chat--pulse-friendly .bubble:hover .bubble__actions,
+.chat--pulse-friendly .bubble:focus-within .bubble__actions {
+  opacity: 1;
+}
+
+/* ==========================================================================
+   3. Clean Pill Capsule Composer for Pulse Chats
+   ========================================================================== */
+
+.composer--pulse-friendly .composer__surface {
+  border-radius: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-elevated);
+  box-shadow: var(--orin-glass-shadow-sm);
+  backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+}
+
+.composer--pulse-friendly.is-focused .composer__surface {
+  border-color: var(--orin-accent-border);
+}
+
+.composer--pulse-friendly .composer__input {
+  min-height: 44px;
+  padding: 12px 16px 4px;
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+.composer--pulse-friendly .composer__bar {
+  padding: 4px 6px 6px 10px;
+  align-items: center;
+}
+
+.composer--pulse-friendly .composer__attach {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--orin-radius-pill);
+}
+
+.composer--pulse-friendly .composer__action--send,
+.composer--pulse-friendly .composer__action--stop {
+  border-radius: var(--orin-radius-pill);
+}
+
+/* ==========================================================================
+   4. Serene Pulse Header Center Pill & Welcoming Voice Call Trigger
+   ========================================================================== */
+
+.chat-header-center-pill--pulse {
+  padding: 3px 10px;
+  gap: 8px;
+  background: var(--orin-glass-fill-pill);
+  border-color: var(--orin-glass-border);
+}
+
+.chat-header-center-pill--pulse .chat-header-center-pill__pulse {
+  gap: 8px;
+  padding: 0 6px 0 2px;
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.chat-header-voice-switch--pulse .chat-header-voice-switch__btn--voice:not(.is-active) {
+  color: var(--orin-accent-soft);
+}
+
+.chat-header-voice-switch--pulse .chat-header-voice-switch__btn--voice:not(.is-active):hover {
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+}

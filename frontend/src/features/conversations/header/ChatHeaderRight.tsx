@@ -91,6 +91,7 @@ export function ChatHeaderRight({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const effectiveExperienceMode = experienceModeOverride ?? resolvedExperienceMode
   const isCodeMode = conversationMode === 'code'
+  const isPulseConversation = conversationMode === 'friend' || conversationMode === 'pulse'
 
   const handleCloseMenu = useCallback(() => {
     setMenuOpen(false)
@@ -136,31 +137,47 @@ export function ChatHeaderRight({
       ) : (
         <div
           role="group"
-          className="orin-glass-pill chat-header-voice-switch"
+          className={`orin-glass-pill chat-header-voice-switch${isPulseConversation ? ' chat-header-voice-switch--pulse' : ''}`}
           data-testid="chat-voice-chat-switch"
           aria-label={t('header.modeSwitch.groupLabel')}
         >
           <button
             type="button"
-            className={`chat-header-voice-switch__btn${liveVoiceOpen ? ' is-active' : ''}`}
+            className={`chat-header-voice-switch__btn chat-header-voice-switch__btn--voice${liveVoiceOpen ? ' is-active' : ''}`}
             data-testid="chat-voice-button"
             aria-pressed={liveVoiceOpen}
             aria-label={t('header.modeSwitch.switchToVoice')}
             title={t('header.modeSwitch.switchToVoice')}
             onClick={onToggleLiveVoice}
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
-            </svg>
+            {isPulseConversation ? (
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5.2 2.4 6.6 5.2 5.1 6.4a8.2 8.2 0 0 0 4.5 4.5l1.2-1.5 2.8 1.4v2.1a1.3 1.3 0 0 1-1.4 1.3A10.9 10.9 0 0 1 1.8 3.8 1.3 1.3 0 0 1 3.1 2.4h2.1Z" />
+              </svg>
+            ) : (
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M3 6.5v3M6.3 4v8M9.7 5.2v5.6M13 6.8v2.4" />
+              </svg>
+            )}
             <span>{t('header.modeSwitch.voice')}</span>
           </button>
           <button

@@ -101,6 +101,21 @@ def compute_server_id_hash(instance_id: str) -> str:
     return sha256(f"orin-push-server:{clean}".encode("utf-8")).hexdigest()[:32]
 
 
+def resolve_instance_server_id_hash(
+    instance_id: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Resolve the active Orin instance identifier and return its 32-hex server_id_hash."""
+    resolved = str(instance_id or "").strip()
+    if not resolved:
+        source = env if env is not None else os.environ
+        resolved = str(source.get("ORIN_INSTANCE_ID") or "").strip()
+    if not resolved:
+        resolved = str(socket.gethostname() or "").strip() or "orin-instance"
+    return compute_server_id_hash(resolved)
+
+
 def should_deliver_for_policy(
     policy: str,
     urgency: str,
@@ -178,7 +193,7 @@ class MobilePushDispatcher:
 
     @property
     def server_id_hash(self) -> str:
-        return compute_server_id_hash(self._instance_id)
+        return resolve_instance_server_id_hash(self._instance_id, env=self._env)
 
     def _raw_relay_url(self) -> str | None:
         if self._relay_url_override is not None:
@@ -437,6 +452,7 @@ __all__ = [
     "PUSH_RELAY_ENV_VAR",
     "clear_relay_url_cache",
     "compute_server_id_hash",
+    "resolve_instance_server_id_hash",
     "resolve_relay_url",
     "should_deliver_for_policy",
     "supported_push_modes",

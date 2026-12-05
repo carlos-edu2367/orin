@@ -7,14 +7,26 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from agentos.accounts.devices import DeviceSessionStore
-from agentos.accounts.errors import InvalidScope, InviteNotFound, InviteUnavailable, UsernameTaken, WeakPassword
+from agentos.accounts.devices import DEFAULT_DEVICE_SCOPES, DeviceSessionStore
+from agentos.accounts.errors import (
+    InvalidCredentials,
+    InvalidScope,
+    InviteNotFound,
+    InviteUnavailable,
+    UsernameTaken,
+    WeakPassword,
+)
 from agentos.accounts.invites import DEFAULT_INVITE_TTL, INVITE_TOKEN_PREFIX, InviteStore
 from agentos.accounts.pats import PatManagementService, effective_scopes_for, enforce_scope_delegation
 from agentos.accounts.session_security import SessionSecurityService, derive_csrf_secret
 from agentos.accounts.store import UserStore
 from agentos.api.security import AdminRequiredError, AuthorizationError
-from agentos.persistence.postgres.schema import metadata, security_invites, security_revocations
+from agentos.persistence.postgres.schema import (
+    metadata,
+    security_invite_acceptances,
+    security_invites,
+    security_revocations,
+)
 from agentos.persistence.sqlite import create_local_engine
 
 ORIGIN = "https://orin.example.com"
@@ -424,4 +436,138 @@ def test_wave5_discord_mobile_push_presence_and_sse_mobile_scopes(world) -> None
     consumed = tickets.consume(issued.ticket, expected_purpose="sse.mobile")
     assert consumed.user_id == member.user_id
     assert consumed.purpose == "sse.mobile"
+
+
+def test_invite_accept_on_user_created_is_atomic_and_rolls_back_on_error(world) -> None:
+    engine, clock, users, invites, _pats, _sessions, admin = world
+    devices = DeviceSessionStore(engine, clock=clock)
+    created = invites.create(
+        created_by_user_id=admin.user_id,
+        suggested_display_name="Carla Mobile",
+        role="member",
+        max_uses=1,
+        server_url=ORIGIN,
+    )
+
+    def _boom(connection, created_user, updated_invite) -> None:
+        assert updated_invite.uses_count == 1
+        assert updated_invite.accepted_user_id == created_user.user_id
+        # Also test that an earlier insert on the same connection is rolled back.
+        devices.issue_for_user_in_connection(
+            connection,
+            created_user,
+            device_name="Pixel 9",
+            platform="android",
+            scopes=DEFAULT_DEVICE_SCOPES,
+            allow_admin=False,
+        )
+        raise RuntimeError("simulated device issuance failure")
+
+    with pytest.raises(RuntimeError, match="simulated device issuance failure"):
+        invites.accept(
+            created.token,
+            username="carla_mobile",
+            password="a long password",
+            users=users,
+            on_user_created=_boom,
+        )
+
+    # Invite was NOT consumed and user was NOT created.
+    assert invites.inspect_public(created.token)["remaining_uses"] == 1
+    assert users.find_for_login("carla_mobile") is None
+    with engine.connect() as conn:
+        invite_row = conn.execute(
+            select(security_invites).where(security_invites.c.invite_id == created.invite.invite_id)
+        ).mappings().first()
+        acceptances = conn.execute(
+            select(security_invite_acceptances).where(
+                security_invite_acceptances.c.invite_id == created.invite.invite_id
+            )
+        ).all()
+    assert invite_row is not None
+    assert invite_row["uses_count"] == 0
+    assert invite_row["accepted_user_id"] is None
+    assert acceptances == []
+
+    # Now succeed atomically with device issuance inside the same transaction.
+    issued_pairs = []
+
+    def _issue(connection, created_user, updated_invite) -> None:
+        assert updated_invite.uses_count == 1
+        assert updated_invite.accepted_user_id == created_user.user_id
+        issued_pairs.append(
+            devices.issue_for_user_in_connection(
+                connection,
+                created_user,
+                device_name="Pixel 9",
+                platform="android",
+                scopes=DEFAULT_DEVICE_SCOPES,
+                allow_admin=False,
+            )
+        )
+
+    user, updated_invite = invites.accept(
+        created.token,
+        username="carla_mobile",
+        password="a long password",
+        users=users,
+        on_user_created=_issue,
+    )
+    assert updated_invite.uses_count == 1
+    assert updated_invite.accepted_user_id == user.user_id
+    assert len(issued_pairs) == 1
+    pair = issued_pairs[0]
+    assert set(pair.device.scopes) == set(DEFAULT_DEVICE_SCOPES)
+    authed = devices.authenticate_access_token(pair.access_token)
+    assert authed is not None
+    assert authed.device_id == pair.device.device_id
+    assert authed.user_id == user.user_id
+
+
+def test_device_issue_for_user_enforces_active_and_allow_admin_flag(world) -> None:
+    engine, clock, users, _invites, _pats, _sessions, admin = world
+    devices = DeviceSessionStore(engine, clock=clock)
+
+    # allow_admin=False blocks admin scope even for an admin user.
+    with pytest.raises(AdminRequiredError):
+        devices.issue_for_user(
+            admin,
+            device_name="Admin Phone",
+            platform="android",
+            scopes=("api", "admin"),
+            allow_admin=False,
+        )
+
+    # Default scopes succeed with allow_admin=False.
+    pair = devices.issue_for_user(
+        admin,
+        device_name="Admin Phone",
+        platform="android",
+        allow_admin=False,
+    )
+    assert set(pair.device.scopes) == set(DEFAULT_DEVICE_SCOPES)
+    assert "admin" not in pair.device.scopes
+
+    # allow_admin=True permits admin scope when explicitly enabled.
+    admin_pair = devices.issue_for_user(
+        admin,
+        device_name="Admin CLI",
+        platform="cli",
+        scopes=("api", "admin"),
+        allow_admin=True,
+    )
+    assert "admin" in admin_pair.device.scopes
+
+    # Disabled user is rejected with InvalidCredentials.
+    member = users.create(username="disabled_user", password="a long password", role="member")
+    disabled = users.update(member.user_id, active=False)
+    assert disabled is not None and not disabled.active
+    with pytest.raises(InvalidCredentials, match="disabled"):
+        devices.issue_for_user(
+            disabled,
+            device_name="Blocked Phone",
+            platform="android",
+        )
+    assert devices.list_for_user(disabled.user_id) == []
+
 

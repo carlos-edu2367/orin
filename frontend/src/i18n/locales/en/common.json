@@ -224,5 +224,12 @@
     "loading": "Loading content",
     "breadcrumb": "Conversation location",
     "search": "Search"
+  },
+  "chat": {
+    "thinking": "Thinking…",
+    "queued": "Queued…",
+    "queuedBehindQuestion": "Queued: waiting for your answer to the question above",
+    "copyReply": "Copy reply",
+    "copied": "Copied"
   }
 }

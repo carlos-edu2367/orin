@@ -21,7 +21,11 @@ from agentos.accounts.session_security import effective_scopes_for
 from .contracts import ApplicationNotFoundError
 from agentos.events.signal_bus import get_activity_signal_bus
 from agentos.fast_json import dumps_str as json_dumps
-from agentos.mobile_push.dispatcher import MobilePushDispatcher, supported_push_modes
+from agentos.mobile_push.dispatcher import (
+    MobilePushDispatcher,
+    resolve_instance_server_id_hash,
+    supported_push_modes,
+)
 from agentos.mobile_push.models import MobileNotificationPayload, PushUrgency
 from agentos.mobile_push.presence import PresenceStore
 from agentos.mobile_push.ssrf import PushUrlValidationError, validate_push_url
@@ -260,6 +264,12 @@ def register_mobile_push_routes(
     def _resolver() -> Callable[..., list[Any]] | None:
         return getattr(services, "mobile_push_resolver", None)
 
+    def _server_id_hash() -> str:
+        existing = getattr(services, "mobile_push_dispatcher", None)
+        if existing is not None:
+            return str(existing.server_id_hash)
+        return resolve_instance_server_id_hash()
+
     def _dispatcher(bundle: Any) -> MobilePushDispatcher:
         existing = getattr(services, "mobile_push_dispatcher", None)
         if existing is not None:
@@ -379,7 +389,11 @@ def register_mobile_push_routes(
             )
             if updated is None:
                 raise DeviceNotFound(target_device_id)
-            return JSONResponse({"device": updated.public()}, status_code=200, headers=_NO_STORE)
+            return JSONResponse(
+                {"device": updated.public(), "server_id_hash": _server_id_hash()},
+                status_code=200,
+                headers=_NO_STORE,
+            )
 
         return await run_in_threadpool(_register)
 
@@ -559,6 +573,7 @@ def register_mobile_push_routes(
                 "sha256": sha256_hex,
                 "supported_push_modes": supported_push_modes(resolver=_resolver()),
                 "server_version": __version__,
+                "server_id_hash": _server_id_hash(),
             }
 
         return JSONResponse(await run_in_threadpool(_compatibility), status_code=200)

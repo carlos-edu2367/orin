@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { createBrowserApiClient } from '../../api/client'
 import {
@@ -82,6 +82,9 @@ import { createPortal } from 'react-dom'
 import { useTheme } from '../../app/ThemeContext'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { useWorkspaceShellContext, useWorkspaceShellSlots } from '../../app/WorkspaceShellContext'
+import { useI18n } from '../../i18n'
+import { formatPulseTimestampDivider, shouldShowPulseTimestampDivider } from './pulseChatDate'
+import './pulseChat.css'
 import { createConversationNoticeScheduler, type ConversationNoticeScheduler } from '../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../notifications/systemNotify'
 import { TurnTimeline } from './TurnTimeline'
@@ -250,7 +253,8 @@ export function ChatPage() {
     initialMessageId?: string | null; unbackable?: string[]; unbackableFor?: string | null
   } | null>(null)
   const theme = useTheme()
-  const { markDeveloperSignal } = useUserPreferences()
+  const { locale, t } = useI18n()
+  const { resolvedExperienceMode, markDeveloperSignal } = useUserPreferences()
   const { insideShell: inWorkspaceShell, portalHosts, railCollapsed, toggleRail } = useWorkspaceShellContext()
   // W7 Batch D2: the background tasks panel and the detailed transcript (ctrl+o).
   const [tasksOpen, setTasksOpen] = useState(false)
@@ -987,6 +991,28 @@ export function ChatPage() {
     pulseStudioOpen,
   ])
   const headerPulseState = running ? 'orchestrating' : derivePulseSemanticState(activePulse)
+  const isPulseStandardMode = isPulseConversation && resolvedExperienceMode !== 'developer'
+  const pulseRowAvatar = useMemo(
+    () =>
+      isPulseConversation
+        ? {
+            family: pulseMascotFamily,
+            preset: pulseMascotPreset,
+            mascotConfig: activePulse?.mascot_config ?? null,
+            displayName: pulseDisplayName || t('pulse.aria.defaultName'),
+          }
+        : undefined,
+    [activePulse?.mascot_config, isPulseConversation, pulseDisplayName, pulseMascotFamily, pulseMascotPreset, t],
+  )
+  const turnCreatedAtById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const turn of conversation?.turns ?? []) {
+      if (turn.turn_id && turn.created_at) {
+        map.set(turn.turn_id, turn.created_at)
+      }
+    }
+    return map
+  }, [conversation?.turns])
   useEffect(() => {
     liveVoiceOpenRef.current = liveVoiceOpen
   }, [liveVoiceOpen])
@@ -2132,13 +2158,14 @@ export function ChatPage() {
     <PipelineProjectionContext.Provider value={activity.pipelines}>
     <main
       ref={chatMainRef}
-      className={
-        isCodeSplit
-          ? chatPaneResizing
-            ? 'chat chat--code-split chat--resizing'
-            : 'chat chat--code-split'
-          : 'chat'
-      }
+      className={[
+        'chat',
+        isCodeSplit ? 'chat--code-split' : '',
+        isCodeSplit && chatPaneResizing ? 'chat--resizing' : '',
+        isPulseConversation ? 'chat--pulse-friendly' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       style={chatPaneStyle}
     >
       <PushNotificationToast notice={pushNotice} onDismiss={dismissPushNotice} />
@@ -2352,7 +2379,57 @@ export function ChatPage() {
                 }
               }
 
+              const resolveMessageTimestamp = (idx: number): string | null => {
+                const msg = visibleMessages[idx]
+                if (!msg) return null
+                if (msg.turn_id) {
+                  const fromTurn = turnCreatedAtById.get(msg.turn_id) ?? turnById.get(msg.turn_id)?.created_at
+                  if (fromTurn) return fromTurn
+                }
+                if (msg.role === 'assistant') {
+                  const tl = timelinesByMessage.get(msg.message_id)
+                  const tlTurnId = tl
+                    ? tl.flatMap((seg) =>
+                        seg.kind === 'activity'
+                          ? seg.group.events.map((ev) => ev.turnId).filter((id): id is string => Boolean(id))
+                          : seg.kind === 'thought' && seg.thought.turnId
+                            ? [seg.thought.turnId]
+                            : [],
+                      )[0]
+                    : undefined
+                  const resolvedId = tlTurnId ?? resolveTurnId(consolidatedEvents, msg.message_id)
+                  if (resolvedId) {
+                    const fromTurn = turnCreatedAtById.get(resolvedId) ?? turnById.get(resolvedId)?.created_at
+                    if (fromTurn) return fromTurn
+                  }
+                }
+                if (msg.role === 'user') {
+                  const next = visibleMessages[idx + 1]
+                  if (next && next.role === 'assistant') {
+                    const nextTurnId = next.turn_id ?? resolveTurnId(consolidatedEvents, next.message_id)
+                    if (nextTurnId) {
+                      const fromNext = turnCreatedAtById.get(nextTurnId) ?? turnById.get(nextTurnId)?.created_at
+                      if (fromNext) return fromNext
+                    }
+                  }
+                }
+                return null
+              }
+
+              let prevMessageTimestampIso: string | null = null
+
               return visibleMessages.map((item, itemIndex) => {
+                const currentTimestampIso = isPulseConversation ? resolveMessageTimestamp(itemIndex) : null
+                const timestampDividerLabel =
+                  isPulseConversation
+                  && currentTimestampIso
+                  && shouldShowPulseTimestampDivider(prevMessageTimestampIso, currentTimestampIso)
+                    ? formatPulseTimestampDivider(currentTimestampIso, locale)
+                    : null
+                if (currentTimestampIso) {
+                  prevMessageTimestampIso = currentTimestampIso
+                }
+
                 const timeline = item.role === 'assistant' ? timelinesByMessage.get(item.message_id) : undefined
                 const isEarliestPartialTurn = Boolean(
                   hasOlderActivities
@@ -2416,58 +2493,67 @@ export function ChatPage() {
                 const animateEntrance = !reduced && !historicalMessageIds.has(item.message_id)
 
                 return (
-                  <ChatMessageRow
-                    key={item.message_id}
-                    item={item}
-                    timeline={timeline}
-                    conversationId={conversationId}
-                    client={client}
-                    userInitial={userInitial}
-                    animateEntrance={animateEntrance}
-                    isEarliestPartialTurn={isEarliestPartialTurn}
-                    loadingOlderActivities={loadingOlderActivities}
-                    onLoadOlderActivities={handleLoadOlderActivities}
-                    conversationMode={conversationMode}
-                    codePermissionMode={codePermissionMode}
-                    defaultProvider={effectiveChatProvider && effectiveChatProvider !== AUTO_PROVIDER ? effectiveChatProvider : undefined}
-                    defaultModelId={effectiveChatModelId || undefined}
-                    models={chatModelsByProvider}
-                    isTurnFinished={isTurnFinished}
-                    queuedBehindQuestion={Boolean(liveQuestionTurnId && item.role === 'assistant' && item.status === 'queued' && item.turn_id !== liveQuestionTurnId)}
-                    turnStartedAt={isCompletedSuccessTurn ? (matchedTurn?.started_at ?? null) : null}
-                    turnFinishedAt={isCompletedSuccessTurn ? (matchedTurn?.finished_at ?? null) : null}
-                    turnWorkDurationLabel={turnWorkDurationLabel}
-                    openQuestionTurnIds={effectiveOpenQuestionTurnIds}
-                    isCopied={copiedMessageId === item.message_id}
-                    retryContent={retryContent}
-                    retryDisabled={item.retryable ? running : false}
-                    onCopy={handleCopyAssistantMessage}
-                    onRetry={handleRetryMessage}
-                    onPreview={setPreviewReference}
-                    onOpenRewindTurn={handleOpenRewindTurn}
-                    onAnswer={submitQuestionAnswers}
-                    onMcpApprove={submitMcpApproval}
-                    onMcpDecline={declineMcpApproval}
-                    onPluginApprove={submitPluginApproval}
-                    onPluginDecline={declinePluginApproval}
-                    onToolPermission={submitToolPermissionDecision}
-                    onCodeSessionAccept={submitCodeSessionProposal}
-                    onCodeSessionDecline={declineCodeSessionProposal}
-                    onApprovePlanAcceptEdits={isTurnFinished ? undefined : handleApprovePlanAcceptEdits}
-                    onApprovePlanAskPermissions={isTurnFinished ? undefined : handleApprovePlanAskPermissions}
-                    onRequestPlanChanges={isTurnFinished ? undefined : handleRequestPlanChanges}
-                    agentMessages={agentMessages}
-                    onAgentMessageSent={handleAgentMessageSent}
-                    agentProgress={agentProgress}
-                    onOpenWorktree={handleOpenWorktree}
-                    onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
-                    friendDeliveries={friendDeliveries}
-                    onOpenTargetConversation={openTargetConversation}
-                    onRetryMcpTool={handleRetryMcpTool}
-                    onOpenBrowserTab={handleOpenBrowserTab}
-                    browserHumanHandoffEnabled={browserHumanHandoffEnabled}
-                    isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
-                  />
+                  <Fragment key={item.message_id}>
+                    {timestampDividerLabel && (
+                      <div className="pulse-chat__timestamp" data-testid="pulse-chat-timestamp">
+                        {timestampDividerLabel}
+                      </div>
+                    )}
+                    <ChatMessageRow
+                      item={item}
+                      timeline={timeline}
+                      conversationId={conversationId}
+                      client={client}
+                      userInitial={userInitial}
+                      animateEntrance={animateEntrance}
+                      isEarliestPartialTurn={isEarliestPartialTurn}
+                      loadingOlderActivities={loadingOlderActivities}
+                      onLoadOlderActivities={handleLoadOlderActivities}
+                      conversationMode={conversationMode}
+                      codePermissionMode={codePermissionMode}
+                      defaultProvider={effectiveChatProvider && effectiveChatProvider !== AUTO_PROVIDER ? effectiveChatProvider : undefined}
+                      defaultModelId={effectiveChatModelId || undefined}
+                      models={chatModelsByProvider}
+                      isTurnFinished={isTurnFinished}
+                      queuedBehindQuestion={Boolean(liveQuestionTurnId && item.role === 'assistant' && item.status === 'queued' && item.turn_id !== liveQuestionTurnId)}
+                      turnStartedAt={isCompletedSuccessTurn ? (matchedTurn?.started_at ?? null) : null}
+                      turnFinishedAt={isCompletedSuccessTurn ? (matchedTurn?.finished_at ?? null) : null}
+                      turnWorkDurationLabel={turnWorkDurationLabel}
+                      openQuestionTurnIds={effectiveOpenQuestionTurnIds}
+                      isCopied={copiedMessageId === item.message_id}
+                      retryContent={retryContent}
+                      retryDisabled={item.retryable ? running : false}
+                      onCopy={handleCopyAssistantMessage}
+                      onRetry={handleRetryMessage}
+                      onPreview={setPreviewReference}
+                      onOpenRewindTurn={handleOpenRewindTurn}
+                      onAnswer={submitQuestionAnswers}
+                      onMcpApprove={submitMcpApproval}
+                      onMcpDecline={declineMcpApproval}
+                      onPluginApprove={submitPluginApproval}
+                      onPluginDecline={declinePluginApproval}
+                      onToolPermission={submitToolPermissionDecision}
+                      onCodeSessionAccept={submitCodeSessionProposal}
+                      onCodeSessionDecline={declineCodeSessionProposal}
+                      onApprovePlanAcceptEdits={isTurnFinished ? undefined : handleApprovePlanAcceptEdits}
+                      onApprovePlanAskPermissions={isTurnFinished ? undefined : handleApprovePlanAskPermissions}
+                      onRequestPlanChanges={isTurnFinished ? undefined : handleRequestPlanChanges}
+                      agentMessages={agentMessages}
+                      onAgentMessageSent={handleAgentMessageSent}
+                      agentProgress={agentProgress}
+                      onOpenWorktree={handleOpenWorktree}
+                      onAskAgentToResolveMerge={handleAskAgentToResolveMerge}
+                      friendDeliveries={friendDeliveries}
+                      onOpenTargetConversation={openTargetConversation}
+                      onRetryMcpTool={handleRetryMcpTool}
+                      onOpenBrowserTab={handleOpenBrowserTab}
+                      browserHumanHandoffEnabled={browserHumanHandoffEnabled}
+                      isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
+                      isPulseMode={isPulseConversation}
+                      hideWorkDuration={isPulseStandardMode}
+                      pulseAvatar={pulseRowAvatar}
+                    />
+                  </Fragment>
                 )
               })
             })()}
@@ -2836,7 +2922,14 @@ export function ChatPage() {
           disabled={stopping}
           error={error}
           hint={stopping ? 'parando…' : undefined}
-          placeholder={conversationMode === 'code' && messages.length > 0 ? 'Peça um ajuste...' : 'Continue a conversa…'}
+          pulseFriendly={isPulseConversation}
+          placeholder={
+            isPulseConversation
+              ? t('pulse.chat.inputPlaceholder', { name: pulseDisplayName || t('pulse.aria.defaultName') })
+              : conversationMode === 'code' && messages.length > 0
+                ? 'Peça um ajuste...'
+                : 'Continue a conversa…'
+          }
           attachments={attachments}
           onAttach={onAttach}
           onRemoveAttachment={onRemoveAttachment}
@@ -2879,38 +2972,50 @@ export function ChatPage() {
           worktreeIsolated={worktreeIsolated}
           onWorktreeIsolatedChange={toggleWorktreeIsolation}
           worktreeBranch={worktreeBranch}
-          effortControl={{
-            supportedEfforts: composerModel?.supported_efforts ?? [],
-            defaultEffort: composerModel?.default_effort ?? null,
-            value: effortSelection.selectedEffort,
-            onChange: (next) => { void effortSelection.selectEffort(next) },
-            boost: effortSelection.boostNextTurn,
-            onToggleBoost: effortSelection.toggleBoost,
-            disabled: running || stopping,
-          }}
-          quotaControl={{
-            provider: subscriptionQuota.provider,
-            subscriptions: subscriptionQuota.subscriptions,
-            displayEnabled: subscriptionQuota.displayEnabled,
-            loading: subscriptionQuota.loading,
-            onRefresh: subscriptionQuota.refresh,
-          }}
-          sessionContext={{
-            mode: conversationMode,
-            permissionMode: codePermissionMode,
-            onPermissionModeChange: changeCodePermissionMode,
-            worktreeIsolated,
-            onWorktreeIsolatedChange: toggleWorktreeIsolation,
-            worktreeBranch,
-            workspaceState: conversation?.workspace ?? MANAGED_WORKSPACE,
-            onInspectWorkspace: (path) => inspectWorkspaceFolder(client, conversationId, path),
-            onAttachWorkspace: (path, acknowledged) => attachWorkspaceFolder(client, conversationId, path, acknowledged),
-            onDetachWorkspace: () => detachWorkspaceFolder(client, conversationId),
-            onWorkspaceChange: (next) => setConversation((current) => (current ? { ...current, workspace: next } : current)),
-            client,
-            activeProjectId: activeConvProjectId,
-            activeProjectName: activeConvProjectName,
-          }}
+          effortControl={
+            isPulseStandardMode
+              ? undefined
+              : {
+                  supportedEfforts: composerModel?.supported_efforts ?? [],
+                  defaultEffort: composerModel?.default_effort ?? null,
+                  value: effortSelection.selectedEffort,
+                  onChange: (next) => { void effortSelection.selectEffort(next) },
+                  boost: effortSelection.boostNextTurn,
+                  onToggleBoost: effortSelection.toggleBoost,
+                  disabled: running || stopping,
+                }
+          }
+          quotaControl={
+            isPulseStandardMode
+              ? undefined
+              : {
+                  provider: subscriptionQuota.provider,
+                  subscriptions: subscriptionQuota.subscriptions,
+                  displayEnabled: subscriptionQuota.displayEnabled,
+                  loading: subscriptionQuota.loading,
+                  onRefresh: subscriptionQuota.refresh,
+                }
+          }
+          sessionContext={
+            isPulseStandardMode
+              ? undefined
+              : {
+                  mode: conversationMode,
+                  permissionMode: codePermissionMode,
+                  onPermissionModeChange: changeCodePermissionMode,
+                  worktreeIsolated,
+                  onWorktreeIsolatedChange: toggleWorktreeIsolation,
+                  worktreeBranch,
+                  workspaceState: conversation?.workspace ?? MANAGED_WORKSPACE,
+                  onInspectWorkspace: (path) => inspectWorkspaceFolder(client, conversationId, path),
+                  onAttachWorkspace: (path, acknowledged) => attachWorkspaceFolder(client, conversationId, path, acknowledged),
+                  onDetachWorkspace: () => detachWorkspaceFolder(client, conversationId),
+                  onWorkspaceChange: (next) => setConversation((current) => (current ? { ...current, workspace: next } : current)),
+                  client,
+                  activeProjectId: activeConvProjectId,
+                  activeProjectName: activeConvProjectName,
+                }
+          }
         />
         <StatusLineBar client={client} conversationId={conversationId} refreshKey={`${running ? 'running' : 'idle'}:${conversation?.turns.length ?? 0}`} />
       </footer>}

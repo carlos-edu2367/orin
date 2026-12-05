@@ -21,6 +21,7 @@ from agentos.configuration.mode import RuntimeMode
 from agentos.events.signal_bus import get_activity_signal_bus
 from agentos.installation import reset_cached_paths
 from agentos.mobile_push import WAKE_PAYLOAD_KEYS, MobilePushDispatcher, PresenceStore
+from agentos.mobile_push.dispatcher import compute_server_id_hash, resolve_instance_server_id_hash
 from agentos.persistence.postgres.schema import (
     pulse_events,
     pulse_initiatives,
@@ -191,6 +192,7 @@ def test_b3_device_ownership_ssrf_and_push_lifecycle(mobile_world) -> None:
     assert ok_self.json()["device"]["push_mode"] == "unified_push"
     assert ok_self.json()["device"]["push_endpoint_host"] == "ntfy.example.org"
     assert ok_self.json()["device"]["push_urgency_policy"] == "approvals_only"
+    assert ok_self.json()["server_id_hash"] == compute_server_id_hash("test-server-1")
 
     # 2. Device token CANNOT mutate another device belonging to the SAME user -> 403
     forbid_sibling = client.post(
@@ -418,6 +420,7 @@ def test_mobile_compatibility_is_public_and_reflects_relay_config(mobile_world, 
     assert d1["sha256"] is None
     assert d1["supported_push_modes"] == ["direct_sse", "unified_push"]
     assert d1["server_version"] == __version__
+    assert d1["server_id_hash"] == compute_server_id_hash("test-server-1")
 
     monkeypatch.setenv("ORIN_PUSH_RELAY_URL", "https://relay.orin.example/v1/wake")
     monkeypatch.setenv("ORIN_MOBILE_MIN_APK_VERSION", "1.0.1")
@@ -433,6 +436,19 @@ def test_mobile_compatibility_is_public_and_reflects_relay_config(mobile_world, 
     assert d2["apk_download_url"] == "https://releases.orin.example/orin-1.2.0.apk"
     assert d2["sha256"] == "abc123"
     assert d2["supported_push_modes"] == ["relay", "direct_sse", "unified_push"]
+    assert d2["server_id_hash"] == compute_server_id_hash("test-server-1")
+
+    # Fallback when no custom dispatcher is attached uses resolve_instance_server_id_hash() (ORIN_INSTANCE_ID).
+    original_dispatcher = world.services.mobile_push_dispatcher
+    world.services.mobile_push_dispatcher = None
+    monkeypatch.setenv("ORIN_INSTANCE_ID", "env-fallback-instance")
+    try:
+        r3 = anon.get("/v1/mobile/compatibility")
+        assert r3.status_code == 200, r3.text
+        assert r3.json()["server_id_hash"] == resolve_instance_server_id_hash()
+        assert r3.json()["server_id_hash"] == compute_server_id_hash("env-fallback-instance")
+    finally:
+        world.services.mobile_push_dispatcher = original_dispatcher
 
 
 def test_mobile_stream_ticket_filtering_cursor_isolation_and_revocation(mobile_world) -> None:

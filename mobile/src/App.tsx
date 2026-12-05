@@ -1,0 +1,633 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Linking, Modal, StatusBar, StyleSheet, View } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { LiveVoiceSocket } from './api/liveVoiceSocket';
+import type { SseFrame } from './api/mobileStreamClient';
+import type {
+  DiscordIntegrationState,
+  PulseInitiative,
+  PulseInstance,
+} from './api/types';
+import { FloatingBottomDock, type MobileTabId } from './components/FloatingBottomDock';
+import { I18nProvider, useI18n } from './i18n';
+import { PushNotificationService } from './push/PushNotificationService';
+import { AccountSwitcherSheet } from './screens/AccountSwitcherSheet';
+import { DiscordMobileSheet } from './screens/DiscordMobileSheet';
+import { ObjectivesSheet } from './screens/ObjectivesSheet';
+import { OnboardingConnectScreen } from './screens/OnboardingConnectScreen';
+import { PulseChatScreen } from './screens/PulseChatScreen';
+import { PulseFeedScreen } from './screens/PulseFeedScreen';
+import { PulseHubScreen } from './screens/PulseHubScreen';
+import { PulseStudioSheet } from './screens/PulseStudioSheet';
+import { VoiceStageScreen, type VoiceStageState } from './screens/VoiceStageScreen';
+import { AccountsProvider, useAccounts } from './state/AccountsContext';
+import type { PushMode, PushUrgencyPolicy } from './storage/types';
+import { ThemeProvider, useTheme } from './theme/ThemeContext';
+
+const CURRENT_APK_VERSION = '1.0.0';
+
+type ActiveSheet = 'none' | 'studio' | 'objectives' | 'discord' | 'accounts';
+
+function createFallbackPulse(roleSummary: string): PulseInstance {
+  return {
+    pulse_id: 'pulse-default',
+    user_id: 'local',
+    slug: 'nova',
+    is_primary: true,
+    display_name: 'Nova',
+    user_nickname: null,
+    response_language: null,
+    template_id: 'companion',
+    role_summary: roleSummary,
+    status: 'active',
+    autonomy_level: 2,
+    mascot_family: 'orb',
+    mascot_preset: 'aura',
+    mascot_config: { shape: 'cloud', color: 'pearl', eyes: 'classic', glasses: 'none', accessory: 'none' },
+    traits: {},
+    bond_stage: 'familiar',
+    affinity_score: 0.7,
+    current_mood: 'calm',
+    style_notes: [],
+    interaction_count: 0,
+    scoped_project_ids: [],
+    primary_conversation_id: null,
+    pending_initiatives_count: 0,
+    active_objectives_count: 0,
+    suggested_objectives_count: 0,
+    created_at: null,
+    updated_at: null,
+  };
+}
+
+const DEFAULT_DISCORD_STATE: DiscordIntegrationState = {
+  enabled: false,
+  configured: false,
+};
+
+function isSupportedDeepLink(url: string | null | undefined): boolean {
+  if (!url) return false;
+  const trimmed = url.trim().toLowerCase();
+  return (
+    trimmed.startsWith('orin://pair') ||
+    trimmed.startsWith('orin://invite') ||
+    /^https?:\/\/[^/]+\/invite\/[^/?#]+/.test(trimmed)
+  );
+}
+
+interface PulseShellProps {
+  readonly deepLinkUrl: string | null;
+  readonly onClearDeepLink: () => void;
+}
+
+export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): React.ReactElement {
+  const { resolvedScheme, tokens } = useTheme();
+  const { t, setLocale } = useI18n();
+  const queryClient = useQueryClient();
+  const {
+    accounts,
+    activeAccount,
+    activeAccountKey,
+    activeClient,
+    vault,
+    storage,
+    updateAccount,
+    getClientForAccount,
+  } = useAccounts();
+
+  const [activeTab, setActiveTab] = useState<MobileTabId>('chat');
+  const [activeSheet, setActiveSheet] = useState<ActiveSheet>('none');
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [selectedPulseId, setSelectedPulseId] = useState<string | null>(null);
+  const [chatDraftSeed, setChatDraftSeed] = useState('');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceStageState>('listening');
+  const [voiceCaption, setVoiceCaption] = useState('');
+  const [voiceAudioLevel, setVoiceAudioLevel] = useState(0.15);
+
+  const voiceSocketRef = useRef<LiveVoiceSocket | null>(null);
+  const voiceOpenRef = useRef(false);
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
+
+  const pushService = useMemo(
+    () =>
+      new PushNotificationService({
+        vault,
+        storage,
+        getAccounts: () => accountsRef.current,
+        getClientForAccount,
+      }),
+    [getClientForAccount, storage, vault],
+  );
+
+  const handleDirectStreamEvent = useCallback(
+    (_accountKey: string, frame: SseFrame) => {
+      void queryClient.invalidateQueries({ queryKey: ['pulse-feed'] });
+      void queryClient.invalidateQueries({ queryKey: ['pulse-objectives'] });
+      void queryClient.invalidateQueries({ queryKey: ['pulses'] });
+
+      const parsed = frame.parsedData;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const rec = parsed as Record<string, unknown>;
+        if (
+          frame.event === 'wake' ||
+          frame.event === 'dismiss' ||
+          rec.kind === 'wake' ||
+          rec.kind === 'dismiss'
+        ) {
+          void pushService.processWakePayload(parsed).catch(() => undefined);
+        }
+      }
+    },
+    [pushService, queryClient],
+  );
+
+  // Sync UI locale with active account
+  useEffect(() => {
+    if (activeAccount?.uiLocale) {
+      setLocale(activeAccount.uiLocale);
+    }
+  }, [activeAccount?.uiLocale, setLocale]);
+
+  // Register Expo notification wake & action response listeners
+  useEffect(() => {
+    const receivedSub = Notifications.addNotificationReceivedListener((notification) => {
+      const rawData = notification?.request?.content?.data;
+      if (!rawData) return;
+      void pushService
+        .processWakePayload(rawData)
+        .then((result) => {
+          if (result.status === 'displayed' || result.status === 'dismissed') {
+            void queryClient.invalidateQueries({ queryKey: ['pulse-feed'] });
+            void queryClient.invalidateQueries({ queryKey: ['pulse-objectives'] });
+          }
+        })
+        .catch(() => undefined);
+    });
+
+    const responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = (response?.notification?.request?.content?.data ?? {}) as Record<
+        string,
+        unknown
+      >;
+      const actionId = response?.actionIdentifier;
+      const accountKey =
+        typeof data.accountKey === 'string' && data.accountKey
+          ? data.accountKey
+          : activeAccountKey ?? '';
+      if (!actionId || !accountKey) return;
+      void pushService
+        .handleNotificationAction({
+          actionId,
+          accountKey,
+          eventId: typeof data.eventId === 'string' ? data.eventId : null,
+          pulseId: typeof data.pulseId === 'string' ? data.pulseId : null,
+          initiativeId: typeof data.initiativeId === 'string' ? data.initiativeId : null,
+          userText: typeof response.userText === 'string' ? response.userText : null,
+        })
+        .then((res) => {
+          if (res.status === 'decided') {
+            void queryClient.invalidateQueries({ queryKey: ['pulse-feed'] });
+          } else if (res.status === 'replied') {
+            void queryClient.invalidateQueries({ queryKey: ['pulse-conversation'] });
+          }
+        })
+        .catch(() => undefined);
+    });
+
+    return () => {
+      receivedSub?.remove?.();
+      responseSub?.remove?.();
+    };
+  }, [activeAccountKey, pushService, queryClient]);
+
+  // Initialize push notification channels & direct SSE stream when active account changes
+  useEffect(() => {
+    if (!activeAccount || !activeClient) {
+      pushService.stopAllDirectStreams();
+      return undefined;
+    }
+
+    void pushService.initializeChannels(activeAccount).catch(() => undefined);
+    if (activeAccount.pushMode === 'direct_sse') {
+      pushService.startDirectStream(activeAccount, activeClient, {
+        onEvent: handleDirectStreamEvent,
+      });
+    } else {
+      pushService.stopDirectStream(activeAccount.accountKey);
+    }
+
+    return () => {
+      pushService.stopDirectStream(activeAccount.accountKey);
+    };
+  }, [activeAccount, activeClient, handleDirectStreamEvent, pushService]);
+
+  const pulsesQuery = useQuery({
+    queryKey: ['pulses', activeAccountKey],
+    enabled: Boolean(activeClient && activeAccountKey),
+    queryFn: () => activeClient!.listPulses(),
+  });
+
+  const fallbackPulse = useMemo(
+    () => createFallbackPulse(t('studio.defaultFallbackRole')),
+    [t],
+  );
+  const pulses = pulsesQuery.data && pulsesQuery.data.length > 0 ? pulsesQuery.data : [fallbackPulse];
+  const activePulse = useMemo(() => {
+    if (selectedPulseId) {
+      const found = pulses.find((item) => item.pulse_id === selectedPulseId);
+      if (found) return found;
+    }
+    return pulses.find((item) => item.is_primary) ?? pulses[0];
+  }, [pulses, selectedPulseId]);
+
+  const feedQuery = useQuery({
+    queryKey: ['pulse-feed', activeAccountKey, activePulse.pulse_id],
+    enabled: Boolean(activeClient && activeAccountKey),
+    queryFn: () => activeClient!.listFeed({ limit: 30 }),
+  });
+
+  const compatQuery = useQuery({
+    queryKey: ['mobile-compat', activeAccountKey],
+    enabled: Boolean(activeClient && activeAccountKey),
+    queryFn: () => activeClient!.getCompatibility(),
+  });
+
+  const conversationQuery = useQuery({
+    queryKey: ['pulse-conversation', activeAccountKey, activePulse.primary_conversation_id],
+    enabled: Boolean(activeClient && activeAccountKey && activePulse.primary_conversation_id),
+    queryFn: () => activeClient!.getConversation(activePulse.primary_conversation_id!),
+  });
+
+  const objectivesQuery = useQuery({
+    queryKey: ['pulse-objectives', activeAccountKey, activePulse.pulse_id],
+    enabled: Boolean(activeClient && activeAccountKey && activeSheet === 'objectives'),
+    queryFn: () => activeClient!.listObjectives({ pulse_id: activePulse.pulse_id }),
+  });
+
+  const discordStateQuery = useQuery({
+    queryKey: ['discord-state', activeAccountKey],
+    enabled: Boolean(activeClient && activeAccountKey && activeSheet === 'discord'),
+    queryFn: () => activeClient!.getDiscordState(),
+  });
+
+  const discordRoutesQuery = useQuery({
+    queryKey: ['discord-routes', activeAccountKey],
+    enabled: Boolean(activeClient && activeAccountKey && activeSheet === 'discord'),
+    queryFn: () => activeClient!.listDiscordPulseRoutes(),
+  });
+
+  const handleOpenVoice = async () => {
+    setVoiceCaption('');
+    setVoiceState('listening');
+    setVoiceAudioLevel(0.2);
+    voiceOpenRef.current = true;
+    setVoiceOpen(true);
+
+    if (!activeClient) return;
+
+    let conversationId = activePulse.primary_conversation_id;
+    if (!conversationId) {
+      try {
+        const ensured = await activeClient.ensurePulseConversation(activePulse.pulse_id);
+        conversationId = ensured.conversation_id;
+        if (activeAccount) {
+          pushService.cachePulseConversationId(
+            activeAccount.accountKey,
+            activePulse.pulse_id,
+            conversationId,
+          );
+        }
+        void pulsesQuery.refetch();
+      } catch {
+        return;
+      }
+    }
+
+    if (!conversationId || !voiceOpenRef.current) return;
+
+    const socket = new LiveVoiceSocket({
+      client: activeClient,
+      conversationId,
+      handlers: {
+        onSttProcessing: () => setVoiceState('thinking'),
+        onSttTranscript: (ev) => {
+          setVoiceCaption(ev.text);
+          setVoiceState('thinking');
+        },
+        onTtsChunk: (ev) => {
+          setVoiceState('speaking');
+          setVoiceAudioLevel(0.65);
+          if (ev.text) setVoiceCaption(ev.text);
+        },
+        onAudioClear: () => {
+          setVoiceState('listening');
+          setVoiceAudioLevel(0.18);
+        },
+      },
+    });
+    voiceSocketRef.current = socket;
+    void socket.connect().catch(() => undefined);
+  };
+
+  const handleCloseVoice = () => {
+    voiceOpenRef.current = false;
+    voiceSocketRef.current?.disconnect();
+    voiceSocketRef.current = null;
+    setVoiceOpen(false);
+  };
+
+  const handleDiscussInitiative = (initiative: PulseInitiative) => {
+    setChatDraftSeed(t('feed.discussSeed', { title: initiative.title }));
+    setActiveTab('chat');
+  };
+
+  const handleStarterPrompt = (prompt: string) => {
+    setChatDraftSeed(prompt);
+    setActiveTab('chat');
+  };
+
+  const handlePushConfigChanged = async (
+    nextMode: PushMode,
+    nextUrgency: PushUrgencyPolicy,
+    endpointUrl?: string | null,
+  ) => {
+    if (!activeAccount || !activeClient) return;
+    await pushService.configurePushMode({
+      account: activeAccount,
+      client: activeClient,
+      pushMode: nextMode,
+      pushUrgencyPolicy: nextUrgency,
+      pushEndpointUrl: endpointUrl,
+      onServerIdHashUpdated: (accountKey, serverIdHash) => {
+        updateAccount(accountKey, { serverIdHash });
+      },
+      onDirectStreamEvent: handleDirectStreamEvent,
+    });
+    updateAccount(activeAccount.accountKey, {
+      pushMode: nextMode,
+      pushUrgencyPolicy: nextUrgency,
+    });
+  };
+
+  if (!activeAccount || addingAccount || Boolean(deepLinkUrl)) {
+    return (
+      <>
+        <StatusBar barStyle={resolvedScheme === 'dark' ? 'light-content' : 'dark-content'} />
+        <OnboardingConnectScreen
+          initialQrPayload={deepLinkUrl}
+          onCancel={activeAccount ? () => {
+            setAddingAccount(false);
+            onClearDeepLink();
+          } : undefined}
+          onConnected={() => {
+            setAddingAccount(false);
+            onClearDeepLink();
+            setActiveTab('chat');
+          }}
+        />
+      </>
+    );
+  }
+
+  const initiatives = feedQuery.data?.items ?? [];
+  const pendingCount = initiatives.filter(
+    (item) => item.state === 'awaiting_approval' || item.state === 'ready',
+  ).length;
+
+  return (
+    <View style={[styles.shell, { backgroundColor: tokens.colors.background }]}>
+      <StatusBar barStyle={resolvedScheme === 'dark' ? 'light-content' : 'dark-content'} />
+
+      <View style={styles.body}>
+        {activeTab === 'feed' ? (
+          <PulseFeedScreen
+            activePulse={activePulse}
+            initiatives={initiatives}
+            client={activeClient}
+            userName={activeAccount.displayName}
+            currentVersion={CURRENT_APK_VERSION}
+            compatibility={compatQuery.data ?? null}
+            onDecisionCompleted={() => {
+              void feedQuery.refetch();
+            }}
+            onDiscussInitiative={handleDiscussInitiative}
+            onStarterPrompt={handleStarterPrompt}
+          />
+        ) : null}
+
+        {activeTab === 'chat' ? (
+          <PulseChatScreen
+            key={activePulse.pulse_id}
+            activePulse={activePulse}
+            conversationId={activePulse.primary_conversation_id}
+            activityCursor={conversationQuery.data?.activity_cursor ?? null}
+            messages={conversationQuery.data?.messages ?? []}
+            turns={conversationQuery.data?.turns ?? []}
+            client={activeClient}
+            pulses={pulses}
+            initialDraft={chatDraftSeed}
+            onMessageSent={(_text, conversationId) => {
+              setChatDraftSeed('');
+              pushService.cachePulseConversationId(
+                activeAccount.accountKey,
+                activePulse.pulse_id,
+                conversationId,
+              );
+              void conversationQuery.refetch();
+            }}
+            onTurnCompleted={() => {
+              void queryClient.invalidateQueries({
+                queryKey: ['pulse-conversation', activeAccountKey],
+              });
+              void conversationQuery.refetch();
+            }}
+            onOpenVoice={() => void handleOpenVoice()}
+            onOpenHub={() => setActiveTab('hub')}
+            onSelectPulse={(pulseId) => setSelectedPulseId(pulseId)}
+          />
+        ) : null}
+
+        {activeTab === 'hub' ? (
+          <PulseHubScreen
+            pulses={pulses}
+            activePulseId={activePulse.pulse_id}
+            client={activeClient}
+            responseLanguage={activeAccount.preferredLanguage}
+            onSelectPulse={(pulseId) => setSelectedPulseId(pulseId)}
+            onPulseCreated={() => {
+              void pulsesQuery.refetch();
+            }}
+            onResponseLanguageChange={(lang) => {
+              updateAccount(activeAccount.accountKey, { preferredLanguage: lang });
+            }}
+            onOpenStudio={() => setActiveSheet('studio')}
+            onOpenObjectives={() => setActiveSheet('objectives')}
+            onOpenDiscord={() => setActiveSheet('discord')}
+            onOpenAccounts={() => setActiveSheet('accounts')}
+          />
+        ) : null}
+      </View>
+
+      <FloatingBottomDock
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        pendingCount={pendingCount}
+        voiceActive={voiceOpen}
+      />
+
+      {/* Full-Screen Voice Stage Modal */}
+      <Modal visible={voiceOpen} animationType="fade" onRequestClose={handleCloseVoice}>
+        <VoiceStageScreen
+          activePulse={activePulse}
+          voiceState={voiceState}
+          audioLevel={voiceAudioLevel}
+          captionText={voiceCaption}
+          liveVoiceSocket={voiceSocketRef.current}
+          onClose={handleCloseVoice}
+        />
+      </Modal>
+
+      {/* Pulse Studio Sheet */}
+      <Modal
+        visible={activeSheet === 'studio'}
+        animationType="slide"
+        onRequestClose={() => setActiveSheet('none')}
+      >
+        <PulseStudioSheet
+          pulse={activePulse}
+          client={activeClient}
+          onSaved={() => {
+            void pulsesQuery.refetch();
+          }}
+          onClose={() => setActiveSheet('none')}
+        />
+      </Modal>
+
+      {/* Objectives Sheet */}
+      <Modal
+        visible={activeSheet === 'objectives'}
+        animationType="slide"
+        onRequestClose={() => setActiveSheet('none')}
+      >
+        <ObjectivesSheet
+          pulseId={activePulse.pulse_id}
+          objectives={objectivesQuery.data ?? []}
+          client={activeClient}
+          onObjectivesChanged={() => {
+            void objectivesQuery.refetch();
+          }}
+          onClose={() => setActiveSheet('none')}
+        />
+      </Modal>
+
+      {/* Discord & Push Sheet */}
+      <Modal
+        visible={activeSheet === 'discord'}
+        animationType="slide"
+        onRequestClose={() => setActiveSheet('none')}
+      >
+        <DiscordMobileSheet
+          discordState={discordStateQuery.data ?? DEFAULT_DISCORD_STATE}
+          routes={discordRoutesQuery.data ?? []}
+          pushMode={activeAccount.pushMode}
+          pushUrgencyPolicy={activeAccount.pushUrgencyPolicy}
+          client={activeClient}
+          onPushConfigChanged={handlePushConfigChanged}
+          onClose={() => setActiveSheet('none')}
+        />
+      </Modal>
+
+      {/* Account Switcher Sheet */}
+      <Modal
+        visible={activeSheet === 'accounts'}
+        animationType="slide"
+        onRequestClose={() => setActiveSheet('none')}
+      >
+        <AccountSwitcherSheet
+          onAddAccount={() => {
+            setActiveSheet('none');
+            setAddingAccount(true);
+          }}
+          onSwitched={() => {
+            setSelectedPulseId(null);
+            setActiveTab('chat');
+          }}
+          onClose={() => setActiveSheet('none')}
+        />
+      </Modal>
+    </View>
+  );
+}
+
+export default function App(): React.ReactElement {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: 1,
+            staleTime: 15_000,
+          },
+        },
+      }),
+  );
+  const [deepLinkUrl, setDeepLinkUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void Linking.getInitialURL()
+      .then((initial) => {
+        if (active && isSupportedDeepLink(initial)) {
+          setDeepLinkUrl(initial);
+        }
+      })
+      .catch(() => undefined);
+
+    const sub = Linking.addEventListener('url', ({ url }: { url: string }) => {
+      if (isSupportedDeepLink(url)) {
+        setDeepLinkUrl(url);
+      }
+    });
+
+    return () => {
+      active = false;
+      sub?.remove?.();
+    };
+  }, []);
+
+  return (
+    <SafeAreaProvider>
+      <GestureHandlerRootView style={styles.root}>
+        <QueryClientProvider client={queryClient}>
+          <I18nProvider>
+            <ThemeProvider>
+              <AccountsProvider queryClient={queryClient}>
+                <PulseShell
+                  deepLinkUrl={deepLinkUrl}
+                  onClearDeepLink={() => setDeepLinkUrl(null)}
+                />
+              </AccountsProvider>
+            </ThemeProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      </GestureHandlerRootView>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  shell: {
+    flex: 1,
+  },
+  body: {
+    flex: 1,
+  },
+});

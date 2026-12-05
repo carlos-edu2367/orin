@@ -41,3 +41,9 @@ data/retrieval/
 packaging/vendor/ripgrep/rg
 packaging/vendor/ripgrep/rg.exe
 packaging/vendor/ripgrep/.version
+
+# Mobile Android Expo build artifacts
+mobile/node_modules/
+mobile/android/
+mobile/.expo/
+mobile/dist/

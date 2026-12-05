@@ -961,7 +961,7 @@ describe('ChatPage', () => {
     renderChat()
 
     expect(await screen.findByRole('log')).toHaveAttribute('aria-live', 'polite')
-    expect(await screen.findByRole('button', { name: 'Copiar resposta' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Copy reply' })).toBeInTheDocument()
     expect(screen.getAllByText('Execução cancelada')).toHaveLength(1)
   })
 
@@ -1006,7 +1006,7 @@ describe('ChatPage', () => {
 
     renderChat()
 
-    const shimmer = await screen.findByText('Pensando…')
+    const shimmer = await screen.findByText('Thinking…')
     expect(shimmer).toHaveClass('agent-pulse__label--shimmer')
 
     emitEvents()

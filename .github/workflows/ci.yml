@@ -37,11 +37,23 @@ jobs:
           import json, re, tomllib
           v_desktop = json.load(open("desktop/package.json"))["version"]
           v_py = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          uv_lock = tomllib.load(open("uv.lock", "rb"))
+          v_uv = next(p["version"] for p in uv_lock.get("package", []) if p.get("name") == "agentos")
           v_mod = re.search(r"__version__ = \"([^\"]+)\"", open("src/agentos/version.py").read()).group(1)
           v_fe = json.load(open("frontend/package.json"))["version"]
-          versions = {"desktop/package.json": v_desktop, "pyproject.toml": v_py, "src/agentos/version.py": v_mod, "frontend/package.json": v_fe}
+          v_mob = json.load(open("mobile/package.json"))["version"]
+          v_app = json.load(open("mobile/app.json"))["expo"]["version"]
+          versions = {
+              "desktop/package.json": v_desktop,
+              "pyproject.toml": v_py,
+              "uv.lock": v_uv,
+              "src/agentos/version.py": v_mod,
+              "frontend/package.json": v_fe,
+              "mobile/package.json": v_mob,
+              "mobile/app.json": v_app,
+          }
           assert len(set(versions.values())) == 1, f"Version mismatch across manifests: {versions}"
-          print("Versions aligned:", v_desktop)
+          print("Versions aligned:", v_mod)
           '
       - name: Run Python suite
         run: uv run pytest -q --tb=short -n auto -m "not timing" --junitxml=pytest-report.xml
@@ -106,3 +118,21 @@ jobs:
         run: node --check desktop/electron/main.cjs
       - name: Run Electron unit tests
         run: npm --prefix desktop test
+
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+      - name: Typecheck
+        run: npm --prefix mobile run typecheck
+      - name: Lint
+        run: npm --prefix mobile run lint
+      - name: Run mobile tests
+        run: npm --prefix mobile test

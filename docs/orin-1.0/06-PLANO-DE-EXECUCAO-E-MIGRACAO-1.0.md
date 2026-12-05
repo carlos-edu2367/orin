@@ -74,6 +74,7 @@ Para manter o repositório sempre verde, testável e revisável (seguindo o proc
 - **Critério de Pronto:** Aprovar uma iniciativa em um canal atualiza instantaneamente os demais sem duplicar alertas.
 
 ### Onda 6 — App Mobile Android (`mobile/` APK) e Release Engineering `1.0.0`
+- **Plano tático aprovado & concluído:** [onda-6-mobile-apk-pulse-chat-e-release-1.0.md](plans/onda-6-mobile-apk-pulse-chat-e-release-1.0.md) (`VEREDICT: APPROVED`)
 - **Escopo:**
   - Criação do workspace `mobile/` (React Native + Expo Prebuild + `@shopify/react-native-skia` + `Reanimated` v3).
   - Shaders SkSL de Liquid Glass e `<PulseAvatarSkia />` (Orbs + Mascotes a 60/120fps).
