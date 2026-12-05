@@ -779,6 +779,7 @@ async def test_session_watch_coordinator_debounced_progress_buttons_interaction_
         chat_store.finish(code_turn)
 
         await bridge.watch_coordinator.tick()
+        await bridge.wait_background_tasks(user_id=user_id, timeout=10.0)
         updated_watch = discord_store.get_watch(watch.watch_id)
         assert updated_watch is not None
         assert updated_watch.status == "completed"

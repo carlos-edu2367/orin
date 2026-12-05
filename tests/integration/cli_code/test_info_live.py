@@ -43,7 +43,7 @@ def test_stopping_a_background_run_cancels_its_turn(orin_runtime: LiveRuntime) -
     from agentos.cli_code.sessions import SessionIndex
 
     workspace = orin_runtime.workspace("background-stop")
-    run_id = orin_code(orin_runtime, workspace, "-p", "[[slow]]", "--bg", *MODEL).stdout.strip()
+    run_id = orin_code(orin_runtime, workspace, "-p", "[[slow:240]]", "--bg", *MODEL).stdout.strip()
     record = json.loads((orin_runtime.paths.data / "cli-background" / f"{run_id}.json").read_text(encoding="utf-8"))
     deadline = time.monotonic() + 60
     session = None
