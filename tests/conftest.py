@@ -30,6 +30,43 @@ def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     pm._importconftest = _safe_importconftest  # type: ignore[method-assign]
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Optionally partition collected tests deterministically by file via ORIN_PYTEST_SHARD=<1-based>/<total>."""
+    raw_shard = os.environ.get("ORIN_PYTEST_SHARD", "").strip()
+    if not raw_shard:
+        return
+    shard_str, sep, total_str = raw_shard.partition("/")
+    if not sep:
+        raise pytest.UsageError(f"Invalid ORIN_PYTEST_SHARD={raw_shard!r}; expected '<index>/<total>'.")
+    try:
+        shard = int(shard_str)
+        total = int(total_str)
+    except ValueError as exc:
+        raise pytest.UsageError(f"Invalid ORIN_PYTEST_SHARD={raw_shard!r}; expected integers.") from exc
+    if total < 1 or not (1 <= shard <= total):
+        raise pytest.UsageError(f"Invalid ORIN_PYTEST_SHARD={raw_shard!r}; index must be in 1..{total}.")
+    if total == 1:
+        return
+
+    file_indices: dict[str, int] = {}
+    selected: list[pytest.Item] = []
+    deselected: list[pytest.Item] = []
+    for item in items:
+        key = str(item.path)
+        file_idx = file_indices.get(key)
+        if file_idx is None:
+            file_idx = len(file_indices)
+            file_indices[key] = file_idx
+        if file_idx % total == shard - 1:
+            selected.append(item)
+        else:
+            deselected.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings_dirs(
     request: pytest.FixtureRequest,

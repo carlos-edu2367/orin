@@ -180,6 +180,7 @@ def test_no_budget_and_no_default_leaves_no_bookkeeping(tmp_path: Path, agents_s
     assert session._usage_budgets.get(str(outcome.payload["agent_id"])) is None
 
 
+@pytest.mark.timing
 def test_time_budget_trips_from_a_timer_even_without_usage(tmp_path: Path, agents_store) -> None:
     release = threading.Event()
 
@@ -192,7 +193,7 @@ def test_time_budget_trips_from_a_timer_even_without_usage(tmp_path: Path, agent
             return iter(_text_batch("tarde demais"))
 
     session = _session(tmp_path, agents_store, _Hangs())  # type: ignore[arg-type]
-    started = session._run_subagent("general", "Lento", budget={"max_seconds": 0.3}, run_in_background=True)
+    started = session._run_subagent("general", "Lento", budget={"max_seconds": 0.6}, run_in_background=True)
     entry = BACKGROUND_AGENTS.get(TURN["conversation_id"], str(started.payload["agent_id"]))
     budget_seen = threading.Event()
 
@@ -204,8 +205,10 @@ def test_time_budget_trips_from_a_timer_even_without_usage(tmp_path: Path, agent
                 if budget.cancel.wait(timeout=0.1):
                     budget_seen.set()
                     return
+            elif entry.future.done():
+                return
             else:
-                time.sleep(0.05)
+                time.sleep(0.02)
 
     thread = threading.Thread(target=watch, daemon=True)
     thread.start()

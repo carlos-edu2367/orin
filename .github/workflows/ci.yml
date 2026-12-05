@@ -11,10 +11,26 @@ permissions:
 
 jobs:
   backend:
+    name: backend (${{ matrix.os }} ${{ matrix.shard }}/${{ matrix.shard_total }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            shard: 1
+            shard_total: 1
+          - os: windows-latest
+            shard: 1
+            shard_total: 4
+          - os: windows-latest
+            shard: 2
+            shard_total: 4
+          - os: windows-latest
+            shard: 3
+            shard_total: 4
+          - os: windows-latest
+            shard: 4
+            shard_total: 4
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,10 +43,20 @@ jobs:
       - name: Install Python test runner
         run: uv sync --frozen --all-groups
       - name: Ruff baseline lint check
+        if: matrix.shard == 1
         run: uv run python scripts/check_ruff_baseline.py
+      - name: Cache Playwright browsers (Windows)
+        if: runner.os == 'Windows'
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
       - name: Install Chromium for Python browser tests
+        if: runner.os != 'Windows' || steps.playwright-cache.outputs.cache-hit != 'true'
         run: uv run playwright install --with-deps chromium
       - name: Verify version alignment across manifests
+        if: matrix.shard == 1
         shell: bash
         run: |
           python3 -c '
@@ -56,8 +82,11 @@ jobs:
           print("Versions aligned:", v_mod)
           '
       - name: Run Python suite
+        env:
+          ORIN_PYTEST_SHARD: ${{ matrix.shard }}/${{ matrix.shard_total }}
         run: uv run pytest -q --tb=short -n auto -m "not timing" --junitxml=pytest-report.xml
       - name: Run wall-clock tests serially
+        if: matrix.shard == 1
         run: uv run pytest -q --tb=short -m timing
       - name: Verify executed test floor
         run: uv run python scripts/check_test_floor.py --junit-xml pytest-report.xml
