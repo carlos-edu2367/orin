@@ -303,6 +303,7 @@ jobs:
           set -euo pipefail
           export JAVA_HOME="${JAVA_HOME_17_X64:-$JAVA_HOME}"
           export PATH="$JAVA_HOME/bin:$PATH"
+          export NODE_ENV=production
           export ORIN_ANDROID_KEYSTORE_PATH
           export ORIN_ANDROID_KEYSTORE_PASSWORD
           export ORIN_ANDROID_KEY_ALIAS
