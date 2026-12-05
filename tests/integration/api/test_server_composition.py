@@ -69,7 +69,12 @@ def test_local_mode_composition_is_unchanged(tmp_path, monkeypatch):
     engine = create_local_engine(f"sqlite:///{tmp_path / 'orin.db'}")
     upgrade(engine)
     services = compose_production_services(engine, localhost_trust_enabled=True)
-    assert services.accounts is None
+    # Local desktop mode composes AccountServices + RemoteAccessManager for optional mobile pairing,
+    # while keeping local loopback trust and desktop capabilities intact.
+    assert services.accounts is not None
+    assert services.remote_access is not None
+    assert services.security is not services.accounts.sessions
+    assert services.capabilities.user_admin is False
     assert services.capabilities.shell is True
     assert getattr(services.security, "requires_loopback_client", False) is True
     reset_cached_paths()
