@@ -20,10 +20,18 @@ from .profile import RuntimeProfile
 
 
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$")
+_SHA256_HEX = re.compile(r"^[A-Fa-f0-9]{64}$")
 _REPOSITORY = os.environ.get("ORIN_RELEASE_REPOSITORY", "carlos-edu2367/orin")
 _LATEST_RELEASE_CACHE_TTL_SECONDS = 300.0
 _LATEST_RELEASE_CACHE_LOCK = threading.Lock()
 _LATEST_RELEASE_CACHE: dict[str, Any] = {
+    "fn": None,
+    "expires_at": 0.0,
+    "value": None,
+    "has_value": False,
+}
+_ANDROID_APK_CACHE_LOCK = threading.Lock()
+_ANDROID_APK_CACHE: dict[str, Any] = {
     "fn": None,
     "expires_at": 0.0,
     "value": None,
@@ -94,6 +102,92 @@ def clear_latest_release_cache() -> None:
         _LATEST_RELEASE_CACHE["expires_at"] = 0.0
         _LATEST_RELEASE_CACHE["value"] = None
         _LATEST_RELEASE_CACHE["has_value"] = False
+    clear_android_apk_cache()
+
+
+def release_repository() -> str:
+    return (os.environ.get("ORIN_RELEASE_REPOSITORY") or "").strip() or _REPOSITORY
+
+
+def default_android_apk_urls(version: str | None = None) -> tuple[str, str]:
+    """Return ``(direct_apk_download_url, releases_page_url)`` for the official GitHub repo."""
+    from agentos.version import __version__
+
+    repo = release_repository()
+    raw_ver = (version or __version__ or "1.0.0").strip().lstrip("v")
+    safe_ver = raw_ver if _VERSION.fullmatch(raw_ver) else "1.0.0"
+    apk_url = f"https://github.com/{repo}/releases/download/v{safe_ver}/orin-pulse-v{safe_ver}-universal.apk"
+    releases_url = f"https://github.com/{repo}/releases/latest"
+    return apk_url, releases_url
+
+
+def clear_android_apk_cache() -> None:
+    with _ANDROID_APK_CACHE_LOCK:
+        _ANDROID_APK_CACHE["fn"] = None
+        _ANDROID_APK_CACHE["expires_at"] = 0.0
+        _ANDROID_APK_CACHE["value"] = None
+        _ANDROID_APK_CACHE["has_value"] = False
+
+
+def _fetch_android_apk_release() -> dict[str, str | None] | None:
+    """Resolve the signed Android APK metadata from the official Ed25519-verified release.json."""
+    from urllib.request import urlopen as _urlopen
+    from .updater import UpdateError, Updater
+
+    def _short_timeout_opener(req: Any, timeout: float = 4.0) -> Any:
+        return _urlopen(req, timeout=min(float(timeout), 4.0))
+
+    try:
+        updater = Updater(
+            versions_root=Path("."),
+            current_version="0.0.0",
+            opener=_short_timeout_opener,
+        )
+        manifest = updater.check_manifest("latest")
+    except (UpdateError, OSError, URLError, TimeoutError, ValueError, json.JSONDecodeError):
+        return None
+
+    version = str(manifest.get("version") or "").strip()
+    if _VERSION.fullmatch(version) is None:
+        return None
+    platforms = manifest.get("platforms")
+    android = platforms.get("android-apk") if isinstance(platforms, dict) else None
+    if not isinstance(android, dict):
+        return None
+    entry = android.get("universal") or android.get("arm64-v8a")
+    if not isinstance(entry, dict):
+        return None
+    apk_url = str(entry.get("apk_url") or "").strip()
+    apk_sha = str(entry.get("apk_sha256") or "").strip().lower()
+    if not apk_url.startswith("https://") or _SHA256_HEX.fullmatch(apk_sha) is None:
+        return None
+    return {
+        "version": version,
+        "apk_url": apk_url,
+        "sha256": apk_sha,
+    }
+
+
+def read_android_apk_release(*, refresh: bool = False) -> dict[str, str | None] | None:
+    """Cached lookup of the latest signed Android APK from release.json."""
+    fn = _fetch_android_apk_release
+    now = time.monotonic()
+    if not refresh:
+        with _ANDROID_APK_CACHE_LOCK:
+            if (
+                _ANDROID_APK_CACHE["has_value"]
+                and _ANDROID_APK_CACHE["fn"] is fn
+                and now < float(_ANDROID_APK_CACHE["expires_at"])
+            ):
+                cached = _ANDROID_APK_CACHE["value"]
+                return dict(cached) if isinstance(cached, dict) else None
+    resolved = fn()
+    with _ANDROID_APK_CACHE_LOCK:
+        _ANDROID_APK_CACHE["fn"] = fn
+        _ANDROID_APK_CACHE["expires_at"] = time.monotonic() + _LATEST_RELEASE_CACHE_TTL_SECONDS
+        _ANDROID_APK_CACHE["value"] = dict(resolved) if isinstance(resolved, dict) else None
+        _ANDROID_APK_CACHE["has_value"] = True
+    return resolved
 
 
 def _cached_latest_release(*, refresh: bool = False) -> dict[str, str] | None:
@@ -242,9 +336,13 @@ def remove_installed_version(version: str, profile: RuntimeProfile | None = None
 
 
 __all__ = [
+    "clear_android_apk_cache",
     "clear_latest_release_cache",
+    "default_android_apk_urls",
     "installation_root",
+    "read_android_apk_release",
     "read_installation_status",
+    "release_repository",
     "remove_installed_version",
     "start_update",
 ]

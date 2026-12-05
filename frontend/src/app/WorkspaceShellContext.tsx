@@ -45,6 +45,7 @@ export type WorkspaceShellSlots = {
   hideVoiceButton?: boolean
   shellClassName?: string
   hasPortalHeaderCenter?: boolean
+  hasPortalPinnedBar?: boolean
 }
 
 export type WorkspaceShellPortalHosts = {

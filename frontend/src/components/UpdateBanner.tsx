@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { createBrowserApiClient } from '../api/client'
-import type { UpdateAttempt, UpdateJobStatus } from '../api/updateJob'
+import { createBrowserApiClient, type ApiClient } from '../api/client'
+import { getInstallationStatus, type InstallationStatus } from '../api/installation'
+import { applyPreparedUpdate, type UpdateAttempt, type UpdateJobStatus } from '../api/updateJob'
+import { useSession } from '../app/useSession'
 import { formatMegabytes, useUpdateJob } from '../features/updates/useUpdateJob'
 import { useI18n } from '../i18n'
 
@@ -10,12 +12,13 @@ export type DesktopUpdate = {
 }
 
 const DISMISSED_KEY = 'orin.update.dismissed-attempt'
+const DISMISSED_SERVER_KEY = 'orin.update.dismissed-server-release'
 
-function readDismissed(): string | null {
-  try { return window.localStorage.getItem(DISMISSED_KEY) } catch { return null }
+function readStorage(key: string): string | null {
+  try { return window.localStorage.getItem(key) } catch { return null }
 }
-function rememberDismissed(value: string): void {
-  try { window.localStorage.setItem(DISMISSED_KEY, value) } catch { /* a private window just shows it again */ }
+function writeStorage(key: string, value: string): void {
+  try { window.localStorage.setItem(key, value) } catch { /* a private window just shows it again */ }
 }
 
 /** What the last activation did, worth telling once: it undid itself, failed, or worked. */
@@ -29,20 +32,53 @@ function attemptNotice(status: UpdateJobStatus | null, dismissed: string | null)
   return null
 }
 
+/** Poll /healthz after triggering a web out-of-process restart and reload once the new runtime is back. */
+export function scheduleReloadAfterRestart(): () => void {
+  let cancelled = false
+  let pollTimer: number | null = null
+  const startTimer = window.setTimeout(() => {
+    const check = async () => {
+      if (cancelled) return
+      try {
+        const res = await fetch('/healthz', { cache: 'no-store' })
+        if (!cancelled && res.ok) {
+          window.location.reload()
+          return
+        }
+      } catch {
+        // Still restarting
+      }
+      if (!cancelled) {
+        pollTimer = window.setTimeout(() => void check(), 2000)
+      }
+    }
+    void check()
+  }, 3500)
+  return () => {
+    cancelled = true
+    window.clearTimeout(startTimer)
+    if (pollTimer !== null) window.clearTimeout(pollTimer)
+  }
+}
+
 /**
- * The desktop update flow: learn that a release exists, download it in the
- * background (Orin keeps working), then offer one button to restart onto it.
- * Everything risky (verification, the switch, the automatic rollback) happens
- * in the backend and the CLI; this only reports it.
+ * Unified update banner for Desktop Electron, local Web app, and Server admins:
+ * - Desktop & local Web: discover a release, download in the background, and restart onto it.
+ * - Server admins: notify when a newer release is available with link and upgrade hint.
  */
-export function UpdateBanner() {
+export function UpdateBanner({ client: providedClient }: { client?: ApiClient } = {}) {
   const { t } = useI18n()
+  const session = useSession()
   const desktop = typeof window !== 'undefined' ? window.orinDesktop : undefined
-  const [client] = useState(() => createBrowserApiClient())
+  const canSelfUpdate = Boolean(desktop) || session.capabilities.ui_updater
+  const canShowServerNotice = !desktop && !session.capabilities.ui_updater && session.isAdmin
+  const [client] = useState(() => providedClient ?? createBrowserApiClient())
   const [announced, setAnnounced] = useState<{ currentVersion: string; latestVersion: string } | null>(null)
+  const [serverInstall, setServerInstall] = useState<InstallationStatus | null>(null)
   const [restarting, setRestarting] = useState<'idle' | 'restarting' | 'failed'>('idle')
-  const [dismissed, setDismissed] = useState<string | null>(readDismissed)
-  const { status, start, requestFailed } = useUpdateJob(client, desktop !== undefined)
+  const [dismissed, setDismissed] = useState<string | null>(() => readStorage(DISMISSED_KEY))
+  const [dismissedServer, setDismissedServer] = useState<string | null>(() => readStorage(DISMISSED_SERVER_KEY))
+  const { status, start, requestFailed } = useUpdateJob(client, canSelfUpdate)
 
   useEffect(() => {
     if (!desktop) return undefined
@@ -52,13 +88,89 @@ export function UpdateBanner() {
     })
   }, [desktop])
 
-  if (!desktop) return null
+  // Web mode (local or server admin): query /v1/installation/status once on mount.
+  useEffect(() => {
+    if (desktop || (!canSelfUpdate && !canShowServerNotice)) return undefined
+    const controller = new AbortController()
+    void getInstallationStatus(client, controller.signal)
+      .then((info) => {
+        if (controller.signal.aborted) return
+        if (canSelfUpdate) {
+          if (info.installation_kind === 'installed' && info.update_available && info.latest_release) {
+            setAnnounced({
+              currentVersion: info.current_version,
+              latestVersion: info.latest_release.version,
+            })
+          }
+        } else if (canShowServerNotice && info.update_available && info.latest_release) {
+          setServerInstall(info)
+        }
+      })
+      .catch(() => {
+        // Non-critical background check
+      })
+    return () => controller.abort()
+  }, [client, desktop, canSelfUpdate, canShowServerNotice])
+
+  useEffect(() => {
+    if (desktop || restarting !== 'restarting') return undefined
+    return scheduleReloadAfterRestart()
+  }, [desktop, restarting])
+
+  if (!canSelfUpdate && !canShowServerNotice) return null
 
   async function restart() {
     if (restarting === 'restarting') return
     setRestarting('restarting')
-    const started = await window.orinDesktop?.applyUpdate?.()
-    if (!started) setRestarting('failed')
+    if (desktop?.applyUpdate) {
+      const started = await desktop.applyUpdate()
+      if (!started) setRestarting('failed')
+      return
+    }
+    try {
+      const result = await applyPreparedUpdate(client)
+      if (!result.scheduled) setRestarting('failed')
+    } catch {
+      setRestarting('failed')
+    }
+  }
+
+  // Server admin notification banner (immutable container or systemd VPS)
+  if (canShowServerNotice) {
+    const latest = serverInstall?.latest_release
+    if (!serverInstall?.update_available || !latest || dismissedServer === latest.version) {
+      return null
+    }
+    return (
+      <Banner
+        eyebrow={t('settings.privacyServer.installationTitle')}
+        title={t('common.updateBanner.available', { version: latest.version })}
+        hint={t('common.updateBanner.serverHint')}
+        action={
+          <div className="update-banner__actions">
+            <a
+              className="button button--primary"
+              href={latest.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t('common.updateBanner.viewRelease')}
+            </a>
+            <button
+              className="button button--quiet"
+              type="button"
+              aria-label={t('common.updateBanner.dismiss')}
+              onClick={() => {
+                writeStorage(DISMISSED_SERVER_KEY, latest.version)
+                setDismissedServer(latest.version)
+              }}
+            >
+              {t('common.actions.close')}
+            </button>
+          </div>
+        }
+      />
+    )
   }
 
   const state = status?.state ?? 'idle'
@@ -70,7 +182,7 @@ export function UpdateBanner() {
       <Banner
         eyebrow={t('settings.privacyServer.installationTitle')}
         title={t('common.updateBanner.ready', { version })}
-        hint={t('common.status.loading')}
+        hint={desktop ? t('common.status.loading') : t('common.updateBanner.restartingWeb')}
       />
     )
   }
@@ -148,7 +260,7 @@ export function UpdateBanner() {
               className="button button--quiet"
               type="button"
               aria-label={t('common.updateBanner.dismiss')}
-              onClick={() => { rememberDismissed(notice.key); setDismissed(notice.key) }}
+              onClick={() => { writeStorage(DISMISSED_KEY, notice.key); setDismissed(notice.key) }}
             >
               {t('common.actions.close')}
             </button>
@@ -169,7 +281,7 @@ export function UpdateBanner() {
             className="button button--quiet"
             type="button"
             aria-label={t('common.updateBanner.dismiss')}
-            onClick={() => { rememberDismissed(notice.key); setDismissed(notice.key) }}
+            onClick={() => { writeStorage(DISMISSED_KEY, notice.key); setDismissed(notice.key) }}
           >
             {rolledBack ? t('common.actions.close') : t('common.actions.done')}
           </button>
@@ -185,7 +297,7 @@ export function UpdateBanner() {
         hint={requestFailed ? t('common.errors.generic') : t('settings.privacyServer.versionLabel', { version: announced.currentVersion })}
         action={
           <button className="button button--primary" type="button" onClick={() => void start()}>
-            {t('common.actions.continue')}
+            {t('common.updateBanner.downloadNow')}
           </button>
         }
       />
@@ -204,7 +316,7 @@ function Banner({ eyebrow, title, hint, notes, progress, progressLabel, action }
   action?: ReactNode
 }) {
   return (
-    <aside className="update-banner" role="status" aria-label={eyebrow}>
+    <aside className="update-banner" role="status" aria-label={eyebrow} data-testid="update-banner">
       <div className="update-banner__copy">
         <span className="update-banner__eyebrow">{eyebrow}</span>
         <strong>{title}</strong>

@@ -8,6 +8,7 @@ export type MobileCompatibilityInfo = {
   min_apk_version: string
   latest_apk_version: string
   apk_download_url: string | null
+  releases_page_url?: string | null
   sha256: string | null
   supported_push_modes: string[]
   server_version: string
@@ -72,6 +73,7 @@ export function parseMobileCompatibilityInfo(value: unknown): MobileCompatibilit
     min_apk_version: text(data.min_apk_version, '1.0.0'),
     latest_apk_version: text(data.latest_apk_version, '1.0.0'),
     apk_download_url: nullableText(data.apk_download_url),
+    releases_page_url: nullableText(data.releases_page_url),
     sha256: nullableText(data.sha256),
     supported_push_modes: textArray(data.supported_push_modes ?? []),
     server_version: text(data.server_version, '1.0.0'),

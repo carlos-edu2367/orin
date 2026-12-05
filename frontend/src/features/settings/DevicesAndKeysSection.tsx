@@ -155,6 +155,17 @@ export function MobileApkCompatibilityCard({ client }: { client: ApiClient }) {
               >
                 {t('settings.devicesAccess.apkDownloadButton')}
               </a>
+              {compat.releases_page_url && (
+                <a
+                  href={compat.releases_page_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="button button--quiet"
+                  data-testid="mobile-apk-releases-link"
+                >
+                  {t('settings.devicesAccess.apkReleasesLink')}
+                </a>
+              )}
             </div>
           ) : (
             <p className="devices-access__hint">{t('settings.devicesAccess.apkDownloadUnavailable')}</p>
@@ -175,6 +186,9 @@ export function MobileApkCompatibilityCard({ client }: { client: ApiClient }) {
               size={136}
               label={t('settings.devicesAccess.apkDownloadQrLabel')}
             />
+            <span className="devices-access__apk-qr-caption">
+              {t('settings.devicesAccess.apkDownloadQrCaption')}
+            </span>
           </div>
         )}
       </div>

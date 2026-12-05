@@ -132,3 +132,64 @@ def test_status_refresh_param_and_out_of_process_rollback_route(
     assert "--yes" in spawned[0]
     assert "--restart" in spawned[0]
     assert "--detach" in spawned[0]
+
+
+def test_update_apply_route_requires_prepared_release_and_spawns_detached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    security = InMemorySecurityService()
+    security.add_pat("pat-apply", AuthenticatedPrincipal("u1", "c1", frozenset({"api"})))
+
+    root = tmp_path / "versions"
+    (root / "1.0.0" / "resources" / "runtime").mkdir(parents=True)
+    fake_profile = SimpleNamespace(
+        is_development=False,
+        kind="installed",
+        version="1.0.0",
+        root=root / "1.0.0" / "resources" / "runtime",
+        launcher_command=lambda: [str(root / "1.0.0" / "resources" / "runtime" / "orin.exe")],
+    )
+    monkeypatch.setattr(gateway_module, "runtime_profile", lambda: fake_profile)
+    monkeypatch.setattr("agentos.installation.versions.installation_root", lambda _p: root)
+    monkeypatch.setattr(
+        "agentos.installation.orin_paths",
+        lambda: SimpleNamespace(data=tmp_path / "data", run=tmp_path / "run"),
+    )
+    (tmp_path / "run").mkdir(parents=True, exist_ok=True)
+
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(
+        "agentos.launcher.cli._spawn_detached_apply",
+        lambda argv, **kw: spawned.append(list(argv)) or True,
+    )
+
+    client = TestClient(create_app(ApiServices(security=security)))
+
+    # Without prepared release -> 409
+    r_none = client.post(
+        "/v1/installation/update/apply",
+        headers={"Authorization": "Bearer pat-apply", "Idempotency-Key": "ap-1"},
+    )
+    assert r_none.status_code == 409
+    assert r_none.json()["error"]["code"] == "update_not_prepared"
+    assert spawned == []
+
+    # With prepared release -> 202 and detached apply command
+    monkeypatch.setattr(
+        Updater,
+        "prepared_release",
+        lambda self: Release(
+            version="1.0.1",
+            archive_url="https://releases.orin.test/Orin-1.0.1.zip",
+            archive_sha256="b" * 64,
+        ),
+    )
+    r_ok = client.post(
+        "/v1/installation/update/apply",
+        headers={"Authorization": "Bearer pat-apply", "Idempotency-Key": "ap-2"},
+    )
+    assert r_ok.status_code == 202
+    body = r_ok.json()
+    assert body["scheduled"] is True
+    assert body["target_version"] == "1.0.1"
+    assert spawned[0][-4:] == ["update", "--apply", "--restart", "--detach"]

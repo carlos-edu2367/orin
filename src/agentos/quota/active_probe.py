@@ -45,7 +45,9 @@ logger = logging.getLogger("agentos.quota.active_probe")
 
 PROBE_TIMEOUT_SECONDS = 30.0
 CLAUDE_PROBE_MODEL = "haiku"
-AGY_PROBE_MODEL = "gemini-3.8-flash-low"
+# Kept for backwards-compatible imports; AgyUsageCommandProbe runs `/usage` without a hardcoded model
+# and falls back dynamically to the first model discovered from `agy models` if a CLI version requires `--model`.
+AGY_PROBE_MODEL: str | None = None
 
 SOURCE_CLAUDE_USAGE = "claude_usage_command"
 SOURCE_CODEX_APP_SERVER = "codex_app_server"
@@ -673,13 +675,16 @@ def parse_agy_usage(payload: Mapping[str, Any], *, observed_at: datetime) -> lis
             percent = normalize_percent((1.0 - float(remaining)) * 100.0, scale="percent")
             window = str(bucket.get("window") or "").strip().lower()
             kind = "seven_day" if window in {"weekly", "week", "7d"} else normalize_window_kind(window)
+            resets_at = normalize_resets_at(bucket.get("reset_time"))
+            if resets_at is not None and resets_at.year <= 1970:
+                resets_at = None
             snapshots.append(
                 QuotaSnapshot(
                     provider="google-antigravity",
                     window_kind=kind,
                     used_percent=percent,
                     status=normalize_status(None, used_percent=percent),
-                    resets_at=normalize_resets_at(bucket.get("reset_time")),
+                    resets_at=resets_at,
                     source=SOURCE_AGY_USAGE,
                     observed_at=observed_at,
                     scope_model=clean_agy_group_name(group_name),
@@ -709,6 +714,7 @@ class AgyUsageCommandProbe(_BaseProbe):
         is_connected: Callable[[], bool] | None = None,
         env_factory: Callable[[], Mapping[str, str]] | None = None,
         workdir: Callable[[], str] | None = None,
+        model_resolver: Callable[[str], str | None] | None = None,
         clock: Callable[[], datetime] | None = None,
         timeout: float = PROBE_TIMEOUT_SECONDS,
     ) -> None:
@@ -718,21 +724,51 @@ class AgyUsageCommandProbe(_BaseProbe):
         self._is_connected = is_connected or _default_agy_connected
         self._env_factory = env_factory or _default_agy_env
         self._workdir = workdir or (lambda: _probe_workdir("agy"))
+        self._model_resolver = model_resolver or _default_agy_probe_model
 
     def available(self) -> bool:
         return self._resolve_binary() is not None and bool(self._is_connected())
+
+    def _run_usage(self, binary: str, model: str | None = None) -> CommandResult:
+        argv = [binary, "-p", "/usage", "--output-format", "json"]
+        if model:
+            argv.extend(["--model", model])
+        return self._runner(argv, self._env_factory(), self._workdir(), self._timeout)
 
     def _read(self) -> list[QuotaSnapshot]:
         binary = self._resolve_binary()
         if not binary:
             raise ProbeError("agy binary not found")
-        argv = [binary, "-p", "/usage", "--output-format", "json", "--model", AGY_PROBE_MODEL]
-        result = self._runner(argv, self._env_factory(), self._workdir(), self._timeout)
+        result = self._run_usage(binary)
         if result.timed_out:
             raise ProbeError("agy /usage timed out")
         if result.error:
             raise ProbeError(f"agy /usage could not run: {result.error}")
-        payload = _parse_json_object(result.stdout)
+
+        payload = _try_parse_json_object(result.stdout)
+        # If a CLI version rejects running `/usage` without `--model` (or reports a model selection error),
+        # retry once with a dynamically discovered model from `agy models` instead of a hardcoded slug.
+        needs_model_retry = (
+            payload is None
+            or str(payload.get("status") or "").upper() == "ERROR"
+            or (result.exit_code not in (0, None) and "command" not in payload)
+        )
+        if needs_model_retry:
+            fallback_model = self._model_resolver(binary)
+            if fallback_model:
+                retry = self._run_usage(binary, model=fallback_model)
+                if retry.timed_out:
+                    raise ProbeError("agy /usage timed out")
+                if retry.error:
+                    raise ProbeError(f"agy /usage could not run: {retry.error}")
+                result = retry
+                payload = _try_parse_json_object(result.stdout)
+
+        if payload is None:
+            payload = _parse_json_object(result.stdout)
+        if str(payload.get("status") or "").upper() == "ERROR":
+            err_text = str(payload.get("error") or result.stderr or "agy /usage returned ERROR").strip()
+            raise ProbeError(f"agy /usage error: {err_text[:200]}")
         _assert_agy_local_command(payload)
         snapshots = parse_agy_usage(payload, observed_at=self._now())
         if not snapshots:
@@ -750,6 +786,29 @@ def _assert_agy_local_command(payload: Mapping[str, Any]) -> None:
     cost = payload.get("total_cost_usd")
     if cost is not None and not _is_zero(cost):
         raise ProbeUnsafeError(f"agy /usage reported a cost (total_cost_usd={cost!r})")
+
+
+def _try_parse_json_object(text: str) -> Mapping[str, Any] | None:
+    try:
+        return _parse_json_object(text)
+    except ProbeError:
+        return None
+
+
+def _default_agy_probe_model(binary: str) -> str | None:
+    """Pick an available model dynamically from `agy models` (preferring a low-effort model)."""
+    from agentos.providers.antigravity_cli.catalog import discover_antigravity_models
+
+    try:
+        models = discover_antigravity_models(binary)
+    except Exception:
+        return None
+    if not models:
+        return None
+    for info in models:
+        if info.id.endswith("-low"):
+            return info.id
+    return models[0].id
 
 
 def _default_agy_binary() -> str | None:

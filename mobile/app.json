@@ -2,14 +2,14 @@
   "expo": {
     "name": "Orin Pulse",
     "slug": "orin-pulse",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "scheme": "orin",
     "newArchEnabled": true,
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "dev.orin.pulse",
-      "versionCode": 10000,
+      "versionCode": 10001,
       "permissions": [
         "INTERNET",
         "CAMERA",

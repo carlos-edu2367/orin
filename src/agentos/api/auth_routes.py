@@ -153,14 +153,32 @@ class StreamTicketRequest(_Model):
 
 
 def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., AuthenticatedPrincipal]) -> None:
-    def accounts():
+    def _remote_access_active_for(request: Request | None) -> bool:
+        if request is None or not bool(request.scope.get("orin_remote_boundary", False)):
+            return False
+        manager = getattr(services, "remote_access", None)
+        return manager is not None and bool(getattr(manager, "is_running", False)) and services.accounts is not None
+
+    def accounts(request: Request | None = None):
+        if _remote_access_active_for(request):
+            return services.accounts
         services.capabilities.require("user_admin")
         if services.accounts is None:
             raise RuntimeError("server mode was composed without account services")
         return services.accounts
 
+    def _effective_public_origin(request: Request | None = None) -> str | None:
+        if services.public_origin:
+            return str(services.public_origin).rstrip("/")
+        if _remote_access_active_for(request):
+            manager = getattr(services, "remote_access", None)
+            active = manager.active_public_origin() if manager is not None else None
+            return str(active).rstrip("/") if active else None
+        return None
+
     def require_public_origin(request: Request) -> None:
-        if not services.public_origin or request.headers.get("origin") != services.public_origin:
+        expected = _effective_public_origin(request)
+        if not expected or request.headers.get("origin") != expected:
             raise AuthorizationError("origin is not allowed")
 
     def client_ip(request: Request) -> str:
@@ -169,30 +187,31 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
     def session_body(user: UserRecord, csrf: str | None) -> dict[str, object]:
         return {"user": user.public(), "csrf_token": csrf, "capabilities": services.capabilities.as_dict()}
 
-    def with_cookie(response: Response, session_id: str) -> Response:
+    def with_cookie(response: Response, session_id: str, request: Request | None = None) -> Response:
+        expected = _effective_public_origin(request) or ""
         response.set_cookie(
             SESSION_COOKIE, session_id, max_age=int(SESSION_TTL.total_seconds()), path="/",
-            httponly=True, samesite="lax", secure=(services.public_origin or "").startswith("https://"),
+            httponly=True, samesite="lax", secure=expected.startswith("https://"),
         )
         return response
 
-    def current_user(principal: AuthenticatedPrincipal) -> UserRecord:
-        user = accounts().users.get(principal.user_id)
+    def current_user(principal: AuthenticatedPrincipal, request: Request | None = None) -> UserRecord:
+        user = accounts(request).users.get(principal.user_id)
         if user is None:
             raise AuthenticationError("account no longer exists")
         return user
 
-    def csrf_of(principal: AuthenticatedPrincipal) -> str | None:
-        return accounts().sessions.csrf_for(principal.session_id) if principal.session_id else None
+    def csrf_of(principal: AuthenticatedPrincipal, request: Request | None = None) -> str | None:
+        return accounts(request).sessions.csrf_for(principal.session_id) if principal.session_id else None
 
     @app.get("/v1/auth/me")
     async def me(request: Request) -> JSONResponse:
         def _me() -> dict[str, object]:
-            bundle = accounts()
+            bundle = accounts(request)
             if bundle.users.count() == 0:
                 raise SetupRequired("this instance has no account yet")
             principal = principal_for(request, allow_pending_password=True)
-            return session_body(current_user(principal), csrf_of(principal))
+            return session_body(current_user(principal, request), csrf_of(principal, request))
 
         return JSONResponse(await run_in_threadpool(_me), headers=_NO_STORE)
 
@@ -217,7 +236,7 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
     @app.post("/v1/auth/login")
     async def login(payload: LoginRequest, request: Request) -> Response:
         def _login() -> tuple[dict[str, object], str]:
-            bundle = accounts()
+            bundle = accounts(request)
             require_public_origin(request)
             if bundle.users.count() == 0:
                 raise SetupRequired("this instance has no account yet")
@@ -237,12 +256,12 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
             return session_body(user, csrf), session_id
 
         body, session_id = await run_in_threadpool(_login)
-        return with_cookie(JSONResponse(body, headers=_NO_STORE), session_id)
+        return with_cookie(JSONResponse(body, headers=_NO_STORE), session_id, request)
 
     @app.post("/v1/auth/logout", status_code=204)
     async def logout(request: Request) -> Response:
         def _logout() -> None:
-            bundle = accounts()
+            bundle = accounts(request)
             principal = principal_for(request, mutable=True, allow_pending_password=True)
             if principal.session_id:
                 bundle.sessions.close_session(principal.session_id)
@@ -399,7 +418,7 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
     @app.post("/v1/auth/stream-ticket", status_code=201)
     async def issue_stream_ticket(payload: StreamTicketRequest, request: Request) -> JSONResponse:
         def _issue_ticket() -> dict[str, object]:
-            bundle = accounts()
+            bundle = accounts(request)
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,

@@ -52,7 +52,15 @@ def register_device_routes(
     services,
     principal_for: Callable[..., AuthenticatedPrincipal],
 ) -> None:
-    def accounts():
+    def _remote_access_active_for(request: Request | None) -> bool:
+        if request is None or not bool(request.scope.get("orin_remote_boundary", False)):
+            return False
+        manager = getattr(services, "remote_access", None)
+        return manager is not None and bool(getattr(manager, "is_running", False)) and services.accounts is not None
+
+    def accounts(request: Request | None = None):
+        if _remote_access_active_for(request):
+            return services.accounts
         services.capabilities.require("user_admin")
         if services.accounts is None:
             raise RuntimeError("server mode was composed without account services")
@@ -96,7 +104,7 @@ def register_device_routes(
     @app.post("/v1/auth/devices/pair", status_code=201)
     async def pair_device(payload: PairDeviceRequest, request: Request) -> JSONResponse:
         def _pair() -> dict[str, object]:
-            bundle = accounts()
+            bundle = accounts(request)
             ip = client_ip(request)
             clean_username = (payload.username or "").strip()
             guard_key = clean_username if clean_username else f"device_pair:{ip}"
@@ -139,7 +147,7 @@ def register_device_routes(
     @app.post("/v1/auth/devices/refresh")
     async def refresh_device(payload: RefreshDeviceRequest, request: Request) -> JSONResponse:
         def _refresh() -> dict[str, object]:
-            bundle = accounts()
+            bundle = accounts(request)
             ip = client_ip(request)
             guard_key = f"device_refresh:{ip}"
             bundle.guard.check(username=guard_key, ip=ip)
@@ -160,7 +168,7 @@ def register_device_routes(
     @app.get("/v1/auth/devices")
     async def list_devices(request: Request) -> JSONResponse:
         def _list_devices() -> dict[str, object]:
-            bundle = accounts()
+            bundle = accounts(request)
             principal = principal_for(request)
             services.security.authorize(
                 principal,

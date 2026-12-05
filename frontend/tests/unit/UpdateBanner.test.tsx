@@ -52,7 +52,7 @@ describe('UpdateBanner', () => {
     act(() => listener?.({ currentVersion: '0.1.10', latestVersion: '0.1.11' }))
 
     expect(await screen.findByText('Orin 0.1.11 is available.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Download update' }))
 
     expect(await screen.findByText('Orin 0.1.11 is ready to install.')).toBeInTheDocument()
     expect(screen.getByText('Mais rápido')).toBeInTheDocument()
@@ -124,7 +124,7 @@ describe('UpdateBanner', () => {
     expect(screen.getByRole('button', { name: 'Dismiss update notice' })).toBeInTheDocument()
   })
 
-  it('stays out of the way outside the desktop app', () => {
+  it('stays hidden on local web when no update is available', async () => {
     delete window.orinDesktop
     const { container } = render(
       <I18nProvider initialLocale="en">
@@ -132,8 +132,8 @@ describe('UpdateBanner', () => {
       </I18nProvider>,
     )
 
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0))
     expect(container).toBeEmptyDOMElement()
-    expect(calls).toEqual([])
   })
 
   it('shows the reason when the last attempt failed and the same version is still ready', async () => {
@@ -166,7 +166,7 @@ describe('UpdateBanner', () => {
     act(() => listener?.({ currentVersion: '0.1.10', latestVersion: '0.1.11' }))
 
     expect(await screen.findByText('Orin 0.1.11 está disponível.')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Continuar' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Baixar atualização' }))
     expect(await screen.findByText('Orin 0.1.11 está pronto para instalar.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Reiniciar e atualizar' })).toBeInTheDocument()
   })

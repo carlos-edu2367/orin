@@ -494,6 +494,7 @@ class ApiServices:
         notification_router: Any | None = None,
         presence_store: Any | None = None,
         mobile_push_dispatcher: Any | None = None,
+        remote_access: Any | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -548,6 +549,7 @@ class ApiServices:
         self.notification_router = notification_router
         self.presence_store = presence_store
         self.mobile_push_dispatcher = mobile_push_dispatcher
+        self.remote_access = remote_access
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -737,14 +739,34 @@ def create_app(services: ApiServices) -> FastAPI:
     async def internal_error(_: Request, __: Exception) -> JSONResponse:
         return _error(500, "INTERNAL", "internal_error", retryable=False)
 
-    def principal_for(request: Request, *, mutable: bool = False, allow_pending_password: bool = False) -> AuthenticatedPrincipal:
+    def _is_remote_boundary(conn: Request | WebSocket) -> bool:
+        if bool(conn.scope.get("orin_remote_boundary", False)):
+            return True
         if getattr(services.security, "requires_loopback_client", False):
-            client_host = request.client.host if request.client is not None else None
+            client_host = conn.client.host if conn.client is not None else None
             if not _is_loopback_client(client_host):
-                raise AuthenticationError("loopback access is required")
+                return True
+            if conn.headers.get("cf-connecting-ip") or conn.headers.get("x-forwarded-for"):
+                return True
+        return False
+
+    def _remote_access_running() -> bool:
+        manager = getattr(services, "remote_access", None)
+        return manager is not None and bool(getattr(manager, "is_running", False))
+
+    def principal_for(request: Request, *, mutable: bool = False, allow_pending_password: bool = False) -> AuthenticatedPrincipal:
         authorization = request.headers.get("authorization", "")
         bearer = authorization[7:] if authorization.lower().startswith("bearer ") else None
-        principal = services.security.authenticate(bearer_token=bearer, session_id=request.cookies.get("agentos_session"))
+        session_cookie = request.cookies.get("agentos_session")
+        if getattr(services.security, "requires_loopback_client", False) and _is_remote_boundary(request):
+            if not _remote_access_running():
+                raise AuthenticationError("loopback access is required")
+            auth_remote = getattr(services.security, "authenticate_remote", None)
+            if not callable(auth_remote):
+                raise AuthenticationError("loopback access is required")
+            principal = auth_remote(bearer_token=bearer, session_id=session_cookie)
+        else:
+            principal = services.security.authenticate(bearer_token=bearer, session_id=session_cookie)
         scopes = getattr(principal, "scopes", frozenset())
         # Checked here rather than only in authorize(): a route that forgets to
         # call authorize() must still not serve a profile holding a temporary
@@ -769,8 +791,15 @@ def create_app(services: ApiServices) -> FastAPI:
             return str(getattr(mode_raw, "value", mode_raw)).strip().lower() == "server"
         return False
 
-    def _ws_public_origin() -> str:
-        return str(getattr(services, "public_origin", None) or "").strip().rstrip("/")
+    def _ws_public_origin(websocket: WebSocket | None = None) -> str:
+        direct = str(getattr(services, "public_origin", None) or "").strip().rstrip("/")
+        if direct:
+            return direct
+        if websocket is not None and _is_remote_boundary(websocket) and _remote_access_running():
+            manager = getattr(services, "remote_access", None)
+            origin = manager.active_public_origin() if manager is not None else None
+            return str(origin or "").strip().rstrip("/")
+        return ""
 
     def _is_allowed_ws_origin(origin: str, websocket: WebSocket) -> bool:
         from urllib.parse import urlsplit
@@ -778,7 +807,7 @@ def create_app(services: ApiServices) -> FastAPI:
         if not clean:
             return False
         is_server_mode = _is_ws_server_mode()
-        public_origin = _ws_public_origin()
+        public_origin = _ws_public_origin(websocket)
 
         try:
             got = urlsplit(clean)
@@ -845,10 +874,9 @@ def create_app(services: ApiServices) -> FastAPI:
         expected_purpose: str | None = None,
     ) -> tuple[AuthenticatedPrincipal, str | None]:
         from .browser_control_routes import WebSocketAuthError
-        if getattr(services.security, "requires_loopback_client", False):
-            client_host = websocket.client.host if websocket.client is not None else None
-            if not _is_loopback_client(client_host):
-                raise WebSocketAuthError(4403, "loopback access is required")
+        remote_ws = getattr(services.security, "requires_loopback_client", False) and _is_remote_boundary(websocket)
+        if remote_ws and not _remote_access_running():
+            raise WebSocketAuthError(4403, "loopback access is required")
 
         stream_ticket = (websocket.query_params.get("ticket") or "").strip() or None
         authorization = websocket.headers.get("authorization", "")
@@ -869,7 +897,7 @@ def create_app(services: ApiServices) -> FastAPI:
         session_cookie = websocket.cookies.get("agentos_session")
         raw_origin = websocket.headers.get("origin")
         is_server_mode = _is_ws_server_mode()
-        public_origin = _ws_public_origin()
+        public_origin = _ws_public_origin(websocket)
 
         # R2-B04: SERVER mode without public_origin fails closed regardless of Origin or auth method.
         if is_server_mode and not public_origin:
@@ -889,6 +917,14 @@ def create_app(services: ApiServices) -> FastAPI:
                 if not callable(auth_ticket) or not expected_purpose:
                     raise AuthenticationError("stream ticket authentication unavailable")
                 principal = auth_ticket(stream_ticket, expected_purpose=expected_purpose)
+            elif remote_ws:
+                auth_remote = getattr(services.security, "authenticate_remote", None)
+                if not callable(auth_remote):
+                    raise AuthenticationError("loopback access is required")
+                principal = auth_remote(
+                    bearer_token=bearer,
+                    session_id=session_cookie,
+                )
             else:
                 principal = services.security.authenticate(
                     bearer_token=bearer,
@@ -4252,6 +4288,20 @@ def create_app(services: ApiServices) -> FastAPI:
     register_web_browser_routes(app, services, principal_for, _error)
     from .browser_control_routes import register_browser_control_routes
     register_browser_control_routes(app, services, principal_for, principal_for_websocket)
+    if getattr(services, "remote_access", None) is not None and callable(getattr(services.remote_access, "bind_app", None)):
+        services.remote_access.bind_app(app)
+    from .remote_access_routes import register_remote_access_routes
+    register_remote_access_routes(app, services, principal_for, _is_remote_boundary)
+    from .installation_update_routes import register_installation_update_routes
+    register_installation_update_routes(
+        app,
+        services,
+        principal_for,
+        require_ui_updater=lambda: services.capabilities.require("ui_updater"),
+        idempotency=_idempotency,
+        runtime_profile_fn=lambda: runtime_profile(),
+        error_response=_error,
+    )
 
     @app.post("/v1/installation/diagnostics")
     async def export_installation_diagnostics(request: Request):

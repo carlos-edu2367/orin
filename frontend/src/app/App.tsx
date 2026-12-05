@@ -69,9 +69,9 @@ export function App() {
   return (
     <I18nProvider>
       <KeybindingsProvider client={client}>
-        <UpdateBanner />
         <BrowserRouter>
           <SessionGate>
+            <UpdateBanner />
             <UserPreferencesProvider client={client}>
               <PulseLiveProvider client={client}>
                 <OnboardingGate client={client}>

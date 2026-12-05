@@ -14,6 +14,7 @@ import { openPulseConversation } from '../features/pulse/pulseNavigation'
 import { usePresenceHeartbeat } from '../features/realtime/usePresenceHeartbeat'
 import { PreferencesModal, type PreferencesTab } from '../features/settings/PreferencesModal'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
+import { useSessionStore } from '../features/sessions/sessionStore'
 import { useI18n } from '../i18n'
 import {
   WorkspaceShellProvider,
@@ -120,6 +121,8 @@ function WorkspaceShellFrame({
   const effectiveHeaderCenter = slots.headerCenter ?? headerCenter
   const effectiveHeaderRight = slots.headerRight ?? headerRight
   const effectivePinnedBar = slots.pinnedBar ?? pinnedBar
+  const sessionStore = useSessionStore()
+  const hasPinnedSessions = sessionStore.pinned.some((item) => !sessionStore.hidden.includes(item.id))
   const effectiveBackdrop = slots.backdrop ?? backdrop
   const effectiveOnNewConversation = slots.onNewConversation ?? onNewConversation
   const effectiveOnNewCodeConversation = slots.onNewCodeConversation ?? onNewCodeConversation
@@ -154,7 +157,7 @@ function WorkspaceShellFrame({
         <header className="canvas-header canvas-header--glass" data-testid="canvas-header">
           <div className="canvas-header__left" ref={handleLeftHostRef}>{effectiveHeaderLeft}</div>
           <div className="canvas-header__center" ref={handleCenterHostRef}>
-            {slots.hasPortalHeaderCenter ? null : (effectiveHeaderCenter ?? <PinnedSessionTabs client={apiClient} />)}
+            {slots.hasPortalHeaderCenter ? null : effectiveHeaderCenter}
           </div>
           <div className="canvas-header__right">
             <div className="contents" ref={handleRightHostRef}>{effectiveHeaderRight}</div>
@@ -202,7 +205,9 @@ function WorkspaceShellFrame({
           data-testid="canvas-pinned-bar"
           ref={handlePinnedBarHostRef}
         >
-          {effectivePinnedBar}
+          {slots.hasPortalPinnedBar
+            ? null
+            : (effectivePinnedBar ?? (hasPinnedSessions ? <PinnedSessionTabs client={apiClient} /> : null))}
         </div>
         <div className="canvas-stage">{children ?? <Outlet />}</div>
       </div>

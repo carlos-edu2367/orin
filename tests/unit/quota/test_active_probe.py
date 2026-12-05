@@ -307,9 +307,64 @@ def test_agy_probe_runs_the_cheap_local_command(tmp_path: Path):
     )
     snaps = probe.read()
     argv, cwd, _timeout = runner.calls[0]
-    assert argv == ["agy-bin", "-p", "/usage", "--output-format", "json", "--model", "gemini-3.8-flash-low"]
+    assert argv == ["agy-bin", "-p", "/usage", "--output-format", "json"]
     assert cwd == str(tmp_path)
     assert len(snaps) == 4
+
+
+def test_agy_probe_falls_back_to_dynamic_model_when_no_model_returns_error(tmp_path: Path):
+    calls: list[list[str]] = []
+    good_json = (FIXTURES / "agy-usage-command.json").read_text(encoding="utf-8")
+
+    def runner(argv, env, cwd, timeout):
+        calls.append(list(argv))
+        if "--model" not in argv:
+            return CommandResult(
+                exit_code=1,
+                stdout='{"status":"ERROR","error":"--model is required"}',
+                stderr="",
+                timed_out=False,
+            )
+        return CommandResult(exit_code=0, stdout=good_json, stderr="", timed_out=False)
+
+    probe = AgyUsageCommandProbe(
+        runner=runner,
+        resolve_binary=lambda: "agy-bin",
+        is_connected=lambda: True,
+        env_factory=lambda: {},
+        workdir=lambda: str(tmp_path),
+        model_resolver=lambda _bin: "gemini-4-neon-low",
+        clock=lambda: NOW,
+    )
+    snaps = probe.read()
+    assert len(snaps) == 4
+    assert calls == [
+        ["agy-bin", "-p", "/usage", "--output-format", "json"],
+        ["agy-bin", "-p", "/usage", "--output-format", "json", "--model", "gemini-4-neon-low"],
+    ]
+    assert probe.disabled_reason is None
+
+
+def test_agy_probe_error_status_does_not_trip_unsafe_disable(tmp_path: Path):
+    def runner(argv, env, cwd, timeout):
+        return CommandResult(
+            exit_code=1,
+            stdout='{"status":"ERROR","error":"invalid model selection"}',
+            stderr="",
+            timed_out=False,
+        )
+
+    probe = AgyUsageCommandProbe(
+        runner=runner,
+        resolve_binary=lambda: "agy-bin",
+        is_connected=lambda: True,
+        env_factory=lambda: {},
+        workdir=lambda: str(tmp_path),
+        model_resolver=lambda _bin: None,
+        clock=lambda: NOW,
+    )
+    assert probe.read() == []
+    assert probe.disabled_reason is None
 
 
 @pytest.mark.parametrize(

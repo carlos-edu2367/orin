@@ -2283,6 +2283,7 @@ export function ChatPage() {
       inWorkspaceShell
         ? {
             hasPortalHeaderCenter: true,
+            hasPortalPinnedBar: true,
             hideVoiceButton: true,
             onStartVoice: toggleLiveVoiceFromShell,
             voiceButtonTestId: 'chat-voice-button',

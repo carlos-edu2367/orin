@@ -497,4 +497,274 @@
 
 .devices-access__apk-qr {
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.devices-access__apk-qr-caption {
+  max-width: 152px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--orin-text-muted);
+}
+
+.update-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Desktop Remote Access card */
+.remote-access-card {
+  display: grid;
+  gap: 16px;
+}
+
+.remote-access-card__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.remote-access-card__title-group {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.remote-access-card__title-group h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--orin-text-primary);
+}
+
+.remote-access-card__alert {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-danger);
+  background: var(--orin-surface-2);
+  color: var(--orin-danger);
+  font-size: 13px;
+}
+
+.remote-access-card__notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-accent);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-size: 13px;
+}
+
+.remote-access-card__setup,
+.remote-access-card__progress,
+.remote-access-card__live,
+.remote-access-card__advanced-body,
+.remote-access-card__advanced-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.remote-access-card__progress-label {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--orin-text-primary);
+}
+
+.remote-access-card__field {
+  display: grid;
+  gap: 6px;
+}
+
+.remote-access-card__field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--orin-text-secondary);
+}
+
+.remote-access-card__field input {
+  width: 100%;
+  max-width: 420px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.remote-access-card__field input:focus {
+  outline: none;
+  border-color: var(--orin-accent);
+}
+
+.remote-access-card__url-box {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+}
+
+.remote-access-card__url-copy {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.remote-access-card__url-code {
+  font-family: var(--orin-font-mono);
+  font-size: 13px;
+  color: var(--orin-accent);
+  word-break: break-all;
+}
+
+.remote-access-card__pairing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+}
+
+.remote-access-card__pairing-copy {
+  display: grid;
+  gap: 8px;
+  flex: 1 1 240px;
+}
+
+.remote-access-card__pairing-copy h3,
+.remote-access-card__devices h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--orin-text-primary);
+}
+
+.remote-access-card__qr-wrap {
+  flex-shrink: 0;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--orin-surface-0);
+  border: 1px solid var(--orin-border);
+}
+
+.remote-access-card__devices {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--orin-border);
+}
+
+.remote-access-card__device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.remote-access-card__device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+}
+
+.remote-access-card__device-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.remote-access-card__advanced {
+  border-top: 1px solid var(--orin-border);
+  padding-top: 10px;
+  display: grid;
+  gap: 12px;
+}
+
+.remote-access-card__advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.remote-access-card__advanced-toggle:hover {
+  color: var(--orin-text-primary);
+  border-color: var(--orin-border-strong);
+}
+
+.remote-access-card__modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.remote-access-card__mode-option {
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+  color: var(--orin-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.remote-access-card__mode-option strong {
+  color: var(--orin-text-primary);
+  font-size: 13px;
+}
+
+.remote-access-card__mode-option.is-selected {
+  border-color: var(--orin-accent);
+  background: var(--orin-accent-bg);
+}
+
+.remote-access-card__password-change {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--orin-border);
 }

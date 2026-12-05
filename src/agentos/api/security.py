@@ -153,7 +153,13 @@ class LoopbackSecurityService(InMemorySecurityService):
 
     requires_loopback_client = True
 
-    def __init__(self, *, maximum_requests: int = 120, api_token: Callable[[], str | None] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        maximum_requests: int = 120,
+        api_token: Callable[[], str | None] | None = None,
+        remote_security: object | None = None,
+    ) -> None:
         super().__init__(maximum_requests=maximum_requests)
         self._principal = AuthenticatedPrincipal(
             user_id="local-user",
@@ -169,6 +175,37 @@ class LoopbackSecurityService(InMemorySecurityService):
             credential_kind="cli_token",
         )
         self._api_token = api_token if api_token is not None else _current_run_token
+        self._remote_security = remote_security
+
+    def set_remote_security(self, remote_security: object | None) -> None:
+        self._remote_security = remote_security
+
+    def authenticate_remote(self, *, bearer_token: str | None, session_id: str | None) -> AuthenticatedPrincipal:
+        if self._remote_security is None:
+            raise AuthenticationError("loopback access is required")
+        return self._remote_security.authenticate(bearer_token=bearer_token, session_id=session_id)  # type: ignore[attr-defined]
+
+    def authenticate_stream_ticket(self, ticket: str, *, expected_purpose: str) -> AuthenticatedPrincipal:
+        if self._remote_security is None:
+            raise AuthenticationError("stream ticket authentication unavailable")
+        return self._remote_security.authenticate_stream_ticket(ticket, expected_purpose=expected_purpose)  # type: ignore[attr-defined]
+
+    def validate_csrf(self, principal: AuthenticatedPrincipal, token: str | None, origin: str | None) -> None:
+        if principal.credential_kind == "session" and self._remote_security is not None:
+            self._remote_security.validate_csrf(principal, token, origin)  # type: ignore[attr-defined]
+            return
+        super().validate_csrf(principal, token, origin)
+
+    def authorize(self, principal: AuthenticatedPrincipal, *, action: str, resource_id: str | None, purpose: str) -> None:
+        if principal.credential_kind not in {"loopback", "cli_token"} and self._remote_security is not None:
+            self._remote_security.authorize(principal, action=action, resource_id=resource_id, purpose=purpose)  # type: ignore[attr-defined]
+            return
+        super().authorize(principal, action=action, resource_id=resource_id, purpose=purpose)
+
+    def is_credential_active(self, principal: AuthenticatedPrincipal) -> bool:
+        if principal.credential_kind not in {"loopback", "cli_token"} and self._remote_security is not None:
+            return bool(self._remote_security.is_credential_active(principal))  # type: ignore[attr-defined]
+        return super().is_credential_active(principal)
 
     def authenticate(self, *, bearer_token: str | None, session_id: str | None) -> AuthenticatedPrincipal:
         # Mixed credentials are an operational error in local mode.  Accepting

@@ -38,7 +38,8 @@ import {
   isPulseGlobalEventKind,
 } from '../features/realtime/globalEventsClient'
 import { emitPulseUpdatedEvent } from '../features/pulse/pulseNavigation'
-import { PulseAvatar, type PulseSemanticState } from './PulseAvatar'
+import { usePulseLive } from '../features/pulse/PulseLiveContext'
+import { PulseAvatar, resolvePulseAvatarIdentity, type PulseSemanticState } from './PulseAvatar'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
 const POLL_INTERVAL_MS = 12_000
@@ -568,6 +569,11 @@ export function OrinActivityCenter({
 }: OrinActivityCenterProps) {
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const navigate = useNavigate()
+  const { primaryPulse } = usePulseLive()
+  const primaryPulseIdentity = useMemo(
+    () => resolvePulseAvatarIdentity(primaryPulse?.mascot_family, primaryPulse?.mascot_preset),
+    [primaryPulse?.mascot_family, primaryPulse?.mascot_preset],
+  )
 
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
@@ -1367,8 +1373,9 @@ export function OrinActivityCenter({
           style={{ width: '30px', height: '30px' }}
         >
           <PulseAvatar
-            family="orb"
-            preset="aura"
+            family={primaryPulseIdentity.family}
+            preset={primaryPulseIdentity.preset}
+            config={primaryPulse?.mascot_config}
             size={30}
             state={mappedPulseState}
             decorative

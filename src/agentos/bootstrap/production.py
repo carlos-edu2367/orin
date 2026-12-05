@@ -16,7 +16,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -352,6 +352,7 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         # API from starting, it just leaves stale uploads for the next purge.
         pass
     accounts: AccountServices | None = None
+    remote_access: object | None = None
     if mode is RuntimeMode.SERVER:
         if not public_origin:
             raise ValueError("server mode requires the public origin")
@@ -384,7 +385,39 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         )
         security = sessions
     else:
-        security = LoopbackSecurityService() if localhost_trust_enabled else PostgresSecurityService(engine)
+        if localhost_trust_enabled:
+            from agentos.remote_access import RemoteAccessManager
+
+            local_users = UserStore(engine)
+            local_devices = DeviceSessionStore(engine, cipher=provider_cipher)
+            local_invites = InviteStore(engine)
+            local_pats = PatManagementService(engine)
+            local_stream_tickets = StreamTicketStore(engine)
+            origin_holder: dict[str, Callable[[], str | None]] = {"fn": lambda: None}
+            local_sessions = SessionSecurityService(
+                engine,
+                users=local_users,
+                public_origin="",
+                public_origin_provider=lambda: origin_holder["fn"](),
+                csrf_secret=derive_csrf_secret(cursor_secret),
+                devices=local_devices,
+                stream_tickets=local_stream_tickets,
+            )
+            accounts = AccountServices(
+                users=local_users,
+                setup=SetupTokens(engine),
+                guard=LoginGuard(engine),
+                sessions=local_sessions,
+                devices=local_devices,
+                invites=local_invites,
+                pats=local_pats,
+                stream_tickets=local_stream_tickets,
+            )
+            remote_access = RemoteAccessManager(accounts=accounts)
+            origin_holder["fn"] = remote_access.active_public_origin
+            security = LoopbackSecurityService(remote_security=local_sessions)
+        else:
+            security = PostgresSecurityService(engine)
     plugin_service = PluginService(engine, plugin_root=orin_paths().data / "plugins", fetcher=PluginFetcher(orin_paths().data / "plugins", remote_only=not capabilities.host_folders), skill_library=skill_library, mcp_service=mcp_service, search_client=GithubRepositorySearchClient(), manifest_probe=GithubManifestProbe(), command_library=command_library, hook_engine=hook_engine)
     # W5: plugin commands survive a restart: each person's index is rebuilt from the installed plugins on first use.
     command_library.set_rehydrator(lambda user_id: rehydrate_commands(plugin_service, command_library, user_id=user_id))
@@ -496,6 +529,7 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         notification_router=notification_router,
         presence_store=presence_store,
         mobile_push_dispatcher=mobile_push_dispatcher,
+        remote_access=remote_access,
     )
     services.sandbox_manager = active_sandbox_manager
     services.sandbox_self_test = sandbox_self_test
@@ -607,6 +641,8 @@ def create_production_app(settings: ProductionSettings, *, services: ApiServices
 
     @app.on_event("startup")
     async def _announce_setup_token() -> None:
+        if settings.ORIN_MODE is not RuntimeMode.SERVER:
+            return
         accounts = getattr(services, "accounts", None) if services is not None else None
         if accounts is None:
             return
@@ -673,6 +709,12 @@ def create_production_app(settings: ProductionSettings, *, services: ApiServices
         except Exception:
             return
 
+    @app.on_event("shutdown")
+    async def _stop_remote_access() -> None:
+        manager = getattr(services, "remote_access", None) if services is not None else None
+        if manager is not None and callable(getattr(manager, "shutdown", None)):
+            await run_in_threadpool(manager.shutdown)
+
     return app
 
 
@@ -683,7 +725,7 @@ def _mount_frontend(app: FastAPI, directory: str | None, *, auth_mode: str) -> N
     assets = root / "assets"
     if not index.is_file() or not assets.is_dir():
         raise ValueError("WEB_DIST_DIR must contain a Vite build with index.html and assets/")
-    def document() -> str:
+    def document(effective_auth_mode: str = auth_mode) -> str:
         # Read per request rather than once at startup. Rebuilding the client
         # changes the hashed asset names, and a cached document would keep
         # pointing at files that no longer exist until the API is restarted.
@@ -694,7 +736,7 @@ def _mount_frontend(app: FastAPI, directory: str | None, *, auth_mode: str) -> N
             # otherwise-valid static build from locking its own composer behind
             # a CSRF token it can never obtain.
             'name="agentos-auth-mode" content=""',
-            f'name="agentos-auth-mode" content="{auth_mode}"',
+            f'name="agentos-auth-mode" content="{effective_auth_mode}"',
             1,
         )
 
@@ -702,7 +744,7 @@ def _mount_frontend(app: FastAPI, directory: str | None, *, auth_mode: str) -> N
     app.mount("/assets", StaticFiles(directory=assets), name="local-web-assets")
 
     @app.get("/{path:path}", include_in_schema=False)
-    async def local_spa(path: str) -> Response:
+    async def local_spa(path: str, request: Request) -> Response:
         # API routes are registered before this fallback.  Unknown API paths
         # must still return API-style 404 responses rather than HTML.
         if path == "v1" or path.startswith("v1/"):
@@ -713,4 +755,5 @@ def _mount_frontend(app: FastAPI, directory: str | None, *, auth_mode: str) -> N
                     "retryable": False, "retry_after": None,
                 },
             }, status_code=404)
-        return HTMLResponse(await run_in_threadpool(document), headers={"Cache-Control": "no-store"})
+        effective_mode = "session" if bool(request.scope.get("orin_remote_boundary", False)) else auth_mode
+        return HTMLResponse(await run_in_threadpool(document, effective_mode), headers={"Cache-Control": "no-store"})

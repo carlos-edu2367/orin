@@ -217,6 +217,7 @@ class SessionSecurityService(PostgresSecurityService):
         users: UserStore,
         public_origin: str,
         csrf_secret: bytes,
+        public_origin_provider: Callable[[], str | None] | None = None,
         clock: Callable[[], datetime] = utcnow,
         maximum_requests: int = 120,
         devices: DeviceSessionStore | None = None,
@@ -225,6 +226,7 @@ class SessionSecurityService(PostgresSecurityService):
         super().__init__(engine, maximum_requests=maximum_requests)
         self._users = users
         self.public_origin = public_origin
+        self._public_origin_provider = public_origin_provider
         self._csrf_secret = csrf_secret
         self._clock = clock
         self._devices = devices or DeviceSessionStore(engine, clock=clock)
@@ -443,7 +445,12 @@ class SessionSecurityService(PostgresSecurityService):
     def validate_csrf(self, principal: AuthenticatedPrincipal, token: str | None, origin: str | None) -> None:
         if principal.credential_kind != "session":
             return
-        if origin != self.public_origin or not token or not compare_digest(token, self.csrf_for(principal.session_id or "")):
+        expected_origin = (
+            (self._public_origin_provider() or "").rstrip("/")
+            if self._public_origin_provider is not None
+            else self.public_origin
+        )
+        if not expected_origin or origin != expected_origin or not token or not compare_digest(token, self.csrf_for(principal.session_id or "")):
             raise AuthorizationError("csrf validation failed")
 
     def authorize(

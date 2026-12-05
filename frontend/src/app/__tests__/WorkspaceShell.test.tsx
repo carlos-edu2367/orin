@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../api/client'
+import { pinSession, resetSessionStore } from '../../features/sessions/sessionStore'
 import { ThemeProvider } from '../ThemeContext'
 import { WorkspaceShell } from '../WorkspaceShell'
 
@@ -19,12 +20,14 @@ function createStubClient(): ApiClient {
 describe('WorkspaceShell & Sidebar Hubs', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    resetSessionStore()
     document.documentElement.removeAttribute('data-theme')
     document.documentElement.removeAttribute('data-accent')
     document.documentElement.removeAttribute('data-ambient')
   })
 
   afterEach(() => {
+    resetSessionStore()
     vi.restoreAllMocks()
   })
 
@@ -302,5 +305,59 @@ describe('WorkspaceShell & Sidebar Hubs', () => {
     expect(screen.getByRole('dialog', { name: 'Create project' })).toBeInTheDocument()
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: 'Create project' })).not.toBeInTheDocument()
+  })
+
+  it('renders pinned session tabs in canvas-pinned-bar below canvas-header instead of colliding in header center', () => {
+    pinSession({ id: 'pinned-1', title: 'Sessão fixada 1', mode: 'code' })
+    pinSession({ id: 'pinned-2', title: 'Sessão fixada 2', mode: 'chat' })
+    const client = createStubClient()
+
+    const { container } = render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <WorkspaceShell
+            client={client}
+            headerLeft={<span data-testid="home-left">Início + ModelPicker</span>}
+          >
+            <div>Stage</div>
+          </WorkspaceShell>
+        </ThemeProvider>
+      </MemoryRouter>,
+    )
+
+    const header = screen.getByTestId('canvas-header')
+    const headerCenter = header.querySelector('.canvas-header__center')
+    const pinnedBar = screen.getByTestId('canvas-pinned-bar')
+
+    expect(headerCenter).not.toBeNull()
+    expect(headerCenter).toBeEmptyDOMElement()
+    expect(header.querySelector('[data-testid="session-tabs"]')).toBeNull()
+    expect(pinnedBar.querySelector('[data-testid="session-tabs"]')).not.toBeNull()
+    expect(pinnedBar.querySelector('[data-testid="session-tab-pinned-1"]')).not.toBeNull()
+    expect(pinnedBar.querySelector('[data-testid="session-tab-pinned-2"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-testid="session-tabs"]')).toHaveLength(1)
+  })
+
+  it('keeps canvas-pinned-bar empty when there are no pinned sessions', () => {
+    const client = createStubClient()
+
+    render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <WorkspaceShell
+            client={client}
+            headerLeft={<span data-testid="home-left">Início</span>}
+          >
+            <div>Stage</div>
+          </WorkspaceShell>
+        </ThemeProvider>
+      </MemoryRouter>,
+    )
+
+    const header = screen.getByTestId('canvas-header')
+    const pinnedBar = screen.getByTestId('canvas-pinned-bar')
+
+    expect(header.querySelector('.canvas-header__center')).toBeEmptyDOMElement()
+    expect(pinnedBar).toBeEmptyDOMElement()
   })
 })

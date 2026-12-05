@@ -59,3 +59,20 @@ export function getUpdateStatus(client: ApiClient, signal?: AbortSignal): Promis
 export function prepareUpdate(client: ApiClient, intent = client.createMutationIntent()): Promise<UpdateJobStatus> {
   return client.request({ path: '/v1/installation/update/prepare', method: 'POST', intent, parse: parseStatus })
 }
+
+export type ApplyUpdateResult = {
+  scheduled: boolean
+  target_version: string
+}
+
+function parseApplyResult(value: unknown): ApplyUpdateResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidResponseError()
+  const data = value as Record<string, unknown>
+  if (typeof data.scheduled !== 'boolean' || typeof data.target_version !== 'string') throw invalidResponseError()
+  return { scheduled: data.scheduled, target_version: data.target_version }
+}
+
+/** Schedules an out-of-process apply + restart for a prepared update (used by the web app). */
+export function applyPreparedUpdate(client: ApiClient, intent = client.createMutationIntent()): Promise<ApplyUpdateResult> {
+  return client.request({ path: '/v1/installation/update/apply', method: 'POST', intent, parse: parseApplyResult })
+}

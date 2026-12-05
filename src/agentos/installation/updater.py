@@ -216,6 +216,10 @@ class Updater:
         self._step("check", "done", detail=f"versão {release.version}")
         return release
 
+    def check_manifest(self, requested: str = "latest") -> dict[str, Any]:
+        """Fetch and verify the Ed25519-signed release.json manifest without parsing a single platform."""
+        return self._fetch_manifest_dict(requested)
+
     def run(self, requested: str = "latest", *, force: bool = False, check_only: bool = False) -> UpdateResult:
         """Prepare and immediately activate (``orin update`` in a terminal)."""
         if check_only:
@@ -505,7 +509,7 @@ class Updater:
 
     # -- steps ----------------------------------------------------------
 
-    def _fetch_release(self, requested: str) -> Release:
+    def _fetch_manifest_dict(self, requested: str) -> dict[str, Any]:
         if requested == "latest":
             asset = "latest/download/release.json"
         else:
@@ -536,7 +540,12 @@ class Updater:
             manifest = json.loads(body.decode("utf-8-sig"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise UpdateError("A lista de versões publicada está corrompida.", step="check", hint="Tente de novo em alguns minutos.") from None
-        return self._release_from(manifest)
+        if not isinstance(manifest, dict):
+            raise UpdateError("A lista de versões publicada não tem o formato esperado.", step="check")
+        return manifest
+
+    def _fetch_release(self, requested: str) -> Release:
+        return self._release_from(self._fetch_manifest_dict(requested))
 
     def _validate_release_download_url(self, candidate: str, *, label: str) -> str:
         parsed = urlparse(candidate)

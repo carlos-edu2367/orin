@@ -3,6 +3,7 @@ import { createBrowserApiClient } from '../../../api/client'
 import { useSession } from '../../../app/useSession'
 import { useI18n } from '../../../i18n'
 import { DiscordConnectionPanel } from '../../mcp/DiscordConnectionPanel'
+import { DesktopRemoteAccessCard } from '../DesktopRemoteAccessCard'
 import {
   DevicesAndKeysSection,
   MobileApkCompatibilityCard,
@@ -24,19 +25,7 @@ export function ChannelsMobileHub({ client, highlightedAnchor }: SettingsHubSect
           <DevicesAndKeysSection client={apiClient} />
         ) : (
           <>
-            <div
-              className="unified-hub__card orin-glass-card"
-              data-testid="mobile-local-mode-card"
-            >
-              <div className="unified-hub__card-head">
-                <h3>{t('settings.channelsMobile.mobileTitle')}</h3>
-                <p>{t('settings.channelsMobile.mobileDescription')}</p>
-              </div>
-              <p className="unified-hub__hint">{t('settings.channelsMobile.pairedDevicesEmpty')}</p>
-              <p className="unified-hub__hint">
-                {t('settings.privacyServer.serverAdminDescription')}
-              </p>
-            </div>
+            <DesktopRemoteAccessCard client={apiClient} />
             <MobileApkCompatibilityCard client={apiClient} />
           </>
         )}

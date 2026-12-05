@@ -213,8 +213,12 @@
   "updateBanner": {
     "available": "Orin {{version}} está disponível.",
     "downloading": "Baixando Orin {{version}}...",
+    "downloadNow": "Baixar atualização",
     "ready": "Orin {{version}} está pronto para instalar.",
     "restartNow": "Reiniciar e atualizar",
+    "restartingWeb": "Aplicando atualização e reiniciando o Orin… Esta página será recarregada automaticamente.",
+    "serverHint": "Atualize o servidor rodando `orin update` (ou redeploy da imagem Docker).",
+    "viewRelease": "Ver release",
     "dismiss": "Dispensar aviso de atualização"
   },
   "a11y": {

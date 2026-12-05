@@ -562,14 +562,37 @@ def register_mobile_push_routes(
     @app.get("/v1/mobile/compatibility")
     async def mobile_compatibility() -> JSONResponse:
         def _compatibility() -> dict[str, object]:
+            from agentos.installation.versions import default_android_apk_urls, read_android_apk_release
+
             min_ver = (os.environ.get("ORIN_MOBILE_MIN_APK_VERSION") or "").strip() or "1.0.0"
-            latest_ver = (os.environ.get("ORIN_MOBILE_LATEST_APK_VERSION") or "").strip() or "1.0.0"
-            download_url = (os.environ.get("ORIN_MOBILE_APK_DOWNLOAD_URL") or "").strip() or None
-            sha256_hex = (os.environ.get("ORIN_MOBILE_APK_SHA256") or "").strip() or None
+            env_latest = (os.environ.get("ORIN_MOBILE_LATEST_APK_VERSION") or "").strip() or None
+            env_download_url = (os.environ.get("ORIN_MOBILE_APK_DOWNLOAD_URL") or "").strip() or None
+            env_sha256 = (os.environ.get("ORIN_MOBILE_APK_SHA256") or "").strip() or None
+
+            latest_ver = env_latest or __version__ or "1.0.0"
+            download_url = env_download_url
+            sha256_hex = env_sha256
+            fallback_apk_url, releases_page_url = default_android_apk_urls(latest_ver)
+
+            if download_url is None:
+                auto_flag = (os.environ.get("ORIN_MOBILE_APK_AUTO_RESOLVE") or "").strip().lower()
+                skip_network = auto_flag in {"0", "false", "no", "off"} or (
+                    bool(os.environ.get("PYTEST_CURRENT_TEST")) and auto_flag != "1"
+                )
+                resolved = None if skip_network else read_android_apk_release()
+                if resolved and resolved.get("apk_url"):
+                    latest_ver = env_latest or str(resolved.get("version") or latest_ver)
+                    download_url = str(resolved["apk_url"])
+                    if sha256_hex is None and resolved.get("sha256"):
+                        sha256_hex = str(resolved["sha256"])
+                else:
+                    download_url = fallback_apk_url
+
             return {
                 "min_apk_version": min_ver,
                 "latest_apk_version": latest_ver,
                 "apk_download_url": download_url,
+                "releases_page_url": releases_page_url,
                 "sha256": sha256_hex,
                 "supported_push_modes": supported_push_modes(resolver=_resolver()),
                 "server_version": __version__,

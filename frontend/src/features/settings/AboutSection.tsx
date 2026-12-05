@@ -10,6 +10,8 @@ import {
   type InstallationDbStatus,
   type InstallationStatus,
 } from '../../api/installation'
+import { applyPreparedUpdate } from '../../api/updateJob'
+import { scheduleReloadAfterRestart } from '../../components/UpdateBanner'
 import { formatMegabytes, useUpdateJob } from '../updates/useUpdateJob'
 import { useSession } from '../../app/useSession'
 import { SettingsSection } from './SettingsSection'
@@ -42,6 +44,7 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
   const [rollbackError, setRollbackError] = useState<string | null>(null)
   const job = useUpdateJob(client, capabilities.ui_updater)
   const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState<string | null>(null)
 
   const load = (refresh = false) => {
     setError(false)
@@ -78,7 +81,26 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
   async function restart() {
     if (restarting) return
     setRestarting(true)
-    if (!(await window.orinDesktop?.applyUpdate?.())) setRestarting(false)
+    setRestartError(null)
+    if (window.orinDesktop?.applyUpdate) {
+      if (!(await window.orinDesktop.applyUpdate())) {
+        setRestarting(false)
+        setRestartError('Não foi possível reiniciar para aplicar a atualização.')
+      }
+      return
+    }
+    try {
+      const result = await applyPreparedUpdate(client)
+      if (!result.scheduled) {
+        setRestarting(false)
+        setRestartError('Não foi possível agendar a atualização. Tente novamente ou rode `orin update` no terminal.')
+        return
+      }
+      scheduleReloadAfterRestart()
+    } catch {
+      setRestarting(false)
+      setRestartError('Não foi possível aplicar a atualização pelo navegador. Rode `orin update` no terminal.')
+    }
   }
 
   async function handleConfirmRollback() {
@@ -241,17 +263,21 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
               </div>
             </dl>
             {!capabilities.ui_updater && (
-              <p className="installation-status__managed">
-                A atualização desta instância é feita por quem administra o servidor.
-              </p>
+              <div className="installation-status__managed">
+                <p>
+                  {status.update_available && status.latest_release
+                    ? `Nova versão v${status.latest_release.version} disponível. Atualize o servidor com \`orin update\` ou fazendo redeploy da imagem Docker.`
+                    : 'A atualização desta instância é feita por quem administra o servidor.'}
+                </p>
+              </div>
             )}
             {capabilities.ui_updater && (
               <UpdatePanel
                 job={job}
                 canInstall={canInstall}
                 latest={status.latest_release?.version}
-                desktop={Boolean(window.orinDesktop?.applyUpdate)}
                 restarting={restarting}
+                restartError={restartError}
                 onRestart={() => void restart()}
               />
             )}
@@ -379,22 +405,23 @@ type UpdatePanelProps = {
   job: ReturnType<typeof useUpdateJob>
   canInstall: boolean
   latest?: string
-  desktop: boolean
   restarting: boolean
+  restartError: string | null
   onRestart: () => void
 }
 
-/** Download in the background, then restart onto it: the same flow as the desktop banner. */
-function UpdatePanel({ job, canInstall, latest, desktop, restarting, onRestart }: UpdatePanelProps) {
+/** Download in the background, then restart onto it: works in both Desktop and Web. */
+function UpdatePanel({ job, canInstall, latest, restarting, restartError, onRestart }: UpdatePanelProps) {
   const state = job.status?.state ?? 'idle'
   const working = ['checking', 'downloading', 'verifying', 'extracting', 'validating'].includes(state)
   if (state === 'ready') {
     return (
       <div className="installation-status__update" role="status">
         <p>Versão <code>v{job.status?.version}</code> baixada e verificada.</p>
-        {desktop
-          ? <button type="button" className="button button--primary" onClick={onRestart} disabled={restarting}>{restarting ? 'Reiniciando…' : 'Reiniciar para atualizar'}</button>
-          : <p className="installation-status__managed">Para concluir, feche o Orin e rode <code>orin update</code> no terminal.</p>}
+        <button type="button" className="button button--primary" onClick={onRestart} disabled={restarting}>
+          {restarting ? 'Reiniciando e atualizando…' : 'Reiniciar para atualizar'}
+        </button>
+        {restartError && <p role="alert">{restartError}</p>}
       </div>
     )
   }

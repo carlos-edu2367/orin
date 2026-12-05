@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../api/client'
+import type { PulseInstance } from '../../api/pulses'
+import { PulseLiveContext } from '../../features/pulse/PulseLiveContext'
 import { OrinActivityCenter } from '../OrinActivityCenter'
 
 function LocationDisplay() {
@@ -1198,5 +1200,43 @@ describe('OrinActivityCenter (Caso 4)', () => {
       'data-pulse-state',
       'celebrating',
     )
+  })
+
+  it('renders the primary Pulse character (mascot_family, mascot_preset, mascot_config) instead of hardcoded default orb', () => {
+    const client = new ApiClient({
+      maxAttempts: 1,
+      fetchImpl: vi.fn<typeof fetch>(async () => jsonResponse({ items: [] })),
+    })
+    const customPulse = {
+      pulse_id: 'pls_custom',
+      slug: 'kitsune',
+      is_primary: true,
+      display_name: 'Kitsune',
+      mascot_family: 'mascot',
+      mascot_preset: 'spark_spirit',
+      mascot_config: { color: 'ember' },
+      status: 'active',
+    } as unknown as PulseInstance
+    render(
+      <MemoryRouter>
+        <PulseLiveContext.Provider
+          value={{
+            pulses: [customPulse],
+            primaryPulse: customPulse,
+            totalPendingCount: 0,
+            loading: false,
+            refreshPulses: async () => undefined,
+            upsertPulseLocal: () => undefined,
+            removePulseLocal: () => undefined,
+          }}
+        >
+          <OrinActivityCenter client={client} />
+        </PulseLiveContext.Provider>
+      </MemoryRouter>,
+    )
+
+    const avatar = screen.getByTestId('pulse-avatar')
+    expect(avatar).toHaveAttribute('data-pulse-family', 'mascot')
+    expect(avatar).toHaveAttribute('data-pulse-preset', 'spark_spirit')
   })
 })

@@ -49,11 +49,13 @@ describe('AboutSection', () => {
     expect(screen.queryByRole('button', { name: /Instalar/ })).not.toBeInTheDocument()
   })
 
-  it('downloads in the background and offers the terminal command once ready', async () => {
+  it('downloads in the background and offers the restart-to-update button once ready on local web', async () => {
     let prepared = false
+    let applied = false
     const fetchImpl = vi.fn<typeof fetch>((input, init) => {
       const url = String(input)
       if (init?.method === 'POST' && url.endsWith('/v1/installation/update/prepare')) { prepared = true; return Promise.resolve(json({ state: 'ready', current_version: '0.2.4', version: '0.2.5' }, 202)) }
+      if (init?.method === 'POST' && url.endsWith('/v1/installation/update/apply')) { applied = true; return Promise.resolve(json({ status: 'scheduled', target_version: '0.2.5', restart_required: true }, 202)) }
       if (url.endsWith('/v1/installation/update/status')) return Promise.resolve(json({ state: prepared ? 'ready' : 'idle', current_version: '0.2.4', version: prepared ? '0.2.5' : null }))
       return Promise.resolve(json(status()))
     })
@@ -64,7 +66,10 @@ describe('AboutSection', () => {
     await user.click(await screen.findByRole('button', { name: 'Baixar v0.2.5' }))
 
     expect(await screen.findByText(/baixada e verificada/)).toBeInTheDocument()
-    expect(screen.getByText('orin update')).toBeInTheDocument()
+    const restartButton = screen.getByRole('button', { name: 'Reiniciar para atualizar' })
+    expect(restartButton).toBeInTheDocument()
+    await user.click(restartButton)
+    expect(applied).toBe(true)
   })
 
   it('shows the reason and a retry when the download fails', async () => {

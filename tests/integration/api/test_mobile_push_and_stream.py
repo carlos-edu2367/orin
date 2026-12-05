@@ -415,12 +415,33 @@ def test_mobile_compatibility_is_public_and_reflects_relay_config(mobile_world, 
     assert r1.status_code == 200, r1.text
     d1 = r1.json()
     assert d1["min_apk_version"] == "1.0.0"
-    assert d1["latest_apk_version"] == "1.0.0"
-    assert d1["apk_download_url"] is None
+    assert d1["latest_apk_version"] == __version__
+    assert d1["apk_download_url"] == (
+        f"https://github.com/carlos-edu2367/orin/releases/download/v{__version__}/orin-pulse-v{__version__}-universal.apk"
+    )
+    assert d1["releases_page_url"] == "https://github.com/carlos-edu2367/orin/releases/latest"
     assert d1["sha256"] is None
     assert d1["supported_push_modes"] == ["direct_sse", "unified_push"]
     assert d1["server_version"] == __version__
     assert d1["server_id_hash"] == compute_server_id_hash("test-server-1")
+
+    # Auto-resolution from Ed25519-signed release.json populates version, apk_url and sha256 automatically
+    monkeypatch.setenv("ORIN_MOBILE_APK_AUTO_RESOLVE", "1")
+    monkeypatch.setattr(
+        "agentos.installation.versions.read_android_apk_release",
+        lambda **_: {
+            "version": "1.1.0",
+            "apk_url": "https://github.com/carlos-edu2367/orin/releases/download/v1.1.0/orin-pulse-v1.1.0-universal.apk",
+            "sha256": "a" * 64,
+        },
+    )
+    r_auto = anon.get("/v1/mobile/compatibility")
+    assert r_auto.status_code == 200, r_auto.text
+    d_auto = r_auto.json()
+    assert d_auto["latest_apk_version"] == "1.1.0"
+    assert d_auto["apk_download_url"].endswith("orin-pulse-v1.1.0-universal.apk")
+    assert d_auto["sha256"] == "a" * 64
+    monkeypatch.delenv("ORIN_MOBILE_APK_AUTO_RESOLVE", raising=False)
 
     monkeypatch.setenv("ORIN_PUSH_RELAY_URL", "https://relay.orin.example/v1/wake")
     monkeypatch.setenv("ORIN_MOBILE_MIN_APK_VERSION", "1.0.1")
