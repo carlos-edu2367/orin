@@ -50,15 +50,17 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
 
     file_indices: dict[str, int] = {}
+    for item in items:
+        key = str(item.path)
+        if key not in file_indices:
+            file_indices[key] = len(file_indices)
+    if len(file_indices) < total:
+        return
+
     selected: list[pytest.Item] = []
     deselected: list[pytest.Item] = []
     for item in items:
-        key = str(item.path)
-        file_idx = file_indices.get(key)
-        if file_idx is None:
-            file_idx = len(file_indices)
-            file_indices[key] = file_idx
-        if file_idx % total == shard - 1:
+        if file_indices[str(item.path)] % total == shard - 1:
             selected.append(item)
         else:
             deselected.append(item)
@@ -116,6 +118,8 @@ def _isolated_settings_dirs(
     reset_cached_paths()
     # Grep must not depend on a ripgrep the developer configured; the ripgrep tests set it themselves.
     monkeypatch.delenv("ORIN_RIPGREP_PATH", raising=False)
+    # Child pytest subprocesses spawned inside tests must never inherit CI sharding.
+    monkeypatch.delenv("ORIN_PYTEST_SHARD", raising=False)
     # WebFetch's page cache is process-wide: a page cached by one test must not answer another.
     from agentos.agentic.tools.web.fetch import clear_fetch_cache
 
