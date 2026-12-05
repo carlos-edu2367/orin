@@ -3,12 +3,12 @@ import {
   applyOrinReleaseGradle,
 } from '../plugins/withOrinAndroidRelease';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require('fs') as {
   existsSync(p: string): boolean;
   readFileSync(p: string, enc?: string): string | Uint8Array;
 };
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const path = require('path') as {
   join(...parts: string[]): string;
   resolve(...parts: string[]): string;
