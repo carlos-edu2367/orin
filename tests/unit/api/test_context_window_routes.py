@@ -63,7 +63,7 @@ def test_get_and_delete_context_windows(tmp_path: Path, monkeypatch) -> None:
     engine = create_engine(f"sqlite:///{(tmp_path / 'ctx_api.db').as_posix()}")
     upgrade(engine, "head")
     try:
-        t0 = datetime(2026, 11, 21, 11, 0, tzinfo=UTC)
+        t0 = datetime.now(UTC)
         obs = ContextObservationStore(engine, clock=lambda: t0)
         obs.learn(
             "user-1",
