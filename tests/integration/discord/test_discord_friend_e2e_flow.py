@@ -915,6 +915,7 @@ async def test_scenario_2_live_card_debounce_decision_buttons_select_permission_
 
         current_time = current_time + timedelta(seconds=6)
         await bridge.watch_coordinator.tick()
+        await bridge.wait_background_tasks(user_id=user_id, timeout=10.0)
 
         # Verify Live Progress Card was updated to completed and [Parar sessão] was removed
         terminal_patches = [

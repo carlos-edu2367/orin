@@ -12,6 +12,7 @@ import threading
 import pytest
 
 from agentos.installation.paths import OrinPaths
+from agentos.sandbox.layout import resolve_sandbox_python_bin
 from agentos.sandbox.manager import ProfileSandboxManager
 from agentos.sandbox.mcp_bridge import SandboxMcpBridge
 from agentos.sandbox.models import SandboxMode
@@ -94,7 +95,7 @@ def test_linux_sandbox_isolates_profiles_and_reaches_mcp_bridge(tmp_path: Path) 
                 "print(json.dumps({'db': db_exists, 'bob': bob_exists, 'mcp_ok': '200' in resp}))\n"
             )
             completed = runner_a.run(
-                [sys.executable, "-c", probe_code],
+                [resolve_sandbox_python_bin(), "-c", probe_code],
                 mount_mcp_socket_host=bridge.socket_path,
                 allow_network=False,
                 timeout=15.0,

@@ -307,8 +307,11 @@ jobs:
           export ORIN_ANDROID_KEYSTORE_PASSWORD
           export ORIN_ANDROID_KEY_ALIAS
           export ORIN_ANDROID_KEY_PASSWORD
+          keytool -list -keystore "$ORIN_ANDROID_KEYSTORE_PATH" \
+            -storepass "$ORIN_ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ORIN_ANDROID_KEY_ALIAS" >/dev/null
           npm --prefix mobile run prebuild:android
-          (cd mobile/android && chmod +x gradlew && ./gradlew assembleRelease)
+          (cd mobile/android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m")
       - name: Verify APK signatures and build Android manifest fragment
         shell: bash
         env:

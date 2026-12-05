@@ -210,7 +210,14 @@ function runMainScenario(fn) {
         return origLoad.apply(this, arguments)
       }
       require(MAIN_CJS)
-      await new Promise((r) => setTimeout(r, 25))
+      const deadline = Date.now() + 5000
+      while (
+        Date.now() < deadline &&
+        (!ipcHandlers.has('desktop:set-voice-active') || !createdWindow || createdWindow.loadFileCalls.length === 0)
+      ) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      await new Promise((r) => setTimeout(r, 10))
     },
     cleanup: () => {
       Module._load = origLoad

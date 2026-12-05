@@ -36,7 +36,12 @@ def test_server_mode_composes_accounts_and_server_capabilities(server_app):
     _, services = server_app
     assert services.accounts is not None
     assert services.security is services.accounts.sessions
-    assert services.capabilities.user_admin and not services.capabilities.shell
+    sandbox_verified = bool(services.sandbox_self_test and services.sandbox_self_test.ok)
+    assert services.capabilities.user_admin is True
+    assert services.capabilities.shell is sandbox_verified
+    assert services.capabilities.mcp_stdio is sandbox_verified
+    assert services.capabilities.host_folders is False
+    assert services.capabilities.omniroute is False
     assert services.public_origin == ORIGIN
 
 
