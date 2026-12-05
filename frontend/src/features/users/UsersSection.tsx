@@ -6,6 +6,7 @@ import { authMessage } from '../auth/authErrors'
 import { SettingsSection } from '../settings/SettingsSection'
 import { MagicInvitesPanel } from './MagicInvitesPanel'
 import { SharedPoolPanel } from './SharedPoolPanel'
+import { copyTextToClipboard } from '../../utils/clipboard'
 
 type Revealed = { username: string; password: string }
 export type UsersSectionTab = 'profiles' | 'invites' | 'shared-pool'
@@ -93,7 +94,7 @@ export function UsersSection({
             <div className="users-reveal" role="status">
               <p>Senha provisória de <strong>{revealed.username}</strong>: <code>{revealed.password}</code></p>
               <p>Ela não será mostrada de novo. Envie para a pessoa; ela troca no primeiro login.</p>
-              <button type="button" className="button button--quiet" onClick={() => void navigator.clipboard?.writeText(revealed.password)}>Copiar</button>
+              <button type="button" className="button button--quiet" onClick={() => void copyTextToClipboard(revealed.password)}>Copiar</button>
               <button type="button" className="button button--quiet" onClick={() => setRevealed(null)}>Fechar</button>
             </div>
           )}

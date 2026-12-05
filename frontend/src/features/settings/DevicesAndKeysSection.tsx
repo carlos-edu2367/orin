@@ -22,6 +22,7 @@ import {
 import { useSession } from '../../app/useSession'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
 import { useI18n, type TranslateFn, type TranslationKey } from '../../i18n'
+import { copyTextToClipboard } from '../../utils/clipboard'
 import { authMessage } from '../auth/authErrors'
 import { SettingsSection } from './SettingsSection'
 
@@ -255,10 +256,10 @@ export function DevicesAndKeysSection({
   )
 
   async function copyText(text: string, label: string) {
-    try {
-      await navigator.clipboard?.writeText(text)
+    const ok = await copyTextToClipboard(text)
+    if (ok) {
       setCopiedNotice(t('settings.devicesAccess.copiedNotice', { label }))
-    } catch {
+    } else {
       setCopiedNotice(null)
     }
   }

@@ -40,7 +40,7 @@ from agentos.shared_pool.budget import (
     SharedPoolMeteredTransport,
 )
 
-from .collectors import MonitorProvider, collect_all_deltas
+from .collectors import MonitorProvider, UpdateStatusProvider, collect_all_deltas
 from .decision import evaluate_proposal, is_in_quiet_hours
 from .feedback import PulseFeedbackService
 from .models import (
@@ -312,6 +312,165 @@ def build_reflection_prompt(
     return "\n".join(lines)
 
 
+def _build_deterministic_system_proposals(
+    batch: ObservationBatch,
+    *,
+    effective_language: str,
+) -> list[ReflectionProposal]:
+    """Build deterministic Zero-LLM proposals for high-signal system events (updates, waiting turns, failed schedules)."""
+    is_pt = str(effective_language or "").strip().lower().startswith("pt")
+    proposals: list[ReflectionProposal] = []
+
+    for delta in batch.deltas:
+        if delta.collector_name != "system_events":
+            continue
+        meta = delta.metadata or {}
+
+        if delta.kind == "orin_update_available":
+            latest = str(meta.get("latest_version") or "").strip()
+            current = str(meta.get("current_version") or "").strip()
+            prepared = bool(meta.get("prepared"))
+            if not latest:
+                continue
+            if is_pt:
+                title = (
+                    f"Atualização do Orin v{latest} pronta para aplicar"
+                    if prepared
+                    else f"Nova atualização do Orin disponível (v{latest})"
+                )
+                summary = (
+                    f"A versão **v{latest}** do Orin já foi baixada no seu PC"
+                    + (f" (atual: v{current})" if current else "")
+                    + ". Reinicie o Orin Desktop ou abra Configurações > Atualizações para aplicar."
+                    if prepared
+                    else f"A versão **v{latest}** do Orin está disponível para download"
+                    + (f" (atual: v{current})" if current else "")
+                    + ". Abra o Orin Desktop em Configurações > Atualizações para atualizar."
+                )
+                why_now = (
+                    "Atualização já preparada em disco aguardando reinício."
+                    if prepared
+                    else "Nova versão oficial detectada no PC."
+                )
+            else:
+                title = (
+                    f"Orin update v{latest} ready to apply"
+                    if prepared
+                    else f"New Orin update available (v{latest})"
+                )
+                summary = (
+                    f"Orin **v{latest}** is downloaded and ready on your PC"
+                    + (f" (current: v{current})" if current else "")
+                    + ". Restart Orin Desktop or open Settings > Updates to apply it."
+                    if prepared
+                    else f"Orin **v{latest}** is available"
+                    + (f" (current: v{current})" if current else "")
+                    + ". Open Settings > Updates on your PC to install it."
+                )
+                why_now = (
+                    "Update is already prepared on disk waiting for restart."
+                    if prepared
+                    else "A newer official release is available on your desktop."
+                )
+            proposals.append(
+                ReflectionProposal(
+                    kind="discovery",
+                    title=title,
+                    summary_markdown=summary,
+                    why_now=why_now,
+                    urgency="immediate" if prepared else "normal",
+                    topic_tags=("system", "update", "orin"),
+                    dedupe_key=f"system:orin_update:{latest}:{'ready' if prepared else 'available'}",
+                    tainted=False,
+                    scores=DecisionScores(
+                        relevance=0.92,
+                        urgency=0.88 if prepared else 0.78,
+                        impact=0.86,
+                        novelty=0.85,
+                        confidence=0.98,
+                        user_receptivity=0.88,
+                        cost_efficiency=1.0,
+                    ),
+                )
+            )
+
+        elif delta.kind == "turn_waiting_user":
+            conv_title = str(meta.get("conversation_title") or "Conversa").strip()
+            waiting_min = int(meta.get("waiting_minutes") or 10)
+            turn_id = str(meta.get("turn_id") or "").strip()
+            if is_pt:
+                title = f"Tarefa aguardando sua resposta: {conv_title}"[:120]
+                summary = f"A conversa **{conv_title}** está esperando sua resposta ou aprovação há **{waiting_min} min**."
+                why_now = f"Sessão pausada aguardando decisão humana há {waiting_min} minutos."
+            else:
+                title = f"Task waiting for your input: {conv_title}"[:120]
+                summary = f"Conversation **{conv_title}** has been waiting for your input or approval for **{waiting_min} min**."
+                why_now = f"Session paused awaiting user input for {waiting_min} minutes."
+            proposals.append(
+                ReflectionProposal(
+                    kind="blocked_followup",
+                    title=title,
+                    summary_markdown=summary,
+                    why_now=why_now,
+                    urgency="normal",
+                    project_id=delta.project_id,
+                    topic_tags=("conversation", "waiting_user"),
+                    dedupe_key=f"system:waiting_user:{turn_id or conv_title}",
+                    tainted=False,
+                    scores=DecisionScores(
+                        relevance=0.88,
+                        urgency=0.84,
+                        impact=0.82,
+                        novelty=0.80,
+                        confidence=0.95,
+                        user_receptivity=0.86,
+                        cost_efficiency=1.0,
+                    ),
+                )
+            )
+
+        elif delta.kind == "scheduled_chat_failed":
+            sched_id = str(meta.get("schedule_id") or "").strip()
+            failures = int(meta.get("consecutive_failures") or 1)
+            err = str(meta.get("last_error") or "").strip()
+            paused = str(meta.get("auto_paused_reason") or "").strip()
+            if is_pt:
+                title = f"Agendamento falhou ({failures}x): {sched_id}"[:120]
+                summary = f"A rotina agendada **{sched_id}** falhou **{failures}** vez(es)." + (
+                    f" Erro: `{err}`" if err else ""
+                ) + (f" (pausada automaticamente: {paused})" if paused else "")
+                why_now = "Falha detectada em execução agendada em segundo plano."
+            else:
+                title = f"Scheduled task failed ({failures}x): {sched_id}"[:120]
+                summary = f"Scheduled task **{sched_id}** failed **{failures}** time(s)." + (
+                    f" Error: `{err}`" if err else ""
+                ) + (f" (auto-paused: {paused})" if paused else "")
+                why_now = "Background scheduled task failure detected."
+            proposals.append(
+                ReflectionProposal(
+                    kind="blocked_followup",
+                    title=title,
+                    summary_markdown=summary,
+                    why_now=why_now,
+                    urgency="immediate" if failures >= 3 or bool(paused) else "normal",
+                    topic_tags=("schedule", "failure"),
+                    dedupe_key=f"system:schedule_failed:{sched_id}:{failures}",
+                    tainted=False,
+                    scores=DecisionScores(
+                        relevance=0.90,
+                        urgency=0.88 if failures >= 3 else 0.78,
+                        impact=0.85,
+                        novelty=0.82,
+                        confidence=0.96,
+                        user_receptivity=0.86,
+                        cost_efficiency=1.0,
+                    ),
+                )
+            )
+
+    return proposals
+
+
 class PulseEngine:
     """Orchestrates the 6-stage Pulse cognitive cycle (Observe -> Reflect -> Decide -> Plan -> Act -> Learn)."""
 
@@ -326,6 +485,7 @@ class PulseEngine:
         reflection_runner: ReflectionRunner | None = None,
         consolidator: Any | None = None,
         monitor_providers: Sequence[MonitorProvider] = (),
+        update_status_provider: UpdateStatusProvider | None = None,
         profile_files: bool | None = None,
         sandbox_manager: Any | None = None,
         notification_router: Any | None = None,
@@ -348,6 +508,7 @@ class PulseEngine:
         self._reflection_runner = reflection_runner
         self._consolidator = consolidator
         self._monitor_providers = tuple(monitor_providers)
+        self._update_status_provider = update_status_provider
         self._profile_files = resolved_profile_files
         self._sandbox_manager = sandbox_manager
         self._notification_router = notification_router
@@ -454,6 +615,9 @@ class PulseEngine:
                 "state": created.state,
                 "urgency": created.urgency,
                 "tainted": created.tainted,
+                "title": created.title[:120],
+                "summary": " ".join(created.summary_markdown.split())[:200],
+                "pulse_name": pulse.display_name,
             },
             created_at=now,
         )
@@ -727,6 +891,7 @@ class PulseEngine:
                 profile_files=self._profile_files,
                 sandbox_manager=self._sandbox_manager,
                 monitor_providers=self._monitor_providers,
+                update_status_provider=self._update_status_provider,
                 now=utc_now,
             )
 
@@ -761,72 +926,20 @@ class PulseEngine:
                     tainted=False,
                 )
 
-            # Resolve model route via Orin Auto (respecting quota awareness & Shared AI Pool).
+            deterministic_proposals = _build_deterministic_system_proposals(
+                batch,
+                effective_language=effective_language,
+            )
+            has_non_system_deltas = any(d.collector_name != "system_events" for d in batch.deltas)
+            needs_llm_reflection = has_non_system_deltas or force_reflect or deep
+
+            # Resolve model route via Orin Auto (respecting quota awareness & Shared AI Pool),
+            # with automatic provider fallback when a local/offline provider fails.
             tier = "pulse_deep" if deep else "pulse_reflect"
             route: AutoRouteResolution | None = None
             quota_constrained = False
-            try:
-                route = resolve_orin_auto(
-                    self._engine,
-                    user_id=user_id,
-                    task_tier=tier,
-                    preferred_provider=pulse.reflection_provider,
-                    preferred_model_id=pulse.reflection_model_id,
-                    now=utc_now,
-                )
-            except SharedPoolDailyLimitReached:
-                self._store.emit_event(
-                    user_id,
-                    pulse.pulse_id,
-                    "pulse.cycle.skipped",
-                    {"reason": "shared_pool_daily_limit_reached"},
-                    created_at=utc_now,
-                )
-                return PulseCycleResult(
-                    pulse_id=pulse.pulse_id,
-                    status=pulse.status,
-                    delta_count=batch.delta_count,
-                    llm_called=False,
-                    skipped_reason="shared_pool_daily_limit_reached",
-                    tainted=batch.tainted,
-                )
-            except ValueError as exc:
-                reason = str(exc)
-                if reason == "pulse_quota_constrained":
-                    self._store.emit_event(
-                        user_id,
-                        pulse.pulse_id,
-                        "pulse.cycle.skipped",
-                        {"reason": "quota_constrained"},
-                        created_at=utc_now,
-                    )
-                    return PulseCycleResult(
-                        pulse_id=pulse.pulse_id,
-                        status=pulse.status,
-                        delta_count=batch.delta_count,
-                        llm_called=False,
-                        tokens_spent=0,
-                        skipped_reason="quota_constrained",
-                        tainted=batch.tainted,
-                    )
-                if self._reflection_runner is None:
-                    self._store.emit_event(
-                        user_id,
-                        pulse.pulse_id,
-                        "pulse.cycle.skipped",
-                        {"reason": reason or "no_provider_available"},
-                        created_at=utc_now,
-                    )
-                    return PulseCycleResult(
-                        pulse_id=pulse.pulse_id,
-                        status=pulse.status,
-                        delta_count=batch.delta_count,
-                        llm_called=False,
-                        tokens_spent=0,
-                        skipped_reason=reason or "no_provider_available",
-                        tainted=batch.tainted,
-                    )
-
+            llm_called = False
+            output = ReflectionOutput()
             all_objectives = self._store.list_objectives(
                 user_id,
                 pulse_id=pulse.pulse_id,
@@ -835,43 +948,88 @@ class PulseEngine:
             objectives_by_id: dict[str, PulseObjective] = {
                 obj.objective_id: obj for obj in all_objectives
             }
-            prompt = build_reflection_prompt(
-                pulse,
-                batch,
-                effective_language=effective_language,
-                objectives=active_objectives,
-                deep=deep,
-            )
 
-            # Stage 2: Reflect — executed with ZERO open SQLite transactions!
-            runner = self._reflection_runner or self._invoke_default_reflection
-            raw_output = runner(
-                pulse,
-                batch,
-                prompt,
-                effective_language=effective_language,
-                deep=deep,
-                route=route,
-            )
-            output = _normalize_reflection_output(raw_output, inherited_taint=batch.tainted)
+            if needs_llm_reflection:
+                failed_providers: list[str] = []
+                max_attempts = 1 if self._reflection_runner is not None else 3
+                skip_reason: str | None = None
 
-            if output.skipped_reason:
-                self._store.emit_event(
-                    user_id,
-                    pulse.pulse_id,
-                    "pulse.cycle.skipped",
-                    {"reason": output.skipped_reason},
-                    created_at=utc_now,
-                )
-                return PulseCycleResult(
-                    pulse_id=pulse.pulse_id,
-                    status=pulse.status,
-                    delta_count=batch.delta_count,
-                    llm_called=False,
-                    tokens_spent=0,
-                    skipped_reason=output.skipped_reason,
-                    tainted=batch.tainted,
-                )
+                for _attempt in range(max_attempts):
+                    route = None
+                    try:
+                        route = resolve_orin_auto(
+                            self._engine,
+                            user_id=user_id,
+                            task_tier=tier,
+                            preferred_provider=pulse.reflection_provider,
+                            preferred_model_id=pulse.reflection_model_id,
+                            exclude_providers=failed_providers,
+                            now=utc_now,
+                        )
+                    except SharedPoolDailyLimitReached:
+                        skip_reason = "shared_pool_daily_limit_reached"
+                        break
+                    except ValueError as exc:
+                        reason = str(exc)
+                        if reason == "pulse_quota_constrained":
+                            skip_reason = skip_reason or "quota_constrained"
+                            break
+                        if self._reflection_runner is None:
+                            skip_reason = skip_reason or reason or "no_provider_available"
+                            break
+
+                    prompt = build_reflection_prompt(
+                        pulse,
+                        batch,
+                        effective_language=effective_language,
+                        objectives=active_objectives,
+                        deep=deep,
+                    )
+
+                    # Stage 2: Reflect — executed with ZERO open SQLite transactions!
+                    runner = self._reflection_runner or self._invoke_default_reflection
+                    raw_output = runner(
+                        pulse,
+                        batch,
+                        prompt,
+                        effective_language=effective_language,
+                        deep=deep,
+                        route=route,
+                    )
+                    candidate = _normalize_reflection_output(raw_output, inherited_taint=batch.tainted)
+                    if candidate.skipped_reason in {"reflection_error", "reflection_unavailable"} and (
+                        self._reflection_runner is None and route is not None
+                    ):
+                        failed_providers.append(route.provider)
+                        skip_reason = candidate.skipped_reason
+                        continue
+                    output = candidate
+                    skip_reason = candidate.skipped_reason
+                    if not skip_reason:
+                        llm_called = True
+                    break
+
+                if skip_reason and not deterministic_proposals:
+                    self._store.emit_event(
+                        user_id,
+                        pulse.pulse_id,
+                        "pulse.cycle.skipped",
+                        {"reason": skip_reason},
+                        created_at=utc_now,
+                    )
+                    return PulseCycleResult(
+                        pulse_id=pulse.pulse_id,
+                        status=pulse.status,
+                        delta_count=batch.delta_count,
+                        llm_called=False,
+                        tokens_spent=0,
+                        skipped_reason=skip_reason,
+                        tainted=batch.tainted,
+                    )
+
+            combined_proposals = (*deterministic_proposals, *output.proposals)
+            if deterministic_proposals:
+                output = replace(output, proposals=combined_proposals)
 
             total_tokens = max(
                 output.tokens_used,
@@ -1028,6 +1186,9 @@ class PulseEngine:
                             "urgency": created_init.urgency,
                             "tainted": created_init.tainted,
                             "composite_score": created_init.composite_score,
+                            "title": created_init.title[:120],
+                            "summary": " ".join(created_init.summary_markdown.split())[:200],
+                            "pulse_name": pulse.display_name,
                         },
                         created_at=utc_now,
                     )
@@ -1085,13 +1246,14 @@ class PulseEngine:
 
             update_kwargs: dict[str, Any] = {
                 "last_observed_at": utc_now,
-                "last_reflected_at": utc_now,
             }
-            if deep:
-                update_kwargs["last_deep_reflected_at"] = utc_now
+            if llm_called:
+                update_kwargs["last_reflected_at"] = utc_now
+                if deep:
+                    update_kwargs["last_deep_reflected_at"] = utc_now
             pulse = self._store.update_pulse(user_id, pulse.pulse_id, **update_kwargs)
 
-            if deep and self._consolidator is not None:
+            if deep and llm_called and self._consolidator is not None:
                 try:
                     run_fn = getattr(self._consolidator, "run", None)
                     if callable(run_fn):
@@ -1108,7 +1270,7 @@ class PulseEngine:
                 pulse_id=pulse.pulse_id,
                 status=pulse.status,
                 delta_count=batch.delta_count,
-                llm_called=True,
+                llm_called=llm_called,
                 initiatives_created=tuple(initiatives_created),
                 objectives_suggested=tuple(objectives_suggested),
                 tokens_spent=total_tokens,

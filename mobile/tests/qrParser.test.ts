@@ -1,5 +1,6 @@
 import {
   normalizeServerUrl,
+  parseOnboardingLink,
   parseQrPayload,
   QrParseError,
 } from '../src/api/qrParser';
@@ -105,6 +106,52 @@ describe('qrParser & normalizeServerUrl', () => {
       kind: 'pair',
       serverUrl: 'http://10.0.0.5:8080',
       pairingCode: 'LAN999',
+      isLocalHttp: true,
+    });
+  });
+
+  it('accepts Cloudflare tunnel URLs and server addresses in parseOnboardingLink', () => {
+    expect(
+      parseOnboardingLink('https://bright-river-functions.trycloudflare.com/'),
+    ).toEqual({
+      kind: 'server',
+      serverUrl: 'https://bright-river-functions.trycloudflare.com',
+      host: 'bright-river-functions.trycloudflare.com',
+      isLocalHttp: false,
+    });
+
+    expect(
+      parseOnboardingLink('orin://pair?server=https://bright-river-functions.trycloudflare.com&code=PAIR42'),
+    ).toEqual({
+      kind: 'pair',
+      serverUrl: 'https://bright-river-functions.trycloudflare.com',
+      pairingCode: 'PAIR42',
+      isLocalHttp: false,
+    });
+
+    expect(
+      parseOnboardingLink('https://bright-river-functions.trycloudflare.com/pair?code=PAIR99'),
+    ).toEqual({
+      kind: 'pair',
+      serverUrl: 'https://bright-river-functions.trycloudflare.com',
+      pairingCode: 'PAIR99',
+      isLocalHttp: false,
+    });
+
+    // Still rejects invalid orin:// actions and dangerous schemes
+    expect(() => parseOnboardingLink('orin://unknown?server=https://orin.dev')).toThrow(
+      expect.objectContaining({ code: 'UNSUPPORTED_QR_FORMAT' }),
+    );
+    expect(() => parseOnboardingLink('javascript:alert(1)')).toThrow(QrParseError);
+    expect(() => parseOnboardingLink('http://192.168.1.42:49210')).toThrow(
+      expect.objectContaining({ code: 'CLEARTEXT_HTTP_DISALLOWED' }),
+    );
+    expect(
+      parseOnboardingLink('http://192.168.1.42:49210', { allowLocalHttp: true }),
+    ).toEqual({
+      kind: 'server',
+      serverUrl: 'http://192.168.1.42:49210',
+      host: '192.168.1.42:49210',
       isLocalHttp: true,
     });
   });

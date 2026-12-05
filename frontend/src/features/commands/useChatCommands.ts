@@ -13,6 +13,7 @@ import type { ThemeAccent } from '../../app/ThemeContext'
 import { moreCommandHandlers, type EffortCommandController } from './moreCommands'
 import { BUILTIN_COMMANDS, type BuiltinCommand, findBuiltin, isExcludedCommand, parseSlash } from './builtins'
 import { sanitizeAssistantText } from '../conversations/residualToolBlocks'
+import { writeTextToClipboard } from '../../utils/clipboard'
 
 export type InfoPanel =
   | { kind: 'help' }
@@ -113,7 +114,7 @@ function defaultDownload(name: string, text: string) {
 }
 
 export function chatCommandHandlers(deps: ChatCommandDeps): Record<string, Handler> {
-  const copy = deps.copyText ?? ((text: string) => navigator.clipboard.writeText(text))
+  const copy = deps.copyText ?? writeTextToClipboard
   const download = deps.download ?? defaultDownload
   const home = () => deps.navigate('/')
   const surfaces: Record<string, Handler> = {

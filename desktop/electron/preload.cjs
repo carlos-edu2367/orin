@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
     return () => ipcRenderer.removeListener('desktop:open-conversation', listener)
   },
   wakeToLiveFriend: () => ipcRenderer.invoke('desktop:wake-live-voice'),
+  writeClipboard: (text) => ipcRenderer.invoke('desktop:clipboard-write', typeof text === 'string' ? text : String(text ?? '')),
   setVoiceActive: (active, ownerId) => ipcRenderer.invoke('desktop:set-voice-active', Boolean(active), typeof ownerId === 'string' ? ownerId : undefined),
   onToggleLiveVoice: (callback) => {
     const listener = () => callback()

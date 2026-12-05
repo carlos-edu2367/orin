@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell, Tray } = require('electron')
+const { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, session, shell, Tray } = require('electron')
 const { execFile, spawn } = require('node:child_process')
 const fs = require('node:fs/promises')
 const os = require('node:os')
@@ -76,7 +76,13 @@ app.whenReady().then(async () => {
   // File/Edit/View bar is both redundant and visually disconnected from it.
   Menu.setApplicationMenu(null)
   if (session && session.defaultSession) {
-    const allowedPermissions = new Set(['media', 'microphone', 'audioCapture'])
+    const allowedPermissions = new Set([
+      'media',
+      'microphone',
+      'audioCapture',
+      'clipboard-sanitized-write',
+      'clipboard-read',
+    ])
     session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
       if (allowedPermissions.has(permission) && isLocalOrinUrl(requestingOrigin || (webContents && webContents.getURL()))) {
         return true
@@ -246,6 +252,17 @@ function registerIpc() {
     if (!fromApp(event)) return false
     wakeWindowToForeground()
     return true
+  })
+  ipcMain.handle('desktop:clipboard-write', (event, text) => {
+    if (!fromApp(event) && !fromSplash(event)) return false
+    if (typeof text !== 'string') return false
+    if (!clipboard || typeof clipboard.writeText !== 'function') return false
+    try {
+      clipboard.writeText(text)
+      return true
+    } catch {
+      return false
+    }
   })
   const voiceOwners = createVoiceOwnerTracker()
   ipcMain.handle('desktop:set-voice-active', (event, active, ownerId) => {

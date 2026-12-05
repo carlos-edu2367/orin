@@ -1046,6 +1046,27 @@ export function OrinActivityCenter({
         if (!mountedRef.current) return
         if (isPulseGlobalEventKind(event.kind)) {
           emitPulseUpdatedEvent(event)
+          if (event.kind === 'pulse.initiative.created') {
+            const rawData =
+              event.payload.payload && typeof event.payload.payload === 'object' && !Array.isArray(event.payload.payload)
+                ? (event.payload.payload as Record<string, unknown>)
+                : event.payload
+            const initiativeId = typeof rawData.initiative_id === 'string' ? rawData.initiative_id.trim() : ''
+            const rawTitle = typeof rawData.title === 'string' ? rawData.title.trim() : ''
+            const rawSummary = typeof rawData.summary === 'string' ? rawData.summary.trim() : ''
+            const pulseName = typeof rawData.pulse_name === 'string' && rawData.pulse_name.trim()
+              ? rawData.pulse_name.trim()
+              : 'Orin Pulse'
+            if (rawTitle) {
+              const safeId = initiativeId.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64)
+              notifySystem({
+                title: `${pulseName}: ${rawTitle}`,
+                body: rawSummary || rawTitle,
+                kind: 'attention',
+                tag: safeId ? `orin:pulse:${safeId}` : 'orin:pulse:initiative',
+              })
+            }
+          }
           scheduleGlobalRefresh(true)
           return
         }

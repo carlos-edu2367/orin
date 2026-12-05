@@ -15,6 +15,7 @@ import {
 } from '../../api/remoteAccess'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
 import { useI18n } from '../../i18n'
+import { copyTextToClipboard } from '../../utils/clipboard'
 
 const POLL_INTERVAL_MS = 1000
 const MIN_PASSWORD_LEN = 10
@@ -29,6 +30,19 @@ function formatCountdown(seconds: number): string {
   const mins = Math.floor(seconds / 60)
   const secs = seconds % 60
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+function pairingMatchesServerUrl(qrPayload: string, activeUrl: string): boolean {
+  const normalizedActive = activeUrl.trim().replace(/\/+$/, '')
+  if (!normalizedActive) return false
+  if (qrPayload.includes(normalizedActive)) return true
+  try {
+    const parsed = new URL(qrPayload)
+    const serverParam = (parsed.searchParams.get('server') ?? '').trim().replace(/\/+$/, '')
+    return serverParam === normalizedActive
+  } catch {
+    return false
+  }
 }
 
 function extractErrorMessage(err: unknown, fallback: string): string {
@@ -110,7 +124,7 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
   // Automatically generate a ready-to-scan QR code as soon as the tunnel transitions to running
   const activeUrl = status?.running ? status.public_url : null
   const activePairing =
-    activeUrl && pairing && pairing.qrPayload.includes(activeUrl) ? pairing : null
+    activeUrl && pairing && pairingMatchesServerUrl(pairing.qrPayload, activeUrl) ? pairing : null
 
   useEffect(() => {
     if (!activeUrl || activePairing) return undefined
@@ -246,12 +260,10 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
     }
   }
 
-  async function handleCopyUrl(value: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-      setNotice(t('settings.remoteAccess.copiedUrl'))
-    } catch {
-      // Clipboard API may be unavailable in restricted contexts
+  async function handleCopyUrl(value: string, customNotice?: string) {
+    const ok = await copyTextToClipboard(value)
+    if (ok) {
+      setNotice(customNotice ?? t('settings.remoteAccess.copiedUrl'))
     }
   }
 
@@ -419,6 +431,16 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
                 >
                   {qrBusy ? t('settings.remoteAccess.generatingQr') : t('settings.remoteAccess.generateNewQr')}
                 </button>
+                {activePairing && !pairingExpired && (
+                  <button
+                    type="button"
+                    className="button button--quiet"
+                    onClick={() => void handleCopyUrl(activePairing.qrPayload, t('settings.remoteAccess.copiedPairingLink'))}
+                    data-testid="remote-access-copy-pairing-link"
+                  >
+                    {t('settings.remoteAccess.copyPairingLink')}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -426,7 +448,7 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
               <div className="remote-access-card__qr-wrap" data-testid="remote-access-pairing-qr">
                 <QrCodeSvg
                   value={activePairing.qrPayload}
-                  size={156}
+                  size={192}
                   label={t('settings.remoteAccess.qrTitle')}
                 />
               </div>

@@ -15,7 +15,11 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrinMobileClient } from '../api/OrinMobileClient';
-import { normalizeServerUrl, parseQrPayload, QrParseError } from '../api/qrParser';
+import {
+  normalizeServerUrl,
+  parseOnboardingLink,
+  QrParseError,
+} from '../api/qrParser';
 import { OrinApiError, type InvitePreview, type MobileCompatibilityResponse } from '../api/types';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
@@ -145,8 +149,19 @@ export function OnboardingConnectScreen({
       setErrorMessage(null);
       setLoading(true);
       const execute = async () => {
-        const parsed = parseQrPayload(rawPayload, { allowLocalHttp });
+        const parsed = parseOnboardingLink(rawPayload, { allowLocalHttp });
         const compat = await validateServerAndCompat(parsed.serverUrl);
+
+        if (parsed.kind === 'server') {
+          setServerAddress(parsed.serverUrl);
+          if (!username.trim()) {
+            setUsername('local');
+          }
+          setStatusMessage(t('onboarding.serverLinkDetected'));
+          setMode('manual');
+          return;
+        }
+
         const client = createClient(parsed.serverUrl);
 
         if (parsed.kind === 'pair') {
@@ -173,7 +188,7 @@ export function OnboardingConnectScreen({
             deviceId,
             uiLocale: resolvedUiLocale,
             preferredLanguage: user.preferred_language ?? resolvedUiLocale,
-            pushMode: compat.supported_push_modes.includes('relay') ? 'relay' : 'direct_sse',
+            pushMode: 'direct_sse',
             pushUrgencyPolicy: 'all',
             online: true,
             pendingCount: 0,
@@ -218,6 +233,8 @@ export function OnboardingConnectScreen({
       friendlyErrorFor,
       locale,
       setLocale,
+      t,
+      username,
       validateServerAndCompat,
     ],
   );
@@ -262,7 +279,7 @@ export function OnboardingConnectScreen({
         deviceId: accepted.device.device_id,
         uiLocale: resolvedUiLocale,
         preferredLanguage: accepted.user.preferred_language ?? resolvedUiLocale,
-        pushMode: compat.supported_push_modes.includes('relay') ? 'relay' : 'direct_sse',
+        pushMode: 'direct_sse',
         pushUrgencyPolicy: 'all',
         online: true,
         pendingCount: 0,
@@ -350,7 +367,7 @@ export function OnboardingConnectScreen({
         deviceId,
         uiLocale: resolvedUiLocale,
         preferredLanguage: user.preferred_language ?? resolvedUiLocale,
-        pushMode: compat.supported_push_modes.includes('relay') ? 'relay' : 'direct_sse',
+        pushMode: 'direct_sse',
         pushUrgencyPolicy: 'all',
         online: true,
         pendingCount: 0,

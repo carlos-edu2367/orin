@@ -8,6 +8,7 @@ import {
   type CreatedInvite,
 } from '../../api/invites'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
+import { copyTextToClipboard } from '../../utils/clipboard'
 import { authMessage } from '../auth/authErrors'
 
 function formatDateShort(value: string): string {
@@ -112,12 +113,8 @@ export function MagicInvitesPanel({ client }: { client: ApiClient }) {
   }
 
   async function copyMagicLink(link: string) {
-    try {
-      await navigator.clipboard?.writeText(link)
-      setCopiedNotice('Link mágico copiado.')
-    } catch {
-      setCopiedNotice(null)
-    }
+    const ok = await copyTextToClipboard(link)
+    setCopiedNotice(ok ? 'Link mágico copiado.' : null)
   }
 
   const createdLink = created ? resolveMagicLink(created) : null

@@ -139,6 +139,9 @@ function runMainScenario(fn) {
     destroy() { this.destroyed = true }
   }
 
+  let permissionCheckHandler = null
+  let permissionRequestHandler = null
+  const clipboardWrites = []
   const appEmitter = new EventEmitter()
   const fakeElectron = {
     app: Object.assign(appEmitter, {
@@ -151,6 +154,9 @@ function runMainScenario(fn) {
       getVersion: () => '0.13.8',
     }),
     BrowserWindow: FakeBrowserWindow,
+    clipboard: {
+      writeText: (text) => { clipboardWrites.push(text) },
+    },
     dialog: {
       showMessageBox: async (win, opts) => {
         const record = { winVisibleAtCall: win ? win.isVisible() : null, opts }
@@ -174,8 +180,8 @@ function runMainScenario(fn) {
     powerMonitor: powerMonitorEmitter,
     session: {
       defaultSession: {
-        setPermissionCheckHandler() {},
-        setPermissionRequestHandler() {},
+        setPermissionCheckHandler(fn) { permissionCheckHandler = fn },
+        setPermissionRequestHandler(fn) { permissionRequestHandler = fn },
       },
     },
     shell: {
@@ -193,6 +199,9 @@ function runMainScenario(fn) {
     dialogs,
     openPathCalls,
     openExternalCalls,
+    clipboardWrites,
+    getPermissionCheckHandler: () => permissionCheckHandler,
+    getPermissionRequestHandler: () => permissionRequestHandler,
     getWindow: () => createdWindow,
     getQuitCount: () => appQuitCount,
     getFetchCalls: () => fetchCalls,
@@ -418,5 +427,46 @@ test('B-12: desktop:set-voice-active tracks owners and only re-enables backgroun
     // Last owner (live-voice) releases -> zero owners left -> throttling re-enabled (true)
     assert.equal(await setVoice(appSender, false, 'live-voice'), true)
     assert.equal(win.webContents.backgroundThrottlingCalls.at(-1), true)
+  })
+})
+
+test('Clipboard: allows clipboard permissions for local Orin origin and exposes native desktop:clipboard-write IPC', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const checkPerm = ctx.getPermissionCheckHandler()
+    const requestPerm = ctx.getPermissionRequestHandler()
+    assert.equal(typeof checkPerm, 'function')
+    assert.equal(typeof requestPerm, 'function')
+
+    // Allowed for local Orin origin
+    assert.equal(checkPerm(null, 'clipboard-sanitized-write', 'http://127.0.0.1:49200/settings'), true)
+    assert.equal(checkPerm(null, 'clipboard-read', 'http://127.0.0.1:49200/settings'), true)
+    let granted = null
+    requestPerm(null, 'clipboard-sanitized-write', (val) => { granted = val }, { requestingUrl: 'http://127.0.0.1:49200/chat' })
+    assert.equal(granted, true)
+
+    // Denied for external origins
+    assert.equal(checkPerm(null, 'clipboard-sanitized-write', 'https://evil.example/'), false)
+    granted = null
+    requestPerm(null, 'clipboard-sanitized-write', (val) => { granted = val }, { requestingUrl: 'https://evil.example/' })
+    assert.equal(granted, false)
+
+    // Native IPC clipboard write works for local app and rejects external origins
+    const writeClipboard = ctx.ipcHandlers.get('desktop:clipboard-write')
+    assert.equal(typeof writeClipboard, 'function')
+    assert.equal(
+      await writeClipboard({ senderFrame: { url: 'http://127.0.0.1:49200/settings' } }, 'https://demo.trycloudflare.com'),
+      true,
+    )
+    assert.deepEqual(ctx.clipboardWrites, ['https://demo.trycloudflare.com'])
+
+    assert.equal(
+      await writeClipboard({ senderFrame: { url: 'https://evil.example/' } }, 'stolen'),
+      false,
+    )
+    assert.deepEqual(ctx.clipboardWrites, ['https://demo.trycloudflare.com'])
   })
 })

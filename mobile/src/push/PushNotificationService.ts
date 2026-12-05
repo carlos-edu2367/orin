@@ -1,10 +1,14 @@
+import * as Notifications from 'expo-notifications';
 import { MobileStreamClient, type SseFrame } from '../api/mobileStreamClient';
 import type { OrinMobileClient } from '../api/OrinMobileClient';
-import type { RegisterPushResponse } from '../api/types';
+import type { MobileNotificationDetail, PushUrgency, RegisterPushResponse } from '../api/types';
+import { translate } from '../i18n';
 import type { ProfileScopedStorage } from '../storage/ProfileScopedStorage';
 import type { SecureAccountVault } from '../storage/SecureAccountVault';
 import type { PushMode, PushUrgencyPolicy, StoredAccount } from '../storage/types';
 import {
+  categoryForNotification,
+  channelForNotification,
   NOTIFICATION_ACTION_IDS,
   registerAndroidChannelsAndCategories,
   type NotificationActionId,
@@ -158,6 +162,119 @@ export class PushNotificationService {
       getClientForAccount: (account) => this.deps.getClientForAccount(account),
       presenter: this.deps.presenter,
     });
+  }
+
+  /**
+   * Renders or dismisses a local Android/iOS notification when a real-time Pulse SSE frame
+   * (`pulse.initiative.created`, `pulse.digest.ready`, `notification.dismiss`) arrives over Direct SSE.
+   */
+  async presentDirectStreamEvent(account: StoredAccount, frame: SseFrame): Promise<boolean> {
+    const parsed = frame.parsedData;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return false;
+    }
+    const envelope = parsed as Record<string, unknown>;
+    const payload =
+      envelope.payload && typeof envelope.payload === 'object' && !Array.isArray(envelope.payload)
+        ? (envelope.payload as Record<string, unknown>)
+        : envelope;
+
+    const presenter: LocalNotificationPresenter = this.deps.presenter ?? {
+      scheduleNotificationAsync: (request) =>
+        Notifications.scheduleNotificationAsync({
+          identifier: request.identifier,
+          content: {
+            title: request.content.title,
+            body: request.content.body,
+            categoryIdentifier: request.content.categoryIdentifier,
+            data: request.content.data,
+          },
+          trigger: request.trigger
+            ? ({ channelId: request.trigger.channelId } as Notifications.NotificationTriggerInput)
+            : null,
+        }),
+      dismissNotificationAsync: (identifier) =>
+        Notifications.dismissNotificationAsync(identifier),
+    };
+
+    if (frame.event === 'notification.dismiss') {
+      const dismissId =
+        (typeof payload.initiative_id === 'string' && payload.initiative_id.trim()) ||
+        (typeof payload.event_id === 'string' && payload.event_id.trim()) ||
+        (frame.id ?? '').trim();
+      if (!dismissId) return false;
+      await presenter.dismissNotificationAsync(dismissId);
+      return true;
+    }
+
+    if (frame.event !== 'pulse.initiative.created' && frame.event !== 'pulse.digest.ready') {
+      return false;
+    }
+
+    const initiativeId =
+      typeof payload.initiative_id === 'string' && payload.initiative_id.trim()
+        ? payload.initiative_id.trim()
+        : null;
+    const pulseId =
+      (typeof envelope.pulse_id === 'string' && envelope.pulse_id.trim()) ||
+      (typeof payload.pulse_id === 'string' && payload.pulse_id.trim()) ||
+      null;
+    const rawUrgency = typeof payload.urgency === 'string' ? payload.urgency : 'normal';
+    const urgency: PushUrgency =
+      rawUrgency === 'immediate' || rawUrgency === 'digest' ? rawUrgency : 'normal';
+    const state = typeof payload.state === 'string' ? payload.state : 'ready';
+    const requiresApproval = state === 'awaiting_approval';
+    const tainted = payload.tainted === true;
+    const pulseName =
+      typeof payload.pulse_name === 'string' && payload.pulse_name.trim()
+        ? payload.pulse_name.trim()
+        : translate(account.uiLocale, 'common.appName');
+    const rawTitle = typeof payload.title === 'string' ? payload.title.trim() : '';
+    const rawSummary = typeof payload.summary === 'string' ? payload.summary.trim() : '';
+
+    const detail: MobileNotificationDetail = {
+      event_id: initiativeId ?? frame.id ?? `pulse-${Date.now()}`,
+      delivery_id: frame.id ?? initiativeId ?? `sse-${Date.now()}`,
+      pulse_id: pulseId ?? '',
+      pulse_name: pulseName,
+      initiative_id: initiativeId,
+      title: rawTitle || pulseName,
+      summary: rawSummary || rawTitle || translate(account.uiLocale, 'feed.dailyDigestSubtitle', { name: pulseName }),
+      urgency,
+      tainted,
+      actions: requiresApproval ? ['approve', 'snooze', 'reject'] : ['reply'],
+      status: state,
+      resolved_via: null,
+      created_at:
+        typeof envelope.created_at === 'string' && envelope.created_at.trim()
+          ? envelope.created_at.trim()
+          : new Date().toISOString(),
+    };
+
+    const channelId = channelForNotification(detail);
+    const categoryIdentifier = categoryForNotification(detail);
+    const identifier = initiativeId ?? detail.event_id;
+    const titlePrefix = rawTitle && pulseName ? `${pulseName}: ` : '';
+    const taintNotice = tainted ? `${translate(account.uiLocale, 'feed.taintWarningTitle')} — ` : '';
+
+    await presenter.scheduleNotificationAsync({
+      identifier,
+      content: {
+        title: `${titlePrefix}${detail.title}`,
+        body: `${taintNotice}${detail.summary}`.trim(),
+        categoryIdentifier,
+        data: {
+          accountKey: account.accountKey,
+          eventId: detail.event_id,
+          pulseId: detail.pulse_id,
+          initiativeId: detail.initiative_id,
+          tainted,
+          channelId,
+        },
+      },
+      trigger: { channelId },
+    });
+    return true;
   }
 
   /**

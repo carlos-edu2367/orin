@@ -3,6 +3,17 @@ import {
   applyOrinReleaseGradle,
 } from '../plugins/withOrinAndroidRelease';
 
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const fs = require('fs') as {
+  existsSync(p: string): boolean;
+  readFileSync(p: string, enc?: string): string | Uint8Array;
+};
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const path = require('path') as {
+  join(...parts: string[]): string;
+  resolve(...parts: string[]): string;
+};
+
 const SAMPLE_EXPO_BUILD_GRADLE = `
 apply plugin: "com.android.application"
 
@@ -112,5 +123,30 @@ describe('withOrinAndroidRelease Expo Config Plugin', () => {
     expect(() => applyOrinReleaseGradle('apply plugin: "java"\n')).toThrow(
       /Could not find android/,
     );
+  });
+
+  it('configures transparent Orin mascot icons in mobile/app.json and ships valid PNG assets', () => {
+    const mobileRoot = path.resolve(process.cwd());
+    const appJson = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'app.json'), 'utf8') as string);
+    const expo = appJson.expo;
+    expect(expo.icon).toBe('./assets/icon.png');
+    expect(expo.ios?.icon).toBe('./assets/icon.png');
+    expect(expo.android?.icon).toBe('./assets/icon.png');
+    expect(expo.android?.adaptiveIcon?.foregroundImage).toBe('./assets/adaptive-icon.png');
+    expect(expo.android?.adaptiveIcon?.monochromeImage).toBe('./assets/notification-icon.png');
+    expect(expo.splash?.image).toBe('./assets/splash-icon.png');
+
+    for (const relPath of [
+      expo.icon,
+      expo.android.adaptiveIcon.foregroundImage,
+      expo.android.adaptiveIcon.monochromeImage,
+      expo.splash.image,
+    ]) {
+      const fullPath = path.resolve(mobileRoot, relPath);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      const raw = fs.readFileSync(fullPath) as Uint8Array;
+      // PNG magic header
+      expect(Array.from(raw.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    }
   });
 });

@@ -224,14 +224,22 @@ export function buildQrMatrix(text: string): boolean[][] {
     if (rightCol === 6) rightCol -= 1
   }
 
-  // Write format info (15 bits, MSB first)
+  // Write format info (15 bits, MSB=bit14 first) into both ISO/IEC 18004 copies
   const fmt = (idx: number) => ((FORMAT_BITS_L_MASK0 >>> idx) & 1) === 1
-  const rowCoords = [0, 1, 2, 3, 4, 5, 7, 8, size - 7, size - 6, size - 5, size - 4, size - 3, size - 2, size - 1]
-  const colCoords = [size - 1, size - 2, size - 3, size - 4, size - 5, size - 6, size - 7, size - 8, 7, 5, 4, 3, 2, 1, 0]
+  const copy1Coords: ReadonlyArray<readonly [number, number]> = [
+    [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+    [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8],
+  ]
+  const copy2Coords: ReadonlyArray<readonly [number, number]> = [
+    [size - 1, 8], [size - 2, 8], [size - 3, 8], [size - 4, 8], [size - 5, 8], [size - 6, 8], [size - 7, 8],
+    [8, size - 8], [8, size - 7], [8, size - 6], [8, size - 5], [8, size - 4], [8, size - 3], [8, size - 2], [8, size - 1],
+  ]
   for (let i = 0; i < 15; i += 1) {
     const bit = fmt(14 - i)
-    modules[8][colCoords[14 - i]] = bit
-    modules[rowCoords[i]][8] = bit
+    const [r1, c1] = copy1Coords[i]
+    const [r2, c2] = copy2Coords[i]
+    modules[r1][c1] = bit
+    modules[r2][c2] = bit
   }
 
   return modules
@@ -246,7 +254,8 @@ export type QrCodeSvgProps = {
 
 export function QrCodeSvg({ value, size = 184, label = 'QR Code', className }: QrCodeSvgProps) {
   const matrix = useMemo(() => buildQrMatrix(value), [value])
-  const quiet = 2
+  // ISO/IEC 18004 requires a minimum 4-module quiet zone for reliable camera scanning.
+  const quiet = 4
   const dim = matrix.length + quiet * 2
   const pathData = useMemo(() => {
     const segments: string[] = []

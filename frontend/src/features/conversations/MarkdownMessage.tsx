@@ -3,6 +3,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markd
 import remarkGfm from 'remark-gfm'
 import type { ApiClient } from '../../api/client'
 import { ActivityCard } from './ActivityCard'
+import { copyTextToClipboard } from '../../utils/clipboard'
 import { hasResidualToolMarkers, parseResidualToolBlocks } from './residualToolBlocks'
 import {
   InlineWorkspaceFilePill,
@@ -64,13 +65,8 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
   }, [])
 
   const handleCopy = async () => {
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(codeText)
-      }
-    } catch {
-      // Ignore clipboard write errors in restricted environments
-    }
+    const ok = await copyTextToClipboard(codeText)
+    if (!ok) return
     setCopied(true)
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)

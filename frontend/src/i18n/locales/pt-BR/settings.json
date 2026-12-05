@@ -414,6 +414,8 @@
     "qrExpired": "QR Code expirado. Gere um novo código.",
     "generateNewQr": "Gerar novo QR Code",
     "generatingQr": "Gerando...",
+    "copyPairingLink": "Copiar link de pareamento",
+    "copiedPairingLink": "Link de pareamento copiado!",
     "devicesTitle": "Dispositivos conectados",
     "devicesEmpty": "Nenhum celular pareado ainda. Escaneie o QR Code acima para conectar.",
     "revokeDevice": "Revogar",

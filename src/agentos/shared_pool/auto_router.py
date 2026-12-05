@@ -317,11 +317,13 @@ def _resolve_user_provider(
     task_tier: TaskTier,
     preferred_provider: str | None,
     preferred_model_id: str | None = None,
+    exclude_providers: Sequence[str] | frozenset[str] = (),
     cipher: ProviderSecretCipher | None,
     cipher_required: bool,
     now: datetime | None = None,
 ) -> tuple[AutoRouteResolution | None, bool]:
     ref_now = _as_utc(now) or datetime.now(UTC)
+    excluded = {str(p or "").strip().lower() for p in exclude_providers if str(p or "").strip()}
     with engine.connect() as conn:
         rows = conn.execute(
             select(
@@ -361,6 +363,8 @@ def _resolve_user_provider(
     usable_providers: list[str] = []
     skipped_for_quota = False
     for prov, row in row_by_provider.items():
+        if prov in excluded:
+            continue
         if is_voice and prov not in allowed_voice:
             continue
         base_url = str(row.get("base_url") or "").strip() or None
@@ -508,6 +512,7 @@ def resolve_orin_auto(
     task_tier: TaskTier = "smart",
     preferred_provider: str | None = None,
     preferred_model_id: str | None = None,
+    exclude_providers: Sequence[str] | frozenset[str] = (),
     cipher: ProviderSecretCipher | None = None,
     cipher_required: bool = True,
     now: datetime | None = None,
@@ -520,6 +525,9 @@ def resolve_orin_auto(
     clean_pref = str(preferred_provider or "").strip().lower() or None
     if clean_pref == "auto":
         clean_pref = None
+    excluded = frozenset(str(p or "").strip().lower() for p in exclude_providers if str(p or "").strip())
+    if clean_pref and clean_pref in excluded:
+        clean_pref = None
     ref_now = _as_utc(now) or datetime.now(UTC)
 
     # Priority 1: User's own enabled providers (respecting quota awareness for Pulse tiers).
@@ -529,6 +537,7 @@ def resolve_orin_auto(
         task_tier=tier,
         preferred_provider=clean_pref,
         preferred_model_id=preferred_model_id,
+        exclude_providers=excluded,
         cipher=cipher,
         cipher_required=cipher_required,
         now=ref_now,
@@ -586,7 +595,9 @@ def resolve_orin_auto(
     shared_candidates = [
         rec
         for rec in all_shared
-        if rec.provider in SHARED_CHAT_PROVIDERS and rec.is_usable()
+        if rec.provider in SHARED_CHAT_PROVIDERS
+        and rec.provider not in excluded
+        and rec.is_usable()
     ]
     if not shared_candidates:
         if skipped_for_quota and tier in _PULSE_TIERS:

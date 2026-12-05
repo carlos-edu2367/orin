@@ -2,6 +2,7 @@ import { Component, type CSSProperties, type ErrorInfo, type ReactNode } from 'r
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ApiError } from '../api/errors'
 import { redactDiagnosticText } from '../lib/redactDiagnostic'
+import { copyTextToClipboard } from '../utils/clipboard'
 
 export type AppErrorBoundaryProps = {
   children: ReactNode
@@ -152,16 +153,8 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
   private handleCopyDiagnostic = async (): Promise<void> => {
     const scope = this.props.scope ?? 'app'
     const text = buildDiagnosticText(this.state.error, scope, this.state.componentStack)
-    try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(text)
-        this.setState({ copied: true, copyFailed: false })
-        return
-      }
-      this.setState({ copied: false, copyFailed: true })
-    } catch {
-      this.setState({ copied: false, copyFailed: true })
-    }
+    const ok = await copyTextToClipboard(text)
+    this.setState({ copied: ok, copyFailed: !ok })
   }
 
   private handleOpenLogs = (): void => {

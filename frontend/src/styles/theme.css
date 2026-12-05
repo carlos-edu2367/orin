@@ -47,6 +47,10 @@
   --orin-text-disabled: rgba(244, 243, 248, 0.34);
   --orin-mono-readable: rgba(244, 243, 248, 0.90);
 
+  /* QR Code: sempre módulos escuros sobre fundo claro (ISO/IEC 18004) em todos os temas */
+  --orin-qr-bg: #FFFFFF;
+  --orin-qr-fg: #101014;
+
   /* 4. Acento Padrão (Lavanda Orin #B4A4EF) */
   --orin-accent: #B4A4EF;
   --orin-accent-strong: #9F8CE8;

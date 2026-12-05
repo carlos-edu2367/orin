@@ -27,7 +27,7 @@ import { AccountsProvider, useAccounts } from './state/AccountsContext';
 import type { PushMode, PushUrgencyPolicy } from './storage/types';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 
-const CURRENT_APK_VERSION = '1.0.0';
+const CURRENT_APK_VERSION = '1.0.2';
 
 type ActiveSheet = 'none' | 'studio' | 'objectives' | 'discord' | 'accounts';
 
@@ -125,7 +125,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
   );
 
   const handleDirectStreamEvent = useCallback(
-    (_accountKey: string, frame: SseFrame) => {
+    (accountKey: string, frame: SseFrame) => {
       void queryClient.invalidateQueries({ queryKey: ['pulse-feed'] });
       void queryClient.invalidateQueries({ queryKey: ['pulse-objectives'] });
       void queryClient.invalidateQueries({ queryKey: ['pulses'] });
@@ -140,6 +140,11 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
           rec.kind === 'dismiss'
         ) {
           void pushService.processWakePayload(parsed).catch(() => undefined);
+          return;
+        }
+        const matchedAccount = accountsRef.current.find((item) => item.accountKey === accountKey);
+        if (matchedAccount) {
+          void pushService.presentDirectStreamEvent(matchedAccount, frame).catch(() => undefined);
         }
       }
     },
@@ -205,7 +210,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     };
   }, [activeAccountKey, pushService, queryClient]);
 
-  // Initialize push notification channels & direct SSE stream when active account changes
+  // Initialize push notification channels, presence heartbeat, and real-time direct SSE stream
   useEffect(() => {
     if (!activeAccount || !activeClient) {
       pushService.stopAllDirectStreams();
@@ -213,10 +218,28 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     }
 
     void pushService.initializeChannels(activeAccount).catch(() => undefined);
-    if (activeAccount.pushMode === 'direct_sse') {
+    void activeClient
+      .sendPresenceHeartbeat({
+        surface: 'mobile',
+        client_id: activeAccount.deviceId ?? activeAccount.accountKey,
+        window_focused: true,
+      })
+      .catch(() => undefined);
+
+    if (activeAccount.pushMode !== 'disabled') {
       pushService.startDirectStream(activeAccount, activeClient, {
         onEvent: handleDirectStreamEvent,
       });
+      if (activeAccount.deviceId && activeAccount.pushMode === 'direct_sse') {
+        void activeClient
+          .registerPush({
+            device_id: activeAccount.deviceId,
+            push_mode: 'direct_sse',
+            push_urgency_policy: activeAccount.pushUrgencyPolicy,
+            push_locale: activeAccount.uiLocale,
+          })
+          .catch(() => undefined);
+      }
     } else {
       pushService.stopDirectStream(activeAccount.accountKey);
     }

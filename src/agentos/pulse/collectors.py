@@ -33,6 +33,7 @@ from agentos.persistence.postgres.schema import (
     pipeline_runs,
     projects,
     pulse_objectives,
+    schedules,
     workspace_roots,
 )
 from agentos.profile_files.binding import ProfileFolderRejected, resolve_inside
@@ -117,6 +118,9 @@ _MAX_FILE_DELTAS_PER_CYCLE = 25
 _MAX_PREVIEW_CHARS = 180
 _OBJECTIVE_DEADLINE_WINDOW = timedelta(hours=72)
 _OBJECTIVE_STALE_AFTER = timedelta(days=14)
+_WAITING_TURN_THRESHOLD = timedelta(minutes=10)
+
+UpdateStatusProvider = Callable[[], Mapping[str, Any] | None]
 _SAFE_GIT_FLAGS: tuple[str, ...] = (
     "-c",
     "core.hooksPath=/dev/null",
@@ -993,6 +997,257 @@ class ExternalMonitorsCollector:
         return deltas, next_cursor
 
 
+def _default_update_status_provider() -> dict[str, Any] | None:
+    """Inspect local Orin Desktop prepared/available updates without blocking tests."""
+    try:
+        from agentos.installation.profile import RuntimeProfile
+        from agentos.installation.updater import Updater
+        from agentos.installation.versions import installation_root, read_installation_status
+
+        profile = RuntimeProfile.detect()
+        root = installation_root(profile)
+        if profile.kind == "installed" and root is not None:
+            updater = Updater(versions_root=root, current_version=profile.version)
+            prepared = updater.prepared_release()
+            if prepared is not None:
+                return {
+                    "update_available": True,
+                    "prepared": True,
+                    "current_version": profile.version,
+                    "latest_version": prepared.version,
+                    "release_url": prepared.release_url or "",
+                }
+
+        # Avoid live network GitHub calls during unit/integration tests unless explicitly injected.
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+
+        status = read_installation_status(profile, refresh=False)
+        if status.get("update_available") is True:
+            latest = status.get("latest_release") or {}
+            latest_version = str(latest.get("version") or "").strip()
+            if latest_version:
+                return {
+                    "update_available": True,
+                    "prepared": False,
+                    "current_version": str(status.get("current_version") or profile.version),
+                    "latest_version": latest_version,
+                    "release_url": str(latest.get("url") or latest.get("release_url") or ""),
+                }
+    except Exception:
+        return None
+    return None
+
+
+class SystemEventsCollector:
+    """Collect proactive system/operational deltas (pending Orin updates, stalled waiting turns, failed schedules)."""
+
+    name = "system_events"
+
+    def __init__(
+        self,
+        *,
+        profile_files: bool = False,
+        update_status_provider: UpdateStatusProvider | None = None,
+    ) -> None:
+        self._profile_files = bool(profile_files)
+        self._update_status_provider = update_status_provider
+
+    def collect(
+        self,
+        engine: Engine,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        utc_now = _utcnow(now)
+        day_bucket = utc_now.strftime("%Y-%m-%d")
+        deltas: list[ObservationDelta] = []
+
+        notified_updates: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("notified_updates") or {}).items()
+            if isinstance(k, str)
+        }
+        notified_waiting_turns: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("notified_waiting_turns") or {}).items()
+            if isinstance(k, str)
+        }
+        notified_failed_schedules: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("notified_failed_schedules") or {}).items()
+            if isinstance(k, str)
+        }
+
+        # 1) Pending/prepared Orin Desktop updates (local mode only, never leaked in multi-tenant server mode).
+        if not self._profile_files:
+            provider = self._update_status_provider or _default_update_status_provider
+            try:
+                upd = provider()
+            except Exception:
+                upd = None
+            if isinstance(upd, Mapping) and upd.get("update_available") is True:
+                latest_version = str(upd.get("latest_version") or upd.get("version") or "").strip()
+                current_version = str(upd.get("current_version") or "").strip()
+                prepared = bool(upd.get("prepared"))
+                release_url = str(upd.get("release_url") or "").strip()
+                if latest_version:
+                    stage = "ready" if prepared else "available"
+                    sig = f"{latest_version}:{stage}:{day_bucket}"
+                    if notified_updates.get("orin") != sig:
+                        notified_updates["orin"] = sig
+                        state_desc = (
+                            f"Orin v{latest_version} is downloaded and ready to restart (current: v{current_version})."
+                            if prepared
+                            else f"A new Orin update v{latest_version} is available (current: v{current_version})."
+                        )
+                        deltas.append(
+                            ObservationDelta(
+                                collector_name=self.name,
+                                kind="orin_update_available",
+                                summary=state_desc,
+                                source_ref=f"system:update:{latest_version}:{stage}",
+                                tainted=False,
+                                topic_tags=("system", "update", "orin"),
+                                occurred_at=utc_now,
+                                metadata={
+                                    "latest_version": latest_version,
+                                    "current_version": current_version,
+                                    "prepared": prepared,
+                                    "release_url": release_url,
+                                },
+                            )
+                        )
+
+        # 2) Turns stuck in waiting_user for >= 10 minutes + 3) Recently failed/auto-paused schedules.
+        waiting_cutoff = utc_now - _WAITING_TURN_THRESHOLD
+        scoped_projects = tuple(pulse.scoped_project_ids)
+        with engine.connect() as conn:
+            waiting_stmt = (
+                select(
+                    conversation_turns.c.turn_id,
+                    conversation_turns.c.conversation_id,
+                    conversation_turns.c.updated_at,
+                    conversations.c.title.label("conversation_title"),
+                    conversations.c.project_id,
+                )
+                .join(
+                    conversations,
+                    (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                    & (conversations.c.user_id == pulse.user_id),
+                )
+                .where(
+                    conversation_turns.c.user_id == pulse.user_id,
+                    conversation_turns.c.state == "waiting_user",
+                    conversation_turns.c.initiator_kind != "pulse",
+                )
+                .order_by(conversation_turns.c.updated_at.asc())
+                .limit(10)
+            )
+            if scoped_projects:
+                waiting_stmt = waiting_stmt.where(conversations.c.project_id.in_(scoped_projects))
+            waiting_rows = conn.execute(waiting_stmt).mappings().all()
+
+            failed_sched_rows = (
+                conn.execute(
+                    select(
+                        schedules.c.schedule_id,
+                        schedules.c.consecutive_failures,
+                        schedules.c.last_run_at,
+                        schedules.c.last_status,
+                        schedules.c.last_error,
+                        schedules.c.auto_paused_reason,
+                    )
+                    .where(
+                        schedules.c.user_id == pulse.user_id,
+                        (schedules.c.last_status == "failed") | (schedules.c.auto_paused_reason.is_not(None)),
+                    )
+                    .order_by(schedules.c.updated_at.desc())
+                    .limit(10)
+                )
+                .mappings()
+                .all()
+            )
+
+        for row in waiting_rows:
+            updated = _ensure_utc(row.get("updated_at"))
+            if updated is None or updated > waiting_cutoff:
+                continue
+            turn_id = str(row["turn_id"])
+            if turn_id in notified_waiting_turns:
+                continue
+            notified_waiting_turns[turn_id] = utc_now.isoformat()
+            conv_id = str(row["conversation_id"])
+            conv_title = str(row.get("conversation_title") or "Conversation").strip()
+            project_id = str(row["project_id"]) if row.get("project_id") else None
+            waiting_minutes = max(1, int((utc_now - updated).total_seconds() // 60))
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind="turn_waiting_user",
+                    summary=f"Conversation `{conv_title}` has been waiting for your input for {waiting_minutes} min.",
+                    source_ref=f"conversation:{conv_id}/waiting:{turn_id}",
+                    tainted=False,
+                    project_id=project_id,
+                    topic_tags=("conversation", "waiting_user"),
+                    occurred_at=updated,
+                    metadata={
+                        "conversation_id": conv_id,
+                        "turn_id": turn_id,
+                        "conversation_title": conv_title,
+                        "waiting_minutes": waiting_minutes,
+                    },
+                )
+            )
+
+        for row in failed_sched_rows:
+            sched_id = str(row["schedule_id"])
+            failures = int(row.get("consecutive_failures") or 0)
+            last_run = _ensure_utc(row.get("last_run_at"))
+            last_run_sig = last_run.isoformat() if last_run is not None else "none"
+            paused_reason = str(row.get("auto_paused_reason") or "").strip()
+            sig = f"{last_run_sig}:{failures}:{paused_reason}"
+            if notified_failed_schedules.get(sched_id) == sig:
+                continue
+            notified_failed_schedules[sched_id] = sig
+            err_snippet = " ".join(str(row.get("last_error") or "").split()).strip()[:160]
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind="scheduled_chat_failed",
+                    summary=(
+                        f"Scheduled task `{sched_id}` failed ({failures} consecutive failure(s)): {err_snippet}"
+                        if err_snippet
+                        else f"Scheduled task `{sched_id}` failed ({failures} consecutive failure(s))."
+                    ),
+                    source_ref=f"schedule:{sched_id}",
+                    tainted=False,
+                    topic_tags=("schedule", "failure"),
+                    occurred_at=last_run or utc_now,
+                    metadata={
+                        "schedule_id": sched_id,
+                        "consecutive_failures": failures,
+                        "auto_paused_reason": paused_reason or None,
+                        "last_error": err_snippet or None,
+                    },
+                )
+            )
+
+        # Cap cursor maps to keep JSON compact
+        if len(notified_waiting_turns) > 200:
+            notified_waiting_turns = dict(list(notified_waiting_turns.items())[-200:])
+        if len(notified_failed_schedules) > 200:
+            notified_failed_schedules = dict(list(notified_failed_schedules.items())[-200:])
+
+        return deltas, {
+            "notified_updates": notified_updates,
+            "notified_waiting_turns": notified_waiting_turns,
+            "notified_failed_schedules": notified_failed_schedules,
+        }
+
+
 def collect_all_deltas(
     engine: Engine,
     store: PulseStore,
@@ -1001,9 +1256,10 @@ def collect_all_deltas(
     profile_files: bool = False,
     sandbox_manager: Any | None = None,
     monitor_providers: Sequence[MonitorProvider] = (),
+    update_status_provider: UpdateStatusProvider | None = None,
     now: datetime | None = None,
 ) -> ObservationBatch:
-    """Run all 4 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
+    """Run all 5 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
     utc_now = _utcnow(now)
     all_deltas: list[ObservationDelta] = []
     updated_cursors: dict[str, dict[str, Any]] = {}
@@ -1039,6 +1295,16 @@ def collect_all_deltas(
     all_deltas.extend(ext_deltas)
     updated_cursors[ext_collector.name] = ext_next
 
+    sys_collector = SystemEventsCollector(
+        profile_files=profile_files,
+        update_status_provider=update_status_provider,
+    )
+    sys_cursor = store.get_cursor(pulse.pulse_id, sys_collector.name)
+    sys_deltas, sys_next = sys_collector.collect(engine, pulse, sys_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, sys_collector.name, sys_next, last_delta_count=len(sys_deltas))
+    all_deltas.extend(sys_deltas)
+    updated_cursors[sys_collector.name] = sys_next
+
     any_tainted = any(d.tainted for d in all_deltas)
     return ObservationBatch(
         pulse_id=pulse.pulse_id,
@@ -1057,6 +1323,8 @@ __all__ = [
     "FilesAndProjectsCollector",
     "MonitorProvider",
     "ObjectivesAndGoalsCollector",
+    "SystemEventsCollector",
     "TRACKED_FILE_EXTENSIONS",
+    "UpdateStatusProvider",
     "collect_all_deltas",
 ]

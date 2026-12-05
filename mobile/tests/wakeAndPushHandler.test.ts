@@ -272,4 +272,77 @@ describe('Zero-Knowledge WakePayload & PushNotificationService', () => {
       { decision: 'reject', resolved_via: 'android' },
     ]);
   });
+
+  it('presents and dismisses local notifications from Direct SSE pulse.initiative.created & notification.dismiss frames', async () => {
+    const vault = new SecureAccountVault();
+    const storage = new ProfileScopedStorage();
+    const scheduled: Array<Record<string, unknown>> = [];
+    const dismissed: string[] = [];
+
+    const service = new PushNotificationService({
+      vault,
+      storage,
+      getAccounts: () => [accHome],
+      getClientForAccount: () => ({} as OrinMobileClient),
+      presenter: {
+        scheduleNotificationAsync: async (req) => {
+          scheduled.push(req as unknown as Record<string, unknown>);
+          return req.identifier;
+        },
+        dismissNotificationAsync: async (id) => {
+          dismissed.push(id);
+        },
+      },
+    });
+
+    const displayed = await service.presentDirectStreamEvent(accHome, {
+      id: 'pulse:77',
+      event: 'pulse.initiative.created',
+      data: '{}',
+      parsedData: {
+        kind: 'pulse.initiative.created',
+        pulse_id: 'pls_1',
+        payload: {
+          initiative_id: 'init_upd_1',
+          kind: 'discovery',
+          state: 'ready',
+          urgency: 'immediate',
+          tainted: false,
+          pulse_name: 'Nova',
+          title: 'Atualização do Orin v1.0.2 pronta',
+          summary: 'Reinicie o Orin Desktop para aplicar a nova versão.',
+        },
+      },
+    });
+
+    expect(displayed).toBe(true);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]).toMatchObject({
+      identifier: 'init_upd_1',
+      content: {
+        title: 'Nova: Atualização do Orin v1.0.2 pronta',
+        body: 'Reinicie o Orin Desktop para aplicar a nova versão.',
+        data: {
+          accountKey: accHome.accountKey,
+          initiativeId: 'init_upd_1',
+          pulseId: 'pls_1',
+        },
+      },
+    });
+
+    const cleared = await service.presentDirectStreamEvent(accHome, {
+      id: 'pulse:78',
+      event: 'notification.dismiss',
+      data: '{}',
+      parsedData: {
+        kind: 'notification.dismiss',
+        payload: {
+          initiative_id: 'init_upd_1',
+        },
+      },
+    });
+
+    expect(cleared).toBe(true);
+    expect(dismissed).toEqual(['init_upd_1']);
+  });
 });

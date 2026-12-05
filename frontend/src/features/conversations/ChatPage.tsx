@@ -8,6 +8,7 @@ import {
   } from '../../api/conversations'
 import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
+import { copyTextToClipboard } from '../../utils/clipboard'
 import { listCustomAgents } from '../../api/customAgents'
 import { createProject, listProjects, type Project } from '../../api/projects'
 import { listPluginCommands, type PluginCommand } from '../../api/plugins'
@@ -790,9 +791,7 @@ export function ChatPage() {
   )
   const handleOpenWorktree = useCallback((worktreePath: string) => {
     setCommandNotice(`Worktree: ${worktreePath}`)
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(worktreePath).catch(() => {})
-    }
+    void copyTextToClipboard(worktreePath)
   }, [])
   const handleAskAgentToResolveMerge = useCallback((prompt: string) => {
     return sendChatMessage(prompt).then(() => undefined)
@@ -1349,17 +1348,12 @@ export function ChatPage() {
 
   const copyAssistantMessage = useCallback(async (messageId: string, content: string) => {
     if (!content.trim()) return
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(content)
-      }
-      setCopiedMessageId(messageId)
-      window.setTimeout(() => {
-        setCopiedMessageId((current) => (current === messageId ? null : current))
-      }, 1800)
-    } catch {
-      // Ignore clipboard failures in restricted environments.
-    }
+    const ok = await copyTextToClipboard(content)
+    if (!ok) return
+    setCopiedMessageId(messageId)
+    window.setTimeout(() => {
+      setCopiedMessageId((current) => (current === messageId ? null : current))
+    }, 1800)
   }, [])
 
   const handleCopyAssistantMessage = useCallback(

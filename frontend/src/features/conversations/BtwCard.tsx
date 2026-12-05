@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '../../api/client'
 import { MarkdownMessage } from './MarkdownMessage'
+import { writeTextToClipboard } from '../../utils/clipboard'
 import { isBtwStreamingStatus, type BtwSessionState } from './useBtwSession'
 import type { WorkspaceFilePreviewHandler } from './WorkspaceFileCard'
 import './btwCard.css'
@@ -117,7 +118,7 @@ export function BtwCard({
 
   async function handleCopy() {
     if (!state?.answer.trim()) return
-    const writer = copyText ?? ((text: string) => navigator.clipboard.writeText(text))
+    const writer = copyText ?? writeTextToClipboard
     try {
       await writer(state.answer)
       setCopied(true)

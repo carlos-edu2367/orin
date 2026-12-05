@@ -180,6 +180,17 @@ def _maybe_run_pulse_cycles(
         profile_files, sandbox_manager = _resolve_pulse_runtime_security(state)
 
     def _run() -> list[object]:
+        if not profile_files and not callable(pulse_engine_factory):
+            try:
+                from agentos.accounts.store import FIRST_USER_ID
+                from agentos.pulse.store import PulseStore
+
+                PulseStore(engine).ensure_primary(FIRST_USER_ID)
+            except Exception:
+                logging.getLogger("agentos.workers.scheduler").debug(
+                    "Could not auto-bootstrap primary local Pulse",
+                    exc_info=True,
+                )
         if callable(pulse_engine_factory):
             runner = pulse_engine_factory(engine)
         else:

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { discardAgentWorktree, type DiscardAgentWorktreeResponse } from '../../api/conversations'
 import type { ActivityGroup, ConversationActivityEvent } from './activityTypes'
+import { copyTextToClipboard } from '../../utils/clipboard'
 import './MergeConflictCard.css'
 
 export type MergeResolveDetails = {
@@ -134,14 +135,13 @@ export function MergeConflictCard({
       onOpenWorktree(worktreePath, agentId)
       return
     }
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(worktreePath).then(
-        () => setStatusNotice('Caminho da worktree copiado.'),
-        () => setStatusNotice(`Worktree disponível em: ${worktreePath}`),
-      )
-    } else {
-      setStatusNotice(`Worktree disponível em: ${worktreePath}`)
-    }
+    void copyTextToClipboard(worktreePath).then((ok) => {
+      if (ok) {
+        setStatusNotice('Caminho da worktree copiado.')
+      } else {
+        setStatusNotice(`Worktree disponível em: ${worktreePath}`)
+      }
+    })
   }
 
   async function handleDiscard() {

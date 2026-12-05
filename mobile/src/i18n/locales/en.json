@@ -50,10 +50,11 @@
     "advancedToggle": "Advanced",
     "apiKeyLabel": "Personal access key",
     "apiKeyPlaceholder": "orin_pat_...",
-    "pasteQrLabel": "Paste QR or invite link",
-    "pasteQrPlaceholder": "orin://pair?... or https://.../invite/...",
+    "pasteQrLabel": "Paste QR, tunnel URL, or invite link",
+    "pasteQrPlaceholder": "orin://pair?... or https://...trycloudflare.com",
     "useQrLinkButton": "Continue with link",
     "validatingServer": "Checking server...",
+    "serverLinkDetected": "Server found! Sign in with your username and remote password.",
     "inviteSharedAiPool": "Ready to chat with shared AI access."
   },
   "chat": {

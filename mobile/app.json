@@ -2,14 +2,30 @@
   "expo": {
     "name": "Orin Pulse",
     "slug": "orin-pulse",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "scheme": "orin",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#101014"
+    },
     "newArchEnabled": true,
     "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "dev.orin.pulse",
+      "icon": "./assets/icon.png"
+    },
     "android": {
       "package": "dev.orin.pulse",
-      "versionCode": 10001,
+      "versionCode": 10002,
+      "icon": "./assets/icon.png",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/notification-icon.png",
+        "backgroundColor": "#101014"
+      },
       "permissions": [
         "INTERNET",
         "CAMERA",

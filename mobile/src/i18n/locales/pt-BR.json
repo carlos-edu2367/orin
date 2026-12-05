@@ -50,10 +50,11 @@
     "advancedToggle": "Avançado",
     "apiKeyLabel": "Chave de acesso pessoal",
     "apiKeyPlaceholder": "orin_pat_...",
-    "pasteQrLabel": "Colar link de QR ou convite",
-    "pasteQrPlaceholder": "orin://pair?... ou https://.../invite/...",
+    "pasteQrLabel": "Colar link de QR, túnel ou convite",
+    "pasteQrPlaceholder": "orin://pair?... ou https://...trycloudflare.com",
     "useQrLinkButton": "Continuar com link",
     "validatingServer": "Verificando servidor...",
+    "serverLinkDetected": "Servidor encontrado! Entre com seu usuário e senha remota.",
     "inviteSharedAiPool": "Pronto para conversar com acesso compartilhado de IA."
   },
   "chat": {
