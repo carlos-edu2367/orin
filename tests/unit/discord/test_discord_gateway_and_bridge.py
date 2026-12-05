@@ -1105,6 +1105,7 @@ async def test_redteam_regressions_nonblocking_wakeup_outgoing_file_hardening_an
         assert updated_watch.notified_terminal is True
         assert updated_watch.status == "completed"
         assert watch.watch_id not in runner.stop_bindings_by_watch
+        await asyncio.wait_for(slow_wakeup_started.wait(), timeout=5.0)
         assert tick_lock_held_during_wakeup == [False]
 
         release_slow_wakeup.set()

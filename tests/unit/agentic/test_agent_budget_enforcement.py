@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -196,11 +197,15 @@ def test_time_budget_trips_from_a_timer_even_without_usage(tmp_path: Path, agent
     budget_seen = threading.Event()
 
     def watch() -> None:
-        for _ in range(100):
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
             budget = session._usage_budgets.get(str(started.payload["agent_id"]))
-            if budget is not None and budget.cancel is not None and budget.cancel.wait(timeout=0.1):
-                budget_seen.set()
-                return
+            if budget is not None and budget.cancel is not None:
+                if budget.cancel.wait(timeout=0.1):
+                    budget_seen.set()
+                    return
+            else:
+                time.sleep(0.05)
 
     thread = threading.Thread(target=watch, daemon=True)
     thread.start()
