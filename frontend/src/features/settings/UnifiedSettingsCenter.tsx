@@ -4,6 +4,7 @@ import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { useSession } from '../../app/useSession'
 import { useI18n } from '../../i18n'
 import type { BadgeMap } from './SettingsNav'
+import { SettingsEmbeddedProvider } from './SettingsSection'
 import {
   SETTINGS_HUBS,
   aggregateHubBadge,
@@ -485,48 +486,50 @@ export function UnifiedSettingsCenter({
             <p>{t(currentHubDef.descriptionKey)}</p>
           </div>
 
-          {currentHub === 'general' && (
-            <GeneralHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
-          {currentHub === 'pulse-voice' && (
-            <PulseVoiceHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
-          {currentHub === 'ai-models' && (
-            <AiModelsHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
-          {currentHub === 'channels-mobile' && (
-            <ChannelsMobileHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
-          {currentHub === 'capabilities' && (
-            <CapabilitiesHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
-          {currentHub === 'privacy-server' && (
-            <PrivacyServerHub
-              client={apiClient}
-              highlightedAnchor={highlightedAnchor}
-              accordionSignals={accordionSignals}
-            />
-          )}
+          <SettingsEmbeddedProvider>
+            {currentHub === 'general' && (
+              <GeneralHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+            {currentHub === 'pulse-voice' && (
+              <PulseVoiceHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+            {currentHub === 'ai-models' && (
+              <AiModelsHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+            {currentHub === 'channels-mobile' && (
+              <ChannelsMobileHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+            {currentHub === 'capabilities' && (
+              <CapabilitiesHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+            {currentHub === 'privacy-server' && (
+              <PrivacyServerHub
+                client={apiClient}
+                highlightedAnchor={highlightedAnchor}
+                accordionSignals={accordionSignals}
+              />
+            )}
+          </SettingsEmbeddedProvider>
         </section>
       </div>
     </div>

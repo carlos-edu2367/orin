@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable, Sequence
+import functools
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, ip_address, ip_network
 import logging
 import os
@@ -10,10 +11,12 @@ from pathlib import Path
 import shlex
 import shutil
 import socket
+import subprocess
 import threading
 from urllib.parse import urlsplit
 
 from .models import NetworkBackend, SandboxError
+from .uds import bind_unix_socket
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -229,22 +232,51 @@ def resolve_effective_network_backend(
     return detected
 
 
+@functools.lru_cache(maxsize=16)
+def pasta_supports_flag(pasta_bin: str, flag: str) -> bool:
+    """Return True iff ``<pasta_bin> --help`` advertises ``flag``."""
+    try:
+        proc = subprocess.run(
+            [pasta_bin, "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return flag in (proc.stdout or "")
+
+
 def build_pasta_argv(
     target_pid: int,
     *,
     pasta_bin: str = "pasta",
+    supports_flag: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
     """Build ``pasta`` (passt) argv configuring isolated user-mode networking without host loopback."""
     if target_pid <= 0:
         raise ValueError("target_pid must be a positive integer")
-    return [
+    flag_checker = supports_flag or pasta_supports_flag
+    argv = [
         pasta_bin,
         "--config-net",
         "--no-map-gw",
-        "--no-map-guest-addr",
-        "--quiet",
-        str(int(target_pid)),
+        "-t",
+        "none",
+        "-u",
+        "none",
+        "-T",
+        "none",
+        "-U",
+        "none",
     ]
+    if flag_checker(pasta_bin, "--no-map-guest-addr"):
+        argv.append("--no-map-guest-addr")
+    argv.extend(["--quiet", str(int(target_pid))])
+    return argv
 
 
 def build_pasta_wrapper_argv(
@@ -252,16 +284,27 @@ def build_pasta_wrapper_argv(
     *,
     pasta_bin: str = "pasta",
     quiet: bool = True,
+    supports_flag: Callable[[str, str], bool] | None = None,
 ) -> list[str]:
     """Wrap a command (e.g. bwrap) inside ``pasta`` so the isolated user+netns is ready before exec."""
     if not inner_argv:
         raise ValueError("inner_argv must contain at least one element")
+    flag_checker = supports_flag or pasta_supports_flag
     argv = [
         pasta_bin,
         "--config-net",
         "--no-map-gw",
-        "--no-map-guest-addr",
+        "-t",
+        "none",
+        "-u",
+        "none",
+        "-T",
+        "none",
+        "-U",
+        "none",
     ]
+    if flag_checker(pasta_bin, "--no-map-guest-addr"):
+        argv.append("--no-map-guest-addr")
     if quiet:
         argv.append("--quiet")
     argv.append("--")
@@ -480,7 +523,15 @@ def _handle(client):
         if uds_path is not None:
             upstream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             upstream.settimeout(5.0)
-            upstream.connect(uds_path)
+            if sys.platform.startswith("linux") and len(os.fsencode(uds_path)) > 96:
+                _parent, _name = os.path.split(uds_path)
+                _dir_fd = os.open(_parent or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+                try:
+                    upstream.connect(f"/proc/self/fd/{_dir_fd}/{_name}")
+                finally:
+                    os.close(_dir_fd)
+            else:
+                upstream.connect(uds_path)
             upstream.settimeout(None)
         else:
             upstream = socket.create_connection(target_tcp, timeout=5.0)
@@ -735,10 +786,20 @@ class ProfileEgressProxy:
 
     async def _bind_server(self) -> None:
         if self._socket_path is not None and os.name != "nt" and hasattr(asyncio, "start_unix_server"):
-            self._socket_path.parent.mkdir(parents=True, exist_ok=True)
-            self._socket_path.unlink(missing_ok=True)
-            self._server = await asyncio.start_unix_server(self._handle_client, path=str(self._socket_path))
-            os.chmod(self._socket_path, 0o600)
+            bound_sock = bind_unix_socket(
+                self._socket_path,
+                backlog=100,
+                mode=0o600,
+                nonblocking=True,
+            )
+            try:
+                self._server = await asyncio.start_unix_server(self._handle_client, sock=bound_sock)
+            except BaseException:
+                try:
+                    bound_sock.close()
+                except OSError:
+                    pass
+                raise
             self._uses_uds = True
             return
 
@@ -894,6 +955,7 @@ __all__ = [
     "detect_network_backend",
     "is_destination_allowed",
     "is_ip_allowed",
+    "pasta_supports_flag",
     "resolve_and_validate_egress",
     "resolve_effective_network_backend",
 ]

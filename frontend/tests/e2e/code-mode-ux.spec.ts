@@ -895,8 +895,8 @@ test('renders redesigned CodeSessionProposalCard, UserQuestionCard with collapsi
 
   // 4. Verify Playwright MCP BrowserSection in PreferencesModal on desktop
   await page.setViewportSize({ width: 1280, height: 860 })
-  await page.getByRole('button', { name: 'Preferências' }).click()
-  await page.getByTestId('preferences-tab-system').click()
+  await page.getByTestId('open-preferences-modal').click()
+  await page.getByTestId('settings-hub-tab-privacy-server').click()
 
   const installBtn = page.getByRole('button', { name: 'Instalar e ativar Playwright MCP' })
   await expect(installBtn).toBeVisible()

@@ -30,7 +30,11 @@ export function TrustedFoldersSection() {
   }
 
   return (
-    <SettingsSection eyebrow="ORIN CODE / PASTAS CONFIÁVEIS">
+    <SettingsSection
+      eyebrow="ORIN CODE / PASTAS CONFIÁVEIS"
+      title="Pastas confiáveis"
+      lede="As pastas cujas configurações e extensões o Orin carrega."
+    >
       <ErrorNote error={folders.error} />
       {folders.loading && !folders.data && <p className="code-settings__muted">Carregando…</p>}
       {folders.data && (

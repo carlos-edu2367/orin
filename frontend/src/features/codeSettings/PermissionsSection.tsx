@@ -317,7 +317,11 @@ export function PermissionsSection() {
 
   const data = settings.data
   return (
-    <SettingsSection eyebrow="ORIN CODE / PERMISSÕES">
+    <SettingsSection
+      eyebrow="ORIN CODE / PERMISSÕES"
+      title="Permissões"
+      lede="As regras de permissão em vigor, de onde vem cada uma, e as que você pode mudar."
+    >
       <div className="security-ref15">
         <div className="security-ref15__header">
           <Link to="/settings/general" className="security-ref15__back">

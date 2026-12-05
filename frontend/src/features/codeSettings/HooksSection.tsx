@@ -263,7 +263,11 @@ export function HooksSection() {
 
   const data = hooks.data
   return (
-    <SettingsSection eyebrow="ORIN CODE / HOOKS">
+    <SettingsSection
+      eyebrow="ORIN CODE / HOOKS"
+      title="Hooks"
+      lede="Comandos que rodam em momentos do agente, e os arquivos onde ficam."
+    >
       {!hooks.error?.localOnly && <FolderBanner projectRoot={null} conversationId={conversationId} />}
       <ErrorNote error={hooks.error} />
       {hooks.loading && !data && <p className="code-settings__muted">Carregando…</p>}

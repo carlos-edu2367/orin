@@ -61,7 +61,7 @@ test.describe('Phase 7 — Settings (ref-14, ref-15, Voice) & Interactive Motion
     // 6-Category primary menu
     const primaryNav = page.getByTestId('settings-primary-categories')
     await expect(primaryNav).toBeVisible()
-    await expect(primaryNav.getByRole('link', { name: 'Modelos e provedores' })).toHaveAttribute('aria-current', 'page')
+    await expect(primaryNav.getByRole('link', { name: 'AI & Models' })).toHaveAttribute('aria-current', 'page')
 
     // ref-14 cards
     await expect(page.getByTestId('providers-ref14-heading')).toHaveText('Modelos e provedores')
@@ -83,7 +83,7 @@ test.describe('Phase 7 — Settings (ref-14, ref-15, Voice) & Interactive Motion
     await applyTheme(page, 'dark')
 
     const primaryNav = page.getByTestId('settings-primary-categories')
-    await expect(primaryNav.getByRole('link', { name: 'Segurança' })).toHaveAttribute('aria-current', 'page')
+    await expect(primaryNav.getByRole('link', { name: 'Privacy, Access & Server' })).toHaveAttribute('aria-current', 'page')
 
     await expect(page.getByTestId('security-ref15-heading')).toHaveText('Segurança e controle')
     await expect(page.getByTestId('security-default-permission-card')).toBeVisible()
@@ -104,7 +104,7 @@ test.describe('Phase 7 — Settings (ref-14, ref-15, Voice) & Interactive Motion
     await applyTheme(page, 'dark')
 
     const primaryNav = page.getByTestId('settings-primary-categories')
-    await expect(primaryNav.getByRole('link', { name: 'Voz' })).toHaveAttribute('aria-current', 'page')
+    await expect(primaryNav.getByRole('link', { name: 'Pulse & Voice' })).toHaveAttribute('aria-current', 'page')
     await expect(page.getByTestId('settings-voice-section')).toBeVisible()
 
     await page.screenshot({ path: screenshotPath(testInfo, 'fase7-voice-settings.png'), fullPage: false })

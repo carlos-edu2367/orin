@@ -11,6 +11,7 @@ import uuid
 
 from .layout import SANDBOX_MCP_SOCKET
 from .models import SandboxError
+from .uds import bind_unix_socket
 
 _LOGGER = logging.getLogger(__name__)
 _BUFFER_SIZE = 65536
@@ -115,14 +116,12 @@ class SandboxMcpBridge:
         bound_uds = False
         if not self._force_tcp and self._socket_path is not None and hasattr(socket, "AF_UNIX"):
             try:
-                self._socket_path.parent.mkdir(parents=True, exist_ok=True)
-                self._socket_path.unlink(missing_ok=True)
-                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.bind(str(self._socket_path))
-                if os.name != "nt":
-                    os.chmod(self._socket_path, 0o600)
-                sock.listen(32)
-                sock.settimeout(0.25)
+                sock = bind_unix_socket(
+                    self._socket_path,
+                    backlog=32,
+                    mode=0o600,
+                    timeout=0.25,
+                )
                 self._listener = sock
                 self._uses_uds = True
                 self._listen_port = 0

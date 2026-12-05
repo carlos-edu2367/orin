@@ -106,7 +106,13 @@ function isCatalogProvider(provider: string): provider is ProviderName {
   return (PROVIDER_NAMES as readonly string[]).includes(provider)
 }
 
-export function ProvidersSection({ client: providedClient }: { client?: ApiClient }) {
+export function ProvidersSection({
+  client: providedClient,
+  hideMediaAndVision = false,
+}: {
+  client?: ApiClient
+  hideMediaAndVision?: boolean
+}) {
   const client = useMemo(() => providedClient ?? createBrowserApiClient(), [providedClient])
   const navigate = useNavigate()
   const catalogRef = useRef<HTMLDivElement | null>(null)
@@ -451,8 +457,12 @@ export function ProvidersSection({ client: providedClient }: { client?: ApiClien
 
       <div className="providers-ref14__catalog" ref={catalogRef}>
         <ProviderGrid states={states} />
-        <VisionModelSetting client={client} />
-        <MediaModelsSetting client={client} />
+        {!hideMediaAndVision && (
+          <>
+            <VisionModelSetting client={client} />
+            <MediaModelsSetting client={client} />
+          </>
+        )}
       </div>
     </SettingsSection>
   )

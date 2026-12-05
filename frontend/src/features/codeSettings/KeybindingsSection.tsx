@@ -79,7 +79,11 @@ export function KeybindingsSection() {
   const load = useCallback(() => getKeybindingsFiles(client), [client])
   const files = useLoaded(load, 'ler os atalhos')
   return (
-    <SettingsSection eyebrow="ORIN CODE / ATALHOS">
+    <SettingsSection
+      eyebrow="ORIN CODE / ATALHOS"
+      title="Atalhos"
+      lede="As teclas da interface, no formato do keybindings.json do Claude Code."
+    >
       <ErrorNote error={files.error} />
       {files.loading && !files.data && <p className="code-settings__muted">Carregando…</p>}
       {files.data && <Editor files={files.data} onSaved={files.reload} />}

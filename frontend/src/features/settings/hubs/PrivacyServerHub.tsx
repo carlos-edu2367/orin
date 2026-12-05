@@ -29,7 +29,11 @@ export function PrivacyServerHub({ client, highlightedAnchor }: SettingsHubSecti
         className={`unified-hub__section${highlightedAnchor === 'files-folders' ? ' is-highlighted' : ''}`}
       >
         <WorkspaceSection />
-        {session.capabilities.host_folders && <TrustedFoldersSection />}
+        {session.capabilities.host_folders && (
+          <div id="section-trusted-folders">
+            <TrustedFoldersSection />
+          </div>
+        )}
       </section>
 
       <section

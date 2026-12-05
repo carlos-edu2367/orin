@@ -58,7 +58,11 @@ export function BackgroundSection({ client: providedClient }: { client?: ApiClie
 
   const canChange = capabilities.ui_updater
   return (
-    <SettingsSection eyebrow="SISTEMA / SEGUNDO PLANO">
+    <SettingsSection
+      eyebrow="SISTEMA / SEGUNDO PLANO"
+      title="Segundo plano"
+      lede="Iniciar com o computador e o que acontece ao fechar a janela."
+    >
       <section className="installation-status background-settings" aria-labelledby="background-title">
         <div className="installation-status__heading">
           <div><p className="eyebrow">TAREFAS AGENDADAS</p><h2 id="background-title">Segundo plano</h2></div>

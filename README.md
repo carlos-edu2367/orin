@@ -218,6 +218,7 @@ orin code -p "Execute the full migration" --bg
 - **`claude-agent-sdk` Compatibility:** Bidirectional `stream-json` control protocol (`initialize`, `can_use_tool`, `hook_callback`, `mcp_message`, `interrupt`, `rewind_files`, `set_model`, `set_permission_mode`) — point `claude-agent-sdk` at `cli_path="orin-code"`.
 - **Declarative YAML Pipelines & `/goal`:** Multi-agent DAGs with parallel `map`, command/schema/verifier gates, hard token/cost/time budgets, and durable journal resume (see [`docs/PIPELINES.md`](docs/PIPELINES.md)).
 - **33 Hook Events & Workspace Memory:** Supports `ORIN.md`, `CLAUDE.md`, `.orin/rules/*.md`, `.claude/rules/*.md`, MCP servers (OAuth 2.1 PKCE and stdio), Skills, Plugins, and LSP diagnostics.
+- **Permission Modes & Browser Automation:** Six granular permission modes (`default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`) plus browser automation via **Playwright MCP** (`@playwright/mcp`) with human-in-the-loop handoff (see [`docs/ORIN_CODE.md`](docs/ORIN_CODE.md) and [`docs/MCP.md`](docs/MCP.md)).
 
 <details>
 <summary><b>Common <code>orin</code> CLI commands</b></summary>

@@ -71,14 +71,26 @@ export function CapabilitiesHub({
           testId="accordion-developer-extensions"
         >
           <div className="unified-hub__accordion-stack">
-            <OrchestrationSection client={apiClient} />
+            <div id="section-orchestration">
+              <OrchestrationSection client={apiClient} />
+            </div>
             {session.capabilities.host_folders && (
               <>
-                <AgentsSection client={apiClient} />
-                <HooksSection />
-                <McpScopesSection />
-                <OutputStylesSection />
-                <KeybindingsSection />
+                <div id="section-agents">
+                  <AgentsSection client={apiClient} />
+                </div>
+                <div id="section-hooks">
+                  <HooksSection />
+                </div>
+                <div id="section-mcp-scopes">
+                  <McpScopesSection />
+                </div>
+                <div id="section-output-styles">
+                  <OutputStylesSection />
+                </div>
+                <div id="section-keybindings">
+                  <KeybindingsSection />
+                </div>
               </>
             )}
           </div>

@@ -55,7 +55,7 @@ def _scheduled_turn(engine, store, conversation_id: str, source: str):
     return store.claim(turn_id)
 
 
-@pytest.mark.parametrize("source", ["cron", "wakeup", "monitor"])
+@pytest.mark.parametrize("source", ["cron", "wakeup", "monitor", "pulse"])
 def test_a_tool_made_schedule_never_authorizes_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
     hydrated = worker._hydrate_code_mode(_scheduled_turn(engine, store, conversation_id, source))
@@ -64,8 +64,31 @@ def test_a_tool_made_schedule_never_authorizes_push(tmp_path: Path, monkeypatch:
 
 def test_a_schedule_the_person_wrote_still_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
-    hydrated = worker._hydrate_code_mode(_scheduled_turn(engine, store, conversation_id, "user"))
+    turn = _scheduled_turn(engine, store, conversation_id, "user")
+    hydrated = worker._hydrate_code_mode(turn)
     assert hydrated["code_mode_push_authorized"] is True
+    # Also verify full worker hydration pipeline (_hydrate_scheduled_turn -> _hydrate_code_mode).
+    full_hydrated = worker._hydrate_code_mode(worker._hydrate_scheduled_turn(turn))
+    assert full_hydrated["code_mode_push_authorized"] is True
+    assert full_hydrated["interactive_permissions"] is False
+    assert full_hydrated["code_mode_permits_pr"] is False
+
+
+def test_a_pulse_initiated_turn_never_authorizes_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
+    receipt = store.create(
+        user_id="user-1",
+        message=PUSH,
+        provider="anthropic",
+        model_id="claude-sonnet-4-6",
+        idempotency_key="pulse-push",
+        conversation_id=conversation_id,
+        initiator_kind="pulse",
+    )
+    hydrated = worker._hydrate_code_mode(worker._hydrate_scheduled_turn(store.claim(receipt.turn_id)))
+    assert hydrated["code_mode_push_authorized"] is False
+    assert hydrated["code_mode_permits_pr"] is False
+    assert hydrated["interactive_permissions"] is False
 
 
 def test_the_persons_own_message_still_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

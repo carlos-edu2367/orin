@@ -172,7 +172,11 @@ export function AgentsSection({ client: clientProp }: { client?: ApiClient } = {
 
   const data = agents.data
   return (
-    <SettingsSection eyebrow="ORIN CODE / AGENTES">
+    <SettingsSection
+      eyebrow="ORIN CODE / AGENTES"
+      title="Agentes"
+      lede="Subagentes definidos em arquivos: quando usar, instruções, ferramentas e modelo."
+    >
       {!agents.error?.localOnly && <FolderBanner projectRoot={null} conversationId={conversationId} />}
       <ErrorNote error={agents.error} />
       {agents.loading && !data && <p className="code-settings__muted">Carregando…</p>}

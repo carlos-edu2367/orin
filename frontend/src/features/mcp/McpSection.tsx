@@ -6,6 +6,7 @@ import {
   type DiscordIntegrationState,
 } from '../../api/discord'
 import { listMcpServers, type McpServerSummary } from '../../api/mcp'
+import { useSettingsEmbedded } from '../settings/SettingsSection'
 import { DiscordConnectionPanel, formatDiscordStatusBadge } from './DiscordConnectionPanel'
 import { McpServerCard } from './McpServerCard'
 import { McpServerForm } from './McpServerForm'
@@ -107,6 +108,7 @@ export function McpSection({
   hideDiscord?: boolean
 }) {
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
+  const embedded = useSettingsEmbedded()
   const [servers, setServers] = useState<McpServerSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -203,13 +205,23 @@ export function McpSection({
       <header className="connections-ref13__header">
         <div className="connections-ref13__header-copy">
           <p className="eyebrow visually-hidden">EXTENSÕES / MCP</p>
-          <h1
-            id="connections-title"
-            className="connections-ref13__title"
-            data-testid="connections-heading"
-          >
-            Conexões
-          </h1>
+          {embedded ? (
+            <h2
+              id="connections-title"
+              className="connections-ref13__title"
+              data-testid="connections-heading"
+            >
+              Conexões
+            </h2>
+          ) : (
+            <h1
+              id="connections-title"
+              className="connections-ref13__title"
+              data-testid="connections-heading"
+            >
+              Conexões
+            </h1>
+          )}
           <p className="connections-ref13__subtitle">
             Serviços e pastas que o Orin pode acessar quando você pedir.
           </p>
@@ -279,7 +291,7 @@ export function McpSection({
               <div
                 key={conn.id}
                 role="button"
-                aria-selected={isSelected}
+                aria-pressed={isSelected}
                 className={`connection-row-card${isSelected ? ' is-selected' : ''}`}
                 data-testid={`connection-card-${conn.id}`}
                 tabIndex={0}
@@ -312,7 +324,7 @@ export function McpSection({
           {!hideDiscord && (
             <div
               role="button"
-              aria-selected={isDiscordSelected}
+              aria-pressed={isDiscordSelected}
               className={`connection-row-card${isDiscordSelected ? ' is-selected' : ''}`}
               data-testid="connection-card-conn-discord"
               tabIndex={0}

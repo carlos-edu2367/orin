@@ -240,7 +240,9 @@ function ProviderSettingsRoute() {
           <ProviderDetail
             provider={provider}
             client={client}
-            onClose={() => navigate('/settings/ai-models#providers')}
+            onClose={() =>
+              navigate('/settings/ai-models#providers', { state: { focusProvider: provider } })
+            }
           />
         ) : undefined
       }

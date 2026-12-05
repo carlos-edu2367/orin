@@ -343,7 +343,7 @@ test('Multi-session concurrency & parallel subagents tree render distinct branch
   // 1. Verify sidebar active sessions badge and per-session running indicators
   const activeBadge = page.getByTestId('sidebar-active-sessions-badge')
   await expect(activeBadge).toBeVisible()
-  await expect(activeBadge).toContainText('2 ativas')
+  await expect(activeBadge).toContainText('2 active')
   await expect(page.getByTestId('conversation-state-conv-parallel-1')).toHaveAttribute('data-state', 'running')
   await expect(page.getByTestId('conversation-state-conv-parallel-2')).toHaveAttribute('data-state', 'streaming')
   await expect(page.getByTestId('conversation-state-conv-idle-3')).toHaveAttribute('data-state', 'completed')

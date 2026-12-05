@@ -331,4 +331,5 @@ def test_friend_prompt_teaches_delivery_queue_and_states() -> None:
     assert "pending_in_turn" in text
     assert "queued_next_turn" in text
     assert "new_turn" in text
-    assert "manda depois" in text
+    assert "send it later" in text
+    assert "wait until the current turn finishes" in text

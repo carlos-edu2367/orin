@@ -14,6 +14,7 @@ import sys
 import threading
 
 from .mcp_bridge import relay_bidirectional
+from .uds import connect_unix_socket
 
 
 def _parse_tcp_target(raw: str) -> tuple[str, int]:
@@ -108,11 +109,7 @@ class UdsLoopbackForwarder:
 
     def _connect_upstream(self) -> socket.socket:
         if self._uds_path is not None:
-            if not hasattr(socket, "AF_UNIX"):
-                raise OSError("AF_UNIX sockets are not supported on this platform")
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(self._connect_timeout)
-            sock.connect(self._uds_path)
+            sock = connect_unix_socket(self._uds_path, timeout=self._connect_timeout)
             sock.settimeout(None)
             return sock
         assert self._target_tcp is not None

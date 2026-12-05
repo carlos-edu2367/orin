@@ -96,7 +96,7 @@ def test_install_server_script_bash_syntax_and_required_hardening() -> None:
 
     # Verify newline injection inside --domain is also rejected (passed inside bash to avoid MSYS argv splitting).
     newline_proc = subprocess.run(
-        [bash_bin, "-c", r"""exec "$1" --domain $'evil.com\nfoo.bar'""", "_", str(INSTALL_SCRIPT)],
+        [bash_bin, "-c", r"""exec "$1" "$2" --domain $'evil.com\nfoo.bar'""", "_", bash_bin, str(INSTALL_SCRIPT)],
         capture_output=True,
         text=True,
         check=False,

@@ -40,7 +40,7 @@ export function AiModelsHub({
         id="section-providers"
         className={`unified-hub__section${highlightedAnchor === 'providers' ? ' is-highlighted' : ''}`}
       >
-        <ProvidersSection client={apiClient} />
+        <ProvidersSection client={apiClient} hideMediaAndVision />
       </section>
 
       <section

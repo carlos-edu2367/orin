@@ -43,12 +43,12 @@ export function PluginsSection({ client }: { client?: ApiClient }) {
       </div>
 
       {tab === 'installed' && <div id="plugins-panel-installed" role="tabpanel" aria-labelledby="plugins-tab-installed">
-        {loading && plugins.length === 0 && <div className="plugins-section__loading" aria-label="Carregando plugins"><span /><span /><span /></div>}
+        {loading && plugins.length === 0 && <div className="plugins-section__loading" role="status" aria-label="Carregando plugins"><span /><span /><span /></div>}
         {error && <div className="plugins-section__error" role="alert"><span className="plugins-section__status-mark" aria-hidden="true">!</span><div><strong>Não foi possível carregar os plugins</strong><p>{error}</p></div><button type="button" className="button button--secondary" onClick={() => { setLoading(true); void refresh() }}>Tentar novamente</button></div>}
-        <div className="plugins-section__list" aria-label="Plugins instalados">
+        <section className="plugins-section__list" aria-label="Plugins instalados">
           {plugins.map((plugin) => <PluginCard key={plugin.plugin_id} plugin={plugin} client={apiClient} onChanged={() => void refresh()} />)}
           {!loading && !error && plugins.length === 0 && <div className="plugins-section__empty"><span className="plugins-section__empty-icon" aria-hidden="true">✦</span><div><h2>Nenhum plugin instalado</h2><p>Instale um pacote para adicionar Skills, servidores MCP ou agentes ao seu workspace.</p></div><button type="button" className="button button--secondary" onClick={() => setDialog(true)}>Explorar um plugin</button></div>}
-        </div>
+        </section>
       </div>}
 
       {tab === 'library' && <div id="plugins-panel-library" role="tabpanel" aria-labelledby="plugins-tab-library"><PluginLibrarySection client={apiClient} onInstalled={() => void refresh()} /></div>}

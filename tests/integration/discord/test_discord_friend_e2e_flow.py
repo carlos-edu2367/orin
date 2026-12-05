@@ -682,7 +682,7 @@ async def test_scenario_2_live_card_debounce_decision_buttons_select_permission_
         live_card_msg_id = live_card_msg["id"]
         assert live_card_msg["embeds"][0]["color"] == COLOR_RUNNING
         assert "🔄" in live_card_msg["embeds"][0]["title"]
-        assert live_card_msg["components"][0]["components"][0]["label"] == "Parar sessão"
+        assert live_card_msg["components"][0]["components"][0]["label"] == "Stop session"
 
         # Emit TodoWrite + file modification activity at t=2s (< 5s debounce)
         chat_store._activity(
@@ -879,7 +879,7 @@ async def test_scenario_2_live_card_debounce_decision_buttons_select_permission_
         assert len(mock_rest.sent_messages) == 4
         perm_card_msg = mock_rest.sent_messages[-1]
         perm_buttons = perm_card_msg["components"][0]["components"]
-        assert [b["label"] for b in perm_buttons] == ["Permitir 1x", "Sempre permitir", "Negar"]
+        assert [b["label"] for b in perm_buttons] == ["Allow once", "Always allow", "Deny"]
 
         # Authorized user clicks "Permitir 1x"
         perm_click = await bridge.handle_interaction_create(
@@ -1060,7 +1060,7 @@ async def test_scenario_3_on_demand_inspect_and_cancel_via_stop_session_button(
         assert len(mock_rest.sent_messages) == 1
         live_card = mock_rest.sent_messages[0]
         stop_button = live_card["components"][0]["components"][0]
-        assert stop_button["label"] == "Parar sessão"
+        assert stop_button["label"] == "Stop session"
 
         # 2. Click [Parar sessão] on Discord
         stop_res = await bridge.handle_interaction_create(
@@ -1095,7 +1095,7 @@ async def test_scenario_3_on_demand_inspect_and_cancel_via_stop_session_button(
         assert cancelled_card_edit["embeds"][0]["color"] == COLOR_CANCELLED
         assert "⏹" in cancelled_card_edit["embeds"][0]["title"]
         assert cancelled_card_edit["components"][0]["components"][0]["disabled"] is True
-        assert "Sessão interrompida" in cancelled_card_edit["components"][0]["components"][0]["label"]
+        assert "Session stopped" in cancelled_card_edit["components"][0]["components"][0]["label"]
 
         # Subsequent tick does not trigger a wakeup turn for user-stopped session
         await bridge.watch_coordinator.tick()
@@ -1347,9 +1347,9 @@ async def test_scenario_4_real_runtime_tool_executor_ask_user_and_voice_message_
 
         mcp_result = tool_result_holder["result"]
         assert mcp_result.is_error is False
-        assert "Respostas às perguntas do agente:" in mcp_result.text
+        assert "Answers to agent questions:" in mcp_result.text
         assert question_text in mcp_result.text
-        assert "Seleção: PostgreSQL" in mcp_result.text
+        assert "Selection: PostgreSQL" in mcp_result.text
 
         # Confirm conversation still has only the single Code turn
         code_conv_after = chat_store.get(code_cid, user_id)

@@ -469,14 +469,15 @@ test('E2E: Orin Chat CodeSessionProposalCard -> Orin Code McpApprovalCard & Plug
   await expect(page.getByRole('region', { name: /Conectar GitHub MCP/i })).toBeVisible()
   await expect(page.getByRole('region', { name: /Instalar Security Audit Pack/i })).toBeVisible()
 
-  // Step 3: Create a Project from the current Orin Code session via Header Project Control
+  // Step 3: Create a Project from the current Orin Code session via Header Overflow -> Project Control
+  await page.getByTestId('chat-header-more-button').click()
   await page.getByTestId('conversation-project-trigger').click()
   const projectMenu = page.getByTestId('conversation-project-menu')
   await expect(projectMenu).toBeVisible()
 
   const createForm = page.getByTestId('create-project-from-session-form')
-  await createForm.getByLabel('Nome do novo projeto').fill('Orin Auth Project')
-  await createForm.getByRole('button', { name: /Criar projeto e vincular/i }).click()
+  await createForm.getByLabel('New project name').fill('Orin Auth Project')
+  await createForm.getByRole('button', { name: /Create project and link/i }).click()
 
   await expect(page).toHaveURL(/\/projects\/project_created_from_code\/chats\/conv-code-launched$/)
   await expect(page.getByTestId('conversation-project-badge')).toHaveText('Orin Auth Project')

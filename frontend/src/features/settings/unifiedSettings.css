@@ -602,6 +602,14 @@
   gap: 6px;
 }
 
+.unified-settings .settings-section__head .settings-section__title {
+  margin: 0 0 10px;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
 .discord-connection-panel {
   padding: 20px;
 }

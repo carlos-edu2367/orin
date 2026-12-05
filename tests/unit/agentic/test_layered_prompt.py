@@ -111,7 +111,7 @@ def test_the_memory_instruction_is_its_own_section_with_concrete_triggers() -> N
     read as an instruction about subagents and never fired."""
     stable, _ = _prompt(tool_names=("remember", "recall"))
 
-    assert "## Memória" in stable
-    section = stable.split("## Memória", 1)[1]
-    assert "corrige" in section
-    assert "convenção" in section
+    assert "## Memory" in stable
+    section = stable.split("## Memory", 1)[1]
+    assert "corrects you" in section
+    assert "convention" in section

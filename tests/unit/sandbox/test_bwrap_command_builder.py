@@ -442,7 +442,9 @@ def test_manager_prepare_spawn_and_mode_resolution(tmp_path: Path) -> None:
     assert prepared.argv[0] == "/usr/bin/pasta"
     assert "--config-net" in prepared.argv
     assert "--no-map-gw" in prepared.argv
-    assert "--no-map-guest-addr" in prepared.argv
+    for flag in ("-t", "-u", "-T", "-U"):
+        idx = prepared.argv.index(flag)
+        assert prepared.argv[idx + 1] == "none"
     assert "--unshare-net" not in prepared.argv
     assert prepared.argv[-2:] == ["echo", "hello"]
 
@@ -569,7 +571,9 @@ def test_bwrap_argv_wiring_for_pasta_slirp4netns_and_unshare_proxy(tmp_path: Pat
     assert pasta_argv[0] == "/usr/bin/pasta"
     assert "--config-net" in pasta_argv
     assert "--no-map-gw" in pasta_argv
-    assert "--no-map-guest-addr" in pasta_argv
+    for flag in ("-t", "-u", "-T", "-U"):
+        idx = pasta_argv.index(flag)
+        assert pasta_argv[idx + 1] == "none"
     assert "--unshare-net" not in pasta_argv
     assert "/usr/bin/bwrap" in pasta_argv
     assert pasta_argv.index("/usr/bin/pasta") < pasta_argv.index("/usr/bin/bwrap")
@@ -1052,4 +1056,55 @@ def test_podman_spawn_always_uses_network_none_and_egress_proxy_uds(
     assert _SANDBOX_EGRESS_PROXY_WRAPPER_SCRIPT in argv
 
 
+def test_pasta_flag_feature_detection_handles_ubuntu_2404_and_newer_passt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as _sp
+
+    from agentos.sandbox.network_guard import build_pasta_wrapper_argv, pasta_supports_flag
+
+    # Ubuntu 24.04 passt lacks --no-map-guest-addr; wrapper must omit it while still blocking all
+    # host<->namespace port forwarding (-t/-u/-T/-U none) and gateway mapping (--no-map-gw).
+    old_argv = build_pasta_wrapper_argv(
+        ["bwrap", "--", "true"],
+        pasta_bin="/usr/bin/pasta",
+        supports_flag=lambda _bin, _flag: False,
+    )
+    assert "--no-map-guest-addr" not in old_argv
+    assert "--no-map-gw" in old_argv
+    for flag in ("-t", "-u", "-T", "-U"):
+        assert old_argv[old_argv.index(flag) + 1] == "none"
+
+    # Newer passt advertising --no-map-guest-addr receives it as defense-in-depth.
+    new_argv = build_pasta_wrapper_argv(
+        ["bwrap", "--", "true"],
+        pasta_bin="/usr/bin/pasta",
+        supports_flag=lambda _bin, flag: flag == "--no-map-guest-addr",
+    )
+    assert "--no-map-guest-addr" in new_argv
+    assert "--no-map-gw" in new_argv
+
+    old_pid_argv = build_pasta_argv(1234, pasta_bin="/usr/bin/pasta", supports_flag=lambda _b, _f: False)
+    assert "--no-map-guest-addr" not in old_pid_argv
+    new_pid_argv = build_pasta_argv(1234, pasta_bin="/usr/bin/pasta", supports_flag=lambda _b, _f: True)
+    assert "--no-map-guest-addr" in new_pid_argv
+
+    # Verify pasta_supports_flag parses --help output cleanly and handles missing binaries.
+    pasta_supports_flag.cache_clear()
+    monkeypatch.setattr(
+        _sp,
+        "run",
+        lambda *_a, **_kw: _sp.CompletedProcess(["pasta", "--help"], 0, stdout="--no-map-gw\n--map-guest-addr ADDR\n"),
+    )
+    assert pasta_supports_flag("/fake/ubuntu2404/pasta", "--no-map-guest-addr") is False
+    assert pasta_supports_flag("/fake/ubuntu2404/pasta", "--no-map-gw") is True
+
+    pasta_supports_flag.cache_clear()
+    monkeypatch.setattr(
+        _sp,
+        "run",
+        lambda *_a, **_kw: _sp.CompletedProcess(["pasta", "--help"], 0, stdout="--no-map-gw\n--no-map-guest-addr\n"),
+    )
+    assert pasta_supports_flag("/fake/newer/pasta", "--no-map-guest-addr") is True
+    pasta_supports_flag.cache_clear()
 

@@ -2859,10 +2859,9 @@ class ChatWorker:
                     code_mode_runs.c.execution_id == turn["execution_id"],
                     code_mode_runs.c.user_id == turn["user_id"],
                 )).mappings().first()
+                raw_initiator = str(turn.get("initiator_kind") or "person").strip().lower()
                 is_scheduled = bool(turn.get("scheduled_by_schedule_id"))
-                is_non_person = is_scheduled or (
-                    str(turn.get("initiator_kind") or "person").strip().lower() != "person"
-                )
+                is_non_person = is_scheduled or (raw_initiator != "person")
                 if run is None:
                     return {
                         **turn,
@@ -2903,11 +2902,17 @@ class ChatWorker:
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
-                push_authorized = False if is_non_person else explicitly_authorizes_git_push(request_text)
-                if not is_non_person and push_authorized and is_scheduled:
+                if is_scheduled:
                     rule = schedule_row.get("rule") if schedule_row is not None else None
-                    if not isinstance(rule, dict) or str(rule.get("source") or "user") != "user":
-                        push_authorized = False
+                    is_user_schedule = (
+                        raw_initiator in {"", "person", "schedule"}
+                        and not bool(turn.get("initial_turn_tainted"))
+                        and isinstance(rule, dict)
+                        and str(rule.get("source") or "user") == "user"
+                    )
+                    push_authorized = is_user_schedule and explicitly_authorizes_git_push(request_text)
+                else:
+                    push_authorized = False if is_non_person else explicitly_authorizes_git_push(request_text)
                 existing_plan = str(turn.get("code_mode_plan_path") or run.get("plan_path") or "").strip() or None
                 if existing_plan is None and turn.get("conversation_id"):
                     prev_plan = connection.execute(
@@ -2944,7 +2949,7 @@ class ChatWorker:
                 "code_mode_permission_mode": resolved_perm.value,
                 "code_mode_work_kind": str(run["work_kind"]),
                 "code_mode_autonomy": resolved_autonomy.value,
-                "code_mode_push_authorized": False if is_non_person else push_authorized,
+                "code_mode_push_authorized": push_authorized,
                 "code_mode_permits_pr": False if is_non_person else bool(turn.get("code_mode_permits_pr", False)),
                 "code_mode_plan_path": plan_path,
                 "interactive_permissions": False if is_non_person else bool(turn.get("interactive_permissions", True)),

@@ -33,7 +33,11 @@ export function OutputStylesSection() {
 
   const data = styles.data
   return (
-    <SettingsSection eyebrow="ORIN CODE / ESTILO DE RESPOSTA">
+    <SettingsSection
+      eyebrow="ORIN CODE / ESTILO DE RESPOSTA"
+      title="Estilo de resposta"
+      lede="Como o agente escreve as respostas."
+    >
       {!styles.error?.localOnly && <FolderBanner projectRoot={null} conversationId={conversationId} />}
       <ErrorNote error={styles.error} />
       {styles.loading && !data && <p className="code-settings__muted">Carregando…</p>}

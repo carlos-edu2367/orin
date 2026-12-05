@@ -217,7 +217,7 @@ describe('Discord (Orin Friend) connection in McpSection', () => {
       'Discord integration disconnected and removed.',
     )
     expect(discordCard).toHaveAttribute('role', 'button')
-    expect(discordCard).toHaveAttribute('aria-selected', 'true')
+    expect(discordCard).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('switches all visible DiscordConnectionPanel copy to pt-BR when locale is pt-BR', async () => {

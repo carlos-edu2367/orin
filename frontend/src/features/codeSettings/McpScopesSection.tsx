@@ -42,7 +42,11 @@ export function McpScopesSection() {
   const byScope = ORDER.map((scope) => ({ scope, servers: (data?.servers ?? []).filter((server) => server.scope === scope) }))
     .filter((group) => group.servers.length > 0)
   return (
-    <SettingsSection eyebrow="ORIN CODE / MCP POR ESCOPO">
+    <SettingsSection
+      eyebrow="ORIN CODE / MCP POR ESCOPO"
+      title="MCP por escopo"
+      lede="Servidores MCP dos arquivos de configuração, por escopo, e a aprovação dos servidores de um projeto."
+    >
       {!report.error?.localOnly && <FolderBanner projectRoot={data?.folder ?? null} trusted={data?.trusted} conversationId={conversationId} />}
       <ErrorNote error={report.error} />
       {report.loading && !data && <p className="code-settings__muted">Carregando…</p>}

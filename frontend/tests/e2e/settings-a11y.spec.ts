@@ -5,7 +5,9 @@ test.describe('settings shell accessibility', () => {
   test('keeps the shared landmarks and passes axe on General', async ({ page }) => {
     await page.goto('/settings/general')
     await expect(page.getByRole('navigation', { name: 'Settings' })).toBeVisible()
-    await expect(page.getByRole('heading', { level: 1, name: 'General' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
+    await expect(page.getByRole('heading', { level: 2, name: 'General & Appearance' })).toBeVisible()
     await expect(page.locator('.app-shell')).toHaveCount(0)
     const results = await new AxeBuilder({ page }).analyze()
     expect(results.violations).toEqual([])
@@ -19,7 +21,7 @@ test.describe('settings shell accessibility', () => {
     await card.press('Enter')
     await expect(page.getByRole('region', { name: 'OpenAI' })).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(page).toHaveURL(/\/settings\/providers$/)
+    await expect(page).toHaveURL(/\/settings\/ai-models#providers$/)
     await expect(card).toBeFocused()
   })
 
@@ -41,7 +43,7 @@ test.describe('settings shell accessibility', () => {
       status: 200, contentType: 'application/json', body: '[]',
     }))
     await page.goto('/settings/plugins')
-    await expect(page.getByRole('heading', { level: 1, name: 'Plugins' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 2, name: 'Plugins' })).toBeVisible()
     await expect(page.getByRole('heading', { level: 2, name: 'Nenhum plugin instalado' })).toBeVisible()
     await page.getByRole('button', { name: 'Instalar plugin', exact: true }).click()
     await expect(page.getByRole('dialog', { name: 'Instalar plugin' })).toBeVisible()

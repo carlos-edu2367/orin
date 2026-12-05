@@ -190,7 +190,11 @@ export function AboutSection({ client: providedClient }: { client?: ApiClient })
   const canRollback = capabilities.ui_updater && status?.installation_kind === 'installed' && Boolean(status?.previous_version)
 
   return (
-    <SettingsSection eyebrow="SISTEMA / INSTALAÇÃO">
+    <SettingsSection
+      eyebrow="SISTEMA / INSTALAÇÃO"
+      title="Sobre"
+      lede="Versão instalada, atualização e remoção."
+    >
       <section className="installation-status" aria-labelledby="about-installation-title">
         <div className="installation-status__heading">
           <div>
