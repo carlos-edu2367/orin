@@ -195,6 +195,11 @@ export function streamSseOverXhr(options: XhrSseOptions): Promise<void> {
     }
 
     xhr.open('GET', options.url, true);
+    try {
+      xhr.responseType = 'text';
+    } catch {
+      // Some minimal test XHR mocks do not allow setting responseType.
+    }
     if (options.headers) {
       for (const [key, value] of Object.entries(options.headers)) {
         xhr.setRequestHeader(key, value);
@@ -353,6 +358,8 @@ export class MobileStreamClient {
       const streamUrl = `${this.client.serverUrl}/v1/events/mobile-stream?ticket=${encodeURIComponent(ticket)}`;
       const headers: Record<string, string> = {
         Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'identity',
       };
       if (this.lastEventId) {
         headers['Last-Event-ID'] = this.lastEventId;

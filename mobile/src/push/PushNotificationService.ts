@@ -57,6 +57,86 @@ export interface PushServiceDeps {
   readonly channelRegistrar?: NotificationChannelRegistrar;
 }
 
+export interface NotificationPermissionSnapshot {
+  readonly status: 'granted' | 'denied' | 'undetermined';
+  readonly canAskAgain: boolean;
+}
+
+export interface EnsurePushReadyResult {
+  readonly permission: NotificationPermissionSnapshot;
+  readonly registered: boolean;
+  readonly pushToken: string | null;
+}
+
+let foregroundHandlerConfigured = false;
+
+export function configureForegroundNotificationHandler(): void {
+  if (foregroundHandlerConfigured) return;
+  if (typeof Notifications.setNotificationHandler !== 'function') return;
+  foregroundHandlerConfigured = true;
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+}
+
+function normalizePermissionResult(raw: unknown): NotificationPermissionSnapshot {
+  if (!raw || typeof raw !== 'object') {
+    return { status: 'undetermined', canAskAgain: true };
+  }
+  const rec = raw as { status?: string; granted?: boolean; canAskAgain?: boolean };
+  const granted = rec.granted === true || rec.status === 'granted';
+  if (granted) {
+    return { status: 'granted', canAskAgain: true };
+  }
+  if (rec.status === 'denied') {
+    return { status: 'denied', canAskAgain: rec.canAskAgain !== false };
+  }
+  return { status: 'undetermined', canAskAgain: rec.canAskAgain !== false };
+}
+
+export async function getNotificationPermissionStatus(): Promise<NotificationPermissionSnapshot> {
+  if (typeof Notifications.getPermissionsAsync !== 'function') {
+    return { status: 'undetermined', canAskAgain: true };
+  }
+  try {
+    const raw = await Notifications.getPermissionsAsync();
+    return normalizePermissionResult(raw);
+  } catch {
+    return { status: 'undetermined', canAskAgain: true };
+  }
+}
+
+export async function requestNotificationPermission(): Promise<NotificationPermissionSnapshot> {
+  if (typeof Notifications.requestPermissionsAsync !== 'function') {
+    return getNotificationPermissionStatus();
+  }
+  try {
+    const raw = await Notifications.requestPermissionsAsync();
+    return normalizePermissionResult(raw);
+  } catch {
+    return getNotificationPermissionStatus();
+  }
+}
+
+export async function acquireDevicePushToken(): Promise<string | null> {
+  if (typeof Notifications.getDevicePushTokenAsync !== 'function') {
+    return null;
+  }
+  try {
+    const tokenObj = await Notifications.getDevicePushTokenAsync();
+    if (tokenObj && typeof tokenObj.data === 'string' && tokenObj.data.trim()) {
+      return tokenObj.data.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Orchestrates Zero-Knowledge Dual-Mode Push (`relay`, `unified_push`, `direct_sse`, `disabled`)
  * and executes background Android notification actions (`approve`, `snooze`, `reject`, `reply`).
@@ -70,7 +150,55 @@ export class PushNotificationService {
   }
 
   async initializeChannels(account: StoredAccount): Promise<void> {
+    configureForegroundNotificationHandler();
     await registerAndroidChannelsAndCategories(account.uiLocale, this.deps.channelRegistrar);
+  }
+
+  /**
+   * Frictionless startup push onboarding:
+   * 1. Configures foreground presentation and registers Android notification channels FIRST
+   *    (required on Android 13+ so the OS prompt is reliably displayed).
+   * 2. Automatically requests notification permission when not yet granted and askable.
+   * 3. Acquires the device push token when in `relay` mode and registers push with the server.
+   */
+  async ensurePushReady(
+    account: StoredAccount,
+    client: OrinMobileClient,
+    options: { readonly promptIfUndetermined?: boolean } = {},
+  ): Promise<EnsurePushReadyResult> {
+    await this.initializeChannels(account);
+
+    let permission = await getNotificationPermissionStatus();
+    const shouldPrompt = options.promptIfUndetermined !== false;
+    if (permission.status !== 'granted' && permission.canAskAgain && shouldPrompt) {
+      permission = await requestNotificationPermission();
+    }
+
+    let pushToken: string | null = null;
+    if (account.pushMode === 'relay' && permission.status === 'granted') {
+      pushToken = await acquireDevicePushToken();
+      if (pushToken) {
+        await this.deps.vault.updateTokens(account.accountKey, { pushToken });
+      }
+    }
+
+    let registered = false;
+    if (account.deviceId && account.pushMode !== 'disabled') {
+      try {
+        await client.registerPush({
+          device_id: account.deviceId,
+          push_mode: account.pushMode,
+          push_token: account.pushMode === 'relay' ? pushToken : null,
+          push_urgency_policy: account.pushUrgencyPolicy,
+          push_locale: account.uiLocale,
+        });
+        registered = true;
+      } catch {
+        registered = false;
+      }
+    }
+
+    return { permission, registered, pushToken };
   }
 
   async configurePushMode(input: ConfigurePushModeInput): Promise<RegisterPushResponse> {

@@ -128,6 +128,7 @@ import time
 argv = sys.argv[1:]
 mode = os.environ.get("FAKE_AGY_MODE", "success")
 brain_dir = Path(os.environ["FAKE_AGY_BRAIN"])
+stdin_text = sys.stdin.read()
 
 capture_file = os.environ.get("FAKE_AGY_CAPTURE")
 if capture_file:
@@ -138,6 +139,7 @@ if capture_file:
         json.dumps(
             {
                 "argv": argv,
+                "stdin": stdin_text,
                 "cwd": str(cwd),
                 "has_git": (cwd / ".git").is_dir(),
                 "agent_md": agent_md,
@@ -352,9 +354,13 @@ def test_antigravity_image_generation_success_and_isolation(tmp_path: Path) -> N
     assert "--agent" in argv and argv[argv.index("--agent") + 1] == "orin"
     assert "--settings" in argv
     assert "--model" in argv and argv[argv.index("--model") + 1] == "gemini-3.8-flash-medium"
+    assert "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json"
     assert "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json"
-    assert "-p" in argv
-    prompt_arg = argv[argv.index("-p") + 1]
+    assert "--disable-slash-commands" in argv
+    assert "-p" not in argv
+    stdin_packet = json.loads(captured["stdin"].strip())
+    assert stdin_packet["event"] == "user"
+    prompt_arg = stdin_packet["message"]["content"][0]["text"]
     assert "1024x1024" in prompt_arg
     assert "a red cube on a white background" in prompt_arg
     assert captured["has_git"] is True

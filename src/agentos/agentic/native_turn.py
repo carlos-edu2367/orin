@@ -3593,6 +3593,30 @@ class NativeTurnRunner:
         caps = getattr(getattr(self.provider, "adapter", None), "capabilities", None)
         return getattr(caps, "history_in_system_prompt", False) is True
 
+    def _fits_persistent_stdin(self, blocks: Sequence[Mapping[str, Any]]) -> bool:
+        """Return False when `blocks` would exceed the CLI stream-json stdin message cap."""
+        adapter = getattr(self.provider, "adapter", None)
+        caps = getattr(adapter, "capabilities", None)
+        cap_bytes = getattr(caps, "max_user_message_bytes", None)
+        if not isinstance(cap_bytes, int) or isinstance(cap_bytes, bool) or cap_bytes <= 0:
+            return True
+        safe_stdin_bytes = max(1_024, int(cap_bytes * 0.85))
+        hard_limit = max(256, min(safe_stdin_bytes, cap_bytes - 256))
+        encode_fn = getattr(adapter, "encode_user_turn", None)
+        if callable(encode_fn):
+            try:
+                encoded = encode_fn(list(blocks))
+                if isinstance(encoded, (bytes, bytearray)):
+                    return len(encoded) <= hard_limit
+            except Exception:
+                pass
+        estimated = _STDIN_JSON_WRAPPER_OVERHEAD_BYTES + sum(
+            _json_encoded_bytes(str(b.get("text") or "")) + _STDIN_JSON_BLOCK_OVERHEAD_BYTES
+            for b in blocks
+            if isinstance(b, Mapping)
+        )
+        return estimated <= hard_limit
+
     def _prior_history_char_cap(self) -> int | None:
         """Chars of prior history the CLI reads whole in one stdin message; None when only the window bounds it."""
         if self._history_in_system_prompt():
@@ -4196,10 +4220,9 @@ class NativeTurnRunner:
                             else None
                         )
                         effort_changed = next_effort != effort
-                        if persistent_stdin and not effort_changed:
-                            handle.send_user(
-                                [{"type": "text", "text": gate_action.system_message}]
-                            )
+                        gate_blocks = [{"type": "text", "text": gate_action.system_message}]
+                        if persistent_stdin and not effort_changed and self._fits_persistent_stdin(gate_blocks):
+                            handle.send_user(gate_blocks)
                             sink.reset_for_new_message()
                             self.runtime._life(self.turn, "running")
                             continue
@@ -4209,8 +4232,8 @@ class NativeTurnRunner:
                             state="APPLIED",
                             private_result={"outcome": gate_action.reason or "verify_findings_continuation"},
                         )
-                        if supports_session_resume and resume_session_id and not effort_changed:
-                            user_content = [{"type": "text", "text": gate_action.system_message}]
+                        if supports_session_resume and resume_session_id and not effort_changed and self._fits_persistent_stdin(gate_blocks):
+                            user_content = gate_blocks
                         else:
                             assistant_text = sink.settled_assistant_text()
                             if assistant_text:
@@ -4281,8 +4304,9 @@ class NativeTurnRunner:
                         self.runtime._stop_continuations += 1
                         self.runtime._stop_hook_active = True
                         hook_msg = f"[Hook Stop] {stop_decision.reason or 'continue working'}"
-                        if persistent_stdin:
-                            handle.send_user([{"type": "text", "text": hook_msg}])
+                        hook_blocks = [{"type": "text", "text": hook_msg}]
+                        if persistent_stdin and self._fits_persistent_stdin(hook_blocks):
+                            handle.send_user(hook_blocks)
                             sink.reset_for_new_message()
                             self.runtime._life(self.turn, "running")
                             continue
@@ -4292,8 +4316,8 @@ class NativeTurnRunner:
                             state="APPLIED",
                             private_result={"outcome": "stop_hook_continuation"},
                         )
-                        if supports_session_resume and resume_session_id:
-                            user_content = [{"type": "text", "text": hook_msg}]
+                        if supports_session_resume and resume_session_id and self._fits_persistent_stdin(hook_blocks):
+                            user_content = hook_blocks
                         else:
                             assistant_text = sink.settled_assistant_text()
                             if assistant_text:
@@ -4366,9 +4390,10 @@ class NativeTurnRunner:
                                 from .message_ack import ack_delivered_reminders
 
                                 ack_cb = getattr(self.runtime, "on_reminder_ack", None)
-                                if persistent_stdin:
+                                unread_blocks = [{"type": "text", "text": unread_msg}]
+                                if persistent_stdin and self._fits_persistent_stdin(unread_blocks):
                                     try:
-                                        handle.send_user([{"type": "text", "text": unread_msg}])
+                                        handle.send_user(unread_blocks)
                                     except (RuntimeError, NativeLoopUnavailable):
                                         pass
                                     else:
@@ -4385,8 +4410,8 @@ class NativeTurnRunner:
                                         state="APPLIED",
                                         private_result={"outcome": "unread_message_continuation"},
                                     )
-                                    if supports_session_resume and resume_session_id:
-                                        user_content = [{"type": "text", "text": unread_msg}]
+                                    if supports_session_resume and resume_session_id and self._fits_persistent_stdin(unread_blocks):
+                                        user_content = unread_blocks
                                     else:
                                         assistant_text = sink.settled_assistant_text()
                                         if assistant_text:
@@ -4458,8 +4483,9 @@ class NativeTurnRunner:
                             )
                         bg_msg = "\n\n".join(notif_parts).strip()
                         if bg_msg:
-                            if persistent_stdin:
-                                handle.send_user([{"type": "text", "text": bg_msg}])
+                            bg_blocks = [{"type": "text", "text": bg_msg}]
+                            if persistent_stdin and self._fits_persistent_stdin(bg_blocks):
+                                handle.send_user(bg_blocks)
                                 sink.reset_for_new_message()
                                 self.runtime._life(self.turn, "running")
                                 continue
@@ -4471,8 +4497,8 @@ class NativeTurnRunner:
                                     "outcome": "background_subagent_continuation"
                                 },
                             )
-                            if supports_session_resume and resume_session_id:
-                                user_content = [{"type": "text", "text": bg_msg}]
+                            if supports_session_resume and resume_session_id and self._fits_persistent_stdin(bg_blocks):
+                                user_content = bg_blocks
                             else:
                                 assistant_text = sink.settled_assistant_text()
                                 if assistant_text:

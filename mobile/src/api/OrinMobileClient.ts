@@ -49,6 +49,7 @@ import {
   type UpdateObjectiveInput,
   type UpdatePreferencesInput,
   type UpdatePulseInput,
+  type UploadedFileRecord,
   type UpsertDiscordPulseRouteInput,
   type UserPreferences,
 } from './types';
@@ -533,7 +534,63 @@ export class OrinMobileClient {
   }
 
   /**
-   * Sends a Pulse chat message. Strictly uses `{ message, code_mode: 'pulse', live_mode? }`
+   * Uploads an attachment file (`POST /v1/uploads` multipart/form-data) and returns its `upload_id`.
+   */
+  async uploadFile(input: {
+    readonly uri: string;
+    readonly name: string;
+    readonly mimeType?: string | null;
+  }): Promise<UploadedFileRecord> {
+    const execute = async (bearerOverride?: string | null): Promise<Response> => {
+      const formData = new FormData();
+      formData.append('file', {
+        uri: input.uri,
+        name: input.name || 'arquivo',
+        type: input.mimeType || 'application/octet-stream',
+      } as unknown as Blob);
+
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      const token = bearerOverride !== undefined ? bearerOverride : await this.resolveBearerToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return this.fetchImpl(this.url('/v1/uploads'), {
+        method: 'POST',
+        headers,
+        body: formData,
+      });
+    };
+
+    let response = await execute();
+    if (response.status === 401 && this.authKind === 'device') {
+      const refreshed = await this.refreshDeviceTokens();
+      response = await execute(refreshed.access_token);
+    }
+
+    if (!response.ok) {
+      const err = await parseErrorBody(response);
+      throw new OrinApiError(err.message, {
+        status: response.status,
+        code: err.code,
+        category: err.category,
+        retryable: err.retryable,
+      });
+    }
+
+    return (await response.json()) as UploadedFileRecord;
+  }
+
+  deleteUpload(uploadId: string): Promise<void> {
+    return this.requestJson<void>(`/v1/uploads/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+      expectEmpty: true,
+    });
+  }
+
+  /**
+   * Sends a Pulse chat message. Strictly uses `{ message, code_mode: 'pulse', live_mode?, attachments? }`
    * (NEVER `content`).
    */
   sendPulseMessage(
@@ -546,6 +603,9 @@ export class OrinMobileClient {
     };
     if (typeof input.live_mode === 'boolean') {
       payload.live_mode = input.live_mode;
+    }
+    if (input.attachments && input.attachments.length > 0) {
+      payload.attachments = [...input.attachments];
     }
     const idempotencyKey = input.idempotency_key?.trim() || generateIdempotencyKey();
     return this.requestJson<SendPulseMessageResponse>(
@@ -574,6 +634,8 @@ export class OrinMobileClient {
       const token = bearerOverride !== undefined ? bearerOverride : await this.resolveBearerToken();
       const headers: Record<string, string> = {
         Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'identity',
       };
       if (token) {
         headers.Authorization = `Bearer ${token}`;

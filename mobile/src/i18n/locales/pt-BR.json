@@ -88,7 +88,15 @@
     "branchLabel": "branch {{branch}}",
     "drawerTitle": "Trocar Pulse ou Conta",
     "openHub": "Abrir Central do Pulse",
-    "justNow": "Agora mesmo"
+    "justNow": "Agora mesmo",
+    "attachCameraPermissionDenied": "Permissão de câmera negada. Libere o acesso nas configurações do aparelho.",
+    "attachGalleryPermissionDenied": "Permissão de galeria negada. Libere o acesso às fotos nas configurações do aparelho.",
+    "attachFailed": "Não foi possível anexar o arquivo.",
+    "uploadingAttachments": "Enviando anexos...",
+    "removeAttachment": "Remover anexo",
+    "respondingStatus": "{{name}} está respondendo...",
+    "toolRunning": "Executando {{tool}}...",
+    "attachmentSentLabel": "Anexo enviado: {{names}}"
   },
   "feed": {
     "title": "Feed do Pulse",
@@ -374,6 +382,14 @@
     "testSent": "Notificação de teste enviada.",
     "testFailed": "Não foi possível enviar a notificação de teste.",
     "updateFailed": "Não foi possível atualizar as configurações de notificação. Tente novamente.",
+    "permissionTitle": "Permissão do sistema",
+    "permissionGranted": "Notificações permitidas neste aparelho.",
+    "permissionDenied": "Notificações bloqueadas no Android. Abra as configurações para ativar.",
+    "permissionUndetermined": "Ative as notificações para receber avisos e respostas do Orin.",
+    "enableNotifications": "Ativar notificações",
+    "openSystemSettings": "Abrir configurações",
+    "permissionEnabledToast": "Notificações ativadas com sucesso!",
+    "permissionDeniedToast": "Permissão de notificação não concedida.",
     "channels": {
       "approvalsName": "Aprovações do Pulse",
       "approvalsDesc": "Ações prioritárias aguardando sua decisão.",

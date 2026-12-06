@@ -88,7 +88,15 @@
     "branchLabel": "branch {{branch}}",
     "drawerTitle": "Switch Pulse or Account",
     "openHub": "Open Pulse Hub",
-    "justNow": "Just now"
+    "justNow": "Just now",
+    "attachCameraPermissionDenied": "Camera permission denied. Allow access in device settings.",
+    "attachGalleryPermissionDenied": "Photo library permission denied. Allow access in device settings.",
+    "attachFailed": "Could not attach the file.",
+    "uploadingAttachments": "Uploading attachments...",
+    "removeAttachment": "Remove attachment",
+    "respondingStatus": "{{name}} is responding...",
+    "toolRunning": "Running {{tool}}...",
+    "attachmentSentLabel": "Sent attachment: {{names}}"
   },
   "feed": {
     "title": "Pulse Feed",
@@ -374,6 +382,14 @@
     "testSent": "Test notification sent.",
     "testFailed": "Could not send test notification.",
     "updateFailed": "Could not update notification settings. Please try again.",
+    "permissionTitle": "System permission",
+    "permissionGranted": "Notifications are allowed on this device.",
+    "permissionDenied": "Notifications are blocked by the system. Open settings to enable them.",
+    "permissionUndetermined": "Enable notifications to receive Orin alerts and replies.",
+    "enableNotifications": "Enable notifications",
+    "openSystemSettings": "Open settings",
+    "permissionEnabledToast": "Notifications enabled!",
+    "permissionDeniedToast": "Notification permission was not granted.",
     "channels": {
       "approvalsName": "Pulse Approvals",
       "approvalsDesc": "High-priority actions waiting for your decision.",

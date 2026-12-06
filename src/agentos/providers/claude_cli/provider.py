@@ -7,6 +7,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import tempfile
@@ -129,6 +130,105 @@ def _is_circuit_open(binary: str, *, now: float | None = None) -> bool:
             _CIRCUIT_BREAKER_UNTIL.pop(key, None)
             return False
         return True
+
+
+def _encode_turn_bytes(
+    content_blocks: list[dict[str, Any]],
+    encode_fn: Callable[[list[dict[str, Any]]], bytes] | None,
+) -> bytes:
+    if callable(encode_fn):
+        return encode_fn(content_blocks)
+    user_envelope = {
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": content_blocks,
+        },
+    }
+    return (json.dumps(user_envelope, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _offload_oversized_stdin_to_system_prompt(
+    system_prompt: str,
+    content_blocks: list[dict[str, Any]],
+    *,
+    encode_fn: Callable[[list[dict[str, Any]]], bytes] | None,
+    cap_bytes: int,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Keep stream-json stdin under `cap_bytes` by moving oversized payloads to the system prompt.
+
+    Used for CLIs such as `agy` whose `--input-format stream-json` `USER_INPUT` is capped (~190 KB)
+    while the agent system prompt file (`.agents/agents/orin.md`) is read whole. This prevents silent
+    truncation on compaction summaries, `/btw`, `WebFetch`, and non-native fallback turns.
+    """
+    safe_stdin_bytes = max(1_024, int(cap_bytes * 0.85))
+    hard_limit = max(256, min(safe_stdin_bytes, cap_bytes - 256))
+    if len(_encode_turn_bytes(content_blocks, encode_fn)) <= hard_limit:
+        return system_prompt, content_blocks
+
+    text_parts: list[str] = []
+    non_text_blocks: list[dict[str, Any]] = []
+    for block in content_blocks:
+        if isinstance(block, Mapping) and str(block.get("type") or "text").strip().lower() in {
+            "text",
+            "input_text",
+        }:
+            raw_text = str(block.get("text") or "")
+            if raw_text:
+                text_parts.append(raw_text)
+        elif isinstance(block, Mapping):
+            non_text_blocks.append(dict(block))
+
+    if not text_parts:
+        return system_prompt, content_blocks
+
+    full_text = "\n\n".join(text_parts)
+    escaped = re.sub(
+        r"<\s*(/?)\s*orin_user_request\b",
+        r"<\1orin_user_request_",
+        full_text,
+        flags=re.IGNORECASE,
+    )
+    user_req_section = (
+        "# Full current user request\n"
+        "The current user message exceeded the CLI stdin size limit, so its complete, untruncated text "
+        "is provided in the `orin_user_request` block below. Follow this request in full.\n\n"
+        f"<orin_user_request>\n{escaped}\n</orin_user_request>"
+    )
+    updated_system = (
+        f"{system_prompt.rstrip()}\n\n{user_req_section}"
+        if system_prompt.strip()
+        else user_req_section
+    )
+
+    full_bytes = len(full_text.encode("utf-8"))
+    preview_head = full_text[:1500]
+    preview_tail = full_text[-1500:] if len(full_text) > 3000 else ""
+    pointer = (
+        f"[Conteúdo extenso ({full_bytes:,} bytes) movido integralmente para o system prompt em "
+        "<orin_user_request>...</orin_user_request> para evitar truncamento no stdin. "
+        "Leia e siga o conteúdo completo naquela seção.]\n\n"
+        f"Início:\n{preview_head}"
+        + (f"\n\n...\n\nFim:\n{preview_tail}" if preview_tail else "")
+    )
+
+    new_blocks: list[dict[str, Any]] = [{"type": "text", "text": pointer}, *non_text_blocks]
+    if len(_encode_turn_bytes(new_blocks, encode_fn)) > hard_limit:
+        short_pointer = (
+            f"[Conteúdo extenso ({full_bytes:,} bytes) movido integralmente para o system prompt em "
+            "<orin_user_request>...</orin_user_request>. Leia e siga o conteúdo completo naquela seção.]"
+        )
+        lo, hi = 0, len(short_pointer)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            cand = [{"type": "text", "text": short_pointer[:mid]}, *non_text_blocks]
+            if len(_encode_turn_bytes(cand, encode_fn)) <= hard_limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        new_blocks = [{"type": "text", "text": short_pointer[:lo]}, *non_text_blocks]
+
+    return updated_system, new_blocks
 
 
 def text_context_budget(env: Mapping[str, str] | None = None) -> int | None:
@@ -614,6 +714,21 @@ class ClaudeCliProvider:
             allowed_now=allowed_now if (has_tools_in_turn and not withheld) else None,
             closing=withheld and has_tools_in_turn,
         )
+
+        adapter_caps = getattr(self.adapter, "capabilities", None)
+        cap_bytes = getattr(adapter_caps, "max_user_message_bytes", None)
+        if (
+            getattr(adapter_caps, "history_in_system_prompt", False) is True
+            and isinstance(cap_bytes, int)
+            and not isinstance(cap_bytes, bool)
+            and cap_bytes > 0
+        ):
+            system_prompt, content_blocks = _offload_oversized_stdin_to_system_prompt(
+                system_prompt,
+                content_blocks,
+                encode_fn=getattr(self.adapter, "encode_user_turn", None),
+                cap_bytes=cap_bytes,
+            )
 
         slots = self._effective_slots()
         conv_id = str(request.get("conversation_id") or request.get("turn_id") or "")

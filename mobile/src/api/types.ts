@@ -298,6 +298,23 @@ export interface UpdateObjectiveInput {
   readonly confirm?: boolean;
 }
 
+export interface ConversationActivityRecord {
+  readonly event_id?: string;
+  readonly event_type?: string;
+  readonly summary?: string | null;
+  readonly turn_id?: string | null;
+  readonly payload?: Readonly<Record<string, unknown>>;
+  readonly occurred_at?: string | null;
+}
+
+export interface ConversationMessageAttachment {
+  readonly path?: string;
+  readonly original_name?: string;
+  readonly media_type?: string;
+  readonly kind?: string;
+  readonly bytes?: number;
+}
+
 export interface ConversationMessage {
   readonly message_id?: string;
   readonly id?: string;
@@ -307,6 +324,7 @@ export interface ConversationMessage {
   readonly status?: string | null;
   readonly created_at?: string | null;
   readonly internal?: boolean;
+  readonly attachments?: readonly ConversationMessageAttachment[];
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -325,12 +343,22 @@ export interface ConversationRecord {
   readonly activity_cursor?: string | null;
   readonly messages: readonly ConversationMessage[];
   readonly turns?: readonly ConversationTurn[];
+  readonly activities?: readonly ConversationActivityRecord[];
+}
+
+export interface UploadedFileRecord {
+  readonly upload_id: string;
+  readonly filename: string;
+  readonly media_type: string;
+  readonly kind: string;
+  readonly bytes: number;
 }
 
 export interface SendPulseMessageInput {
   readonly message: string;
   readonly live_mode?: boolean;
   readonly idempotency_key?: string;
+  readonly attachments?: readonly string[];
 }
 
 export interface SendPulseMessageResponse {

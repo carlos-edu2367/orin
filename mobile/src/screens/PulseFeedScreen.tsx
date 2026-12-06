@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BackHandler,
   FlatList,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -253,6 +253,19 @@ export function PulseFeedScreen({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedInitiative, setSelectedInitiative] = useState<PulseInitiative | null>(null);
 
+  useEffect(() => {
+    if (!selectedInitiative || typeof BackHandler?.addEventListener !== 'function') {
+      return undefined;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setSelectedInitiative(null);
+      return true;
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, [selectedInitiative]);
+
   const visibleInitiatives = useMemo(
     () => initiatives.filter((item) => !resolvedIds[item.initiative_id]),
     [initiatives, resolvedIds],
@@ -418,17 +431,16 @@ export function PulseFeedScreen({
         }
       />
 
-      {/* Detail Modal — mounted only when open with shader disabled for Android Modal safety */}
+      {/* Detail Overlay — in-tree View instead of native Android Modal to avoid Fabric/Skia surface deadlock */}
       {selectedInitiative ? (
-        <Modal
-          visible
-          transparent
-          statusBarTranslucent
-          animationType="fade"
-          onRequestClose={() => setSelectedInitiative(null)}
-        >
-          <View style={styles.modalOverlay}>
-            <LiquidGlassCard
+        <View style={styles.modalOverlay} testID="feed-detail-overlay">
+          <Pressable
+            style={StyleSheet.absoluteFillObject}
+            onPress={() => setSelectedInitiative(null)}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          />
+          <LiquidGlassCard
               testID="feed-detail-modal"
               radius={tokens.radii.sheet}
               useShader={false}
@@ -518,8 +530,7 @@ export function PulseFeedScreen({
                 </Text>
               </Pressable>
             </LiquidGlassCard>
-          </View>
-        </Modal>
+        </View>
       ) : null}
     </View>
   );
@@ -632,7 +643,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   modalOverlay: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 80,
+    elevation: 28,
     backgroundColor: 'rgba(0, 0, 0, 0.56)',
     justifyContent: 'flex-end',
     padding: 14,

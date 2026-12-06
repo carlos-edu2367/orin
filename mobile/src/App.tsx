@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Linking, Modal, StatusBar, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Linking, StatusBar, StyleSheet, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -22,7 +22,11 @@ import type {
 import { FloatingBottomDock, type MobileTabId } from './components/FloatingBottomDock';
 import { UpdateBannerCard } from './components/UpdateBannerCard';
 import { I18nProvider, useI18n } from './i18n';
-import { PushNotificationService } from './push/PushNotificationService';
+import {
+  acquireDevicePushToken,
+  PushNotificationService,
+  requestNotificationPermission,
+} from './push/PushNotificationService';
 import { AccountSwitcherSheet } from './screens/AccountSwitcherSheet';
 import { DiscordMobileSheet } from './screens/DiscordMobileSheet';
 import { ObjectivesSheet } from './screens/ObjectivesSheet';
@@ -246,7 +250,11 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
       return undefined;
     }
 
-    void pushService.initializeChannels(activeAccount).catch(() => undefined);
+    void pushService
+      .ensurePushReady(activeAccount, activeClient, {
+        promptIfUndetermined: activeAccount.pushMode !== 'disabled',
+      })
+      .catch(() => undefined);
     void activeClient
       .sendPresenceHeartbeat({
         surface: 'mobile',
@@ -259,16 +267,6 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
       pushService.startDirectStream(activeAccount, activeClient, {
         onEvent: handleDirectStreamEvent,
       });
-      if (activeAccount.deviceId && activeAccount.pushMode === 'direct_sse') {
-        void activeClient
-          .registerPush({
-            device_id: activeAccount.deviceId,
-            push_mode: 'direct_sse',
-            push_urgency_policy: activeAccount.pushUrgencyPolicy,
-            push_locale: activeAccount.uiLocale,
-          })
-          .catch(() => undefined);
-      }
     } else {
       pushService.stopDirectStream(activeAccount.accountKey);
     }
@@ -428,10 +426,19 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     endpointUrl?: string | null,
   ) => {
     if (!activeAccount || !activeClient) return;
+    let pushToken: string | null = null;
+    if (nextMode !== 'disabled') {
+      await pushService.initializeChannels(activeAccount).catch(() => undefined);
+      const perm = await requestNotificationPermission();
+      if (nextMode === 'relay' && perm.status === 'granted') {
+        pushToken = await acquireDevicePushToken();
+      }
+    }
     await pushService.configurePushMode({
       account: activeAccount,
       client: activeClient,
       pushMode: nextMode,
+      pushToken,
       pushUrgencyPolicy: nextUrgency,
       pushEndpointUrl: endpointUrl,
       onServerIdHashUpdated: (accountKey, serverIdHash) => {
@@ -444,6 +451,27 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
       pushUrgencyPolicy: nextUrgency,
     });
   };
+
+  // Hardware Android Back closes active overlay sheets or Voice Stage smoothly.
+  useEffect(() => {
+    if ((!voiceOpen && activeSheet === 'none') || typeof BackHandler?.addEventListener !== 'function') {
+      return undefined;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (voiceOpen) {
+        handleCloseVoice();
+        return true;
+      }
+      if (activeSheet !== 'none') {
+        setActiveSheet('none');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, [activeSheet, voiceOpen]);
 
   if (!activeAccount || addingAccount || Boolean(deepLinkUrl)) {
     return (
@@ -573,86 +601,91 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
         voiceActive={voiceOpen}
       />
 
-      {/* Full-Screen Voice Stage Modal */}
-      <Modal visible={voiceOpen} animationType="fade" onRequestClose={handleCloseVoice}>
-        <VoiceStageScreen
-          activePulse={activePulse}
-          voiceState={voiceState}
-          audioLevel={voiceAudioLevel}
-          captionText={voiceCaption}
-          liveVoiceSocket={voiceSocketRef.current}
-          onClose={handleCloseVoice}
-        />
-      </Modal>
+      {/* In-tree Full-Screen Overlays (avoids React Native 0.76 Fabric + Skia Android Modal window deadlocks) */}
+      {voiceOpen ? (
+        <View
+          testID="overlay-voice-stage"
+          style={[styles.sheetOverlay, { backgroundColor: tokens.colors.background }]}
+        >
+          <VoiceStageScreen
+            activePulse={activePulse}
+            voiceState={voiceState}
+            audioLevel={voiceAudioLevel}
+            captionText={voiceCaption}
+            liveVoiceSocket={voiceSocketRef.current}
+            onClose={handleCloseVoice}
+          />
+        </View>
+      ) : null}
 
-      {/* Pulse Studio Sheet */}
-      <Modal
-        visible={activeSheet === 'studio'}
-        animationType="slide"
-        onRequestClose={() => setActiveSheet('none')}
-      >
-        <PulseStudioSheet
-          pulse={activePulse}
-          client={activeClient}
-          onSaved={() => {
-            void pulsesQuery.refetch();
-          }}
-          onClose={() => setActiveSheet('none')}
-        />
-      </Modal>
+      {activeSheet === 'studio' ? (
+        <View
+          testID="overlay-pulse-studio"
+          style={[styles.sheetOverlay, { backgroundColor: tokens.colors.background }]}
+        >
+          <PulseStudioSheet
+            pulse={activePulse}
+            client={activeClient}
+            onSaved={() => {
+              void pulsesQuery.refetch();
+            }}
+            onClose={() => setActiveSheet('none')}
+          />
+        </View>
+      ) : null}
 
-      {/* Objectives Sheet */}
-      <Modal
-        visible={activeSheet === 'objectives'}
-        animationType="slide"
-        onRequestClose={() => setActiveSheet('none')}
-      >
-        <ObjectivesSheet
-          pulseId={activePulse.pulse_id}
-          objectives={objectivesQuery.data ?? []}
-          client={activeClient}
-          onObjectivesChanged={() => {
-            void objectivesQuery.refetch();
-          }}
-          onClose={() => setActiveSheet('none')}
-        />
-      </Modal>
+      {activeSheet === 'objectives' ? (
+        <View
+          testID="overlay-objectives"
+          style={[styles.sheetOverlay, { backgroundColor: tokens.colors.background }]}
+        >
+          <ObjectivesSheet
+            pulseId={activePulse.pulse_id}
+            objectives={objectivesQuery.data ?? []}
+            client={activeClient}
+            onObjectivesChanged={() => {
+              void objectivesQuery.refetch();
+            }}
+            onClose={() => setActiveSheet('none')}
+          />
+        </View>
+      ) : null}
 
-      {/* Discord & Push Sheet */}
-      <Modal
-        visible={activeSheet === 'discord'}
-        animationType="slide"
-        onRequestClose={() => setActiveSheet('none')}
-      >
-        <DiscordMobileSheet
-          discordState={discordStateQuery.data ?? DEFAULT_DISCORD_STATE}
-          routes={discordRoutesQuery.data ?? []}
-          pushMode={activeAccount.pushMode}
-          pushUrgencyPolicy={activeAccount.pushUrgencyPolicy}
-          client={activeClient}
-          onPushConfigChanged={handlePushConfigChanged}
-          onClose={() => setActiveSheet('none')}
-        />
-      </Modal>
+      {activeSheet === 'discord' ? (
+        <View
+          testID="overlay-discord"
+          style={[styles.sheetOverlay, { backgroundColor: tokens.colors.background }]}
+        >
+          <DiscordMobileSheet
+            discordState={discordStateQuery.data ?? DEFAULT_DISCORD_STATE}
+            routes={discordRoutesQuery.data ?? []}
+            pushMode={activeAccount.pushMode}
+            pushUrgencyPolicy={activeAccount.pushUrgencyPolicy}
+            client={activeClient}
+            onPushConfigChanged={handlePushConfigChanged}
+            onClose={() => setActiveSheet('none')}
+          />
+        </View>
+      ) : null}
 
-      {/* Account Switcher Sheet */}
-      <Modal
-        visible={activeSheet === 'accounts'}
-        animationType="slide"
-        onRequestClose={() => setActiveSheet('none')}
-      >
-        <AccountSwitcherSheet
-          onAddAccount={() => {
-            setActiveSheet('none');
-            setAddingAccount(true);
-          }}
-          onSwitched={() => {
-            setSelectedPulseId(null);
-            setActiveTab('chat');
-          }}
-          onClose={() => setActiveSheet('none')}
-        />
-      </Modal>
+      {activeSheet === 'accounts' ? (
+        <View
+          testID="overlay-accounts"
+          style={[styles.sheetOverlay, { backgroundColor: tokens.colors.background }]}
+        >
+          <AccountSwitcherSheet
+            onAddAccount={() => {
+              setActiveSheet('none');
+              setAddingAccount(true);
+            }}
+            onSwitched={() => {
+              setSelectedPulseId(null);
+              setActiveTab('chat');
+            }}
+            onClose={() => setActiveSheet('none')}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -725,5 +758,10 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
+  },
+  sheetOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 100,
+    elevation: 32,
   },
 });

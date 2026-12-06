@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,11 @@ import type { OrinMobileClient } from '../api/OrinMobileClient';
 import type { DiscordIntegrationState, DiscordPulseRoute } from '../api/types';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
 import { useI18n } from '../i18n';
+import {
+  getNotificationPermissionStatus,
+  requestNotificationPermission,
+  type NotificationPermissionSnapshot,
+} from '../push/PushNotificationService';
 import type { PushMode, PushUrgencyPolicy } from '../storage/types';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -70,6 +76,44 @@ export function DiscordMobileSheet({
   const [unifiedEndpoint, setUnifiedEndpoint] = useState('');
   const [pushTestStatus, setPushTestStatus] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermissionSnapshot>({
+    status: 'undetermined',
+    canAskAgain: true,
+  });
+  const [permFeedback, setPermFeedback] = useState<string | null>(null);
+
+  const refreshPermission = useCallback(async () => {
+    const snap = await getNotificationPermissionStatus();
+    setNotifPerm(snap);
+  }, []);
+
+  useEffect(() => {
+    void refreshPermission();
+  }, [refreshPermission]);
+
+  const handleRequestNotifications = async () => {
+    setPermFeedback(null);
+    if (notifPerm.status === 'denied' && !notifPerm.canAskAgain) {
+      await Linking.openSettings?.().catch(() => undefined);
+      return;
+    }
+    const next = await requestNotificationPermission();
+    setNotifPerm(next);
+    if (next.status === 'granted') {
+      setPermFeedback(t('push.permissionEnabledToast'));
+      if (selectedPushMode === 'disabled') {
+        await handleSelectPushMode('direct_sse');
+      } else {
+        await onPushConfigChanged?.(
+          selectedPushMode,
+          selectedUrgency,
+          selectedPushMode === 'unified_push' ? unifiedEndpoint.trim() || null : null,
+        );
+      }
+    } else {
+      setPermFeedback(t('push.permissionDeniedToast'));
+    }
+  };
 
   useEffect(() => {
     setEnabled(discordState.enabled);
@@ -290,13 +334,65 @@ export function DiscordMobileSheet({
         </LiquidGlassCard>
 
         {/* Push Notification Mode & Urgency */}
-        <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
+        <LiquidGlassCard radius={tokens.radii.card} useShader={false} contentStyle={styles.cardBody}>
           <Text style={[styles.sectionTitle, { color: tokens.colors.textPrimary }]}>
             {t('push.title')}
           </Text>
           <Text style={{ color: tokens.colors.textSecondary, fontSize: 12 }}>
             {t('push.subtitle')}
           </Text>
+
+          {/* One-tap Notification Permission Box */}
+          <View
+            testID="push-permission-card"
+            style={[
+              styles.quietBox,
+              {
+                backgroundColor:
+                  notifPerm.status === 'granted'
+                    ? tokens.colors.accentSoft
+                    : tokens.colors.surfaceSubtle,
+              },
+            ]}
+          >
+            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '700', fontSize: 13 }}>
+              {t('push.permissionTitle')}
+            </Text>
+            <Text style={{ color: tokens.colors.textSecondary, fontSize: 12 }}>
+              {notifPerm.status === 'granted'
+                ? t('push.permissionGranted')
+                : notifPerm.status === 'denied' && !notifPerm.canAskAgain
+                  ? t('push.permissionDenied')
+                  : t('push.permissionUndetermined')}
+            </Text>
+            {notifPerm.status !== 'granted' ? (
+              <Pressable
+                testID="push-enable-notifications-button"
+                accessibilityRole="button"
+                onPress={() => void handleRequestNotifications()}
+                style={[
+                  styles.modeOption,
+                  {
+                    backgroundColor: tokens.colors.accent,
+                    borderColor: tokens.colors.accent,
+                    marginTop: 6,
+                    alignItems: 'center',
+                  },
+                ]}
+              >
+                <Text style={{ color: tokens.colors.accentContrast, fontWeight: '700', fontSize: 13 }}>
+                  {notifPerm.status === 'denied' && !notifPerm.canAskAgain
+                    ? t('push.openSystemSettings')
+                    : t('push.enableNotifications')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {permFeedback ? (
+              <Text testID="push-permission-feedback" style={{ color: tokens.colors.accent, fontSize: 12, marginTop: 4 }}>
+                {permFeedback}
+              </Text>
+            ) : null}
+          </View>
 
           {PUSH_MODES.map((item) => {
             const selected = selectedPushMode === item.id;

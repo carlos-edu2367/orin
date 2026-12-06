@@ -33,8 +33,21 @@ export const dismissNotificationAsync = jest.fn(async (identifier: string) => {
   dismissedNotificationIds.push(identifier);
 });
 
-export const getPermissionsAsync = jest.fn(async () => ({ status: 'granted', granted: true }));
-export const requestPermissionsAsync = jest.fn(async () => ({ status: 'granted', granted: true }));
+export const setNotificationHandler = jest.fn();
+export const getPermissionsAsync = jest.fn(async () => ({
+  status: 'granted',
+  granted: true,
+  canAskAgain: true,
+}));
+export const requestPermissionsAsync = jest.fn(async () => ({
+  status: 'granted',
+  granted: true,
+  canAskAgain: true,
+}));
+export const getDevicePushTokenAsync = jest.fn(async () => ({
+  type: 'android',
+  data: 'mock_fcm_token_123',
+}));
 
 type NotificationListener = (notification: unknown) => void;
 type NotificationResponseListener = (response: unknown) => void;

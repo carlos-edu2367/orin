@@ -17,9 +17,13 @@ import tempfile
 import time
 from typing import Any, Callable, Mapping
 
-from agentos.agentic.cli_media_client import CliImageGenerationClient
+from agentos.agentic.cli_media_client import (
+    CliImageGenerationClient,
+    _prepare_antigravity_stream_json_prompt,
+)
 from agentos.agentic.media_client import MediaGenerationError
 from agentos.providers.antigravity_cli.command import (
+    _write_owner_only_file,
     build_isolated_antigravity_env,
     clean_antigravity_model_id,
     redact_antigravity_argv,
@@ -200,16 +204,30 @@ class AgyMediaTranscriber(CliImageGenerationClient):
             for sys_key in ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"):
                 if sys_key not in isolated_env and sys_key in os.environ:
                     isolated_env[sys_key] = os.environ[sys_key]
+        prompt = _build_prompt(media_file, kind, question)
+        agent_md_path = workdir / ".agents" / "agents" / "orin.md"
+        base_agent_md = (
+            agent_md_path.read_text(encoding="utf-8")
+            if agent_md_path.is_file() and not agent_md_path.is_symlink()
+            else ""
+        )
+        updated_agent_md, stdin_bytes = _prepare_antigravity_stream_json_prompt(
+            base_agent_md,
+            prompt,
+        )
+        if updated_agent_md != base_agent_md and agent_md_path.is_file() and not agent_md_path.is_symlink():
+            _write_owner_only_file(agent_md_path, updated_agent_md)
+
         cmd = [
             binary,
+            "--input-format",
+            "stream-json",
             "--output-format",
             "stream-json",
             "--disable-slash-commands",
             "--model",
             model,
             *wiring_argv,
-            "-p",
-            _build_prompt(media_file, kind, question),
         ]
         policy = MediaReadPolicy(
             roots=(str(media_dir.resolve()),),
@@ -247,7 +265,7 @@ class AgyMediaTranscriber(CliImageGenerationClient):
                 cmd=cmd,
                 cwd=workdir,
                 env=isolated_env,
-                stdin_bytes=None,
+                stdin_bytes=stdin_bytes,
                 on_stdout_line=_handle_line,
                 provider_label="Antigravity CLI",
             )

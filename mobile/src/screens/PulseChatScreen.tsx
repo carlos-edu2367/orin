@@ -1,8 +1,9 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BackHandler,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -38,6 +39,11 @@ import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
 import { resolvePulseAvatarVisual } from '../components/pulseAvatarPaths';
 import { useI18n, type SupportedLocale } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
+import {
+  pickAttachmentFromSource,
+  type AttachmentSource,
+  type PendingAttachment,
+} from '../utils/attachments';
 import { isInternalSystemMessage } from '../utils/internalMessages';
 import { parseUtcAwareDate } from '../utils/url';
 
@@ -163,20 +169,63 @@ function extractFrameEventType(frame: SseFrame): string {
   return frame.event || 'message';
 }
 
-const ACTIVE_TURN_STATES = new Set(['running', 'queued', 'starting', 'streaming']);
-const TERMINAL_TURN_STATES = new Set(['completed', 'failed', 'cancelled']);
+const ACTIVE_TURN_STATES = new Set([
+  'running',
+  'queued',
+  'starting',
+  'streaming',
+  'thinking',
+  'pending',
+  'executing',
+  'verifying',
+  'waiting_user',
+  'waiting_tool',
+  'waiting_subagents',
+]);
+const TERMINAL_TURN_STATES = new Set(['completed', 'failed', 'cancelled', 'error', 'blocked']);
 const TERMINAL_SSE_EVENTS = new Set([
   'turn.completed',
   'assistant.completed',
-  'assistant.segments_finalized',
   'message.completed',
   'turn.failed',
   'turn.cancelled',
   'code_mode.completed',
   'code_mode.blocked',
 ]);
-const STREAM_FLUSH_INTERVAL_MS = 50;
-const STREAM_STALL_POLL_MS = 4000;
+const STREAM_FLUSH_INTERVAL_MS = 40;
+const STREAM_STALL_POLL_MS = 2500;
+const MAX_PENDING_ATTACHMENTS = 10;
+const MAX_STREAM_RECONNECTS = 6;
+
+interface LiveActivityStep {
+  readonly id: string;
+  readonly label: string;
+  readonly active: boolean;
+}
+
+function extractActivitySummary(
+  frame: SseFrame,
+  payload: Record<string, unknown>,
+  fallback: string,
+): string {
+  const top = isRecord(frame.parsedData) ? frame.parsedData : null;
+  if (top && typeof top.summary === 'string' && top.summary.trim()) {
+    return top.summary.trim();
+  }
+  if (typeof payload.summary === 'string' && payload.summary.trim()) {
+    return payload.summary.trim();
+  }
+  const toolName =
+    typeof payload.tool_name === 'string' && payload.tool_name.trim()
+      ? payload.tool_name.trim()
+      : typeof payload.name === 'string' && payload.name.trim()
+        ? payload.name.trim()
+        : null;
+  if (toolName) {
+    return toolName;
+  }
+  return fallback;
+}
 
 interface MemoMessageRowProps {
   readonly item: ConversationMessage;
@@ -498,17 +547,25 @@ export function PulseChatScreen({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<readonly PendingAttachment[]>([]);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [liveActivityLabel, setLiveActivityLabel] = useState<string | null>(null);
+  const [liveSteps, setLiveSteps] = useState<readonly LiveActivityStep[]>([]);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
 
   const listRef = useRef<FlatList<ConversationMessage> | null>(null);
+  const isMountedRef = useRef(true);
   const isPinnedToBottomRef = useRef(true);
-  const isUserDraggingRef = useRef(false);
+  const isUserInteractingRef = useRef(false);
+  const isMomentumScrollingRef = useRef(false);
   const showJumpToBottomRef = useRef(false);
   const hasInitialScrolledRef = useRef(false);
+  const pendingScrollRafRef = useRef<number | null>(null);
   const lastAutoScrollAtRef = useRef(0);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
+  const visibleMessagesRef = useRef<readonly ConversationMessage[]>([]);
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeStreamConvRef = useRef<string | null>(null);
   const activeStreamTurnRef = useRef<string | null>(null);
@@ -516,7 +573,11 @@ export function PulseChatScreen({
   const pendingStreamReplyRef = useRef<string | null>(null);
   const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activityCursorRef = useRef<string | null>(activityCursor);
-  activityCursorRef.current = activityCursor;
+  if (activityCursor && activityCursor !== '0') {
+    activityCursorRef.current = activityCursor;
+  } else if (activityCursorRef.current === null && activityCursor) {
+    activityCursorRef.current = activityCursor;
+  }
   const localMsgSeqRef = useRef(0);
   const onTurnCompletedRef = useRef(onTurnCompleted);
   onTurnCompletedRef.current = onTurnCompleted;
@@ -527,7 +588,7 @@ export function PulseChatScreen({
     setShowJumpToBottom(visible);
   }, []);
 
-  const scrollToBottom = useCallback((animated: boolean) => {
+  const scrollToBottomNow = useCallback((animated: boolean) => {
     const list = listRef.current;
     if (!list || typeof list.scrollToEnd !== 'function') return;
     try {
@@ -536,6 +597,65 @@ export function PulseChatScreen({
       // Safe fallback in unit test environments.
     }
   }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (animated: boolean, immediate = false) => {
+      if (immediate) {
+        if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(pendingScrollRafRef.current);
+          pendingScrollRafRef.current = null;
+        }
+        lastAutoScrollAtRef.current = Date.now();
+        scrollToBottomNow(animated);
+        return;
+      }
+      if (typeof requestAnimationFrame !== 'function') {
+        lastAutoScrollAtRef.current = Date.now();
+        scrollToBottomNow(animated);
+        return;
+      }
+      if (pendingScrollRafRef.current !== null) return;
+      pendingScrollRafRef.current = requestAnimationFrame(() => {
+        pendingScrollRafRef.current = null;
+        if (!isPinnedToBottomRef.current || isUserInteractingRef.current) return;
+        lastAutoScrollAtRef.current = Date.now();
+        scrollToBottomNow(animated);
+      });
+    },
+    [scrollToBottomNow],
+  );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingScrollRafRef.current);
+        pendingScrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  // Hardware Android Back dismisses in-tree drawer / attachment overlays cleanly.
+  useEffect(() => {
+    if ((!drawerOpen && !attachOpen) || typeof BackHandler?.addEventListener !== 'function') {
+      return undefined;
+    }
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (attachOpen) {
+        setAttachOpen(false);
+        return true;
+      }
+      if (drawerOpen) {
+        setDrawerOpen(false);
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, [attachOpen, drawerOpen]);
 
   useEffect(() => {
     if (initialDraft.trim().length > 0) {
@@ -559,18 +679,26 @@ export function PulseChatScreen({
     }
     activeStreamConvRef.current = null;
     activeStreamTurnRef.current = null;
-    setIsStreaming(false);
+    if (isMountedRef.current) {
+      setIsStreaming(false);
+      setLiveActivityLabel(null);
+      setLiveSteps([]);
+    }
   }, [clearStreamFlushTimer]);
 
   // Abort active SSE stream and reset transient chat state on unmount or conversation/pulse switch.
   useEffect(() => {
     setOptimisticEntries([]);
     setStreamingReply(null);
+    setLiveActivityLabel(null);
+    setLiveSteps([]);
+    setPendingAttachments([]);
     setDrawerOpen(false);
     setAttachOpen(false);
     updateJumpToBottom(false);
     isPinnedToBottomRef.current = true;
-    isUserDraggingRef.current = false;
+    isUserInteractingRef.current = false;
+    isMomentumScrollingRef.current = false;
     hasInitialScrolledRef.current = false;
     seenMsgIdsRef.current = new Set();
     return () => {
@@ -600,10 +728,15 @@ export function PulseChatScreen({
       lastStreamEventAtRef.current = Date.now();
       setIsStreaming(true);
       setStreamingReply('');
+      setLiveActivityLabel(t('chat.typing', { name: activePulse.display_name }));
+      setLiveSteps([]);
 
-      const afterCursor = options?.after ?? activityCursorRef.current ?? undefined;
+      let currentAfterCursor: string | undefined =
+        options?.after ?? activityCursorRef.current ?? undefined;
       let accumulated = '';
       let turnFinished = false;
+      let needsResync = false;
+      let stepSeq = 0;
 
       const scheduleFlush = (nextText: string, immediate = false) => {
         pendingStreamReplyRef.current = nextText;
@@ -622,11 +755,46 @@ export function PulseChatScreen({
         }
       };
 
+      const pushLiveStep = (label: string, active: boolean) => {
+        const clean = label.trim();
+        if (!clean) return;
+        stepSeq += 1;
+        const stepId = `step-${stepSeq}`;
+        setLiveSteps((prev) => {
+          const settled = prev.map((item) => (item.active ? { ...item, active: false } : item));
+          return [...settled.slice(-2), { id: stepId, label: clean, active }];
+        });
+      };
+
       const handleFrame = (frame: SseFrame): boolean => {
         lastStreamEventAtRef.current = Date.now();
+        const top = isRecord(frame.parsedData) ? frame.parsedData : null;
+        if (top && typeof top.cursor === 'string' && top.cursor.trim()) {
+          currentAfterCursor = top.cursor.trim();
+          activityCursorRef.current = currentAfterCursor;
+        } else if (frame.id && frame.id.trim()) {
+          // Keep cursor in sync when server emits event IDs.
+          if (top && typeof top.sequence === 'number') {
+            currentAfterCursor = String(top.sequence);
+          }
+        }
+
         const eventType = extractFrameEventType(frame);
         const payload = extractFramePayload(frame);
         const frameTurnId = extractFrameTurnId(frame, payload);
+
+        if (eventType === 'resync') {
+          needsResync = true;
+          return true;
+        }
+
+        if (eventType === 'heartbeat') {
+          if (typeof payload.cursor === 'string' && payload.cursor.trim()) {
+            currentAfterCursor = payload.cursor.trim();
+            activityCursorRef.current = currentAfterCursor;
+          }
+          return false;
+        }
 
         if (expectedTurnId && frameTurnId && frameTurnId !== expectedTurnId) {
           return false;
@@ -650,8 +818,37 @@ export function PulseChatScreen({
                   : '';
           if (chunk) {
             accumulated += chunk;
+            setLiveActivityLabel(t('chat.respondingStatus', { name: activePulse.display_name }));
             scheduleFlush(accumulated, false);
           }
+          return false;
+        }
+
+        if (eventType === 'agent.thought_delta' || eventType === 'thinking.delta') {
+          setLiveActivityLabel(t('chat.thinking'));
+          return false;
+        }
+
+        if (eventType === 'tool.started' || eventType === 'tool.progressed' || eventType === 'tool.requested') {
+          const fallbackLabel = t('chat.toolRunning', {
+            tool:
+              typeof payload.tool_name === 'string' && payload.tool_name.trim()
+                ? payload.tool_name.trim()
+                : typeof payload.name === 'string' && payload.name.trim()
+                  ? payload.name.trim()
+                  : 'ferramenta',
+          });
+          const summary = extractActivitySummary(frame, payload, fallbackLabel);
+          setLiveActivityLabel(summary);
+          if (eventType === 'tool.started') {
+            pushLiveStep(summary, true);
+          }
+          return false;
+        }
+
+        if (eventType === 'tool.finished') {
+          setLiveSteps((prev) => prev.map((item) => (item.active ? { ...item, active: false } : item)));
+          setLiveActivityLabel(t('chat.thinking'));
           return false;
         }
 
@@ -663,6 +860,20 @@ export function PulseChatScreen({
                 ? payload.text
                 : null;
           if (full !== null) {
+            accumulated = full;
+            scheduleFlush(full, true);
+          }
+          return false;
+        }
+
+        if (eventType === 'assistant.segments_finalized') {
+          const full =
+            typeof payload.content === 'string'
+              ? payload.content
+              : typeof payload.text === 'string'
+                ? payload.text
+                : null;
+          if (full && (!accumulated || full.length >= accumulated.length)) {
             accumulated = full;
             scheduleFlush(full, true);
           }
@@ -684,72 +895,143 @@ export function PulseChatScreen({
           }
           turnFinished = true;
           setIsStreaming(false);
+          setLiveActivityLabel(null);
+          setLiveSteps([]);
           return true;
         }
 
         return false;
       };
 
-      try {
+      const runSingleAttempt = async (): Promise<void> => {
         if (typeof client.streamConversationEvents === 'function') {
           await client.streamConversationEvents(targetConversationId, {
-            after: afterCursor,
+            after: currentAfterCursor,
             signal: controller.signal,
             onFrame: handleFrame,
           });
-        } else {
-          const response = await client.openConversationEvents(targetConversationId, {
-            after: afterCursor,
-            signal: controller.signal,
-          });
-          if (controller.signal.aborted) return;
+          return;
+        }
+        const response = await client.openConversationEvents(targetConversationId, {
+          after: currentAfterCursor,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
 
-          const parser = new SseFrameParser();
-          const streamable = response as Response & {
-            body?: {
-              getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> };
-            } | null;
-          };
+        const parser = new SseFrameParser();
+        const streamable = response as Response & {
+          body?: {
+            getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> };
+          } | null;
+        };
 
-          if (streamable.body && typeof streamable.body.getReader === 'function') {
-            const reader = streamable.body.getReader();
-            const DecoderCtor = (
-              globalThis as unknown as {
-                TextDecoder?: new () => {
-                  decode(input: Uint8Array, opts?: { stream?: boolean }): string;
-                };
-              }
-            ).TextDecoder;
-            const decoder = DecoderCtor ? new DecoderCtor() : null;
+        if (streamable.body && typeof streamable.body.getReader === 'function') {
+          const reader = streamable.body.getReader();
+          const DecoderCtor = (
+            globalThis as unknown as {
+              TextDecoder?: new () => {
+                decode(input: Uint8Array, opts?: { stream?: boolean }): string;
+              };
+            }
+          ).TextDecoder;
+          const decoder = DecoderCtor ? new DecoderCtor() : null;
 
-            while (!controller.signal.aborted && !turnFinished) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              if (value) {
-                const text = decoder
-                  ? decoder.decode(value, { stream: true })
-                  : String.fromCharCode(...Array.from(value));
-                for (const frame of parser.feed(text)) {
-                  if (handleFrame(frame)) {
-                    break;
-                  }
+          while (!controller.signal.aborted && !turnFinished && !needsResync) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              const text = decoder
+                ? decoder.decode(value, { stream: true })
+                : String.fromCharCode(...Array.from(value));
+              for (const frame of parser.feed(text)) {
+                if (handleFrame(frame)) {
+                  break;
                 }
               }
             }
-          } else if (typeof response.text === 'function') {
-            const text = await response.text();
-            for (const frame of parser.feed(text)) {
-              if (handleFrame(frame)) {
-                break;
-              }
+          }
+        } else if (typeof response.text === 'function') {
+          const text = await response.text();
+          for (const frame of parser.feed(text)) {
+            if (handleFrame(frame)) {
+              break;
             }
           }
         }
-      } catch {
-        // Ignore abort / transient stream disconnects; refetch reconciles persisted state.
+      };
+
+      try {
+        for (let attempt = 0; attempt <= MAX_STREAM_RECONNECTS; attempt += 1) {
+          if (controller.signal.aborted || turnFinished) break;
+          needsResync = false;
+          try {
+            await runSingleAttempt();
+          } catch {
+            // Transient disconnect; check persisted turn state before deciding whether to reconnect.
+          }
+          if (controller.signal.aborted || turnFinished) break;
+
+          // If `getConversation` is unavailable (e.g. minimal test mocks), finish cleanly after one attempt.
+          if (typeof client.getConversation !== 'function') {
+            break;
+          }
+
+          try {
+            const snap = await client.getConversation(targetConversationId);
+            if (snap.activity_cursor && (needsResync || !currentAfterCursor)) {
+              currentAfterCursor = snap.activity_cursor;
+              activityCursorRef.current = snap.activity_cursor;
+            }
+            const snapTurns = snap.turns ?? [];
+            const trackedTurn = expectedTurnId
+              ? snapTurns.find((item) => item.turn_id === expectedTurnId)
+              : null;
+            const trackedState = trackedTurn?.state ?? trackedTurn?.status;
+            const trackedIsTerminal =
+              typeof trackedState === 'string' && TERMINAL_TURN_STATES.has(trackedState);
+            const hasRunningTurn = snapTurns.some((item) => {
+              const st = item.state ?? item.status;
+              return typeof st === 'string' && !TERMINAL_TURN_STATES.has(st);
+            });
+            // Project any persisted streaming content from the snapshot before reconnecting.
+            const liveMsg = [...(snap.messages ?? [])]
+              .reverse()
+              .find(
+                (msg) =>
+                  msg.role === 'assistant' &&
+                  (!expectedTurnId || msg.turn_id === expectedTurnId) &&
+                  msg.content.trim().length > 0,
+              );
+            if (liveMsg && liveMsg.content.length > accumulated.length) {
+              accumulated = liveMsg.content;
+              scheduleFlush(accumulated, true);
+            }
+            if (trackedIsTerminal || !hasRunningTurn) {
+              turnFinished = true;
+              break;
+            }
+          } catch {
+            break;
+          }
+
+          if (attempt < MAX_STREAM_RECONNECTS && !controller.signal.aborted && !turnFinished) {
+            const delayMs = Math.min(2000, 600 * (attempt + 1));
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, delayMs);
+              controller.signal.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+          }
+        }
       } finally {
         clearStreamFlushTimer();
-        if (pendingStreamReplyRef.current !== null && !controller.signal.aborted) {
+        if (pendingStreamReplyRef.current !== null && !controller.signal.aborted && isMountedRef.current) {
           setStreamingReply(pendingStreamReplyRef.current);
         }
         if (streamAbortRef.current === controller) {
@@ -757,13 +1039,15 @@ export function PulseChatScreen({
           activeStreamConvRef.current = null;
           activeStreamTurnRef.current = null;
         }
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && isMountedRef.current) {
           setIsStreaming(false);
+          setLiveActivityLabel(null);
+          setLiveSteps([]);
           onTurnCompletedRef.current?.(targetConversationId);
         }
       }
     },
-    [clearStreamFlushTimer, client, stopActiveStream],
+    [activePulse.display_name, clearStreamFlushTimer, client, stopActiveStream, t],
   );
 
   // If the loaded conversation already has an active running/queued turn, attach to its SSE stream.
@@ -821,7 +1105,8 @@ export function PulseChatScreen({
     }
   }, [conversationId, isStreaming, messages, stopActiveStream, turns]);
 
-  // Safety stall-watcher: if SSE misses the terminal event (e.g. proxy drop), poll persisted conversation state.
+  // Safety stall-watcher: if SSE is buffered by a proxy or drops the terminal event,
+  // project live partial content/activity from the server snapshot and settle when done.
   useEffect(() => {
     if (!isStreaming || !client || !conversationId || typeof client.getConversation !== 'function') {
       return undefined;
@@ -837,15 +1122,44 @@ export function PulseChatScreen({
           const recordTurns = record.turns ?? [];
           const hasAnyRunning = recordTurns.some((turn) => {
             const st = turn.state ?? turn.status;
-            return typeof st === 'string' && ACTIVE_TURN_STATES.has(st);
+            return typeof st === 'string' && !TERMINAL_TURN_STATES.has(st);
           });
-          const trackedSettled = trackedTurnId
-            ? recordTurns.some((turn) => {
-                const st = turn.state ?? turn.status;
-                return turn.turn_id === trackedTurnId && typeof st === 'string' && TERMINAL_TURN_STATES.has(st);
-              })
-            : false;
-          if (trackedSettled || (!hasAnyRunning && recordTurns.length > 0)) {
+          const trackedTurn = trackedTurnId
+            ? recordTurns.find((turn) => turn.turn_id === trackedTurnId)
+            : null;
+          const trackedState = trackedTurn?.state ?? trackedTurn?.status;
+          const trackedSettled =
+            typeof trackedState === 'string' && TERMINAL_TURN_STATES.has(trackedState);
+
+          // Project partial streaming content & latest tool activity if SSE frames were buffered.
+          const liveAssistant = [...(record.messages ?? [])]
+            .reverse()
+            .find(
+              (msg) =>
+                msg.role === 'assistant' &&
+                (!trackedTurnId || msg.turn_id === trackedTurnId) &&
+                msg.content.trim().length > 0,
+            );
+          if (liveAssistant && liveAssistant.content.length > (pendingStreamReplyRef.current?.length ?? 0)) {
+            pendingStreamReplyRef.current = liveAssistant.content;
+            setStreamingReply(liveAssistant.content);
+          }
+
+          const activities = record.activities ?? [];
+          const latestActivity = [...activities]
+            .reverse()
+            .find(
+              (act) =>
+                (!trackedTurnId || act.turn_id === trackedTurnId) &&
+                (act.event_type === 'tool.started' ||
+                  act.event_type === 'tool.progressed' ||
+                  act.event_type === 'agent.thought_delta'),
+            );
+          if (latestActivity?.summary && latestActivity.summary.trim()) {
+            setLiveActivityLabel(latestActivity.summary.trim());
+          }
+
+          if (trackedSettled || (!trackedTurn && !hasAnyRunning && recordTurns.length > 0)) {
             stopActiveStream();
             onTurnCompletedRef.current?.(conversationId);
           }
@@ -947,19 +1261,21 @@ export function PulseChatScreen({
     return combined;
   }, [isStreaming, messages, optimisticEntries, streamingReply]);
 
+  visibleMessagesRef.current = visibleMessages;
+
   // Keep chat positioned at the newest message on initial load or when a new message arrives,
-  // without fighting user scrolling or firing competing animated scrolls on every token.
+  // without fighting user scrolling/momentum or firing competing scrolls in the same frame.
   useEffect(() => {
     if (visibleMessages.length === 0) return;
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
-      scrollToBottom(false);
+      scheduleScrollToBottom(false, true);
       return;
     }
-    if (isPinnedToBottomRef.current && !isUserDraggingRef.current) {
-      scrollToBottom(false);
+    if (isPinnedToBottomRef.current && !isUserInteractingRef.current) {
+      scheduleScrollToBottom(false);
     }
-  }, [scrollToBottom, visibleMessages.length]);
+  }, [scheduleScrollToBottom, visibleMessages.length]);
 
   const handleListScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -974,62 +1290,125 @@ export function PulseChatScreen({
   );
 
   const handleScrollBeginDrag = useCallback(() => {
-    isUserDraggingRef.current = true;
+    isUserInteractingRef.current = true;
+    isMomentumScrollingRef.current = false;
   }, []);
 
-  const handleScrollEndDrag = useCallback(() => {
-    isUserDraggingRef.current = false;
+  const handleMomentumScrollBegin = useCallback(() => {
+    isUserInteractingRef.current = true;
+    isMomentumScrollingRef.current = true;
+  }, []);
+
+  const handleScrollEndDrag = useCallback(
+    (event?: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const vy = event?.nativeEvent?.velocity?.y ?? 0;
+      if (Math.abs(vy) < 0.05 && !isMomentumScrollingRef.current) {
+        isUserInteractingRef.current = false;
+      }
+    },
+    [],
+  );
+
+  const handleMomentumScrollEnd = useCallback(() => {
+    isMomentumScrollingRef.current = false;
+    isUserInteractingRef.current = false;
   }, []);
 
   const handleContentSizeChange = useCallback(() => {
-    if (visibleMessages.length === 0) return;
+    if (visibleMessagesRef.current.length === 0) return;
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
-      scrollToBottom(false);
+      scheduleScrollToBottom(false, true);
       return;
     }
-    if (!isPinnedToBottomRef.current || isUserDraggingRef.current) return;
+    if (!isPinnedToBottomRef.current || isUserInteractingRef.current) return;
     const now = Date.now();
-    if (now - lastAutoScrollAtRef.current < 80) return;
-    lastAutoScrollAtRef.current = now;
-    scrollToBottom(false);
-  }, [scrollToBottom, visibleMessages.length]);
+    if (now - lastAutoScrollAtRef.current < 100) return;
+    scheduleScrollToBottom(false);
+  }, [scheduleScrollToBottom]);
 
   const handleListLayout = useCallback(() => {
-    if (visibleMessages.length > 0 && isPinnedToBottomRef.current && !isUserDraggingRef.current) {
-      scrollToBottom(false);
+    if (
+      visibleMessagesRef.current.length > 0 &&
+      isPinnedToBottomRef.current &&
+      !isUserInteractingRef.current
+    ) {
+      scheduleScrollToBottom(false);
     }
-  }, [scrollToBottom, visibleMessages.length]);
+  }, [scheduleScrollToBottom]);
 
   const hasText = draft.trim().length > 0;
+  const canSend = (hasText || pendingAttachments.length > 0) && !sending && !uploadingAttachments;
+
+  const handlePickAttachment = useCallback(
+    async (source: AttachmentSource) => {
+      setAttachOpen(false);
+      setSendError(null);
+      if (onAttach) {
+        onAttach(source);
+        return;
+      }
+      const picked = await pickAttachmentFromSource(source);
+      if (picked.status === 'canceled') return;
+      if (picked.status === 'permission_denied') {
+        setSendError(
+          picked.source === 'camera'
+            ? t('chat.attachCameraPermissionDenied')
+            : t('chat.attachGalleryPermissionDenied'),
+        );
+        return;
+      }
+      if (picked.status === 'error') {
+        setSendError(t('chat.attachFailed'));
+        return;
+      }
+      setPendingAttachments((prev) =>
+        [...prev, ...picked.items].slice(0, MAX_PENDING_ATTACHMENTS),
+      );
+    },
+    [onAttach, t],
+  );
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setPendingAttachments((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const handleSend = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    const attachmentsToSend = [...pendingAttachments];
+    if ((!trimmed && attachmentsToSend.length === 0) || sending || uploadingAttachments) return;
     setSendError(null);
     setSending(true);
     setDraft('');
+    setPendingAttachments([]);
+
+    const displayUserText =
+      trimmed ||
+      t('chat.attachmentSentLabel', {
+        names: attachmentsToSend.map((item) => item.name).join(', '),
+      });
 
     const serverMatchingCount = messages.filter(
       (msg) =>
         msg.role === 'user' &&
         !isInternalSystemMessage(msg) &&
-        msg.content.trim() === trimmed,
+        msg.content.trim() === displayUserText,
     ).length;
 
     isPinnedToBottomRef.current = true;
+    isUserInteractingRef.current = false;
     updateJumpToBottom(false);
 
     localMsgSeqRef.current += 1;
     const localMsg: ConversationMessage = {
       message_id: `local-${Date.now()}-${localMsgSeqRef.current}`,
       role: 'user',
-      content: trimmed,
+      content: displayUserText,
       created_at: new Date().toISOString(),
     };
     setOptimisticEntries((prev) => {
       const pendingMatchingCount = prev.filter(
-        (entry) => entry.message.role === 'user' && entry.message.content.trim() === trimmed,
+        (entry) => entry.message.role === 'user' && entry.message.content.trim() === displayUserText,
       ).length;
       return [
         ...prev,
@@ -1044,22 +1423,45 @@ export function PulseChatScreen({
         const ensured = await client.ensurePulseConversation(activePulse.pulse_id);
         targetConversationId = ensured.conversation_id;
       }
+
+      const uploadedIds: string[] = [];
+      if (attachmentsToSend.length > 0 && client && typeof client.uploadFile === 'function') {
+        setUploadingAttachments(true);
+        try {
+          for (const att of attachmentsToSend) {
+            const uploaded = await client.uploadFile({
+              uri: att.uri,
+              name: att.name,
+              mimeType: att.mimeType,
+            });
+            uploadedIds.push(uploaded.upload_id);
+          }
+        } finally {
+          setUploadingAttachments(false);
+        }
+      }
+
       if (client && targetConversationId) {
-        const sent = await client.sendPulseMessage(targetConversationId, { message: trimmed });
-        await onMessageSent?.(trimmed, targetConversationId);
+        const sent = await client.sendPulseMessage(targetConversationId, {
+          message: trimmed,
+          ...(uploadedIds.length > 0 ? { attachments: uploadedIds } : {}),
+        });
+        void onMessageSent?.(displayUserText, targetConversationId);
         void startConversationStream(targetConversationId, {
           expectedTurnId: sent?.turn_id ?? null,
         });
       } else if (targetConversationId) {
-        await onMessageSent?.(trimmed, targetConversationId);
+        await onMessageSent?.(displayUserText, targetConversationId);
       }
     } catch {
-      setSendError(t('chat.sendFailed'));
+      setSendError(attachmentsToSend.length > 0 ? t('chat.attachFailed') : t('chat.sendFailed'));
       setDraft(trimmed);
+      setPendingAttachments(attachmentsToSend);
       setOptimisticEntries((prev) =>
         prev.filter((item) => item.message.message_id !== localMsg.message_id),
       );
     } finally {
+      setUploadingAttachments(false);
       setSending(false);
     }
   };
@@ -1075,7 +1477,7 @@ export function PulseChatScreen({
         return turnById.get(msg.turn_id)?.created_at ?? null;
       }
       if (msg.role === 'user') {
-        const nextMsg = visibleMessages[index + 1];
+        const nextMsg = visibleMessagesRef.current[index + 1];
         if (nextMsg?.turn_id) {
           return turnById.get(nextMsg.turn_id)?.created_at ?? null;
         }
@@ -1085,7 +1487,12 @@ export function PulseChatScreen({
       }
       return null;
     },
-    [turnById, visibleMessages],
+    [turnById],
+  );
+
+  const keyExtractor = useCallback(
+    (item: ConversationMessage, idx: number) => item.message_id ?? item.id ?? `msg-${idx}`,
+    [],
   );
 
   const showMoreLabel = t('chat.showMore');
@@ -1099,11 +1506,14 @@ export function PulseChatScreen({
       item: ConversationMessage;
       index: number;
     }): React.ReactElement => {
+      const listSnapshot = visibleMessagesRef.current;
       const msgKey = item.message_id ?? item.id ?? `msg-${index}`;
       const isUser = item.role === 'user';
       const currentTs = resolveMessageTimestamp(item, index);
       const prevTs =
-        index > 0 ? resolveMessageTimestamp(visibleMessages[index - 1], index - 1) : null;
+        index > 0 && listSnapshot[index - 1]
+          ? resolveMessageTimestamp(listSnapshot[index - 1], index - 1)
+          : null;
       const currentDate = parseUtcAwareDate(currentTs);
       const prevDate = parseUtcAwareDate(prevTs);
       const showDivider =
@@ -1129,7 +1539,7 @@ export function PulseChatScreen({
       const shouldAnimateEntry =
         isNewEntry &&
         (Boolean(item.message_id?.startsWith('local-')) ||
-          (hasInitialScrolledRef.current && index === visibleMessages.length - 1));
+          (hasInitialScrolledRef.current && index === listSnapshot.length - 1));
 
       return (
         <MemoMessageRow
@@ -1158,7 +1568,6 @@ export function PulseChatScreen({
       showMoreLabel,
       t,
       toggleExpand,
-      visibleMessages,
     ],
   );
 
@@ -1180,7 +1589,10 @@ export function PulseChatScreen({
           testID="chat-menu-button"
           accessibilityRole="button"
           accessibilityLabel={t('chat.openMenu')}
-          onPress={() => setDrawerOpen(true)}
+          onPress={() => {
+            Keyboard.dismiss?.();
+            setDrawerOpen(true);
+          }}
           style={[
             styles.circleButton,
             {
@@ -1260,7 +1672,8 @@ export function PulseChatScreen({
         ref={listRef}
         testID="chat-message-list"
         data={visibleMessages}
-        keyExtractor={(item, idx) => item.message_id ?? item.id ?? `msg-${idx}`}
+        extraData={expandedIds}
+        keyExtractor={keyExtractor}
         renderItem={renderMessageItem}
         contentContainerStyle={styles.threadContent}
         initialNumToRender={30}
@@ -1272,9 +1685,9 @@ export function PulseChatScreen({
         onScroll={handleListScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
         onScrollEndDrag={handleScrollEndDrag}
-        onMomentumScrollEnd={handleScrollEndDrag}
-        scrollEventThrottle={64}
-        removeClippedSubviews={Platform.OS === 'android'}
+        onMomentumScrollBegin={handleMomentumScrollBegin}
+        onMomentumScrollEnd={handleMomentumScrollEnd}
+        scrollEventThrottle={32}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text
@@ -1302,12 +1715,52 @@ export function PulseChatScreen({
           </View>
         }
         ListFooterComponent={
-          isTyping || (isStreaming && !streamingReply) ? (
-            <PulseThinkingWave
-              label={t('chat.typing', { name: activePulse.display_name })}
-              accentColor={tokens.colors.accent}
-              textColor={tokens.colors.textMuted}
-            />
+          isTyping || isStreaming ? (
+            <View testID="chat-live-activity-footer" style={styles.liveActivityFooter}>
+              {liveSteps.length > 0 ? (
+                <View style={styles.liveStepsList}>
+                  {liveSteps.map((step) => (
+                    <View
+                      key={step.id}
+                      testID="chat-live-step-chip"
+                      style={[
+                        styles.liveStepPill,
+                        {
+                          backgroundColor: tokens.colors.surfaceSubtle,
+                          borderColor: step.active ? tokens.colors.accent : tokens.colors.divider,
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.liveStepDot,
+                          {
+                            backgroundColor: step.active
+                              ? tokens.colors.accent
+                              : tokens.colors.textMuted,
+                          },
+                        ]}
+                      />
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: step.active ? tokens.colors.textPrimary : tokens.colors.textSecondary,
+                          fontSize: 12,
+                          flexShrink: 1,
+                        }}
+                      >
+                        {step.label}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+              <PulseThinkingWave
+                label={liveActivityLabel || t('chat.typing', { name: activePulse.display_name })}
+                accentColor={tokens.colors.accent}
+                textColor={tokens.colors.textMuted}
+              />
+            </View>
           ) : null
         }
       />
@@ -1318,8 +1771,9 @@ export function PulseChatScreen({
           accessibilityRole="button"
           onPress={() => {
             isPinnedToBottomRef.current = true;
+            isUserInteractingRef.current = false;
             updateJumpToBottom(false);
-            scrollToBottom(true);
+            scheduleScrollToBottom(true, true);
           }}
           style={[
             styles.jumpToBottomBtn,
@@ -1335,8 +1789,53 @@ export function PulseChatScreen({
 
       {sendError ? (
         <View style={styles.sendErrorBar}>
-          <Text style={{ color: tokens.colors.danger, fontSize: 12 }}>{sendError}</Text>
+          <Text testID="chat-send-error" style={{ color: tokens.colors.danger, fontSize: 12 }}>
+            {sendError}
+          </Text>
         </View>
+      ) : null}
+
+      {pendingAttachments.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          testID="chat-pending-attachments"
+          style={styles.attachmentStrip}
+          contentContainerStyle={styles.attachmentStripContent}
+        >
+          {pendingAttachments.map((att) => (
+            <View
+              key={att.id}
+              testID={`chat-attachment-chip-${att.id}`}
+              style={[
+                styles.attachmentChip,
+                {
+                  backgroundColor: tokens.colors.glassTint,
+                  borderColor: tokens.colors.glassBorder,
+                },
+              ]}
+            >
+              <Text
+                numberOfLines={1}
+                style={[styles.attachmentChipText, { color: tokens.colors.textPrimary }]}
+              >
+                {att.name}
+              </Text>
+              <Pressable
+                testID={`chat-remove-attachment-${att.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={t('chat.removeAttachment')}
+                onPress={() => handleRemoveAttachment(att.id)}
+                hitSlop={8}
+                style={styles.attachmentRemoveBtn}
+              >
+                <Text style={{ color: tokens.colors.textSecondary, fontSize: 13, fontWeight: '700' }}>
+                  ×
+                </Text>
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
       ) : null}
 
       {/* Floating Pill Composer */}
@@ -1350,7 +1849,10 @@ export function PulseChatScreen({
             testID="chat-attach-button"
             accessibilityRole="button"
             accessibilityLabel={t('chat.attachFile')}
-            onPress={() => setAttachOpen(true)}
+            onPress={() => {
+              Keyboard.dismiss?.();
+              setAttachOpen(true);
+            }}
             style={[styles.composerCircle, { backgroundColor: tokens.colors.surfaceSubtle }]}
           >
             <Text style={[styles.plusSymbol, { color: tokens.colors.textPrimary }]}>+</Text>
@@ -1360,7 +1862,11 @@ export function PulseChatScreen({
             testID="chat-message-input"
             value={draft}
             onChangeText={setDraft}
-            placeholder={t('chat.inputPlaceholder', { name: activePulse.display_name })}
+            placeholder={
+              uploadingAttachments
+                ? t('chat.uploadingAttachments')
+                : t('chat.inputPlaceholder', { name: activePulse.display_name })
+            }
             placeholderTextColor={tokens.colors.textMuted}
             multiline
             style={[
@@ -1372,12 +1878,12 @@ export function PulseChatScreen({
             ]}
           />
 
-          {hasText ? (
+          {hasText || pendingAttachments.length > 0 ? (
             <Pressable
               testID="chat-send-button"
               accessibilityRole="button"
               accessibilityLabel={t('chat.send')}
-              disabled={sending}
+              disabled={!canSend}
               onPress={() => void handleSend()}
               style={[styles.composerCircle, { backgroundColor: tokens.colors.accent }]}
             >
@@ -1400,165 +1906,146 @@ export function PulseChatScreen({
         </LiquidGlassCard>
       </View>
 
-      {/* Quick Pulse & Account Drawer Modal — mounted only when open, shader disabled for Android Modal stability */}
+      {/* Quick Pulse & Account Drawer — in-tree overlay View (no native Android Modal over Skia) */}
       {drawerOpen ? (
-        <Modal
-          visible
-          transparent
-          statusBarTranslucent
-          animationType="fade"
-          onRequestClose={() => setDrawerOpen(false)}
-        >
-          <View style={styles.modalRoot}>
-            <Pressable
-              style={styles.modalBackdropOverlay}
-              onPress={() => setDrawerOpen(false)}
-              accessibilityRole="button"
-              accessibilityLabel={t('common.close')}
-            />
-            <LiquidGlassCard
-              testID="chat-pulse-drawer"
-              radius={tokens.radii.sheet}
-              useShader={false}
-              elevated
-              style={styles.sheetCard}
-              contentStyle={styles.sheetContent}
-            >
-              <View style={styles.sheetHandle} />
-              <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
-                {t('chat.drawerTitle')}
-              </Text>
-              <ScrollView style={styles.drawerScroll} showsVerticalScrollIndicator={false}>
-                {(pulses.length > 0 ? pulses : [activePulse]).map((pulse) => {
-                  const isActive = pulse.pulse_id === activePulse.pulse_id;
-                  return (
-                    <Pressable
-                      key={pulse.pulse_id}
-                      testID={`chat-drawer-pulse-${pulse.pulse_id}`}
-                      onPress={() => {
-                        setDrawerOpen(false);
-                        onSelectPulse?.(pulse.pulse_id);
-                      }}
-                      style={[
-                        styles.drawerItem,
-                        {
-                          backgroundColor: isActive
-                            ? tokens.colors.accentSoft
-                            : 'transparent',
-                          borderColor: isActive
-                            ? tokens.colors.accent
-                            : tokens.colors.divider,
-                        },
-                      ]}
-                    >
-                      <PulseDotBadge pulse={pulse} size={34} />
-                      <View style={styles.drawerTextWrap}>
+        <View style={styles.modalRoot} testID="chat-pulse-drawer-overlay">
+          <Pressable
+            style={styles.modalBackdropOverlay}
+            onPress={() => setDrawerOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          />
+          <LiquidGlassCard
+            testID="chat-pulse-drawer"
+            radius={tokens.radii.sheet}
+            useShader={false}
+            elevated
+            style={styles.sheetCard}
+            contentStyle={styles.sheetContent}
+          >
+            <View style={styles.sheetHandle} />
+            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+              {t('chat.drawerTitle')}
+            </Text>
+            <ScrollView style={styles.drawerScroll} showsVerticalScrollIndicator={false}>
+              {(pulses.length > 0 ? pulses : [activePulse]).map((pulse) => {
+                const isActive = pulse.pulse_id === activePulse.pulse_id;
+                return (
+                  <Pressable
+                    key={pulse.pulse_id}
+                    testID={`chat-drawer-pulse-${pulse.pulse_id}`}
+                    onPress={() => {
+                      setDrawerOpen(false);
+                      onSelectPulse?.(pulse.pulse_id);
+                    }}
+                    style={[
+                      styles.drawerItem,
+                      {
+                        backgroundColor: isActive
+                          ? tokens.colors.accentSoft
+                          : 'transparent',
+                        borderColor: isActive
+                          ? tokens.colors.accent
+                          : tokens.colors.divider,
+                      },
+                    ]}
+                  >
+                    <PulseDotBadge pulse={pulse} size={34} />
+                    <View style={styles.drawerTextWrap}>
+                      <Text
+                        style={{
+                          color: tokens.colors.textPrimary,
+                          fontWeight: '600',
+                          fontSize: 15,
+                        }}
+                      >
+                        {pulse.display_name}
+                      </Text>
+                      {pulse.role_summary ? (
                         <Text
-                          style={{
-                            color: tokens.colors.textPrimary,
-                            fontWeight: '600',
-                            fontSize: 15,
-                          }}
+                          numberOfLines={1}
+                          style={{ color: tokens.colors.textSecondary, fontSize: 12 }}
                         >
-                          {pulse.display_name}
+                          {pulse.role_summary}
                         </Text>
-                        {pulse.role_summary ? (
-                          <Text
-                            numberOfLines={1}
-                            style={{ color: tokens.colors.textSecondary, fontSize: 12 }}
-                          >
-                            {pulse.role_summary}
-                          </Text>
-                        ) : null}
-                      </View>
-                      {isActive ? (
-                        <View
-                          style={[
-                            styles.activeIndicatorDot,
-                            { backgroundColor: tokens.colors.accent },
-                          ]}
-                        />
                       ) : null}
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
+                    </View>
+                    {isActive ? (
+                      <View
+                        style={[
+                          styles.activeIndicatorDot,
+                          { backgroundColor: tokens.colors.accent },
+                        ]}
+                      />
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
 
-              {onOpenHub ? (
-                <Pressable
-                  testID="chat-drawer-open-hub"
-                  onPress={() => {
-                    setDrawerOpen(false);
-                    onOpenHub();
-                  }}
-                  style={[styles.drawerHubBtn, { borderColor: tokens.colors.glassBorder }]}
-                >
-                  <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
-                    {t('chat.openHub')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </LiquidGlassCard>
-          </View>
-        </Modal>
+            {onOpenHub ? (
+              <Pressable
+                testID="chat-drawer-open-hub"
+                onPress={() => {
+                  setDrawerOpen(false);
+                  onOpenHub();
+                }}
+                style={[styles.drawerHubBtn, { borderColor: tokens.colors.glassBorder }]}
+              >
+                <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
+                  {t('chat.openHub')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </LiquidGlassCard>
+        </View>
       ) : null}
 
-      {/* Attachment Sheet Modal — mounted only when open, shader disabled for Android Modal stability */}
+      {/* Attachment Sheet — in-tree overlay View (zero Android Modal freeze over Skia/keyboard) */}
       {attachOpen ? (
-        <Modal
-          visible
-          transparent
-          statusBarTranslucent
-          animationType="fade"
-          onRequestClose={() => setAttachOpen(false)}
-        >
-          <View style={styles.modalRoot}>
-            <Pressable
-              style={styles.modalBackdropOverlay}
-              onPress={() => setAttachOpen(false)}
-              accessibilityRole="button"
-              accessibilityLabel={t('common.close')}
-            />
-            <LiquidGlassCard
-              testID="chat-attach-sheet"
-              radius={tokens.radii.sheet}
-              useShader={false}
-              elevated
-              style={styles.sheetCard}
-              contentStyle={styles.sheetContent}
-            >
-              <View style={styles.sheetHandle} />
-              <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
-                {t('chat.attachmentsTitle')}
-              </Text>
-              {(['camera', 'gallery', 'document'] as const).map((source) => (
-                <Pressable
-                  key={source}
-                  testID={`chat-attach-${source}`}
-                  onPress={() => {
-                    setAttachOpen(false);
-                    onAttach?.(source);
-                  }}
-                  style={[
-                    styles.drawerItem,
-                    {
-                      backgroundColor: 'transparent',
-                      borderColor: tokens.colors.divider,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: tokens.colors.textPrimary, fontWeight: '500', fontSize: 15 }}>
-                    {source === 'camera'
-                      ? t('chat.cameraOption')
-                      : source === 'gallery'
-                        ? t('chat.galleryOption')
-                        : t('chat.documentOption')}
-                  </Text>
-                </Pressable>
-              ))}
-            </LiquidGlassCard>
-          </View>
-        </Modal>
+        <View style={styles.modalRoot} testID="chat-attach-sheet-overlay">
+          <Pressable
+            style={styles.modalBackdropOverlay}
+            onPress={() => setAttachOpen(false)}
+            accessibilityRole="button"
+            accessibilityLabel={t('common.close')}
+          />
+          <LiquidGlassCard
+            testID="chat-attach-sheet"
+            radius={tokens.radii.sheet}
+            useShader={false}
+            elevated
+            style={styles.sheetCard}
+            contentStyle={styles.sheetContent}
+          >
+            <View style={styles.sheetHandle} />
+            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+              {t('chat.attachmentsTitle')}
+            </Text>
+            {(['camera', 'gallery', 'document'] as const).map((source) => (
+              <Pressable
+                key={source}
+                testID={`chat-attach-${source}`}
+                onPress={() => void handlePickAttachment(source)}
+                style={[
+                  styles.drawerItem,
+                  {
+                    backgroundColor: 'transparent',
+                    borderColor: tokens.colors.divider,
+                  },
+                ]}
+              >
+                <Text style={{ color: tokens.colors.textPrimary, fontWeight: '500', fontSize: 15 }}>
+                  {source === 'camera'
+                    ? t('chat.cameraOption')
+                    : source === 'gallery'
+                      ? t('chat.galleryOption')
+                      : t('chat.documentOption')}
+                </Text>
+              </Pressable>
+            ))}
+          </LiquidGlassCard>
+        </View>
       ) : null}
     </KeyboardAvoidingView>
   );
@@ -1798,9 +2285,63 @@ const styles = StyleSheet.create({
     borderRadius: 1,
   },
   modalRoot: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 80,
+    elevation: 28,
     justifyContent: 'flex-end',
     padding: 16,
+  },
+  liveActivityFooter: {
+    gap: 6,
+    paddingBottom: 8,
+  },
+  liveStepsList: {
+    gap: 4,
+    paddingHorizontal: 14,
+  },
+  liveStepPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    maxWidth: '92%',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 7,
+  },
+  liveStepDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  attachmentStrip: {
+    maxHeight: 44,
+    marginBottom: 4,
+  },
+  attachmentStripContent: {
+    paddingHorizontal: 16,
+    gap: 8,
+    alignItems: 'center',
+  },
+  attachmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 5,
+    gap: 6,
+    maxWidth: 200,
+  },
+  attachmentChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  attachmentRemoveBtn: {
+    paddingHorizontal: 2,
   },
   modalBackdropOverlay: {
     ...StyleSheet.absoluteFillObject,

@@ -28,6 +28,8 @@ module.exports = {
     '^expo-camera$': '<rootDir>/tests/__mocks__/expo-camera.ts',
     '^expo-crypto$': '<rootDir>/tests/__mocks__/expo-crypto.ts',
     '^expo-file-system$': '<rootDir>/tests/__mocks__/expo-file-system.ts',
+    '^expo-image-picker$': '<rootDir>/tests/__mocks__/expo-image-picker.ts',
+    '^expo-document-picker$': '<rootDir>/tests/__mocks__/expo-document-picker.ts',
   },
   clearMocks: true,
 };

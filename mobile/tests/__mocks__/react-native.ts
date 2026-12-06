@@ -161,9 +161,19 @@ export const Dimensions = {
 
 export const Linking = {
   openURL: jest.fn(async () => true),
+  openSettings: jest.fn(async () => undefined),
   canOpenURL: jest.fn(async () => true),
   getInitialURL: jest.fn(async () => null),
   addEventListener: jest.fn(() => ({ remove: () => undefined })),
+};
+
+export const BackHandler = {
+  addEventListener: jest.fn(() => ({ remove: jest.fn() })),
+};
+
+export const Keyboard = {
+  dismiss: jest.fn(),
+  addListener: jest.fn(() => ({ remove: jest.fn() })),
 };
 
 export const Alert = {

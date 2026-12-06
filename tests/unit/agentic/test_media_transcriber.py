@@ -22,9 +22,14 @@ _FAKE_AGY = textwrap.dedent(
 
     MODE = {mode!r}
     argv = sys.argv[1:]
+    stdin_raw = sys.stdin.read()
+    stdin_packet = json.loads(stdin_raw.strip())
+    prompt = stdin_packet["message"]["content"][0]["text"]
     cwd = Path.cwd()
     report = {{
         "argv": argv,
+        "stdin": stdin_raw,
+        "prompt": prompt,
         "cwd": str(cwd),
         "settings": json.loads((cwd / ".agents" / "orin_settings.json").read_text(encoding="utf-8")),
         "gate": json.loads((cwd / ".agents" / "orin_media_gate.json").read_text(encoding="utf-8")),
@@ -33,7 +38,6 @@ _FAKE_AGY = textwrap.dedent(
         "media": sorted(p.name for p in (cwd / "media").iterdir()),
     }}
     Path({report!r}).write_text(json.dumps(report), encoding="utf-8")
-    prompt = argv[argv.index("-p") + 1]
     media_path = next(tok for tok in prompt.split() if tok.replace("\\\\", "/").endswith(("input.wav", "input.mp4")))
 
     def emit(packet):
@@ -90,6 +94,9 @@ def test_transcription_runs_agy_with_gemini_flash_and_only_the_gated_native_read
 
     seen = json.loads(report.read_text(encoding="utf-8"))
     argv = seen["argv"]
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
+    assert argv[argv.index("--output-format") + 1] == "stream-json"
+    assert "-p" not in argv
     assert argv[argv.index("--model") + 1] == DEFAULT_TRANSCRIPTION_MODEL
     assert argv[argv.index("--agent") + 1] == "orin" and "--settings" in argv
     assert seen["media"] == ["input.wav"]  # a copy: the gate root holds nothing else
@@ -111,7 +118,8 @@ def test_transcription_of_a_video_uses_the_mp4_copy_and_a_visual_prompt(tmp_path
     assert media_kind(mp4) == "video" and media_kind("a.wav") == "audio" and media_kind("a.webm") == "video"
     assert AgyMediaTranscriber(binary=binary, timeout_seconds=60).transcribe(mp4)
     seen = json.loads(report.read_text(encoding="utf-8"))
-    prompt = seen["argv"][seen["argv"].index("-p") + 1]
+    prompt = seen["prompt"]
+    assert "-p" not in seen["argv"]
     assert "Watch it" in prompt and seen["media"] == ["input.mp4"]
 
 

@@ -437,6 +437,7 @@ from pathlib import Path
 import sys
 
 argv = sys.argv[1:]
+stdin_text = sys.stdin.read()
 brain_dir = Path(os.environ["FAKE_AGY_BRAIN"])
 capture_file = Path(os.environ["FAKE_AGY_CAPTURE"])
 cwd = Path(os.getcwd())
@@ -448,6 +449,7 @@ capture_file.write_text(
     json.dumps(
         {
             "argv": argv,
+            "stdin": stdin_text,
             "cwd": str(cwd),
             "ref_exists": ref_file.is_file(),
             "ref_bytes_hex": ref_file.read_bytes().hex() if ref_file.is_file() else "",
@@ -584,7 +586,10 @@ print(
     assert "write_file(*)" in settings["permissions"]["deny"]
 
     argv = captured["argv"]
-    prompt_arg = argv[argv.index("-p") + 1]
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
+    assert "-p" not in argv
+    stdin_packet = json.loads(captured["stdin"].strip())
+    prompt_arg = stdin_packet["message"]["content"][0]["text"]
     assert "reference.png" in prompt_arg
     assert "read_file" in prompt_arg
     assert not Path(captured["cwd"]).exists()

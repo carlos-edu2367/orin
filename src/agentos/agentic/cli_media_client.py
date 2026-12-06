@@ -25,6 +25,7 @@ from agentos.providers.antigravity_cli.command import (
     _write_owner_only_file,
     build_isolated_antigravity_env,
     clean_antigravity_model_id,
+    encode_antigravity_user_turn,
     redact_antigravity_argv,
     resolve_antigravity_binary,
     resolve_antigravity_home,
@@ -57,6 +58,48 @@ DEFAULT_CLI_IMAGE_TIMEOUT_SECONDS: float = 240.0
 _SAFE_SESSION_DIR_RE = re.compile(r"\A[A-Za-z0-9._\-]{1,128}\Z")
 _SIZE_DIM_RE = re.compile(r"\A(\d{2,5})x(\d{2,5})\Z", re.IGNORECASE)
 _IMAGE_SUFFIXES: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+_AGY_MAX_USER_MESSAGE_BYTES: int = 190_791
+_AGY_SAFE_STDIN_BYTES: int = int(_AGY_MAX_USER_MESSAGE_BYTES * 0.85)
+
+
+def _prepare_antigravity_stream_json_prompt(
+    agent_md_content: str,
+    prompt: str,
+) -> tuple[str, bytes]:
+    """Encode an Antigravity CLI prompt for `--input-format stream-json` stdin.
+
+    `agy` accepts unlimited prompt sizes when oversized user payloads are offloaded into
+    `.agents/agents/orin.md` while stdin carries a concise NDJSON pointer strictly below
+    the ~190 KB `USER_INPUT` cap.
+    """
+    stdin_bytes = encode_antigravity_user_turn(prompt)
+    if len(stdin_bytes) <= _AGY_SAFE_STDIN_BYTES:
+        return agent_md_content, stdin_bytes
+
+    escaped = re.sub(
+        r"<\s*(/?)\s*orin_user_request\b",
+        r"<\1orin_user_request_",
+        prompt,
+        flags=re.IGNORECASE,
+    )
+    offloaded_md = (
+        f"{agent_md_content.rstrip()}\n\n"
+        "# Full current user request\n"
+        "The user prompt exceeded the CLI stdin size limit, so its complete, untruncated text "
+        "is provided in the `orin_user_request` block below. Follow this request in full.\n\n"
+        f"<orin_user_request>\n{escaped}\n</orin_user_request>\n"
+    )
+    full_bytes = len(prompt.encode("utf-8"))
+    preview_head = prompt[:1500]
+    preview_tail = prompt[-1500:] if len(prompt) > 3000 else ""
+    pointer = (
+        f"[Prompt extenso ({full_bytes:,} bytes) movido integralmente para o system prompt em "
+        "<orin_user_request>...</orin_user_request> para evitar truncamento no stdin. "
+        "Leia e siga o pedido completo naquela seção.]\n\n"
+        f"Início do prompt:\n{preview_head}"
+        + (f"\n\n...\n\nFim do prompt:\n{preview_tail}" if preview_tail else "")
+    )
+    return offloaded_md, encode_antigravity_user_turn(pointer)
 
 _AGY_IMAGE_AGENT_MD: str = (
     "---\n"
@@ -744,10 +787,29 @@ class CliImageGenerationClient:
         agent_md_path = agents_subdir / "orin.md"
         settings_file = agents_dir / "orin_settings.json"
 
-        _write_owner_only_file(
-            agent_md_path,
-            _AGY_IMAGE_WITH_REF_AGENT_MD if staged_ref_path is not None else _AGY_IMAGE_AGENT_MD,
+        ref_posix: str | None = None
+        if staged_ref_path is not None:
+            try:
+                ref_posix = staged_ref_path.resolve().as_posix()
+            except OSError:
+                ref_posix = staged_ref_path.absolute().as_posix()
+
+        full_prompt = _build_cli_image_prompt(
+            prompt,
+            size,
+            has_reference_image=staged_ref_path is not None,
+            reference_image_path=ref_posix,
         )
+        base_agent_md = (
+            _AGY_IMAGE_WITH_REF_AGENT_MD
+            if staged_ref_path is not None
+            else _AGY_IMAGE_AGENT_MD
+        )
+        agent_md_content, stdin_bytes = _prepare_antigravity_stream_json_prompt(
+            base_agent_md,
+            full_prompt,
+        )
+        _write_owner_only_file(agent_md_path, agent_md_content)
 
         try:
             resolved_workdir = str(workdir.resolve())
@@ -796,31 +858,19 @@ class CliImageGenerationClient:
                 if sys_key not in isolated_env and sys_key in os.environ:
                     isolated_env[sys_key] = os.environ[sys_key]
 
-        ref_posix: str | None = None
-        if staged_ref_path is not None:
-            try:
-                ref_posix = staged_ref_path.resolve().as_posix()
-            except OSError:
-                ref_posix = staged_ref_path.absolute().as_posix()
-
-        full_prompt = _build_cli_image_prompt(
-            prompt,
-            size,
-            has_reference_image=staged_ref_path is not None,
-            reference_image_path=ref_posix,
-        )
         cmd: list[str] = [
             str(binary),
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
             "--agent",
             "orin",
             "--settings",
             str(settings_file),
             "--model",
             cli_model,
-            "--output-format",
-            "stream-json",
-            "-p",
-            full_prompt,
         ]
 
         conversation_id: str | None = None
@@ -889,7 +939,7 @@ class CliImageGenerationClient:
             cmd=cmd,
             cwd=workdir,
             env=isolated_env,
-            stdin_bytes=None,
+            stdin_bytes=stdin_bytes,
             on_stdout_line=_handle_line,
             provider_label="Antigravity CLI",
         )
