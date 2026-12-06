@@ -304,6 +304,7 @@ export interface ConversationMessage {
   readonly turn_id?: string | null;
   readonly role: 'user' | 'assistant' | 'system';
   readonly content: string;
+  readonly status?: string | null;
   readonly created_at?: string | null;
   readonly internal?: boolean;
   readonly metadata?: Readonly<Record<string, unknown>>;

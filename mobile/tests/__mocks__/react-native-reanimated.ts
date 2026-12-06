@@ -11,6 +11,14 @@ export function useAnimatedStyle<T extends Record<string, unknown>>(updater: () 
   return updater();
 }
 
+export function useDerivedValue<T>(updater: () => T): { value: T } {
+  return { value: updater() };
+}
+
+export function withDelay<T>(_delayMs: number, value: T): T {
+  return value;
+}
+
 export function withSpring<T>(value: T): T {
   return value;
 }

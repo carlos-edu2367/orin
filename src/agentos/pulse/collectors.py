@@ -1386,6 +1386,7 @@ def build_recent_context_snapshot(
         return dt.replace(tzinfo=None) if engine.dialect.name == "sqlite" else dt
 
     recent_convs: list[dict[str, Any]] = []
+    active_sessions: list[dict[str, Any]] = []
     active_projs: list[dict[str, Any]] = []
     stalled_failed: list[dict[str, Any]] = []
     recent_mems: list[dict[str, Any]] = []
@@ -1489,6 +1490,95 @@ def build_recent_context_snapshot(
                 }
             )
 
+        # 2b) Active sessions currently running/queued/streaming across chat and code modes
+        active_turn_states = ("queued", "running", "streaming", "waiting_user", "pending")
+        active_turn_stmt = (
+            select(
+                conversation_turns.c.conversation_id,
+                conversation_turns.c.state.label("turn_state"),
+                conversation_turns.c.updated_at,
+                conversations.c.title.label("conversation_title"),
+                conversations.c.mode,
+                conversations.c.project_id,
+            )
+            .join(
+                conversations,
+                (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                & (conversations.c.user_id == pulse.user_id),
+            )
+            .where(
+                conversation_turns.c.user_id == pulse.user_id,
+                conversations.c.mode.notin_(("pulse", "friend")),
+                conversation_turns.c.state.in_(active_turn_states),
+            )
+            .order_by(conversation_turns.c.updated_at.desc())
+            .limit(12)
+        )
+        if scoped_projects:
+            active_turn_stmt = active_turn_stmt.where(conversations.c.project_id.in_(scoped_projects))
+        active_turn_rows = conn.execute(active_turn_stmt).mappings().all()
+
+        extra_active_ids = [
+            str(r["conversation_id"])
+            for r in active_turn_rows
+            if str(r["conversation_id"]) not in last_user_msg_by_conv
+        ]
+        if extra_active_ids:
+            extra_msgs = (
+                conn.execute(
+                    select(
+                        conversation_messages.c.conversation_id,
+                        conversation_messages.c.content,
+                        conversation_messages.c.sequence,
+                    )
+                    .where(
+                        conversation_messages.c.user_id == pulse.user_id,
+                        conversation_messages.c.conversation_id.in_(extra_active_ids),
+                        conversation_messages.c.role == "user",
+                    )
+                    .order_by(conversation_messages.c.sequence.asc())
+                )
+                .mappings()
+                .all()
+            )
+            for mrow in extra_msgs:
+                cid = str(mrow["conversation_id"])
+                text = " ".join(str(mrow.get("content") or "").split()).strip()
+                if text:
+                    last_user_msg_by_conv[cid] = text[:160]
+
+        seen_active_convs: set[str] = set()
+        actively_executing_convs: set[str] = set()
+        for arow in active_turn_rows:
+            cid = str(arow["conversation_id"])
+            if cid in seen_active_convs:
+                continue
+            seen_active_convs.add(cid)
+            tstate = str(arow.get("turn_state") or "running").strip().lower()
+            if tstate != "waiting_user":
+                actively_executing_convs.add(cid)
+            pid = str(arow["project_id"]) if arow.get("project_id") else None
+            active_sessions.append(
+                {
+                    "conversation_id": cid,
+                    "title": str(arow.get("conversation_title") or "Conversation").strip()[:100],
+                    "mode": str(arow.get("mode") or "chat"),
+                    "state": tstate,
+                    "project_id": pid,
+                    "project_name": proj_names.get(pid, "") if pid else "",
+                    "last_user_snippet": last_user_msg_by_conv.get(cid, ""),
+                    "updated_at": (_ensure_utc(arow.get("updated_at")) or utc_now).isoformat(),
+                }
+            )
+        for conv_item in recent_convs:
+            cid = str(conv_item["conversation_id"])
+            cstate = str(conv_item.get("state") or "").strip().lower()
+            if cid not in seen_active_convs and cstate in active_turn_states:
+                seen_active_convs.add(cid)
+                if cstate != "waiting_user":
+                    actively_executing_convs.add(cid)
+                active_sessions.append(dict(conv_item))
+
         # 3) Stalled waiting_user turns (>= 10 min) or recent failed/interrupted turns (last 24h)
         stalled_stmt = (
             select(
@@ -1517,12 +1607,46 @@ def build_recent_context_snapshot(
         if scoped_projects:
             stalled_stmt = stalled_stmt.where(conversations.c.project_id.in_(scoped_projects))
         stalled_rows = conn.execute(stalled_stmt).mappings().all()
+
+        recovered_convs: set[str] = set()
+        failed_conv_latest: dict[str, datetime] = {}
+        for srow in stalled_rows:
+            if str(srow.get("state") or "").strip().lower() in {"failed", "interrupted"}:
+                cid = str(srow["conversation_id"])
+                upd = _ensure_utc(srow.get("updated_at")) or utc_now
+                if cid not in failed_conv_latest or upd > failed_conv_latest[cid]:
+                    failed_conv_latest[cid] = upd
+        if failed_conv_latest:
+            completed_rows = (
+                conn.execute(
+                    select(
+                        conversation_turns.c.conversation_id,
+                        conversation_turns.c.updated_at,
+                    ).where(
+                        conversation_turns.c.user_id == pulse.user_id,
+                        conversation_turns.c.conversation_id.in_(list(failed_conv_latest.keys())),
+                        conversation_turns.c.state == "completed",
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for crow in completed_rows:
+                cid = str(crow["conversation_id"])
+                c_upd = _ensure_utc(crow.get("updated_at"))
+                if c_upd is not None and c_upd >= failed_conv_latest[cid]:
+                    recovered_convs.add(cid)
+
         seen_stalled_convs: set[str] = set()
         for srow in stalled_rows:
             cid = str(srow["conversation_id"])
             if cid in seen_stalled_convs:
                 continue
             state = str(srow.get("state") or "").strip().lower()
+            if state in {"failed", "interrupted"} and (
+                cid in actively_executing_convs or cid in recovered_convs
+            ):
+                continue
             updated = _ensure_utc(srow.get("updated_at")) or utc_now
             if state == "waiting_user" and updated > waiting_cutoff:
                 continue
@@ -1631,6 +1755,7 @@ def build_recent_context_snapshot(
 
     return PulseContextSnapshot(
         recent_conversations=tuple(recent_convs),
+        active_sessions=tuple(active_sessions),
         active_projects=tuple(active_projs),
         stalled_or_failed_sessions=tuple(stalled_failed),
         recent_memories=tuple(recent_mems),

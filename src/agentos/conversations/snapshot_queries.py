@@ -1169,6 +1169,8 @@ def _serialize_message(
         "command": command_by_message.get(str(m["message_id"])),
         "turn_id": turn_id,
     }
+    if m.get("created_at") is not None:
+        payload["created_at"] = _format_occurred_at(m["created_at"])
     if is_internal:
         payload["internal"] = True
     return payload
@@ -1179,9 +1181,9 @@ def _serialize_turns(turns: Sequence[Mapping[str, object]]) -> list[dict[str, ob
         {
             "turn_id": t["turn_id"],
             "state": t["state"],
-            "created_at": t["created_at"].isoformat(),
-            "started_at": t["started_at"].isoformat() if t["started_at"] else None,
-            "finished_at": t["finished_at"].isoformat() if t["finished_at"] else None,
+            "created_at": _format_occurred_at(t["created_at"]),
+            "started_at": _format_occurred_at(t["started_at"]) if t["started_at"] else None,
+            "finished_at": _format_occurred_at(t["finished_at"]) if t["finished_at"] else None,
             "scheduled_by_schedule_id": t["scheduled_by_schedule_id"],
             "code_mode": t.get("code_mode"),
         }

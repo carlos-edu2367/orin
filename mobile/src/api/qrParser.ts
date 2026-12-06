@@ -1,3 +1,5 @@
+import { parseUrlParts } from '../utils/url';
+
 export type QrParseErrorCode =
   | 'EMPTY_INPUT'
   | 'DANGEROUS_SCHEME'
@@ -112,10 +114,8 @@ export function normalizeServerUrl(
 
   const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
 
-  let parsed: URL;
-  try {
-    parsed = new URL(candidate);
-  } catch {
+  const parsed = parseUrlParts(candidate);
+  if (!parsed) {
     throw new QrParseError('INVALID_URL', 'Invalid server URL');
   }
 
@@ -171,10 +171,8 @@ export function parseQrPayload(
   rejectDangerousOrCredentials(rawInput);
   const trimmed = rawInput.trim();
 
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
+  const parsed = parseUrlParts(trimmed);
+  if (!parsed) {
     throw new QrParseError('UNSUPPORTED_QR_FORMAT', 'QR payload is not a valid URI');
   }
 
@@ -184,14 +182,14 @@ export function parseQrPayload(
 
   if (parsed.protocol === 'orin:') {
     const action = (parsed.hostname || parsed.pathname.replace(/^\/+/, '')).toLowerCase();
-    const rawServer = (parsed.searchParams.get('server') ?? '').trim();
+    const rawServer = (parsed.searchParams.server ?? '').trim();
     if (!rawServer) {
       throw new QrParseError('MISSING_REQUIRED_PARAM', 'Missing server parameter in orin:// URI');
     }
     const normalizedServer = normalizeServerUrl(rawServer, options);
 
     if (action === 'pair') {
-      const pairingCode = (parsed.searchParams.get('code') ?? '').trim();
+      const pairingCode = (parsed.searchParams.code ?? '').trim();
       if (!pairingCode) {
         throw new QrParseError('MISSING_REQUIRED_PARAM', 'Missing pairing code in orin://pair URI');
       }
@@ -204,7 +202,7 @@ export function parseQrPayload(
     }
 
     if (action === 'invite') {
-      const inviteToken = (parsed.searchParams.get('token') ?? '').trim();
+      const inviteToken = (parsed.searchParams.token ?? '').trim();
       if (!inviteToken) {
         throw new QrParseError('MISSING_REQUIRED_PARAM', 'Missing invite token in orin://invite URI');
       }
@@ -237,11 +235,11 @@ export function parseQrPayload(
 
     const pairMatch = /^\/pair\/?$/.exec(parsed.pathname);
     if (pairMatch) {
-      const pairingCode = (parsed.searchParams.get('code') ?? '').trim();
+      const pairingCode = (parsed.searchParams.code ?? '').trim();
       if (!pairingCode) {
         throw new QrParseError('MISSING_REQUIRED_PARAM', 'Missing pairing code in /pair link');
       }
-      const rawServer = (parsed.searchParams.get('server') ?? '').trim();
+      const rawServer = (parsed.searchParams.server ?? '').trim();
       const normalizedServer = normalizeServerUrl(rawServer || parsed.origin, options);
       return {
         kind: 'pair',

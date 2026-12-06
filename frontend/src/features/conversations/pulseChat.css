@@ -63,14 +63,13 @@
 
 .chat--pulse-friendly .bubble--assistant {
   align-self: flex-start;
-  max-width: min(88%, 600px);
-  padding: 14px 18px;
-  border-radius: 22px;
-  border-bottom-left-radius: 8px;
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-subtle);
+  max-width: min(92%, 640px);
+  padding: 6px 4px;
+  border-radius: 0;
+  border: 0;
+  background: transparent;
   color: var(--orin-text-primary);
-  box-shadow: var(--orin-glass-shadow-sm);
+  box-shadow: none;
 }
 
 .chat--pulse-friendly .bubble--assistant .chat__assistant-mascot {

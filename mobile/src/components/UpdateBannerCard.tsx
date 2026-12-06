@@ -63,8 +63,17 @@ export function UpdateBannerCard({
         );
         return;
       }
-      const contentUri = await FileSystem.getContentUriAsync(result.fileUri);
-      await Linking.openURL(contentUri);
+      try {
+        const contentUri = await FileSystem.getContentUriAsync(result.fileUri);
+        await Linking.openURL(contentUri);
+      } catch {
+        // Fallback: open verified HTTPS APK URL directly so Android handles package installation.
+        if (evaluation.downloadUrl) {
+          await Linking.openURL(evaluation.downloadUrl);
+        } else {
+          setErrorMessage(t('feed.updateDownloadFailed'));
+        }
+      }
     } catch {
       setErrorMessage(t('feed.updateDownloadFailed'));
     } finally {

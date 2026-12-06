@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 import re
 from typing import Any
+import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import (
@@ -35,6 +36,131 @@ _SCORE_WEIGHTS: dict[str, float] = {
 _NON_SLUG_RE = re.compile(r"[^a-z0-9-]+")
 _HHMM_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 _TAINT_SENSITIVE_ACTION_TAGS = frozenset({"network", "mcp", "mutates", "external_write"})
+_TOKEN_RE = re.compile(r"[a-z0-9]{4,}")
+_SESSION_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "para",
+        "como",
+        "sobre",
+        "mais",
+        "menos",
+        "isso",
+        "essa",
+        "esse",
+        "aqui",
+        "agora",
+        "depois",
+        "antes",
+        "voce",
+        "fazer",
+        "feito",
+        "sessao",
+        "conversa",
+        "projeto",
+        "tarefa",
+        "codigo",
+        "atual",
+        "ainda",
+        "pode",
+        "quer",
+        "quero",
+        "with",
+        "from",
+        "that",
+        "this",
+        "your",
+        "about",
+        "into",
+        "have",
+        "will",
+        "would",
+        "could",
+        "should",
+        "session",
+        "project",
+        "task",
+        "chat",
+        "code",
+        "work",
+        "recent",
+        "conversation",
+    }
+)
+_RECENT_SESSION_DEDUP_HOURS = 3
+
+
+def _extract_meaningful_tokens(text: str) -> set[str]:
+    normalized = unicodedata.normalize("NFKD", str(text or "").lower())
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    return {tok for tok in _TOKEN_RE.findall(ascii_text) if tok not in _SESSION_STOPWORDS}
+
+
+def _parse_iso_dt_utc(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _utcnow(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return _utcnow(parsed)
+
+
+def _proposal_covered_by_active_or_recent_session(
+    proposal: ReflectionProposal,
+    active_sessions: Sequence[Mapping[str, Any]],
+    recent_sessions: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+) -> str | None:
+    """Return a skip reason when a proposal duplicates work already running or just handled."""
+    tags_lower = {str(t).strip().lower() for t in proposal.topic_tags if str(t).strip()}
+    if "system" in tags_lower or proposal.kind == "daily_digest" or str(proposal.urgency or "").lower() == "immediate":
+        return None
+
+    title_tokens = _extract_meaningful_tokens(proposal.title)
+    body_tokens = _extract_meaningful_tokens(f"{proposal.title} {proposal.summary_markdown[:200]}") | {
+        tok for tag in tags_lower for tok in _extract_meaningful_tokens(tag)
+    }
+
+    for sess in active_sessions:
+        sess_state = str(sess.get("state") or "").strip().lower()
+        if sess_state == "waiting_user" and proposal.kind == "blocked_followup":
+            continue
+        sess_pid = str(sess.get("project_id") or "").strip() or None
+        if proposal.project_id and sess_pid == proposal.project_id and proposal.kind != "blocked_followup":
+            return "covered_by_active_session"
+
+        sess_title_tokens = _extract_meaningful_tokens(str(sess.get("title") or ""))
+        sess_tokens = _extract_meaningful_tokens(
+            f"{sess.get('title', '')} {sess.get('last_user_snippet', '')} {sess.get('project_name', '')}"
+        )
+        if len(body_tokens & sess_tokens) >= 2:
+            return "covered_by_active_session"
+        if title_tokens and sess_title_tokens:
+            shared_title = title_tokens & sess_title_tokens
+            if shared_title and (len(shared_title) / max(1, min(len(title_tokens), len(sess_title_tokens)))) >= 0.4:
+                return "covered_by_active_session"
+
+    cutoff = now - timedelta(hours=_RECENT_SESSION_DEDUP_HOURS)
+    for sess in recent_sessions:
+        sess_state = str(sess.get("state") or "").strip().lower()
+        if proposal.kind == "blocked_followup" and sess_state in {"failed", "interrupted", "waiting_user"}:
+            continue
+        updated_at = _parse_iso_dt_utc(sess.get("updated_at"))
+        if updated_at is None or updated_at < cutoff:
+            continue
+        sess_title_tokens = _extract_meaningful_tokens(str(sess.get("title") or ""))
+        if not title_tokens or not sess_title_tokens:
+            continue
+        shared_title = title_tokens & sess_title_tokens
+        if len(shared_title) >= 2:
+            title_union = max(1, len(title_tokens | sess_title_tokens))
+            if (len(shared_title) / title_union) >= 0.5:
+                return "covered_by_recent_session"
+
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,6 +362,8 @@ def evaluate_proposal(
     topic_weights: Mapping[str, float] | None = None,
     now: datetime | None = None,
     active_code_project_ids: Set[str] = frozenset(),
+    active_sessions: Sequence[Mapping[str, Any]] = (),
+    recent_sessions: Sequence[Mapping[str, Any]] = (),
     quota_constrained: bool = False,
     threshold: float = DEFAULT_DECISION_THRESHOLD,
     requires_network: bool = False,
@@ -295,6 +423,17 @@ def evaluate_proposal(
         return _skip("quota_constrained")
     if proposal.project_id and proposal.project_id in active_code_project_ids:
         return _skip("contention_active_code")
+
+    # 2b) Smart session dedup: avoid suggesting work already in progress or just handled.
+    if active_sessions or recent_sessions:
+        coverage_skip = _proposal_covered_by_active_or_recent_session(
+            proposal,
+            active_sessions,
+            recent_sessions,
+            now=utc_now,
+        )
+        if coverage_skip is not None:
+            return _skip(coverage_skip)
 
     # 3) 7-day deduplication window.
     if store.has_recent_dedupe_key(pulse.pulse_id, dedupe_key, within_days=7, now=utc_now):

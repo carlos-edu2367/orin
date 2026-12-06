@@ -36,6 +36,7 @@ import { resolveLocale, useI18n } from '../i18n';
 import { useAccounts } from '../state/AccountsContext';
 import { buildAccountKey, type AccountTokens, type StoredAccount } from '../storage/types';
 import { useTheme } from '../theme/ThemeContext';
+import { parseUrlParts } from '../utils/url';
 
 export interface OnboardingConnectScreenProps {
   readonly initialQrPayload?: string | null;
@@ -69,11 +70,11 @@ function deriveServerId(serverUrl: string, compat: MobileCompatibilityResponse):
   if (compat.server_id_hash && compat.server_id_hash.trim()) {
     return compat.server_id_hash.trim();
   }
-  try {
-    return new URL(serverUrl).host;
-  } catch {
-    return serverUrl.replace(/[^A-Za-z0-9._-]/g, '_');
+  const parsed = parseUrlParts(serverUrl);
+  if (parsed?.host) {
+    return parsed.host;
   }
+  return serverUrl.replace(/[^A-Za-z0-9._-]/g, '_');
 }
 
 export function OnboardingConnectScreen({
@@ -156,6 +157,9 @@ export function OnboardingConnectScreen({
       }
       if (err instanceof OrinApiError) {
         if (err.status === 404 || err.status === 410) {
+          return t('onboarding.inviteExpired');
+        }
+        if (err.status === 401 && /pair/i.test(err.message)) {
           return t('onboarding.inviteExpired');
         }
         return t('onboarding.connectionFailed');
@@ -261,6 +265,7 @@ export function OnboardingConnectScreen({
         await execute();
       } catch (err) {
         setErrorMessage(friendlyErrorFor(err));
+        setScanHandled(false);
       } finally {
         setLoading(false);
         setStatusMessage(null);
@@ -523,15 +528,6 @@ export function OnboardingConnectScreen({
           </View>
 
           <View style={styles.avatarStage}>
-            <View
-              style={[
-                styles.avatarGlassHalo,
-                {
-                  borderColor: tokens.colors.glassBorder,
-                  backgroundColor: tokens.colors.glassTint,
-                },
-              ]}
-            />
             <PulseAvatarSkia
               family="orb"
               preset="aura"

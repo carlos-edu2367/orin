@@ -389,6 +389,7 @@ class PulseContextSnapshot:
     """Compact, user-isolated snapshot of recent user context for Dots-style Pulse reflection."""
 
     recent_conversations: tuple[dict[str, Any], ...] = ()
+    active_sessions: tuple[dict[str, Any], ...] = ()
     active_projects: tuple[dict[str, Any], ...] = ()
     stalled_or_failed_sessions: tuple[dict[str, Any], ...] = ()
     recent_memories: tuple[dict[str, Any], ...] = ()
@@ -399,6 +400,7 @@ class PulseContextSnapshot:
     def has_context(self) -> bool:
         return bool(
             self.recent_conversations
+            or self.active_sessions
             or self.active_projects
             or self.stalled_or_failed_sessions
             or self.recent_memories

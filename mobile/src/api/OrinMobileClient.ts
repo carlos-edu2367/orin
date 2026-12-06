@@ -1,5 +1,12 @@
 import * as Crypto from 'expo-crypto';
 import type { AccountTokens, AuthKind } from '../storage/types';
+import { buildQueryString } from '../utils/url';
+import {
+  SseFrameParser,
+  streamSseOverXhr,
+  XhrHttpError,
+  type SseFrame,
+} from './mobileStreamClient';
 import {
   OrinApiError,
   type AcceptInviteNativeInput,
@@ -118,6 +125,7 @@ export class OrinMobileClient {
   private readonly onTokensRefreshed?: (pair: DeviceTokenPair) => Promise<void> | void;
   private readonly onRevoked?: (reason: string) => Promise<void> | void;
   private readonly fetchImpl: FetchLike;
+  private readonly hasCustomFetch: boolean;
   private readonly nowMs: () => number;
   private readonly refreshSkewMs: number;
   private refreshInFlight: Promise<DeviceTokenPair> | null = null;
@@ -128,6 +136,7 @@ export class OrinMobileClient {
     this.getTokens = config.getTokens;
     this.onTokensRefreshed = config.onTokensRefreshed;
     this.onRevoked = config.onRevoked;
+    this.hasCustomFetch = typeof config.fetchImpl === 'function';
     this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init));
     this.nowMs = config.nowMs ?? (() => Date.now());
     this.refreshSkewMs = (config.refreshSkewSeconds ?? DEFAULT_REFRESH_SKEW_SECONDS) * 1000;
@@ -464,11 +473,11 @@ export class OrinMobileClient {
   // ---- Pulse Feed & Initiatives ----
 
   listFeed(params?: { pulse_id?: string; state?: string; limit?: number }): Promise<PulseFeedResponse> {
-    const query = new URLSearchParams();
-    if (params?.pulse_id) query.set('pulse_id', params.pulse_id);
-    if (params?.state) query.set('state', params.state);
-    if (typeof params?.limit === 'number') query.set('limit', String(params.limit));
-    const qs = query.toString();
+    const qs = buildQueryString({
+      pulse_id: params?.pulse_id,
+      state: params?.state,
+      limit: typeof params?.limit === 'number' ? params.limit : undefined,
+    });
     return this.requestJson<PulseFeedResponse>(`/v1/pulses/feed${qs ? `?${qs}` : ''}`);
   }
 
@@ -491,10 +500,10 @@ export class OrinMobileClient {
   // ---- Objectives ----
 
   async listObjectives(params?: { pulse_id?: string; status?: string }): Promise<readonly PulseObjective[]> {
-    const query = new URLSearchParams();
-    if (params?.pulse_id) query.set('pulse_id', params.pulse_id);
-    if (params?.status) query.set('status', params.status);
-    const qs = query.toString();
+    const qs = buildQueryString({
+      pulse_id: params?.pulse_id,
+      status: params?.status,
+    });
     const res = await this.requestJson<{ items: readonly PulseObjective[] }>(
       `/v1/pulses/objectives${qs ? `?${qs}` : ''}`,
     );
@@ -553,11 +562,12 @@ export class OrinMobileClient {
     conversationId: string,
     options: { after?: number | string; signal?: AbortSignal } = {},
   ): Promise<Response> {
-    const query = new URLSearchParams();
-    if (options.after !== undefined && options.after !== null && String(options.after) !== '') {
-      query.set('after', String(options.after));
-    }
-    const qs = query.toString();
+    const qs = buildQueryString({
+      after:
+        options.after !== undefined && options.after !== null && String(options.after) !== ''
+          ? String(options.after)
+          : undefined,
+    });
     const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events${qs ? `?${qs}` : ''}`;
 
     const openWithBearer = async (bearerOverride?: string | null): Promise<Response> => {
@@ -592,6 +602,116 @@ export class OrinMobileClient {
     }
 
     return response;
+  }
+
+  /**
+   * Streams conversation SSE frames progressively.
+   * On React Native (Android/iOS/Hermes) uses `XMLHttpRequest` incremental progress so
+   * SSE frames arrive immediately and the connection closes as soon as `onFrame` returns `true`.
+   * Falls back to `openConversationEvents()` when a custom `fetchImpl` is injected (tests/web).
+   */
+  async streamConversationEvents(
+    conversationId: string,
+    options: {
+      after?: number | string | null;
+      signal?: AbortSignal;
+      onFrame: (frame: SseFrame) => boolean | void;
+    },
+  ): Promise<void> {
+    const qs = buildQueryString({
+      after:
+        options.after !== undefined && options.after !== null && String(options.after) !== ''
+          ? String(options.after)
+          : undefined,
+    });
+    const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events${qs ? `?${qs}` : ''}`;
+
+    const hasXhr =
+      !this.hasCustomFetch &&
+      typeof (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest === 'function';
+
+    if (hasXhr) {
+      const runWithBearer = async (bearerOverride?: string | null): Promise<void> => {
+        const token = bearerOverride !== undefined ? bearerOverride : await this.resolveBearerToken();
+        const headers: Record<string, string> = {
+          Accept: 'text/event-stream',
+        };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        await streamSseOverXhr({
+          url: this.url(path),
+          headers,
+          signal: options.signal,
+          onFrame: options.onFrame,
+        });
+      };
+
+      try {
+        await runWithBearer();
+      } catch (err) {
+        if (err instanceof XhrHttpError && err.status === 401 && this.authKind === 'device') {
+          const refreshed = await this.refreshDeviceTokens();
+          await runWithBearer(refreshed.access_token);
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
+    const response = await this.openConversationEvents(conversationId, {
+      after: options.after ?? undefined,
+      signal: options.signal,
+    });
+    if (options.signal?.aborted) return;
+
+    const parser = new SseFrameParser();
+    const streamable = response as Response & {
+      body?: {
+        getReader?: () => {
+          read(): Promise<{ value?: Uint8Array; done: boolean }>;
+          cancel?: () => Promise<void>;
+        };
+      } | null;
+    };
+
+    if (streamable.body && typeof streamable.body.getReader === 'function') {
+      const reader = streamable.body.getReader();
+      const DecoderCtor = (
+        globalThis as unknown as {
+          TextDecoder?: new () => { decode(input: Uint8Array, opts?: { stream?: boolean }): string };
+        }
+      ).TextDecoder;
+      const decoder = DecoderCtor ? new DecoderCtor() : null;
+
+      try {
+        while (!options.signal?.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) {
+            const text = decoder
+              ? decoder.decode(value, { stream: true })
+              : String.fromCharCode(...Array.from(value));
+            for (const frame of parser.feed(text)) {
+              if (options.onFrame(frame) === true) {
+                await reader.cancel?.().catch(() => undefined);
+                return;
+              }
+            }
+          }
+        }
+      } finally {
+        await reader.cancel?.().catch(() => undefined);
+      }
+    } else if (typeof response.text === 'function') {
+      const text = await response.text();
+      for (const frame of parser.feed(text)) {
+        if (options.onFrame(frame) === true) {
+          break;
+        }
+      }
+    }
   }
 
   // ---- Stream Tickets, Push & Presence ----

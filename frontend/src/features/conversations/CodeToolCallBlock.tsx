@@ -217,15 +217,15 @@ export function CodeToolCallBlock({
 
   return (
     <div
-      className="code-tool-call-block my-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)]/70 text-[var(--text-primary)] overflow-hidden"
+      className="code-tool-call-block my-0.5 text-[var(--orin-text-secondary)] overflow-hidden"
       data-testid="code-tool-call-block"
       data-tool-name={toolName}
       data-tool-group={toolGroup}
       data-status={visualStatus}
     >
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 font-mono text-[13px] ${
-          hasDiffHunks ? 'cursor-pointer select-none hover:bg-[var(--surface-hover)]/60' : ''
+        className={`code-tool-call-block__header flex flex-wrap items-center justify-between gap-2 px-2 py-1 text-[13px] ${
+          hasDiffHunks ? 'cursor-pointer select-none' : ''
         }`}
         onClick={hasDiffHunks ? () => setDiffOpen((prev) => !prev) : undefined}
         role={hasDiffHunks ? 'button' : undefined}

@@ -3,9 +3,18 @@ import { translate, type UiLocale } from '../../i18n'
 const DEFAULT_GAP_MINUTES = 30
 const MS_PER_MINUTE = 60_000
 
+const HAS_TZ_SUFFIX_RE = /(?:[zZ]|[+-]\d{2}:?\d{2})$/
+const NAIVE_ISO_DT_RE = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/
+
 function parseValidDate(iso: string | null | undefined): Date | null {
   if (!iso || typeof iso !== 'string') return null
-  const parsed = new Date(iso)
+  const trimmed = iso.trim()
+  if (!trimmed) return null
+  const normalized =
+    NAIVE_ISO_DT_RE.test(trimmed) && !HAS_TZ_SUFFIX_RE.test(trimmed)
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed
+  const parsed = new Date(normalized)
   if (Number.isNaN(parsed.getTime())) return null
   return parsed
 }

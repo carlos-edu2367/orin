@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system';
+import { parseUrlParts } from '../utils/url';
 import type { MobileCompatibilityResponse } from './types';
 
 export interface ParsedSemver {
@@ -66,12 +67,14 @@ export interface UpdateEvaluation {
 }
 
 function isValidHttpsUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
-  } catch {
-    return false;
-  }
+  const parsed = parseUrlParts(raw);
+  if (!parsed) return false;
+  return (
+    parsed.protocol === 'https:' &&
+    Boolean(parsed.hostname) &&
+    !parsed.username &&
+    !parsed.password
+  );
 }
 
 /**

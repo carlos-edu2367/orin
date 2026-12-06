@@ -58,9 +58,13 @@
   background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
 }
 
+.pulse-selector-bar__pill:focus {
+  outline: none;
+}
+
 .pulse-selector-bar__pill:focus-visible {
   outline: none;
-  box-shadow: var(--orin-focus-ring);
+  box-shadow: inset 0 0 0 1.5px var(--orin-accent);
 }
 
 .pulse-selector-bar__pill--active {
@@ -339,9 +343,13 @@
   cursor: pointer;
 }
 
+.pulse-feed__filter-pill:focus {
+  outline: none;
+}
+
 .pulse-feed__filter-pill:focus-visible {
   outline: none;
-  box-shadow: var(--orin-focus-ring);
+  box-shadow: inset 0 0 0 1.5px var(--orin-accent);
 }
 
 .pulse-feed__filter-pill--active {
@@ -359,7 +367,7 @@
 .pulse-feed__list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
 }
 
 .pulse-feed__empty {
@@ -372,15 +380,26 @@
 .pulse-feed__load-more-wrap {
   display: flex;
   justify-content: center;
-  padding-top: 4px;
+  padding-top: 8px;
 }
 
 .pulse-initiative-card {
   position: relative;
-  padding: 18px 20px;
+  padding: 16px 4px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--orin-border-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.pulse-initiative-card:last-child {
+  border-bottom: 0;
 }
 
 .pulse-initiative-card__header {
@@ -467,13 +486,14 @@
 }
 
 .pulse-initiative-card__why-now {
-  padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-border-subtle);
-  background: var(--orin-surface-translucent);
+  padding: 2px 0 2px 12px;
+  border-radius: 0;
+  border: none;
+  border-left: 2px solid var(--orin-border-subtle);
+  background: transparent;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .pulse-initiative-card__why-now-label {

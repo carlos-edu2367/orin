@@ -23,6 +23,7 @@ import type {
   PulseInstance,
 } from '../api/types';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
+import { MarkdownText } from '../components/MarkdownText';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
 import { UpdateBannerCard } from '../components/UpdateBannerCard';
 import { useI18n } from '../i18n';
@@ -111,7 +112,15 @@ function SwipeableInitiativeCard({
           accessibilityRole="button"
           accessibilityLabel={initiative.title}
         >
-          <LiquidGlassCard radius={tokens.radii.card} elevated contentStyle={styles.cardContent}>
+          <View
+            style={[
+              styles.cardContent,
+              {
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: tokens.colors.divider,
+              },
+            ]}
+          >
             <View style={styles.cardHeaderRow}>
               <Text
                 style={[
@@ -136,21 +145,13 @@ function SwipeableInitiativeCard({
             <Text
               style={[
                 styles.cardTitle,
-                { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.lg },
+                { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.md },
               ]}
             >
               {initiative.title}
             </Text>
 
-            <Text
-              numberOfLines={3}
-              style={[
-                styles.cardSummary,
-                { color: tokens.colors.textSecondary, fontSize: tokens.typography.size.sm },
-              ]}
-            >
-              {initiative.summary_markdown}
-            </Text>
+            <MarkdownText content={initiative.summary_markdown} />
 
             {initiative.tainted ? (
               <View
@@ -226,7 +227,7 @@ function SwipeableInitiativeCard({
                 </Text>
               </Pressable>
             </View>
-          </LiquidGlassCard>
+          </View>
         </Pressable>
       </Animated.View>
     </GestureDetector>
@@ -552,11 +553,12 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   cardMotionWrap: {
-    marginBottom: 14,
+    marginBottom: 4,
   },
   cardContent: {
-    padding: 18,
-    gap: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 2,
+    gap: 8,
   },
   cardHeaderRow: {
     flexDirection: 'row',

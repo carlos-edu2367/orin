@@ -196,7 +196,7 @@ export function PulseInitiativeCard({
       animate={{ opacity: 1, y: 0 }}
       exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
       transition={motionTransition(ORIN_SPRING_SNAPPY, reduceMotion)}
-      className={`orin-glass-card pulse-initiative-card${className ? ` ${className}` : ''}`}
+      className={`pulse-initiative-card${className ? ` ${className}` : ''}`}
       data-testid={`pulse-initiative-card-${initiative.initiative_id}`}
     >
       <header className="pulse-initiative-card__header">

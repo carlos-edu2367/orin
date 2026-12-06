@@ -510,7 +510,7 @@ function CodeToolBatch({
 
   return (
     <div
-      className="code-tool-batch my-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)]/60 px-3 py-1.5 text-[12px] text-[var(--text-primary)]"
+      className="code-tool-batch my-0.5 text-[13px] text-[var(--orin-text-secondary)]"
       data-testid="code-tool-batch"
       data-tool-group={batchToolGroup}
       data-running={runningEvent ? 'true' : 'false'}
@@ -520,7 +520,7 @@ function CodeToolBatch({
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
         data-testid="code-tool-batch-toggle"
-        className="flex w-full items-center justify-between gap-2 text-left font-mono text-[12px]"
+        className="code-tool-batch__toggle flex w-full items-center justify-between gap-2 text-left text-[13px]"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span className={`text-[11px] leading-none ${dotClass}`} aria-hidden="true">
@@ -547,7 +547,7 @@ function CodeToolBatch({
         </span>
       </button>
       {expanded && (
-        <div className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+        <div className="code-tool-batch__items space-y-0.5">
           {events.map((event) => (
             <CodeToolCallBlock
               key={event.originEventId ?? event.eventId}
@@ -605,7 +605,7 @@ function SubagentTaskContainer({
 
   return (
     <div
-      className="subagent-task-group my-1.5 ml-3 rounded-r-lg border-l-2 border-[var(--accent-primary)]/40 bg-[var(--surface-raised)]/40 pl-3 pr-2 py-1.5"
+      className="subagent-task-group my-1 ml-2 pl-3 pr-2 py-1"
       data-testid="subagent-task-group"
       data-agent-id={agentId}
       data-agent-name={agentName}
@@ -616,7 +616,7 @@ function SubagentTaskContainer({
         onClick={() => setExpanded((prev) => !prev)}
         aria-expanded={expanded}
         data-testid="subagent-task-toggle"
-        className="flex w-full items-center justify-between gap-2 text-left font-mono text-[12px]"
+        className="flex w-full items-center justify-between gap-2 text-left text-[12.5px]"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span
@@ -683,11 +683,11 @@ function ParallelSubagentsGroup({
 }) {
   return (
     <div
-      className="parallel-subagents-group my-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)]/30 p-2"
+      className="parallel-subagents-group my-1.5 pl-2.5 py-1"
       data-testid="parallel-subagents-group"
       data-count={count}
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2 px-1 font-mono text-[11px] text-[var(--text-secondary)]">
+      <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[12px] text-[var(--orin-text-secondary)]">
         <div className="flex items-center gap-1.5">
           <span
             className={`inline-block text-[10px] ${running ? 'text-amber-400 animate-pulse' : 'text-emerald-400'}`}

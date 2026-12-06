@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Modal, StatusBar, StyleSheet, View } from 'react-native';
+import { AppState, Linking, Modal, StatusBar, StyleSheet, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -10,7 +10,8 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import appConfig from '../app.json';
 import { LiveVoiceSocket } from './api/liveVoiceSocket';
 import type { SseFrame } from './api/mobileStreamClient';
 import type {
@@ -19,6 +20,7 @@ import type {
   PulseInstance,
 } from './api/types';
 import { FloatingBottomDock, type MobileTabId } from './components/FloatingBottomDock';
+import { UpdateBannerCard } from './components/UpdateBannerCard';
 import { I18nProvider, useI18n } from './i18n';
 import { PushNotificationService } from './push/PushNotificationService';
 import { AccountSwitcherSheet } from './screens/AccountSwitcherSheet';
@@ -34,7 +36,10 @@ import { AccountsProvider, useAccounts } from './state/AccountsContext';
 import type { PushMode, PushUrgencyPolicy } from './storage/types';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 
-const CURRENT_APK_VERSION = '1.0.3';
+const CURRENT_APK_VERSION =
+  typeof appConfig?.expo?.version === 'string' && appConfig.expo.version.trim()
+    ? appConfig.expo.version.trim()
+    : '1.0.4';
 
 type ActiveSheet = 'none' | 'studio' | 'objectives' | 'discord' | 'accounts';
 
@@ -93,6 +98,7 @@ interface PulseShellProps {
 export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): React.ReactElement {
   const { resolvedScheme, tokens } = useTheme();
   const { t, setLocale } = useI18n();
+  const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
   const {
     accounts,
@@ -301,7 +307,23 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     queryKey: ['mobile-compat', activeAccountKey],
     enabled: Boolean(activeClient && activeAccountKey),
     queryFn: () => activeClient!.getCompatibility(),
+    staleTime: 60_000,
+    refetchOnReconnect: true,
   });
+
+  // Re-check APK update compatibility and active conversation whenever app returns to foreground.
+  useEffect(() => {
+    if (!activeAccountKey || typeof AppState?.addEventListener !== 'function') return undefined;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void queryClient.invalidateQueries({ queryKey: ['mobile-compat', activeAccountKey] });
+        void queryClient.invalidateQueries({ queryKey: ['pulse-conversation', activeAccountKey] });
+      }
+    });
+    return () => {
+      sub?.remove?.();
+    };
+  }, [activeAccountKey, queryClient]);
 
   const activeConversationId =
     activePulse.primary_conversation_id ?? ensuredConvByPulse[activePulse.pulse_id] ?? null;
@@ -452,6 +474,21 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     <View style={[styles.shell, { backgroundColor: tokens.colors.background }]}>
       <StatusBar barStyle={resolvedScheme === 'dark' ? 'light-content' : 'dark-content'} />
 
+      {compatQuery.data ? (
+        <View
+          style={[
+            styles.globalUpdateWrap,
+            { paddingTop: Math.max(insets.top + 6, 12) },
+          ]}
+        >
+          <UpdateBannerCard
+            testID="global-update-banner"
+            currentVersion={CURRENT_APK_VERSION}
+            compatibility={compatQuery.data}
+          />
+        </View>
+      ) : null}
+
       <Animated.View style={[styles.body, animatedBodyStyle]}>
         {activeTab === 'feed' ? (
           <PulseFeedScreen
@@ -460,7 +497,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
             client={activeClient}
             userName={activeAccount.displayName}
             currentVersion={CURRENT_APK_VERSION}
-            compatibility={compatQuery.data ?? null}
+            compatibility={null}
             onDecisionCompleted={() => {
               void feedQuery.refetch();
             }}
@@ -682,6 +719,9 @@ const styles = StyleSheet.create({
   },
   shell: {
     flex: 1,
+  },
+  globalUpdateWrap: {
+    paddingHorizontal: 14,
   },
   body: {
     flex: 1,

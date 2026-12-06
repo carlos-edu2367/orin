@@ -2,7 +2,7 @@
   "expo": {
     "name": "Orin Pulse",
     "slug": "orin-pulse",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "orientation": "portrait",
     "scheme": "orin",
     "icon": "./assets/icon.png",
@@ -19,12 +19,12 @@
     },
     "android": {
       "package": "dev.orin.pulse",
-      "versionCode": 10003,
+      "versionCode": 10004,
       "icon": "./assets/icon.png",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/notification-icon.png",
-        "backgroundColor": "#101014"
+        "backgroundColor": "#00000000"
       },
       "permissions": [
         "INTERNET",
@@ -33,7 +33,8 @@
         "POST_NOTIFICATIONS",
         "VIBRATE",
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_DATA_SYNC"
+        "FOREGROUND_SERVICE_DATA_SYNC",
+        "REQUEST_INSTALL_PACKAGES"
       ],
       "intentFilters": [
         {

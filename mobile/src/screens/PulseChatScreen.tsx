@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -33,11 +33,13 @@ import type {
 } from '../api/types';
 import { LinkedContextCard, type LinkedContextItem } from '../components/LinkedContextCard';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
+import { MarkdownText } from '../components/MarkdownText';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
 import { resolvePulseAvatarVisual } from '../components/pulseAvatarPaths';
 import { useI18n, type SupportedLocale } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
 import { isInternalSystemMessage } from '../utils/internalMessages';
+import { parseUtcAwareDate } from '../utils/url';
 
 const LONG_MESSAGE_THRESHOLD = 420;
 
@@ -77,9 +79,8 @@ export function formatChatTimestampDivider(
   t: (key: string) => string,
   now: Date = new Date(),
 ): string | null {
-  if (!iso) return null;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return null;
+  const parsed = parseUtcAwareDate(iso);
+  if (!parsed) return null;
 
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfMsgDay = new Date(
@@ -163,6 +164,135 @@ function extractFrameEventType(frame: SseFrame): string {
 }
 
 const ACTIVE_TURN_STATES = new Set(['running', 'queued', 'starting', 'streaming']);
+const TERMINAL_TURN_STATES = new Set(['completed', 'failed', 'cancelled']);
+const TERMINAL_SSE_EVENTS = new Set([
+  'turn.completed',
+  'assistant.completed',
+  'assistant.segments_finalized',
+  'message.completed',
+  'turn.failed',
+  'turn.cancelled',
+  'code_mode.completed',
+  'code_mode.blocked',
+]);
+const STREAM_FLUSH_INTERVAL_MS = 50;
+const STREAM_STALL_POLL_MS = 4000;
+
+interface MemoMessageRowProps {
+  readonly item: ConversationMessage;
+  readonly msgKey: string;
+  readonly dividerLabel: string | null;
+  readonly isLongAssistant: boolean;
+  readonly isExpanded: boolean;
+  readonly displayText: string;
+  readonly linkedContext: LinkedContextItem | null;
+  readonly isStreamingMsg: boolean;
+  readonly animateEntry: boolean;
+  readonly showMoreLabel: string;
+  readonly showLessLabel: string;
+  readonly onToggleExpand: (key: string) => void;
+  readonly onOpenLinkedContext?: (item: LinkedContextItem) => void;
+}
+
+const MemoMessageRow = memo(function MemoMessageRow({
+  item,
+  msgKey,
+  dividerLabel,
+  isLongAssistant,
+  isExpanded,
+  displayText,
+  linkedContext,
+  isStreamingMsg,
+  animateEntry,
+  showMoreLabel,
+  showLessLabel,
+  onToggleExpand,
+  onOpenLinkedContext,
+}: MemoMessageRowProps): React.ReactElement {
+  const { tokens } = useTheme();
+  const isUser = item.role === 'user';
+
+  return (
+    <AnimatedMessageRow animate={animateEntry}>
+      <View style={styles.messageGroup}>
+        {dividerLabel ? (
+          <View style={styles.dividerRow}>
+            <Text
+              testID="chat-timestamp-divider"
+              style={[
+                styles.dividerText,
+                {
+                  color: tokens.colors.textMuted,
+                  fontSize: tokens.typography.size.xs,
+                },
+              ]}
+            >
+              {dividerLabel}
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowPulse]}>
+          <View
+            testID={isUser ? 'chat-bubble-user' : 'chat-bubble-pulse'}
+            style={[
+              isUser ? styles.bubbleUser : styles.bubblePulseEditorial,
+              isUser
+                ? {
+                    borderRadius: tokens.radii.bubble,
+                    borderBottomRightRadius: 8,
+                    backgroundColor: tokens.colors.userBubble,
+                    borderColor: tokens.colors.glassBorder,
+                  }
+                : {
+                    borderLeftColor: isStreamingMsg ? tokens.colors.accent : 'transparent',
+                  },
+            ]}
+          >
+            {isUser ? (
+              <Text
+                style={[
+                  styles.bubbleText,
+                  {
+                    color: tokens.colors.userBubbleText,
+                    fontSize: tokens.typography.size.md,
+                    lineHeight: tokens.typography.lineHeight.md,
+                  },
+                ]}
+              >
+                {displayText}
+              </Text>
+            ) : (
+              <MarkdownText
+                content={displayText}
+                textColor={tokens.colors.pulseBubbleText}
+                fontSize={tokens.typography.size.md}
+                lineHeight={tokens.typography.lineHeight.md}
+              />
+            )}
+
+            {isLongAssistant ? (
+              <Pressable
+                testID="chat-show-more-button"
+                accessibilityRole="button"
+                onPress={() => onToggleExpand(msgKey)}
+                style={styles.showMoreButton}
+              >
+                <Text style={[styles.showMoreText, { color: tokens.colors.accent }]}>
+                  {isExpanded ? showLessLabel : showMoreLabel}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {linkedContext ? (
+              <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
+            ) : null}
+          </View>
+        </View>
+      </View>
+    </AnimatedMessageRow>
+  );
+});
 
 function AnimatedMessageRow({
   children,
@@ -374,14 +504,28 @@ export function PulseChatScreen({
 
   const listRef = useRef<FlatList<ConversationMessage> | null>(null);
   const isPinnedToBottomRef = useRef(true);
+  const isUserDraggingRef = useRef(false);
+  const showJumpToBottomRef = useRef(false);
   const hasInitialScrolledRef = useRef(false);
+  const lastAutoScrollAtRef = useRef(0);
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeStreamConvRef = useRef<string | null>(null);
+  const activeStreamTurnRef = useRef<string | null>(null);
+  const lastStreamEventAtRef = useRef<number>(0);
+  const pendingStreamReplyRef = useRef<string | null>(null);
+  const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activityCursorRef = useRef<string | null>(activityCursor);
   activityCursorRef.current = activityCursor;
   const localMsgSeqRef = useRef(0);
   const onTurnCompletedRef = useRef(onTurnCompleted);
   onTurnCompletedRef.current = onTurnCompleted;
+
+  const updateJumpToBottom = useCallback((visible: boolean) => {
+    if (showJumpToBottomRef.current === visible) return;
+    showJumpToBottomRef.current = visible;
+    setShowJumpToBottom(visible);
+  }, []);
 
   const scrollToBottom = useCallback((animated: boolean) => {
     const list = listRef.current;
@@ -399,14 +543,24 @@ export function PulseChatScreen({
     }
   }, [initialDraft]);
 
+  const clearStreamFlushTimer = useCallback(() => {
+    if (streamFlushTimerRef.current !== null) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+  }, []);
+
   const stopActiveStream = useCallback(() => {
+    clearStreamFlushTimer();
+    pendingStreamReplyRef.current = null;
     if (streamAbortRef.current) {
       streamAbortRef.current.abort();
       streamAbortRef.current = null;
     }
     activeStreamConvRef.current = null;
+    activeStreamTurnRef.current = null;
     setIsStreaming(false);
-  }, []);
+  }, [clearStreamFlushTimer]);
 
   // Abort active SSE stream and reset transient chat state on unmount or conversation/pulse switch.
   useEffect(() => {
@@ -414,20 +568,26 @@ export function PulseChatScreen({
     setStreamingReply(null);
     setDrawerOpen(false);
     setAttachOpen(false);
-    setShowJumpToBottom(false);
+    updateJumpToBottom(false);
     isPinnedToBottomRef.current = true;
+    isUserDraggingRef.current = false;
     hasInitialScrolledRef.current = false;
+    seenMsgIdsRef.current = new Set();
     return () => {
       stopActiveStream();
     };
-  }, [activePulse.pulse_id, conversationId, stopActiveStream]);
+  }, [activePulse.pulse_id, conversationId, stopActiveStream, updateJumpToBottom]);
 
   const startConversationStream = useCallback(
     async (
       targetConversationId: string,
       options?: { readonly expectedTurnId?: string | null; readonly after?: string | null },
     ) => {
-      if (!client || typeof client.openConversationEvents !== 'function') {
+      if (
+        !client ||
+        (typeof client.streamConversationEvents !== 'function' &&
+          typeof client.openConversationEvents !== 'function')
+      ) {
         return;
       }
 
@@ -435,15 +595,35 @@ export function PulseChatScreen({
       const controller = new AbortController();
       streamAbortRef.current = controller;
       activeStreamConvRef.current = targetConversationId;
+      const expectedTurnId = options?.expectedTurnId?.trim() || null;
+      activeStreamTurnRef.current = expectedTurnId;
+      lastStreamEventAtRef.current = Date.now();
       setIsStreaming(true);
       setStreamingReply('');
 
-      const expectedTurnId = options?.expectedTurnId?.trim() || null;
       const afterCursor = options?.after ?? activityCursorRef.current ?? undefined;
       let accumulated = '';
       let turnFinished = false;
 
+      const scheduleFlush = (nextText: string, immediate = false) => {
+        pendingStreamReplyRef.current = nextText;
+        if (immediate) {
+          clearStreamFlushTimer();
+          setStreamingReply(nextText);
+          return;
+        }
+        if (streamFlushTimerRef.current === null) {
+          streamFlushTimerRef.current = setTimeout(() => {
+            streamFlushTimerRef.current = null;
+            if (pendingStreamReplyRef.current !== null && !controller.signal.aborted) {
+              setStreamingReply(pendingStreamReplyRef.current);
+            }
+          }, STREAM_FLUSH_INTERVAL_MS);
+        }
+      };
+
       const handleFrame = (frame: SseFrame): boolean => {
+        lastStreamEventAtRef.current = Date.now();
         const eventType = extractFrameEventType(frame);
         const payload = extractFramePayload(frame);
         const frameTurnId = extractFrameTurnId(frame, payload);
@@ -470,7 +650,7 @@ export function PulseChatScreen({
                   : '';
           if (chunk) {
             accumulated += chunk;
-            setStreamingReply(accumulated);
+            scheduleFlush(accumulated, false);
           }
           return false;
         }
@@ -484,28 +664,26 @@ export function PulseChatScreen({
                 : null;
           if (full !== null) {
             accumulated = full;
-            setStreamingReply(full);
+            scheduleFlush(full, true);
           }
           return false;
         }
 
-        if (
-          eventType === 'turn.completed' ||
-          eventType === 'message.completed' ||
-          eventType === 'turn.failed' ||
-          eventType === 'turn.cancelled'
-        ) {
+        if (TERMINAL_SSE_EVENTS.has(eventType)) {
           const finalText =
             typeof payload.content === 'string'
               ? payload.content
               : typeof payload.text === 'string'
                 ? payload.text
                 : null;
-          if (finalText && !accumulated) {
+          if (finalText && (!accumulated || finalText.length >= accumulated.length)) {
             accumulated = finalText;
-            setStreamingReply(finalText);
+            scheduleFlush(finalText, true);
+          } else if (accumulated) {
+            scheduleFlush(accumulated, true);
           }
           turnFinished = true;
+          setIsStreaming(false);
           return true;
         }
 
@@ -513,58 +691,71 @@ export function PulseChatScreen({
       };
 
       try {
-        const response = await client.openConversationEvents(targetConversationId, {
-          after: afterCursor,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
+        if (typeof client.streamConversationEvents === 'function') {
+          await client.streamConversationEvents(targetConversationId, {
+            after: afterCursor,
+            signal: controller.signal,
+            onFrame: handleFrame,
+          });
+        } else {
+          const response = await client.openConversationEvents(targetConversationId, {
+            after: afterCursor,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
 
-        const parser = new SseFrameParser();
-        const streamable = response as Response & {
-          body?: {
-            getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> };
-          } | null;
-        };
+          const parser = new SseFrameParser();
+          const streamable = response as Response & {
+            body?: {
+              getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> };
+            } | null;
+          };
 
-        if (streamable.body && typeof streamable.body.getReader === 'function') {
-          const reader = streamable.body.getReader();
-          const DecoderCtor = (
-            globalThis as unknown as {
-              TextDecoder?: new () => {
-                decode(input: Uint8Array, opts?: { stream?: boolean }): string;
-              };
-            }
-          ).TextDecoder;
-          const decoder = DecoderCtor ? new DecoderCtor() : null;
+          if (streamable.body && typeof streamable.body.getReader === 'function') {
+            const reader = streamable.body.getReader();
+            const DecoderCtor = (
+              globalThis as unknown as {
+                TextDecoder?: new () => {
+                  decode(input: Uint8Array, opts?: { stream?: boolean }): string;
+                };
+              }
+            ).TextDecoder;
+            const decoder = DecoderCtor ? new DecoderCtor() : null;
 
-          while (!controller.signal.aborted && !turnFinished) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            if (value) {
-              const text = decoder
-                ? decoder.decode(value, { stream: true })
-                : String.fromCharCode(...Array.from(value));
-              for (const frame of parser.feed(text)) {
-                if (handleFrame(frame)) {
-                  break;
+            while (!controller.signal.aborted && !turnFinished) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value) {
+                const text = decoder
+                  ? decoder.decode(value, { stream: true })
+                  : String.fromCharCode(...Array.from(value));
+                for (const frame of parser.feed(text)) {
+                  if (handleFrame(frame)) {
+                    break;
+                  }
                 }
               }
             }
-          }
-        } else if (typeof response.text === 'function') {
-          const text = await response.text();
-          for (const frame of parser.feed(text)) {
-            if (handleFrame(frame)) {
-              break;
+          } else if (typeof response.text === 'function') {
+            const text = await response.text();
+            for (const frame of parser.feed(text)) {
+              if (handleFrame(frame)) {
+                break;
+              }
             }
           }
         }
       } catch {
         // Ignore abort / transient stream disconnects; refetch reconciles persisted state.
       } finally {
+        clearStreamFlushTimer();
+        if (pendingStreamReplyRef.current !== null && !controller.signal.aborted) {
+          setStreamingReply(pendingStreamReplyRef.current);
+        }
         if (streamAbortRef.current === controller) {
           streamAbortRef.current = null;
           activeStreamConvRef.current = null;
+          activeStreamTurnRef.current = null;
         }
         if (!controller.signal.aborted) {
           setIsStreaming(false);
@@ -572,7 +763,7 @@ export function PulseChatScreen({
         }
       }
     },
-    [client, stopActiveStream],
+    [clearStreamFlushTimer, client, stopActiveStream],
   );
 
   // If the loaded conversation already has an active running/queued turn, attach to its SSE stream.
@@ -599,6 +790,70 @@ export function PulseChatScreen({
       });
     }
   }, [activeRunningTurn, client, conversationId, startConversationStream]);
+
+  // Reconcile stuck typing/streaming state when persisted turns/messages show the tracked turn settled.
+  useEffect(() => {
+    if (!isStreaming) return;
+    const trackedTurnId = activeStreamTurnRef.current;
+    if (trackedTurnId) {
+      const matchedTurn = turns.find((turn) => turn.turn_id === trackedTurnId);
+      const turnState = matchedTurn?.state ?? matchedTurn?.status;
+      if (typeof turnState === 'string' && TERMINAL_TURN_STATES.has(turnState)) {
+        stopActiveStream();
+        if (conversationId) {
+          onTurnCompletedRef.current?.(conversationId);
+        }
+        return;
+      }
+      const hasCompletedAssistantForTurn = messages.some(
+        (msg) =>
+          msg.role === 'assistant' &&
+          msg.turn_id === trackedTurnId &&
+          msg.content.trim().length > 0 &&
+          (msg.status === 'completed' || msg.status === undefined),
+      );
+      if (hasCompletedAssistantForTurn) {
+        stopActiveStream();
+        if (conversationId) {
+          onTurnCompletedRef.current?.(conversationId);
+        }
+      }
+    }
+  }, [conversationId, isStreaming, messages, stopActiveStream, turns]);
+
+  // Safety stall-watcher: if SSE misses the terminal event (e.g. proxy drop), poll persisted conversation state.
+  useEffect(() => {
+    if (!isStreaming || !client || !conversationId || typeof client.getConversation !== 'function') {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      if (Date.now() - lastStreamEventAtRef.current < STREAM_STALL_POLL_MS) {
+        return;
+      }
+      const trackedTurnId = activeStreamTurnRef.current;
+      void client
+        .getConversation(conversationId)
+        .then((record) => {
+          const recordTurns = record.turns ?? [];
+          const hasAnyRunning = recordTurns.some((turn) => {
+            const st = turn.state ?? turn.status;
+            return typeof st === 'string' && ACTIVE_TURN_STATES.has(st);
+          });
+          const trackedSettled = trackedTurnId
+            ? recordTurns.some((turn) => {
+                const st = turn.state ?? turn.status;
+                return turn.turn_id === trackedTurnId && typeof st === 'string' && TERMINAL_TURN_STATES.has(st);
+              })
+            : false;
+          if (trackedSettled || (!hasAnyRunning && recordTurns.length > 0)) {
+            stopActiveStream();
+            onTurnCompletedRef.current?.(conversationId);
+          }
+        })
+        .catch(() => undefined);
+    }, STREAM_STALL_POLL_MS);
+    return () => clearInterval(timer);
+  }, [client, conversationId, isStreaming, stopActiveStream]);
 
   // Prune optimistic entries once server messages include them (by id or content count).
   useEffect(() => {
@@ -692,35 +947,38 @@ export function PulseChatScreen({
     return combined;
   }, [isStreaming, messages, optimisticEntries, streamingReply]);
 
-  // Keep chat positioned at the newest message on initial load, switch, send, or streaming updates.
+  // Keep chat positioned at the newest message on initial load or when a new message arrives,
+  // without fighting user scrolling or firing competing animated scrolls on every token.
   useEffect(() => {
     if (visibleMessages.length === 0) return;
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
       scrollToBottom(false);
-      const rafId =
-        typeof requestAnimationFrame === 'function'
-          ? requestAnimationFrame(() => scrollToBottom(false))
-          : null;
-      return () => {
-        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-          cancelAnimationFrame(rafId);
-        }
-      };
+      return;
     }
-    if (isPinnedToBottomRef.current) {
-      scrollToBottom(true);
+    if (isPinnedToBottomRef.current && !isUserDraggingRef.current) {
+      scrollToBottom(false);
     }
-    return undefined;
-  }, [scrollToBottom, visibleMessages.length, streamingReply]);
+  }, [scrollToBottom, visibleMessages.length]);
 
-  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const distanceFromBottom =
-      contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    const pinned = distanceFromBottom <= 96;
-    isPinnedToBottomRef.current = pinned;
-    setShowJumpToBottom(!pinned && contentSize.height > layoutMeasurement.height + 140);
+  const handleListScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      const distanceFromBottom =
+        contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      const pinned = distanceFromBottom <= 96;
+      isPinnedToBottomRef.current = pinned;
+      updateJumpToBottom(!pinned && contentSize.height > layoutMeasurement.height + 140);
+    },
+    [updateJumpToBottom],
+  );
+
+  const handleScrollBeginDrag = useCallback(() => {
+    isUserDraggingRef.current = true;
+  }, []);
+
+  const handleScrollEndDrag = useCallback(() => {
+    isUserDraggingRef.current = false;
   }, []);
 
   const handleContentSizeChange = useCallback(() => {
@@ -728,18 +986,17 @@ export function PulseChatScreen({
     if (!hasInitialScrolledRef.current) {
       hasInitialScrolledRef.current = true;
       scrollToBottom(false);
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => scrollToBottom(false));
-      }
       return;
     }
-    if (isPinnedToBottomRef.current) {
-      scrollToBottom(false);
-    }
+    if (!isPinnedToBottomRef.current || isUserDraggingRef.current) return;
+    const now = Date.now();
+    if (now - lastAutoScrollAtRef.current < 80) return;
+    lastAutoScrollAtRef.current = now;
+    scrollToBottom(false);
   }, [scrollToBottom, visibleMessages.length]);
 
   const handleListLayout = useCallback(() => {
-    if (visibleMessages.length > 0 && isPinnedToBottomRef.current) {
+    if (visibleMessages.length > 0 && isPinnedToBottomRef.current && !isUserDraggingRef.current) {
       scrollToBottom(false);
     }
   }, [scrollToBottom, visibleMessages.length]);
@@ -761,7 +1018,7 @@ export function PulseChatScreen({
     ).length;
 
     isPinnedToBottomRef.current = true;
-    setShowJumpToBottom(false);
+    updateJumpToBottom(false);
 
     localMsgSeqRef.current += 1;
     const localMsg: ConversationMessage = {
@@ -807,131 +1064,103 @@ export function PulseChatScreen({
     }
   };
 
-  const toggleExpand = (key: string) => {
+  const toggleExpand = useCallback((key: string) => {
     setExpandedIds((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  }, []);
 
-  const resolveMessageTimestamp = (msg: ConversationMessage, index: number): string | null => {
-    if (msg.created_at) return msg.created_at;
-    if (msg.turn_id) {
-      return turnById.get(msg.turn_id)?.created_at ?? null;
-    }
-    if (msg.role === 'user') {
-      const nextMsg = visibleMessages[index + 1];
-      if (nextMsg?.turn_id) {
-        return turnById.get(nextMsg.turn_id)?.created_at ?? null;
+  const resolveMessageTimestamp = useCallback(
+    (msg: ConversationMessage, index: number): string | null => {
+      if (msg.created_at) return msg.created_at;
+      if (msg.turn_id) {
+        return turnById.get(msg.turn_id)?.created_at ?? null;
       }
-      if (nextMsg?.created_at) {
-        return nextMsg.created_at;
+      if (msg.role === 'user') {
+        const nextMsg = visibleMessages[index + 1];
+        if (nextMsg?.turn_id) {
+          return turnById.get(nextMsg.turn_id)?.created_at ?? null;
+        }
+        if (nextMsg?.created_at) {
+          return nextMsg.created_at;
+        }
       }
-    }
-    return null;
-  };
+      return null;
+    },
+    [turnById, visibleMessages],
+  );
 
-  const renderMessageItem = ({
-    item,
-    index,
-  }: {
-    item: ConversationMessage;
-    index: number;
-  }): React.ReactElement => {
-    const msgKey = item.message_id ?? item.id ?? `msg-${index}`;
-    const isUser = item.role === 'user';
-    const currentTs = resolveMessageTimestamp(item, index);
-    const prevTs = index > 0 ? resolveMessageTimestamp(visibleMessages[index - 1], index - 1) : null;
-    const showDivider =
-      Boolean(currentTs) &&
-      (index === 0 ||
-        !prevTs ||
-        Math.abs(new Date(currentTs as string).getTime() - new Date(prevTs).getTime()) >
-          25 * 60_000);
-    const dividerLabel = showDivider ? formatChatTimestampDivider(currentTs, locale, t) : null;
+  const showMoreLabel = t('chat.showMore');
+  const showLessLabel = t('chat.showLess');
 
-    const isLongAssistant = !isUser && item.content.length > LONG_MESSAGE_THRESHOLD;
-    const isExpanded = Boolean(expandedIds[msgKey]);
-    const displayText =
-      isLongAssistant && !isExpanded
-        ? `${item.content.slice(0, LONG_MESSAGE_THRESHOLD).trimEnd()}...`
-        : item.content;
+  const renderMessageItem = useCallback(
+    ({
+      item,
+      index,
+    }: {
+      item: ConversationMessage;
+      index: number;
+    }): React.ReactElement => {
+      const msgKey = item.message_id ?? item.id ?? `msg-${index}`;
+      const isUser = item.role === 'user';
+      const currentTs = resolveMessageTimestamp(item, index);
+      const prevTs =
+        index > 0 ? resolveMessageTimestamp(visibleMessages[index - 1], index - 1) : null;
+      const currentDate = parseUtcAwareDate(currentTs);
+      const prevDate = parseUtcAwareDate(prevTs);
+      const showDivider =
+        Boolean(currentDate) &&
+        (index === 0 ||
+          !prevDate ||
+          Math.abs(currentDate!.getTime() - prevDate.getTime()) > 25 * 60_000);
+      const dividerLabel = showDivider ? formatChatTimestampDivider(currentTs, locale, t) : null;
 
-    const linkedContext = extractLinkedContext(item);
-    const isStreamingMsg = item.message_id === 'streaming-assistant';
-    const shouldAnimateEntry =
-      index >= Math.max(0, visibleMessages.length - 6) ||
-      Boolean(item.message_id?.startsWith('local-'));
+      const isStreamingMsg = item.message_id === 'streaming-assistant';
+      const isLongAssistant = !isUser && !isStreamingMsg && item.content.length > LONG_MESSAGE_THRESHOLD;
+      const isExpanded = Boolean(expandedIds[msgKey]);
+      const displayText =
+        isLongAssistant && !isExpanded
+          ? `${item.content.slice(0, LONG_MESSAGE_THRESHOLD).trimEnd()}...`
+          : item.content;
 
-    return (
-      <AnimatedMessageRow animate={shouldAnimateEntry}>
-        <View style={styles.messageGroup}>
-          {dividerLabel ? (
-            <View style={styles.dividerRow}>
-              <Text
-                testID="chat-timestamp-divider"
-                style={[
-                  styles.dividerText,
-                  {
-                    color: tokens.colors.textMuted,
-                    fontSize: tokens.typography.size.xs,
-                  },
-                ]}
-              >
-                {dividerLabel}
-              </Text>
-            </View>
-          ) : null}
+      const linkedContext = extractLinkedContext(item);
+      const isNewEntry = !seenMsgIdsRef.current.has(msgKey);
+      if (isNewEntry) {
+        seenMsgIdsRef.current.add(msgKey);
+      }
+      const shouldAnimateEntry =
+        isNewEntry &&
+        (Boolean(item.message_id?.startsWith('local-')) ||
+          (hasInitialScrolledRef.current && index === visibleMessages.length - 1));
 
-          <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowPulse]}>
-            <View
-              testID={isUser ? 'chat-bubble-user' : 'chat-bubble-pulse'}
-              style={[
-                isUser ? styles.bubbleUser : styles.bubblePulseEditorial,
-                isUser
-                  ? {
-                      borderRadius: tokens.radii.bubble,
-                      borderBottomRightRadius: 8,
-                      backgroundColor: tokens.colors.userBubble,
-                      borderColor: tokens.colors.glassBorder,
-                    }
-                  : {
-                      borderLeftColor: isStreamingMsg ? tokens.colors.accent : 'transparent',
-                    },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.bubbleText,
-                  {
-                    color: isUser ? tokens.colors.userBubbleText : tokens.colors.pulseBubbleText,
-                    fontSize: tokens.typography.size.md,
-                    lineHeight: tokens.typography.lineHeight.md,
-                  },
-                ]}
-              >
-                {displayText}
-              </Text>
-
-              {isLongAssistant ? (
-                <Pressable
-                  testID="chat-show-more-button"
-                  accessibilityRole="button"
-                  onPress={() => toggleExpand(msgKey)}
-                  style={styles.showMoreButton}
-                >
-                  <Text style={[styles.showMoreText, { color: tokens.colors.accent }]}>
-                    {isExpanded ? t('chat.showLess') : t('chat.showMore')}
-                  </Text>
-                </Pressable>
-              ) : null}
-
-              {linkedContext ? (
-                <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
-              ) : null}
-            </View>
-          </View>
-        </View>
-      </AnimatedMessageRow>
-    );
-  };
+      return (
+        <MemoMessageRow
+          item={item}
+          msgKey={msgKey}
+          dividerLabel={dividerLabel}
+          isLongAssistant={isLongAssistant}
+          isExpanded={isExpanded}
+          displayText={displayText}
+          linkedContext={linkedContext}
+          isStreamingMsg={isStreamingMsg}
+          animateEntry={shouldAnimateEntry}
+          showMoreLabel={showMoreLabel}
+          showLessLabel={showLessLabel}
+          onToggleExpand={toggleExpand}
+          onOpenLinkedContext={onOpenLinkedContext}
+        />
+      );
+    },
+    [
+      expandedIds,
+      locale,
+      onOpenLinkedContext,
+      resolveMessageTimestamp,
+      showLessLabel,
+      showMoreLabel,
+      t,
+      toggleExpand,
+      visibleMessages,
+    ],
+  );
 
   return (
     <KeyboardAvoidingView
@@ -1041,7 +1270,11 @@ export function PulseChatScreen({
         onContentSizeChange={handleContentSizeChange}
         onLayout={handleListLayout}
         onScroll={handleListScroll}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollEnd={handleScrollEndDrag}
         scrollEventThrottle={64}
+        removeClippedSubviews={Platform.OS === 'android'}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text
@@ -1085,7 +1318,7 @@ export function PulseChatScreen({
           accessibilityRole="button"
           onPress={() => {
             isPinnedToBottomRef.current = true;
-            setShowJumpToBottom(false);
+            updateJumpToBottom(false);
             scrollToBottom(true);
           }}
           style={[

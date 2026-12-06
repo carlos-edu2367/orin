@@ -214,9 +214,10 @@ def _build_reflection_system_prompt(*, effective_language: str, deep: bool) -> s
             "Proactivity discipline (critical — anti-spam):",
             "- Default to silence: return {\"suggested_objectives\": [], \"proposals\": []} unless there is a CONCRETE, actionable, high-value opportunity right now.",
             "- Never send generic status recaps of routine completed chats.",
+            "- Never suggest or offer work that is ALREADY running in Currently Active Sessions or was just handled in Recent Conversations — if the user already has a session working on that topic or project, stay silent.",
             "- Never repeat topics already listed under Recently Sent Proactive Messages.",
             "- Return at most 1-2 highest-signal proposals, ranked best first.",
-            "- For every proposal, write `proactive_message`: a short (1-3 sentences), warm, natural message directly addressed to the user in the target language required by `<LanguagePolicy>`, referencing what you noticed and offering a concrete next step.",
+            "- For every proposal, write `proactive_message` as an ordinary, natural conversational chat message (1-3 short sentences, warm companion tone, zero report headers, zero markdown headings, zero card-like metadata lists) in the target language required by `<LanguagePolicy>`, referencing what you noticed and offering a concrete next step.",
             "- ALL user-facing fields (`title`, `summary_markdown`, `proactive_message`, `why_now`, and `suggested_objectives` `title`/`description`) MUST be written in the target language required by `<LanguagePolicy>`, never defaulting to English when the target language is different.",
             "",
             "Required JSON shape:",
@@ -321,6 +322,16 @@ def build_reflection_prompt(
             for proj in context.active_projects[:8]:
                 desc = f" — {proj['description']}" if proj.get("description") else ""
                 lines.append(f"- `{proj['name']}` (id: {proj['project_id']}){desc}")
+            lines.append("")
+
+        if context.active_sessions:
+            lines.append("## Currently Active Sessions (ALREADY IN PROGRESS — DO NOT DUPLICATE)")
+            for sess in context.active_sessions[:8]:
+                proj_label = f" [{sess['project_name']}]" if sess.get("project_name") else ""
+                snip = f" — working on: {sess['last_user_snippet']}" if sess.get("last_user_snippet") else ""
+                lines.append(
+                    f"- ({sess['mode']}/{sess['state']}){proj_label} `{sess['title']}`{snip}"
+                )
             lines.append("")
 
         if context.stalled_or_failed_sessions:
@@ -431,6 +442,11 @@ def _build_deterministic_system_proposals(
                     + (f" (atual: v{current})" if current else "")
                     + ". Abra o Orin Desktop em Configurações > Atualizações para atualizar."
                 )
+                proactive_msg = (
+                    f"Oi! A atualização **v{latest}** do Orin já está baixada e pronta por aqui — quando puder, é só reiniciar o app para aplicar."
+                    if prepared
+                    else f"Oi! Saiu uma nova versão do Orin (**v{latest}**). Quando tiver um tempinho, dá para atualizar em Configurações > Atualizações."
+                )
                 why_now = (
                     "Atualização já preparada em disco aguardando reinício."
                     if prepared
@@ -451,6 +467,11 @@ def _build_deterministic_system_proposals(
                     + (f" (current: v{current})" if current else "")
                     + ". Open Settings > Updates on your PC to install it."
                 )
+                proactive_msg = (
+                    f"Hey! Orin **v{latest}** is already downloaded and ready to install whenever you restart the app."
+                    if prepared
+                    else f"Hey! Orin **v{latest}** is out now — whenever you have a moment, you can grab it under Settings > Updates."
+                )
                 why_now = (
                     "Update is already prepared on disk waiting for restart."
                     if prepared
@@ -461,6 +482,7 @@ def _build_deterministic_system_proposals(
                     kind="discovery",
                     title=title,
                     summary_markdown=summary,
+                    proactive_message=proactive_msg,
                     why_now=why_now,
                     urgency="immediate" if prepared else "normal",
                     topic_tags=("system", "update", "orin"),
@@ -485,16 +507,19 @@ def _build_deterministic_system_proposals(
             if is_pt:
                 title = f"Tarefa aguardando sua resposta: {conv_title}"[:120]
                 summary = f"A conversa **{conv_title}** está esperando sua resposta ou aprovação há **{waiting_min} min**."
+                proactive_msg = f"Só te avisando: a sessão **{conv_title}** está parada esperando sua resposta há {waiting_min} min. Quer continuar de lá?"
                 why_now = f"Sessão pausada aguardando decisão humana há {waiting_min} minutos."
             else:
                 title = f"Task waiting for your input: {conv_title}"[:120]
                 summary = f"Conversation **{conv_title}** has been waiting for your input or approval for **{waiting_min} min**."
+                proactive_msg = f"Quick heads-up: **{conv_title}** has been waiting for your input for {waiting_min} min. Want to pick it up?"
                 why_now = f"Session paused awaiting user input for {waiting_min} minutes."
             proposals.append(
                 ReflectionProposal(
                     kind="blocked_followup",
                     title=title,
                     summary_markdown=summary,
+                    proactive_message=proactive_msg,
                     why_now=why_now,
                     urgency="normal",
                     project_id=delta.project_id,
@@ -560,14 +585,19 @@ def _build_deterministic_fallback_proposals(
     batch: ObservationBatch,
     *,
     effective_language: str,
+    active_conversation_ids: Sequence[str] = (),
 ) -> list[ReflectionProposal]:
     """Fallback Zero-LLM proposals for broken sessions/checks when no LLM provider is available."""
     is_pt = str(effective_language or "").strip().lower().startswith("pt")
+    active_conv_set = {str(cid) for cid in active_conversation_ids if cid}
     proposals: list[ReflectionProposal] = []
 
     for delta in batch.deltas:
         meta = delta.metadata or {}
         if delta.collector_name == "conversations" and delta.kind == "turn_failed":
+            conv_id = str(meta.get("conversation_id") or "").strip()
+            if conv_id and conv_id in active_conv_set:
+                continue
             conv_title = str(meta.get("conversation_title") or "Conversa").strip()[:100]
             turn_id = str(meta.get("turn_id") or "").strip()
             if is_pt:
@@ -1297,6 +1327,11 @@ class PulseEngine:
                         fallback_proposals = _build_deterministic_fallback_proposals(
                             batch,
                             effective_language=effective_language,
+                            active_conversation_ids=[
+                                str(s["conversation_id"])
+                                for s in context_snapshot.active_sessions
+                                if s.get("conversation_id")
+                            ],
                         )
                         if fallback_proposals:
                             deterministic_proposals = list(fallback_proposals)
@@ -1463,6 +1498,8 @@ class PulseEngine:
                         topic_weights=topic_weights,
                         now=utc_now,
                         active_code_project_ids=active_code_projects,
+                        active_sessions=context_snapshot.active_sessions,
+                        recent_sessions=context_snapshot.recent_conversations,
                         quota_constrained=quota_constrained,
                         pacing=active_pacing,
                         last_user_chat_at=context_snapshot.last_pulse_user_message_at,

@@ -219,7 +219,8 @@ function applyOrinReleaseGradle(buildGradle) {
 
 /**
  * Pure, idempotent AndroidManifest.xml transformation enforcing
- * `android:usesCleartextTraffic="false"` on `<application>`.
+ * `android:usesCleartextTraffic="false"` on `<application>` and ensuring
+ * `REQUEST_INSTALL_PACKAGES` permission is declared for verified APK self-updates.
  *
  * @param {Record<string, any>} androidManifest
  * @returns {Record<string, any>}
@@ -240,7 +241,34 @@ function applyOrinAndroidManifest(androidManifest) {
   }
   mainApplication.$['android:usesCleartextTraffic'] = 'false';
 
+  if (!Array.isArray(manifest['uses-permission'])) {
+    manifest['uses-permission'] = [];
+  }
+  const hasInstallPerm = manifest['uses-permission'].some(
+    (entry) => entry?.$?.['android:name'] === 'android.permission.REQUEST_INSTALL_PACKAGES',
+  );
+  if (!hasInstallPerm) {
+    manifest['uses-permission'].push({
+      $: { 'android:name': 'android.permission.REQUEST_INSTALL_PACKAGES' },
+    });
+  }
+
   return androidManifest;
+}
+
+/**
+ * Ensures the generated adaptive icon XML uses `@android:color/transparent` for its background
+ * so the launcher displays only the Orin character with no opaque black backdrop.
+ *
+ * @param {string} xml
+ * @returns {string}
+ */
+function applyTransparentAdaptiveIconXml(xml) {
+  if (typeof xml !== 'string' || !xml.trim()) return xml;
+  return xml.replace(
+    /<background\s+android:drawable="[^"]*"\s*\/>/g,
+    '<background android:drawable="@android:color/transparent"/>',
+  );
 }
 
 /**
@@ -250,7 +278,13 @@ function applyOrinAndroidManifest(androidManifest) {
  */
 function withOrinAndroidRelease(config) {
   // Loaded lazily so unit tests can import the pure helpers without needing Expo runtime.
-  const { withAppBuildGradle, withAndroidManifest } = require('expo/config-plugins');
+  const fs = require('fs');
+  const path = require('path');
+  const {
+    withAppBuildGradle,
+    withAndroidManifest,
+    withDangerousMod,
+  } = require('expo/config-plugins');
 
   let nextConfig = withAppBuildGradle(config, (gradleConfig) => {
     if (gradleConfig.modResults.language !== 'groovy') {
@@ -265,11 +299,42 @@ function withOrinAndroidRelease(config) {
     return manifestConfig;
   });
 
+  nextConfig = withDangerousMod(nextConfig, [
+    'android',
+    async (modConfig) => {
+      const resRoot = path.join(modConfig.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res');
+      const anyDpiDir = path.join(resRoot, 'mipmap-anydpi-v26');
+      for (const fileName of ['ic_launcher.xml', 'ic_launcher_round.xml']) {
+        const filePath = path.join(anyDpiDir, fileName);
+        if (fs.existsSync(filePath)) {
+          const original = fs.readFileSync(filePath, 'utf8');
+          const updated = applyTransparentAdaptiveIconXml(original);
+          if (updated !== original) {
+            fs.writeFileSync(filePath, updated, 'utf8');
+          }
+        }
+      }
+      const colorsPath = path.join(resRoot, 'values', 'colors.xml');
+      if (fs.existsSync(colorsPath)) {
+        const originalColors = fs.readFileSync(colorsPath, 'utf8');
+        const updatedColors = originalColors.replace(
+          /<color\s+name="iconBackground">[^<]*<\/color>/g,
+          '<color name="iconBackground">#00000000</color>',
+        );
+        if (updatedColors !== originalColors) {
+          fs.writeFileSync(colorsPath, updatedColors, 'utf8');
+        }
+      }
+      return modConfig;
+    },
+  ]);
+
   return nextConfig;
 }
 
 withOrinAndroidRelease.applyOrinReleaseGradle = applyOrinReleaseGradle;
 withOrinAndroidRelease.applyOrinAndroidManifest = applyOrinAndroidManifest;
+withOrinAndroidRelease.applyTransparentAdaptiveIconXml = applyTransparentAdaptiveIconXml;
 withOrinAndroidRelease.default = withOrinAndroidRelease;
 
 module.exports = withOrinAndroidRelease;

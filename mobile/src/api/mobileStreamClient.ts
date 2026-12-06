@@ -85,6 +85,172 @@ export function computeBackoffMs(
   return Math.min(maxMs, exp + jitter);
 }
 
+export interface XhrSseOptions {
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+  readonly onOpen?: () => void;
+  /** Return `true` to close the stream early (e.g. turn finished). */
+  readonly onFrame: (frame: SseFrame) => boolean | void;
+}
+
+export class XhrHttpError extends Error {
+  readonly status: number;
+  readonly responseText: string;
+
+  constructor(status: number, responseText: string) {
+    super(`SSE stream failed with HTTP ${status}`);
+    this.name = 'XhrHttpError';
+    this.status = status;
+    this.responseText = responseText;
+  }
+}
+
+/**
+ * Progressive SSE client built on `XMLHttpRequest` for React Native (Android/iOS/Hermes),
+ * where `fetch()` does not expose `response.body.getReader()` and `response.text()` would
+ * block until the server's 15-minute SSE timeout closes the socket.
+ */
+export function streamSseOverXhr(options: XhrSseOptions): Promise<void> {
+  const XhrCtor = (
+    globalThis as unknown as { XMLHttpRequest?: new () => XMLHttpRequest }
+  ).XMLHttpRequest;
+  if (typeof XhrCtor !== 'function') {
+    return Promise.reject(new Error('XMLHttpRequest is unavailable'));
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve();
+      return;
+    }
+
+    const xhr = new XhrCtor();
+    const parser = new SseFrameParser();
+    let lastOffset = 0;
+    let opened = false;
+    let settled = false;
+    let stoppedByCaller = false;
+
+    const cleanup = () => {
+      if (options.signal) {
+        options.signal.removeEventListener('abort', handleAbort);
+      }
+      xhr.onreadystatechange = null;
+      xhr.onprogress = null;
+      xhr.onload = null;
+      xhr.onerror = null;
+      xhr.onabort = null;
+    };
+
+    const finishResolve = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const handleAbort = () => {
+      stoppedByCaller = true;
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort errors on already-closed XHR.
+      }
+      finishResolve();
+    };
+
+    const processDelta = () => {
+      if (settled || stoppedByCaller) return;
+      if (xhr.status >= 400) return;
+      const text = typeof xhr.responseText === 'string' ? xhr.responseText : '';
+      if (text.length <= lastOffset) return;
+      const chunk = text.slice(lastOffset);
+      lastOffset = text.length;
+      const frames = parser.feed(chunk);
+      for (const frame of frames) {
+        const shouldStop = options.onFrame(frame);
+        if (shouldStop === true) {
+          stoppedByCaller = true;
+          try {
+            xhr.abort();
+          } catch {
+            // Ignore abort errors.
+          }
+          finishResolve();
+          return;
+        }
+      }
+    };
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', handleAbort);
+    }
+
+    xhr.open('GET', options.url, true);
+    if (options.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        xhr.setRequestHeader(key, value);
+      }
+    }
+
+    xhr.onreadystatechange = () => {
+      if (settled || stoppedByCaller) return;
+      if (xhr.readyState >= 2 && !opened) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          opened = true;
+          options.onOpen?.();
+        } else if (xhr.readyState === 4 && xhr.status >= 400) {
+          finishReject(new XhrHttpError(xhr.status, xhr.responseText || ''));
+          return;
+        }
+      }
+      if (xhr.readyState === 3 || xhr.readyState === 4) {
+        processDelta();
+      }
+    };
+
+    xhr.onprogress = () => {
+      processDelta();
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      if (xhr.status >= 400) {
+        finishReject(new XhrHttpError(xhr.status, xhr.responseText || ''));
+        return;
+      }
+      processDelta();
+      finishResolve();
+    };
+
+    xhr.onerror = () => {
+      if (settled || stoppedByCaller || options.signal?.aborted) {
+        finishResolve();
+        return;
+      }
+      finishReject(new Error(`SSE stream network error (status ${xhr.status || 0})`));
+    };
+
+    xhr.onabort = () => {
+      finishResolve();
+    };
+
+    try {
+      xhr.send();
+    } catch (err) {
+      finishReject(err);
+    }
+  });
+}
+
 export interface MobileStreamClientOptions {
   readonly client: OrinMobileClient;
   readonly onEvent: (frame: SseFrame) => void;
@@ -109,6 +275,7 @@ export class MobileStreamClient {
   ) => void;
   private readonly onError?: (error: unknown) => void;
   private readonly fetchImpl: FetchLike;
+  private readonly hasCustomFetch: boolean;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly random: () => number;
@@ -125,6 +292,7 @@ export class MobileStreamClient {
     this.onStatusChange = options.onStatusChange;
     this.onError = options.onError;
     this.lastEventId = options.initialLastEventId ?? null;
+    this.hasCustomFetch = typeof options.fetchImpl === 'function';
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.baseBackoffMs = options.baseBackoffMs ?? 1000;
     this.maxBackoffMs = options.maxBackoffMs ?? 30_000;
@@ -190,44 +358,64 @@ export class MobileStreamClient {
         headers['Last-Event-ID'] = this.lastEventId;
       }
 
-      const response = await this.fetchImpl(streamUrl, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-      });
+      const canUseXhr =
+        !this.hasCustomFetch &&
+        typeof (globalThis as unknown as { XMLHttpRequest?: unknown }).XMLHttpRequest === 'function';
 
-      if (!response.ok) {
-        throw new Error(`Mobile stream failed with HTTP ${response.status}`);
-      }
+      if (canUseXhr) {
+        await streamSseOverXhr({
+          url: streamUrl,
+          headers,
+          signal: controller.signal,
+          onOpen: () => {
+            this.attempt = 0;
+            this.onStatusChange?.('connected');
+          },
+          onFrame: (frame) => {
+            this.dispatchFrames([frame]);
+            return !this.running;
+          },
+        });
+      } else {
+        const response = await this.fetchImpl(streamUrl, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
 
-      this.attempt = 0;
-      this.onStatusChange?.('connected');
-
-      const parser = new SseFrameParser();
-      const streamable = response as Response & {
-        body?: { getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> } } | null;
-      };
-      if (streamable.body && typeof streamable.body.getReader === 'function') {
-        const reader = streamable.body.getReader();
-        const DecoderCtor = (
-          globalThis as unknown as {
-            TextDecoder?: new () => { decode(input: Uint8Array, opts?: { stream?: boolean }): string };
-          }
-        ).TextDecoder;
-        const decoder = DecoderCtor ? new DecoderCtor() : null;
-        while (this.running && !controller.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value) {
-            const text = decoder
-              ? decoder.decode(value, { stream: true })
-              : String.fromCharCode(...Array.from(value));
-            this.dispatchFrames(parser.feed(text));
-          }
+        if (!response.ok) {
+          throw new Error(`Mobile stream failed with HTTP ${response.status}`);
         }
-      } else if (typeof response.text === 'function') {
-        const text = await response.text();
-        this.dispatchFrames(parser.feed(text));
+
+        this.attempt = 0;
+        this.onStatusChange?.('connected');
+
+        const parser = new SseFrameParser();
+        const streamable = response as Response & {
+          body?: { getReader?: () => { read(): Promise<{ value?: Uint8Array; done: boolean }> } } | null;
+        };
+        if (streamable.body && typeof streamable.body.getReader === 'function') {
+          const reader = streamable.body.getReader();
+          const DecoderCtor = (
+            globalThis as unknown as {
+              TextDecoder?: new () => { decode(input: Uint8Array, opts?: { stream?: boolean }): string };
+            }
+          ).TextDecoder;
+          const decoder = DecoderCtor ? new DecoderCtor() : null;
+          while (this.running && !controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) {
+              const text = decoder
+                ? decoder.decode(value, { stream: true })
+                : String.fromCharCode(...Array.from(value));
+              this.dispatchFrames(parser.feed(text));
+            }
+          }
+        } else if (typeof response.text === 'function') {
+          const text = await response.text();
+          this.dispatchFrames(parser.feed(text));
+        }
       }
 
       if (this.running && !controller.signal.aborted) {

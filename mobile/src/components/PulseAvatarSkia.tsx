@@ -4,7 +4,6 @@ import {
   Canvas,
   Circle,
   Group,
-  LinearGradient,
   Path,
   RadialGradient,
   RoundedRect,
@@ -13,7 +12,9 @@ import {
 import Animated, {
   Easing,
   useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
+  withDelay,
   withRepeat,
   withSequence,
   withSpring,
@@ -40,6 +41,10 @@ export interface PulseAvatarSkiaProps {
   readonly animated?: boolean;
 }
 
+const BLINK_HOLD_MS = 4600;
+const BLINK_CLOSE_MS = 75;
+const BLINK_OPEN_MS = 85;
+
 function clampAudio(level?: number): number {
   if (typeof level !== 'number' || !Number.isFinite(level)) return 0;
   return Math.max(0, Math.min(1, level));
@@ -48,27 +53,6 @@ function clampAudio(level?: number): number {
 function buildArcPath(cx: number, cy: number, rx: number, ry: number, upward: boolean): string {
   const controlY = upward ? cy - ry : cy + ry;
   return `M ${cx - rx} ${cy} Q ${cx} ${controlY}, ${cx + rx} ${cy}`;
-}
-
-function buildMouthPath(
-  mouthY: number,
-  variant: 'smile' | 'open' | 'soft_o' | 'flat' | 'big_smile',
-  audioBoost: number,
-): string {
-  if (variant === 'open') {
-    const height = 4 + audioBoost * 5;
-    return `M 54 ${mouthY} Q 60 ${mouthY + height + 2}, 66 ${mouthY} Q 60 ${mouthY - 2}, 54 ${mouthY} Z`;
-  }
-  if (variant === 'big_smile') {
-    return `M 52 ${mouthY - 1} Q 60 ${mouthY + 8}, 68 ${mouthY - 1}`;
-  }
-  if (variant === 'soft_o') {
-    return `M 56 ${mouthY} Q 60 ${mouthY + 4 + audioBoost * 2}, 64 ${mouthY} Q 60 ${mouthY - 2}, 56 ${mouthY} Z`;
-  }
-  if (variant === 'flat') {
-    return `M 55 ${mouthY + 1} L 65 ${mouthY + 1}`;
-  }
-  return `M 54 ${mouthY} Q 60 ${mouthY + 5}, 66 ${mouthY}`;
 }
 
 export function PulseAvatarSkia({
@@ -96,27 +80,51 @@ export function PulseAvatarSkia({
   const breath = useSharedValue(1);
   const driftY = useSharedValue(0);
   const tiltDeg = useSharedValue(0);
-  const haloPulse = useSharedValue(1);
   const orbitDeg = useSharedValue(0);
-  const voiceWave = useSharedValue(0);
   const audioScale = useSharedValue(1);
+  const blinkScaleY = useSharedValue(1);
 
-  const isActiveVoice = semanticState === 'listening' || semanticState === 'speaking';
-  const isOrbital =
-    semanticState === 'reflecting' ||
-    semanticState === 'observing' ||
-    semanticState === 'orchestrating';
-  const isApproval = semanticState === 'needs_approval';
+  const isPaused = semanticState === 'paused';
+  const isListening = semanticState === 'listening';
+  const isSpeaking = semanticState === 'speaking';
+  const isActiveVoice = isListening || isSpeaking;
+  const isOrchestrating = semanticState === 'orchestrating';
   const isCelebrating = semanticState === 'celebrating';
 
+  // GPU UI-thread natural blinking loop mirroring Desktop `pulse-avatar-blink` (~5s cadence)
   useEffect(() => {
-    if (!animated || semanticState === 'paused') {
+    if (!animated || isPaused || isCelebrating) {
+      blinkScaleY.value = 1;
+      return;
+    }
+
+    blinkScaleY.value = withRepeat(
+      withSequence(
+        withDelay(
+          BLINK_HOLD_MS,
+          withTiming(0.12, {
+            duration: BLINK_CLOSE_MS,
+            easing: Easing.inOut(Easing.ease),
+          }),
+        ),
+        withTiming(1, {
+          duration: BLINK_OPEN_MS,
+          easing: Easing.inOut(Easing.ease),
+        }),
+      ),
+      -1,
+      false,
+    );
+  }, [animated, blinkScaleY, isCelebrating, isPaused]);
+
+  const blinkTransform = useDerivedValue(() => [{ scaleY: blinkScaleY.value }]);
+
+  useEffect(() => {
+    if (!animated || isPaused) {
       breath.value = 1;
       driftY.value = 0;
       tiltDeg.value = 0;
-      haloPulse.value = 0.85;
       orbitDeg.value = 0;
-      voiceWave.value = 0;
       return;
     }
 
@@ -136,7 +144,7 @@ export function PulseAvatarSkia({
       true,
     );
 
-    const floatAmp = isCelebrating ? 4.5 : isActiveVoice ? 3.2 : 2.6;
+    const floatAmp = isCelebrating ? 4.2 : isActiveVoice ? 3.0 : 2.5;
     const floatHalfMs = isCelebrating ? 550 : isActiveVoice ? 1100 : 2300;
     driftY.value = withRepeat(
       withSequence(
@@ -144,7 +152,7 @@ export function PulseAvatarSkia({
           duration: floatHalfMs,
           easing: Easing.inOut(Easing.ease),
         }),
-        withTiming(floatAmp * 0.35, {
+        withTiming(floatAmp * 0.2, {
           duration: floatHalfMs,
           easing: Easing.inOut(Easing.ease),
         }),
@@ -153,8 +161,8 @@ export function PulseAvatarSkia({
       true,
     );
 
-    if (isOrbital || isCelebrating) {
-      const angleAmp = isCelebrating ? 4 : 2.2;
+    if (isOrchestrating || isCelebrating) {
+      const angleAmp = isCelebrating ? 3.5 : 2.0;
       tiltDeg.value = withRepeat(
         withSequence(
           withTiming(angleAmp, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
@@ -167,26 +175,11 @@ export function PulseAvatarSkia({
       tiltDeg.value = withTiming(0, { duration: 320 });
     }
 
-    haloPulse.value = withRepeat(
-      withSequence(
-        withTiming(1.12, {
-          duration: isActiveVoice || isApproval ? 950 : 2500,
-          easing: Easing.inOut(Easing.ease),
-        }),
-        withTiming(0.94, {
-          duration: isActiveVoice || isApproval ? 950 : 2500,
-          easing: Easing.inOut(Easing.ease),
-        }),
-      ),
-      -1,
-      true,
-    );
-
-    if (isOrbital) {
+    if (isOrchestrating) {
       orbitDeg.value = 0;
       orbitDeg.value = withRepeat(
         withTiming(360, {
-          duration: semanticState === 'orchestrating' ? 3800 : 5400,
+          duration: 4200,
           easing: Easing.linear,
         }),
         -1,
@@ -195,40 +188,18 @@ export function PulseAvatarSkia({
     } else {
       orbitDeg.value = 0;
     }
-
-    if (isActiveVoice || isApproval || isCelebrating) {
-      voiceWave.value = withRepeat(
-        withSequence(
-          withTiming(1, {
-            duration: isCelebrating ? 700 : 1200,
-            easing: Easing.inOut(Easing.ease),
-          }),
-          withTiming(0, {
-            duration: isCelebrating ? 700 : 1200,
-            easing: Easing.inOut(Easing.ease),
-          }),
-        ),
-        -1,
-        false,
-      );
-    } else {
-      voiceWave.value = 0;
-    }
   }, [
     animated,
     breath,
     driftY,
-    haloPulse,
     isActiveVoice,
-    isApproval,
     isCelebrating,
-    isOrbital,
+    isOrchestrating,
+    isPaused,
     orbitDeg,
-    semanticState,
     stateSpec.breathAmplitude,
     stateSpec.breathingDurationMs,
     tiltDeg,
-    voiceWave,
   ]);
 
   useEffect(() => {
@@ -243,18 +214,8 @@ export function PulseAvatarSkia({
     ],
   }));
 
-  const animatedHaloStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: haloPulse.value }],
-    opacity: 0.24 + (haloPulse.value - 0.94) * 1.1,
-  }));
-
   const animatedOrbitStyle = useAnimatedStyle(() => ({
     transform: [{ rotate: `${orbitDeg.value}deg` }],
-  }));
-
-  const animatedWaveStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 0.96 + voiceWave.value * 0.22 }],
-    opacity: (1 - voiceWave.value * 0.65) * 0.55,
   }));
 
   const scaleFactor = normalizedSize / 120;
@@ -262,29 +223,52 @@ export function PulseAvatarSkia({
   const leftEyeX = 60 - shapeSpec.eyeSpread;
   const rightEyeX = 60 + shapeSpec.eyeSpread;
   const eyeY = shapeSpec.eyeY;
+  const mouthY = shapeSpec.mouthY;
+  const cheekOffset = shapeSpec.eyeSpread + 7.5;
   const haloColor = stateSpec.accentOverride ?? palette.halo;
   const accessoryPath = accessorySpec.buildPath(shapeSpec);
-  const mouthPath = buildMouthPath(shapeSpec.mouthY, stateSpec.mouthVariant, clampedAudio);
+
+  // Subtle gaze shift matching Desktop `OrbAvatar.tsx`
+  const gazeShiftX =
+    semanticState === 'observing'
+      ? 2.2
+      : semanticState === 'reflecting'
+        ? -1.6
+        : semanticState === 'orchestrating'
+          ? 1.2
+          : 0;
+  const gazeShiftY =
+    semanticState === 'reflecting'
+      ? -1.8
+      : semanticState === 'needs_approval'
+        ? -1.0
+        : isListening
+          ? -0.6
+          : 0;
 
   const computedLabel =
     accessibilityLabel ?? (name ? `${name} (${semanticState})` : `Pulse avatar (${visual.label})`);
 
   const renderSingleEye = (cx: number, eyeType: 'dot' | 'arc_up' | 'arc_down' | 'wide_dot') => {
-    if (semanticState === 'paused' || eyeType === 'arc_down') {
+    const lx = cx + gazeShiftX;
+    const cy = eyeY + gazeShiftY;
+
+    if (isPaused || eyeType === 'arc_down') {
       return (
         <Path
-          path={buildArcPath(cx, eyeY, eyeSpec.radius + 0.6, 2.8, false)}
+          path={buildArcPath(lx, cy, 4.8, 4.0, false)}
           color={palette.feature}
           style="stroke"
-          strokeWidth={2.4}
+          strokeWidth={2.3}
           strokeCap="round"
         />
       );
     }
-    if (eyeType === 'arc_up' || semanticState === 'celebrating') {
+
+    if (eyeType === 'arc_up' || isCelebrating) {
       return (
         <Path
-          path={buildArcPath(cx, eyeY + 1, eyeSpec.radius + 0.8, 3.6, true)}
+          path={buildArcPath(lx, cy + 1.5, 5.0, 5.0, true)}
           color={palette.feature}
           style="stroke"
           strokeWidth={2.5}
@@ -292,16 +276,42 @@ export function PulseAvatarSkia({
         />
       );
     }
-    const r = eyeType === 'wide_dot' ? eyeSpec.radius : eyeSpec.radius;
+
+    if (eyeType === 'wide_dot') {
+      const outerR = isListening ? 7.6 : 7.0;
+      const pupilR = isListening ? 4.3 : 3.9;
+      return (
+        <Group>
+          <Circle cx={cx} cy={eyeY} r={outerR} color="#FFFFFF" />
+          <Circle cx={cx} cy={eyeY} r={outerR} style="stroke" strokeWidth={1} color={palette.feature} opacity={0.14} />
+          <Circle cx={lx} cy={cy} r={pupilR} color={palette.feature} />
+          <Circle cx={lx - 1.3} cy={cy - 1.4} r={1.4} color="#FFFFFF" opacity={0.92} />
+        </Group>
+      );
+    }
+
+    // Classic Desktop Orin/Dots tilted vertical oval eye + specular catchlight
+    const eyeRx = 3.7;
+    const eyeRy = isListening ? 6.6 : isSpeaking ? 6.0 : 5.8;
     return (
-      <Group>
-        <Circle cx={cx} cy={eyeY} r={r} color={palette.feature} />
-        {eyeSpec.hasSparkle ? (
-          <Circle cx={cx - r * 0.34} cy={eyeY - r * 0.34} r={Math.max(1.1, r * 0.32)} color="#FFFFFF" />
-        ) : null}
+      <Group
+        origin={vec(lx, cy)}
+        transform={[{ rotate: -0.087 }]} // -5 degrees, exact match to Desktop OrbAvatar
+      >
+        <RoundedRect
+          x={lx - eyeRx}
+          y={cy - eyeRy}
+          width={eyeRx * 2}
+          height={eyeRy * 2}
+          r={eyeRx}
+          color={palette.feature}
+        />
+        <Circle cx={lx - 1.0} cy={cy - 2.0} r={1.15} color="#FFFFFF" opacity={0.72} />
       </Group>
     );
   };
+
+  const mouthOpenRy = 2.6 + clampedAudio * 3.4;
 
   return (
     <View
@@ -311,51 +321,16 @@ export function PulseAvatarSkia({
       accessibilityLabel={computedLabel}
       style={[styles.wrapper, { width: normalizedSize, height: normalizedSize }]}
     >
-      {/* Breathing outer atmospheric halo (mirrors Desktop PulseAvatar) */}
-      {animated && semanticState !== 'paused' ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.ambientHaloRing,
-            {
-              width: normalizedSize * 1.18,
-              height: normalizedSize * 1.18,
-              borderRadius: (normalizedSize * 1.18) / 2,
-              backgroundColor: haloColor,
-            },
-            animatedHaloStyle,
-          ]}
-        />
-      ) : null}
-
-      {/* Voice / approval / celebration expanding pulse ring */}
-      {animated && (isActiveVoice || isApproval || isCelebrating) ? (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.waveRing,
-            {
-              width: normalizedSize * 1.12,
-              height: normalizedSize * 1.12,
-              borderRadius: (normalizedSize * 1.12) / 2,
-              borderColor: haloColor,
-            },
-            animatedWaveStyle,
-          ]}
-        />
-      ) : null}
-
-      {/* Reflecting / observing / orchestrating rotating orbital satellites */}
-      {animated && isOrbital ? (
+      {/* Orchestrating orbital satellites only (no persistent outer circle in idle!) */}
+      {animated && isOrchestrating ? (
         <Animated.View
           pointerEvents="none"
           style={[
             styles.orbitLayer,
             {
-              width: normalizedSize * 1.16,
-              height: normalizedSize * 1.16,
-              borderRadius: (normalizedSize * 1.16) / 2,
-              borderColor: haloColor,
+              width: normalizedSize * 1.12,
+              height: normalizedSize * 1.12,
+              borderRadius: (normalizedSize * 1.12) / 2,
             },
             animatedOrbitStyle,
           ]}
@@ -364,55 +339,42 @@ export function PulseAvatarSkia({
             style={[
               styles.orbitSatellite,
               {
-                width: Math.max(4, normalizedSize * 0.09),
-                height: Math.max(4, normalizedSize * 0.09),
-                borderRadius: Math.max(2, normalizedSize * 0.045),
+                width: Math.max(4, normalizedSize * 0.08),
+                height: Math.max(4, normalizedSize * 0.08),
+                borderRadius: Math.max(2, normalizedSize * 0.04),
                 backgroundColor: haloColor,
-                top: -Math.max(2, normalizedSize * 0.045),
+                top: -Math.max(2, normalizedSize * 0.04),
               },
             ]}
           />
-          {semanticState === 'orchestrating' ? (
-            <View
-              style={[
-                styles.orbitSatellite,
-                {
-                  width: Math.max(3, normalizedSize * 0.07),
-                  height: Math.max(3, normalizedSize * 0.07),
-                  borderRadius: Math.max(2, normalizedSize * 0.035),
-                  backgroundColor: palette.rim,
-                  bottom: -Math.max(2, normalizedSize * 0.035),
-                },
-              ]}
-            />
-          ) : null}
+          <View
+            style={[
+              styles.orbitSatellite,
+              {
+                width: Math.max(3, normalizedSize * 0.06),
+                height: Math.max(3, normalizedSize * 0.06),
+                borderRadius: Math.max(2, normalizedSize * 0.03),
+                backgroundColor: palette.rim,
+                bottom: -Math.max(2, normalizedSize * 0.03),
+              },
+            ]}
+          />
         </Animated.View>
       ) : null}
 
       <Animated.View style={[styles.animatedFill, animatedContainerStyle]}>
         <Canvas style={{ width: normalizedSize, height: normalizedSize }}>
-          <Group transform={[{ scale: scaleFactor }]}>
-            {/* Ambient halo */}
-            <Circle cx={60} cy={60} r={52 + clampedAudio * 5} opacity={stateSpec.haloOpacity}>
-              <RadialGradient
-                c={vec(60, 60)}
-                r={54}
-                colors={[haloColor, 'rgba(0, 0, 0, 0)']}
-              />
-            </Circle>
-
-            {/* Semantic status ring */}
-            {stateSpec.ringOpacity > 0 ? (
-              <Circle
-                cx={60}
-                cy={60}
-                r={53}
-                style="stroke"
-                strokeWidth={2.4 + clampedAudio * 2}
-                color={haloColor}
-                opacity={stateSpec.ringOpacity}
-              />
-            ) : null}
+          <Group transform={[{ scale: scaleFactor }]} opacity={isPaused ? 0.62 : 1}>
+            {/* Subtle grounded shadow matching Desktop OrbAvatar */}
+            <RoundedRect
+              x={36}
+              y={100.5}
+              width={48}
+              height={7}
+              r={3.5}
+              color="rgba(0, 0, 0, 0.22)"
+              opacity={isPaused ? 0.2 : 0.4}
+            />
 
             {/* Headphones band behind silhouette */}
             {accessorySpec.id === 'headphones' && accessoryPath ? (
@@ -443,22 +405,23 @@ export function PulseAvatarSkia({
               </Group>
             ) : null}
 
-            {/* Primary Dots or Mascot silhouette */}
+            {/* Primary Dots or Mascot plush silhouette with Desktop-faithful 3D RadialGradient */}
             <Path path={shapeSpec.path}>
-              <LinearGradient
-                start={vec(36, 20)}
-                end={vec(88, 100)}
+              <RadialGradient
+                c={vec(44, 34)}
+                r={68}
                 colors={[palette.top, palette.mid, palette.deep]}
+                positions={[0, 0.54, 1]}
               />
             </Path>
 
-            {/* Glass rim stroke */}
+            {/* Soft rim outline matching Desktop glass-rim */}
             <Path
               path={shapeSpec.path}
               style="stroke"
-              strokeWidth={1.6}
+              strokeWidth={1.25}
               color={palette.rim}
-              opacity={0.72}
+              opacity={0.7}
             />
 
             {/* Mascot internal accent sheen */}
@@ -466,35 +429,99 @@ export function PulseAvatarSkia({
               <Path path={mascotSpec.detailPath} color={palette.rim} opacity={0.34} />
             ) : null}
 
-            {/* Soft specular highlight */}
-            <Circle
-              cx={shapeSpec.specCx}
-              cy={shapeSpec.specCy}
-              r={8.5}
-              color="#FFFFFF"
-              opacity={0.38}
-            />
+            {/* Pillowy rotated specular highlight matching Desktop OrbAvatar */}
+            <Group
+              origin={vec(shapeSpec.specCx, shapeSpec.specCy)}
+              transform={[{ rotate: -0.453 }]} // -26 degrees
+            >
+              <RoundedRect
+                x={shapeSpec.specCx - 16}
+                y={shapeSpec.specCy - 9}
+                width={32}
+                height={18}
+                r={9}
+                opacity={0.44}
+              >
+                <RadialGradient
+                  c={vec(shapeSpec.specCx, shapeSpec.specCy)}
+                  r={16}
+                  colors={['rgba(255, 255, 255, 0.85)', 'rgba(255, 255, 255, 0)']}
+                />
+              </RoundedRect>
+            </Group>
 
-            {/* Rosy cheeks */}
-            <Circle cx={leftEyeX - 5} cy={shapeSpec.cheekY} r={4.2} color={palette.cheek} opacity={0.42} />
-            <Circle cx={rightEyeX + 5} cy={shapeSpec.cheekY} r={4.2} color={palette.cheek} opacity={0.42} />
+            {/* Subtle oval rosy cheeks matching Desktop OrbAvatar */}
+            <Group opacity={isPaused ? 0.14 : 0.32}>
+              <RoundedRect
+                x={60 - cheekOffset - 5.2}
+                y={shapeSpec.cheekY - 3}
+                width={10.4}
+                height={6}
+                r={3}
+                color={palette.cheek}
+              />
+              <RoundedRect
+                x={60 + cheekOffset - 5.2}
+                y={shapeSpec.cheekY - 3}
+                width={10.4}
+                height={6}
+                r={3}
+                color={palette.cheek}
+              />
+            </Group>
 
-            {/* Eyes */}
-            {renderSingleEye(leftEyeX, eyeSpec.leftType)}
-            {renderSingleEye(rightEyeX, eyeSpec.rightType)}
+            {/* Eyes (with GPU-driven Desktop-faithful scaleY blink) */}
+            <Group origin={vec(60, eyeY + gazeShiftY)} transform={blinkTransform}>
+              {renderSingleEye(leftEyeX, eyeSpec.leftType)}
+              {renderSingleEye(rightEyeX, eyeSpec.rightType)}
+            </Group>
 
-            {/* Mouth */}
-            <Path
-              path={mouthPath}
-              color={palette.feature}
-              style={
-                stateSpec.mouthVariant === 'open' || stateSpec.mouthVariant === 'soft_o'
-                  ? 'fill'
-                  : 'stroke'
-              }
-              strokeWidth={2.2}
-              strokeCap="round"
-            />
+            {/* Mouth matching Desktop OrbAvatar delicate expressions */}
+            {isSpeaking ? (
+              <RoundedRect
+                x={60 - 3.8}
+                y={mouthY + 0.5 - mouthOpenRy}
+                width={7.6}
+                height={mouthOpenRy * 2}
+                r={3.8}
+                color={palette.feature}
+                opacity={0.88}
+              />
+            ) : semanticState === 'needs_approval' ? (
+              <Circle
+                cx={60}
+                cy={mouthY + 0.5}
+                r={2.4}
+                style="stroke"
+                strokeWidth={1.9}
+                color={palette.feature}
+              />
+            ) : isCelebrating ? (
+              <Path
+                path={`M 54.5 ${mouthY - 1} Q 60 ${mouthY + 6}, 65.5 ${mouthY - 1}`}
+                color={palette.feature}
+                style="stroke"
+                strokeWidth={2.2}
+                strokeCap="round"
+              />
+            ) : isPaused ? (
+              <Path
+                path={`M 57.5 ${mouthY} Q 60 ${mouthY + 1.5}, 62.5 ${mouthY}`}
+                color={palette.feature}
+                style="stroke"
+                strokeWidth={1.7}
+                strokeCap="round"
+                opacity={0.65}
+              />
+            ) : (
+              <Path
+                path={`M 56.5 ${mouthY - 0.5} Q 60 ${mouthY + 3.4}, 63.5 ${mouthY - 0.5}`}
+                color={palette.feature}
+                style="stroke"
+                strokeWidth={2.0}
+                strokeCap="round"
+              />
+            )}
 
             {/* Glasses */}
             {glassesSpec.id !== 'none' ? (
@@ -565,20 +592,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'visible',
   },
-  ambientHaloRing: {
-    position: 'absolute',
-  },
-  waveRing: {
-    position: 'absolute',
-    borderWidth: 1.5,
-  },
   orbitLayer: {
     position: 'absolute',
-    borderWidth: 1,
-    borderStyle: 'dashed',
     alignItems: 'center',
     justifyContent: 'center',
-    opacity: 0.72,
   },
   orbitSatellite: {
     position: 'absolute',
