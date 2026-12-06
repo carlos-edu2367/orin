@@ -1,7 +1,14 @@
-import * as Crypto from 'expo-crypto';
 import * as FileSystem from 'expo-file-system';
 import { parseUrlParts } from '../utils/url';
+import { Sha256Hasher } from './sha256';
 import type { MobileCompatibilityResponse } from './types';
+
+/**
+ * Chunk size used when streaming an APK from disk to compute its SHA-256 digest.
+ * 1 MiB keeps Android JVM Base64 allocation under ~4 MiB per read (avoiding OutOfMemoryError
+ * on 100+ MiB universal APKs) while keeping bridge round-trips low.
+ */
+export const APK_SHA256_CHUNK_BYTES = 1024 * 1024;
 
 export interface ParsedSemver {
   readonly major: number;
@@ -238,7 +245,10 @@ const BASE64_LOOKUP = (() => {
 })();
 
 export function decodeBase64ToBytes(base64: string): Uint8Array {
-  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, '');
+  // Fast path: Android Base64.NO_WRAP emits strictly clean Base64 without whitespace,
+  // so avoid allocating a duplicate 1+ MiB string via regex replace unless needed.
+  const hasInvalidChars = /[^A-Za-z0-9+/=]/.test(base64);
+  const clean = hasInvalidChars ? base64.replace(/[^A-Za-z0-9+/=]/g, '') : base64;
   const len = clean.length;
   if (len === 0) {
     return new Uint8Array(0);
@@ -294,22 +304,65 @@ export function decodeBase64ToBytes(base64: string): Uint8Array {
   return offset === byteLength ? bytes : bytes.subarray(0, offset);
 }
 
-function bytesToHex(buffer: ArrayBuffer): string {
-  return Array.from(new Uint8Array(buffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-export async function defaultComputeFileSha256(fileUri: string): Promise<string> {
-  if (typeof Crypto.digest !== 'function') {
-    throw new Error('Binary SHA-256 hashing is unavailable on this device');
+/**
+ * Computes the binary SHA-256 hex digest of a local file by streaming it in fixed-size
+ * Base64 chunks (`APK_SHA256_CHUNK_BYTES`). This avoids loading 100+ MB APKs into Android
+ * JVM / JS heap memory all at once (which causes OutOfMemoryError in FileSystem.readAsStringAsync).
+ */
+export async function defaultComputeFileSha256(
+  fileUri: string,
+  chunkSizeBytes: number = APK_SHA256_CHUNK_BYTES,
+): Promise<string> {
+  if (typeof FileSystem.readAsStringAsync !== 'function') {
+    throw new Error('FileSystem.readAsStringAsync is unavailable on this device');
   }
   const encoding =
     FileSystem.EncodingType?.Base64 ?? ('base64' as FileSystem.EncodingType);
+  const safeChunkSize = Math.max(64 * 1024, Math.floor(chunkSizeBytes));
+
+  let totalSize: number | null = null;
+  if (typeof FileSystem.getInfoAsync === 'function') {
+    const info = await FileSystem.getInfoAsync(fileUri, { size: true });
+    if (!info.exists) {
+      throw new Error('Downloaded APK file does not exist');
+    }
+    if (typeof info.size === 'number' && Number.isFinite(info.size) && info.size >= 0) {
+      totalSize = info.size;
+    }
+  }
+
+  const hasher = new Sha256Hasher();
+
+  if (totalSize === 0) {
+    return hasher.digestHex();
+  }
+
+  if (totalSize !== null && totalSize > 0) {
+    let position = 0;
+    while (position < totalSize) {
+      const length = Math.min(safeChunkSize, totalSize - position);
+      const chunkBase64 = await FileSystem.readAsStringAsync(fileUri, {
+        encoding,
+        position,
+        length,
+      });
+      const chunkBytes = decodeBase64ToBytes(chunkBase64);
+      if (chunkBytes.byteLength === 0) {
+        break;
+      }
+      hasher.update(chunkBytes);
+      position += chunkBytes.byteLength;
+      // Stop on EOF (or test mocks returning a fixed payload shorter than reported size).
+      if (chunkBytes.byteLength < length) {
+        break;
+      }
+    }
+    return hasher.digestHex();
+  }
+
   const base64 = await FileSystem.readAsStringAsync(fileUri, { encoding });
-  const bytes = decodeBase64ToBytes(base64);
-  const digestBuf = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes);
-  return bytesToHex(digestBuf);
+  hasher.update(decodeBase64ToBytes(base64));
+  return hasher.digestHex();
 }
 
 /**

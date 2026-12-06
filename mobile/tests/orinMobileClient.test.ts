@@ -1,4 +1,30 @@
 import * as Crypto from 'expo-crypto';
+import * as FileSystem from 'expo-file-system';
+import { Sha256Hasher, sha256Hex } from '../src/api/sha256';
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const nodeCrypto = require('crypto') as {
+  createHash(alg: string): {
+    update(data: Uint8Array): { digest(encoding: 'hex'): string };
+  };
+};
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    out += alphabet[b0 >> 2];
+    out += alphabet[((b0 & 0x03) << 4) | (b1 >> 4)];
+    out += hasB1 ? alphabet[((b1 & 0x0f) << 2) | (b2 >> 6)] : '=';
+    out += hasB2 ? alphabet[b2 & 0x3f] : '=';
+  }
+  return out;
+}
 import { OrinMobileClient } from '../src/api/OrinMobileClient';
 import { OrinApiError, type MobileCompatibilityResponse } from '../src/api/types';
 import {
@@ -563,55 +589,111 @@ describe('apkUpdater SemVer, downgrade block, HTTPS enforcement & constant-time 
     expect(downloadAsync).not.toHaveBeenCalled();
   });
 
-  it('decodes Base64 directly into pre-allocated Uint8Array and fails closed when Crypto.digest is unavailable (R2-S1)', async () => {
+  it('streams binary SHA-256 in chunks matching Node crypto bit-for-bit without loading full APK into RAM and fails closed on missing file (R2-S1)', async () => {
     const decoded = decodeBase64ToBytes('bW9jay1hcGstYnl0ZXM=');
     expect(decoded).toBeInstanceOf(Uint8Array);
     expect(decoded.byteLength).toBe(14);
     expect(String.fromCharCode(...Array.from(decoded))).toBe('mock-apk-bytes');
     expect(decodeBase64ToBytes('').byteLength).toBe(0);
 
-    const cryptoModule = Crypto as unknown as {
-      digest?: unknown;
-      digestStringAsync: jest.Mock;
-    };
-    const originalDigest = cryptoModule.digest;
-    cryptoModule.digestStringAsync.mockClear();
-
-    try {
-      Object.defineProperty(cryptoModule, 'digest', {
-        configurable: true,
-        writable: true,
-        value: undefined,
-      });
-
-      await expect(defaultComputeFileSha256('file:///cache/test.apk')).rejects.toThrow(
-        'Binary SHA-256 hashing is unavailable on this device',
-      );
-      expect(cryptoModule.digestStringAsync).not.toHaveBeenCalled();
-
-      const deleteAsync = jest.fn(async () => undefined);
-      const evaluation = evaluateUpdateAvailability('1.0.0', baseCompat);
-      const result = await downloadAndVerifyApk(evaluation, {
-        cacheDirectory: 'file:///cache/',
-        downloadAsync: async (_url, fileUri) => ({ uri: fileUri, status: 200 }),
-        deleteAsync,
-      });
-      expect(result).toEqual({
-        ok: false,
-        reason: 'checksum_mismatch',
-        expectedSha256: validSha,
-        actualSha256: null,
-      });
-      expect(deleteAsync).toHaveBeenCalledWith('file:///cache/orin-pulse-1.1.0.apk', {
-        idempotent: true,
-      });
-      expect(cryptoModule.digestStringAsync).not.toHaveBeenCalled();
-    } finally {
-      Object.defineProperty(cryptoModule, 'digest', {
-        configurable: true,
-        writable: true,
-        value: originalDigest,
-      });
+    // 1. Validate FIPS 180-4 SHA-256 test vectors and boundary block sizes against Node's native crypto
+    expect(sha256Hex(new Uint8Array(0))).toBe(
+      'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    );
+    expect(sha256Hex(new Uint8Array([97, 98, 99]))).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+    for (const size of [1, 55, 56, 63, 64, 65, 119, 120, 128, 1025]) {
+      const sample = new Uint8Array(size);
+      for (let i = 0; i < size; i += 1) {
+        sample[i] = (i * 31 + 17) & 0xff;
+      }
+      const expected = nodeCrypto.createHash('sha256').update(sample).digest('hex');
+      expect(sha256Hex(sample)).toBe(expected);
     }
+
+    // Irregular multi-chunk streaming produces identical digest to single-pass hash
+    const multiBuf = new Uint8Array(200_000);
+    for (let i = 0; i < multiBuf.length; i += 1) {
+      multiBuf[i] = (i * 131 + 7) & 0xff;
+    }
+    const expectedMulti = nodeCrypto.createHash('sha256').update(multiBuf).digest('hex');
+    const incremental = new Sha256Hasher();
+    incremental.update(multiBuf.subarray(0, 13));
+    incremental.update(multiBuf.subarray(13, 64));
+    incremental.update(multiBuf.subarray(64, 65_540));
+    incremental.update(multiBuf.subarray(65_540));
+    expect(incremental.digestHex()).toBe(expectedMulti);
+
+    // 2. Verify defaultComputeFileSha256 reads via chunked position/length without calling Crypto.digestStringAsync
+    const readSpy = FileSystem.readAsStringAsync as jest.Mock;
+    const infoSpy = FileSystem.getInfoAsync as jest.Mock;
+    const cryptoModule = Crypto as unknown as { digestStringAsync: jest.Mock };
+    cryptoModule.digestStringAsync.mockClear();
+    readSpy.mockClear();
+    infoSpy.mockClear();
+
+    infoSpy.mockResolvedValueOnce({
+      exists: true,
+      uri: 'file:///cache/large.apk',
+      size: multiBuf.length,
+      isDirectory: false,
+    });
+    const chunkCalls: Array<{ position?: number; length?: number }> = [];
+    readSpy.mockImplementation(
+      async (_uri: string, opts?: { encoding?: string; position?: number; length?: number }) => {
+        chunkCalls.push({ position: opts?.position, length: opts?.length });
+        const start = opts?.position ?? 0;
+        const end = opts?.length != null ? start + opts.length : multiBuf.length;
+        return encodeBytesToBase64(multiBuf.subarray(start, end));
+      },
+    );
+
+    const streamedHex = await defaultComputeFileSha256('file:///cache/large.apk', 64 * 1024);
+    expect(streamedHex).toBe(expectedMulti);
+    // 200,000 bytes / 65,536 bytes = 4 chunks (never reads the full file in one call)
+    expect(chunkCalls).toEqual([
+      { position: 0, length: 65536 },
+      { position: 65536, length: 65536 },
+      { position: 131072, length: 65536 },
+      { position: 196608, length: 3392 },
+    ]);
+    expect(cryptoModule.digestStringAsync).not.toHaveBeenCalled();
+
+    // 3. Fails closed and deletes APK if file is missing or unreadable during verification
+    infoSpy.mockResolvedValueOnce({
+      exists: false,
+      uri: 'file:///cache/orin-pulse-1.1.0.apk',
+      isDirectory: false,
+    });
+    await expect(defaultComputeFileSha256('file:///cache/orin-pulse-1.1.0.apk')).rejects.toThrow(
+      'Downloaded APK file does not exist',
+    );
+
+    infoSpy.mockResolvedValueOnce({
+      exists: false,
+      uri: 'file:///cache/orin-pulse-1.1.0.apk',
+      isDirectory: false,
+    });
+    const deleteAsync = jest.fn(async () => undefined);
+    const evaluation = evaluateUpdateAvailability('1.0.0', baseCompat);
+    const result = await downloadAndVerifyApk(evaluation, {
+      cacheDirectory: 'file:///cache/',
+      downloadAsync: async (_url, fileUri) => ({ uri: fileUri, status: 200 }),
+      deleteAsync,
+    });
+    expect(result).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+      expectedSha256: validSha,
+      actualSha256: null,
+    });
+    expect(deleteAsync).toHaveBeenCalledWith('file:///cache/orin-pulse-1.1.0.apk', {
+      idempotent: true,
+    });
+    expect(cryptoModule.digestStringAsync).not.toHaveBeenCalled();
+
+    // Restore default mock implementation for subsequent tests
+    readSpy.mockImplementation(async () => 'bW9jay1hcGstYnl0ZXM=');
   });
 });

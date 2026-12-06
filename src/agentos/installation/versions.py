@@ -23,6 +23,7 @@ _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za
 _SHA256_HEX = re.compile(r"^[A-Fa-f0-9]{64}$")
 _REPOSITORY = os.environ.get("ORIN_RELEASE_REPOSITORY", "carlos-edu2367/orin")
 _LATEST_RELEASE_CACHE_TTL_SECONDS = 300.0
+_ANDROID_APK_FAILURE_CACHE_TTL_SECONDS = 15.0
 _LATEST_RELEASE_CACHE_LOCK = threading.Lock()
 _LATEST_RELEASE_CACHE: dict[str, Any] = {
     "fn": None,
@@ -182,9 +183,14 @@ def read_android_apk_release(*, refresh: bool = False) -> dict[str, str | None] 
                 cached = _ANDROID_APK_CACHE["value"]
                 return dict(cached) if isinstance(cached, dict) else None
     resolved = fn()
+    ttl = (
+        _LATEST_RELEASE_CACHE_TTL_SECONDS
+        if isinstance(resolved, dict)
+        else _ANDROID_APK_FAILURE_CACHE_TTL_SECONDS
+    )
     with _ANDROID_APK_CACHE_LOCK:
         _ANDROID_APK_CACHE["fn"] = fn
-        _ANDROID_APK_CACHE["expires_at"] = time.monotonic() + _LATEST_RELEASE_CACHE_TTL_SECONDS
+        _ANDROID_APK_CACHE["expires_at"] = time.monotonic() + ttl
         _ANDROID_APK_CACHE["value"] = dict(resolved) if isinstance(resolved, dict) else None
         _ANDROID_APK_CACHE["has_value"] = True
     return resolved

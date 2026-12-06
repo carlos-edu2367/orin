@@ -557,13 +557,8 @@ export function PulseChatScreen({
 
   const listRef = useRef<FlatList<ConversationMessage> | null>(null);
   const isMountedRef = useRef(true);
-  const isPinnedToBottomRef = useRef(true);
-  const isUserInteractingRef = useRef(false);
-  const isMomentumScrollingRef = useRef(false);
   const showJumpToBottomRef = useRef(false);
   const hasInitialScrolledRef = useRef(false);
-  const pendingScrollRafRef = useRef<number | null>(null);
-  const lastAutoScrollAtRef = useRef(0);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const visibleMessagesRef = useRef<readonly ConversationMessage[]>([]);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -598,41 +593,10 @@ export function PulseChatScreen({
     }
   }, []);
 
-  const scheduleScrollToBottom = useCallback(
-    (animated: boolean, immediate = false) => {
-      if (immediate) {
-        if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-          cancelAnimationFrame(pendingScrollRafRef.current);
-          pendingScrollRafRef.current = null;
-        }
-        lastAutoScrollAtRef.current = Date.now();
-        scrollToBottomNow(animated);
-        return;
-      }
-      if (typeof requestAnimationFrame !== 'function') {
-        lastAutoScrollAtRef.current = Date.now();
-        scrollToBottomNow(animated);
-        return;
-      }
-      if (pendingScrollRafRef.current !== null) return;
-      pendingScrollRafRef.current = requestAnimationFrame(() => {
-        pendingScrollRafRef.current = null;
-        if (!isPinnedToBottomRef.current || isUserInteractingRef.current) return;
-        lastAutoScrollAtRef.current = Date.now();
-        scrollToBottomNow(animated);
-      });
-    },
-    [scrollToBottomNow],
-  );
-
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      if (pendingScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(pendingScrollRafRef.current);
-        pendingScrollRafRef.current = null;
-      }
     };
   }, []);
 
@@ -696,9 +660,6 @@ export function PulseChatScreen({
     setDrawerOpen(false);
     setAttachOpen(false);
     updateJumpToBottom(false);
-    isPinnedToBottomRef.current = true;
-    isUserInteractingRef.current = false;
-    isMomentumScrollingRef.current = false;
     hasInitialScrolledRef.current = false;
     seenMsgIdsRef.current = new Set();
     return () => {
@@ -1263,79 +1224,24 @@ export function PulseChatScreen({
 
   visibleMessagesRef.current = visibleMessages;
 
-  // Keep chat positioned at the newest message on initial load or when a new message arrives,
-  // without fighting user scrolling/momentum or firing competing scrolls in the same frame.
+  // Scroll to the bottom strictly once when entering a chat with messages.
+  // Never auto-scroll on subsequent message arrivals, streaming chunks, layout or content size changes.
   useEffect(() => {
-    if (visibleMessages.length === 0) return;
-    if (!hasInitialScrolledRef.current) {
-      hasInitialScrolledRef.current = true;
-      scheduleScrollToBottom(false, true);
-      return;
-    }
-    if (isPinnedToBottomRef.current && !isUserInteractingRef.current) {
-      scheduleScrollToBottom(false);
-    }
-  }, [scheduleScrollToBottom, visibleMessages.length]);
+    if (visibleMessages.length === 0 || hasInitialScrolledRef.current) return;
+    hasInitialScrolledRef.current = true;
+    scrollToBottomNow(false);
+  }, [activePulse.pulse_id, conversationId, scrollToBottomNow, visibleMessages.length]);
 
   const handleListScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       const distanceFromBottom =
         contentSize.height - (contentOffset.y + layoutMeasurement.height);
-      const pinned = distanceFromBottom <= 96;
-      isPinnedToBottomRef.current = pinned;
-      updateJumpToBottom(!pinned && contentSize.height > layoutMeasurement.height + 140);
+      const isNearBottom = distanceFromBottom <= 96;
+      updateJumpToBottom(!isNearBottom && contentSize.height > layoutMeasurement.height + 140);
     },
     [updateJumpToBottom],
   );
-
-  const handleScrollBeginDrag = useCallback(() => {
-    isUserInteractingRef.current = true;
-    isMomentumScrollingRef.current = false;
-  }, []);
-
-  const handleMomentumScrollBegin = useCallback(() => {
-    isUserInteractingRef.current = true;
-    isMomentumScrollingRef.current = true;
-  }, []);
-
-  const handleScrollEndDrag = useCallback(
-    (event?: NativeSyntheticEvent<NativeScrollEvent>) => {
-      const vy = event?.nativeEvent?.velocity?.y ?? 0;
-      if (Math.abs(vy) < 0.05 && !isMomentumScrollingRef.current) {
-        isUserInteractingRef.current = false;
-      }
-    },
-    [],
-  );
-
-  const handleMomentumScrollEnd = useCallback(() => {
-    isMomentumScrollingRef.current = false;
-    isUserInteractingRef.current = false;
-  }, []);
-
-  const handleContentSizeChange = useCallback(() => {
-    if (visibleMessagesRef.current.length === 0) return;
-    if (!hasInitialScrolledRef.current) {
-      hasInitialScrolledRef.current = true;
-      scheduleScrollToBottom(false, true);
-      return;
-    }
-    if (!isPinnedToBottomRef.current || isUserInteractingRef.current) return;
-    const now = Date.now();
-    if (now - lastAutoScrollAtRef.current < 100) return;
-    scheduleScrollToBottom(false);
-  }, [scheduleScrollToBottom]);
-
-  const handleListLayout = useCallback(() => {
-    if (
-      visibleMessagesRef.current.length > 0 &&
-      isPinnedToBottomRef.current &&
-      !isUserInteractingRef.current
-    ) {
-      scheduleScrollToBottom(false);
-    }
-  }, [scheduleScrollToBottom]);
 
   const hasText = draft.trim().length > 0;
   const canSend = (hasText || pendingAttachments.length > 0) && !sending && !uploadingAttachments;
@@ -1394,10 +1300,6 @@ export function PulseChatScreen({
         !isInternalSystemMessage(msg) &&
         msg.content.trim() === displayUserText,
     ).length;
-
-    isPinnedToBottomRef.current = true;
-    isUserInteractingRef.current = false;
-    updateJumpToBottom(false);
 
     localMsgSeqRef.current += 1;
     const localMsg: ConversationMessage = {
@@ -1680,13 +1582,7 @@ export function PulseChatScreen({
         maxToRenderPerBatch={20}
         windowSize={11}
         keyboardShouldPersistTaps="handled"
-        onContentSizeChange={handleContentSizeChange}
-        onLayout={handleListLayout}
         onScroll={handleListScroll}
-        onScrollBeginDrag={handleScrollBeginDrag}
-        onScrollEndDrag={handleScrollEndDrag}
-        onMomentumScrollBegin={handleMomentumScrollBegin}
-        onMomentumScrollEnd={handleMomentumScrollEnd}
         scrollEventThrottle={32}
         ListEmptyComponent={
           <View style={styles.emptyState}>
@@ -1770,10 +1666,8 @@ export function PulseChatScreen({
           testID="chat-scroll-to-bottom"
           accessibilityRole="button"
           onPress={() => {
-            isPinnedToBottomRef.current = true;
-            isUserInteractingRef.current = false;
             updateJumpToBottom(false);
-            scheduleScrollToBottom(true, true);
+            scrollToBottomNow(true);
           }}
           style={[
             styles.jumpToBottomBtn,

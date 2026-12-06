@@ -297,35 +297,139 @@ describe('Mobile v1.0.5 fixes (in-tree overlays, attachments +, scroll momentum,
     });
   });
 
-  it('disables removeClippedSubviews on FlatList and does not fight momentum scroll', () => {
-    const messages: ConversationMessage[] = [
+  it('scrolls strictly once on chat entry, never auto-scrolls on new messages/streaming, and scrolls only when jump-to-bottom is pressed', async () => {
+    const initialMessages: ConversationMessage[] = [
       { message_id: 'm1', role: 'user', content: 'Oi', created_at: '2026-12-06T00:00:00Z' },
       { message_id: 'm2', role: 'assistant', content: 'Olá!', created_at: '2026-12-06T00:01:00Z' },
     ];
-    const renderer = renderWithProviders(
-      <PulseChatScreen
-        activePulse={makePulse()}
-        conversationId="conv-1"
-        messages={messages}
-        client={null}
-        onOpenVoice={jest.fn()}
-      />,
+    let emitFrame: ((frame: SseFrame) => boolean | void) | null = null;
+    let resolveStream!: () => void;
+    const fakeClient = {
+      sendPulseMessage: jest.fn(async () => ({
+        conversation_id: 'conv-1',
+        turn_id: 'turn-scroll-1',
+        status: 'queued',
+      })),
+      streamConversationEvents: jest.fn(
+        async (_convId: string, opts: { onFrame: (frame: SseFrame) => boolean | void }) => {
+          emitFrame = opts.onFrame;
+          await new Promise<void>((resolve) => {
+            resolveStream = resolve;
+          });
+        },
+      ),
+    } as unknown as OrinMobileClient;
+
+    const queryClient = new QueryClient();
+    const storage = new ProfileScopedStorage();
+    const vault = new SecureAccountVault();
+    const renderTree = (msgs: ConversationMessage[]) => (
+      <QueryClientProvider client={queryClient}>
+        <I18nProvider initialLocale="pt-BR">
+          <ThemeProvider initialMode="dark">
+            <AccountsProvider
+              queryClient={queryClient}
+              storage={storage}
+              vault={vault}
+              enablePresenceHeartbeat={false}
+            >
+              <PulseChatScreen
+                activePulse={makePulse()}
+                conversationId="conv-1"
+                messages={msgs}
+                client={fakeClient}
+                onOpenVoice={jest.fn()}
+              />
+            </AccountsProvider>
+          </ThemeProvider>
+        </I18nProvider>
+      </QueryClientProvider>
     );
+
+    let renderer!: {
+      root: {
+        find(pred: (n: any) => boolean): any;
+        findAll(pred: (n: any) => boolean): any[];
+      };
+      update(el: React.ReactElement): void;
+      unmount(): void;
+    };
+    TestRenderer.act(() => {
+      renderer = (
+        TestRenderer as unknown as {
+          create(el: React.ReactElement): typeof renderer;
+        }
+      ).create(renderTree(initialMessages));
+    });
 
     const list = renderer.root.find((n) => n.props?.testID === 'chat-message-list');
     expect(list.props.removeClippedSubviews).toBeUndefined();
+    expect(list.props.onContentSizeChange).toBeUndefined();
+    expect(list.props.onLayout).toBeUndefined();
 
-    const initialCalls = __flatListScrollToEndCalls.length;
+    // Strictly 1 scrollToEnd on initial chat entry
+    expect(__flatListScrollToEndCalls).toHaveLength(1);
+    expect(__flatListScrollToEndCalls[0]).toEqual({ animated: false });
+
+    // Arriving new messages must NOT trigger any auto-scroll
     TestRenderer.act(() => {
-      list.props.onScrollBeginDrag();
-      list.props.onMomentumScrollBegin();
-      list.props.onScrollEndDrag({ nativeEvent: { velocity: { y: -1.5 } } });
-      list.props.onContentSizeChange();
+      renderer.update(
+        renderTree([
+          ...initialMessages,
+          { message_id: 'm3', role: 'assistant', content: 'Nova mensagem!', created_at: '2026-12-06T00:02:00Z' },
+        ]),
+      );
     });
-    // Must not auto-scroll back down while momentum scroll is active
-    expect(__flatListScrollToEndCalls.length).toBe(initialCalls);
+    expect(__flatListScrollToEndCalls).toHaveLength(1);
 
-    renderer.unmount();
+    // Sending a message and receiving streaming deltas must NOT trigger any auto-scroll
+    TestRenderer.act(() => {
+      renderer.root.find((n) => n.props?.testID === 'chat-message-input').props.onChangeText('Fala mais');
+    });
+    await TestRenderer.act(async () => {
+      await renderer.root.find((n) => n.props?.testID === 'chat-send-button').props.onPress();
+    });
+    await TestRenderer.act(async () => {
+      emitFrame?.({
+        id: 'ev-s1',
+        event: 'assistant.delta',
+        data: '{}',
+        parsedData: {
+          event_type: 'assistant.delta',
+          turn_id: 'turn-scroll-1',
+          payload: { content: 'Parte 1 do streaming...' },
+        },
+      });
+      await new Promise<void>((r) => {
+        setTimeout(() => r(), 60);
+      });
+    });
+    expect(__flatListScrollToEndCalls).toHaveLength(1);
+
+    // Scrolling up shows the jump-to-bottom button; pressing it triggers 1 animated scrollToEnd
+    TestRenderer.act(() => {
+      list.props.onScroll({
+        nativeEvent: {
+          contentOffset: { y: 100 },
+          contentSize: { height: 2000 },
+          layoutMeasurement: { height: 600 },
+        },
+      });
+    });
+    const jumpBtn = renderer.root.find((n) => n.props?.testID === 'chat-scroll-to-bottom');
+    TestRenderer.act(() => {
+      jumpBtn.props.onPress();
+    });
+    expect(__flatListScrollToEndCalls).toHaveLength(2);
+    expect(__flatListScrollToEndCalls[1]).toEqual({ animated: true });
+
+    await TestRenderer.act(async () => {
+      resolveStream();
+      await new Promise<void>((r) => {
+        setTimeout(() => r(), 10);
+      });
+      renderer.unmount();
+    });
   });
 
   it('requests notification permission cleanly on startup after creating channels and renders enable button in sheet when undetermined', async () => {
