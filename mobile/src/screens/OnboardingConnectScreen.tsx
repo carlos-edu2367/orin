@@ -13,6 +13,15 @@ import {
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { OrinMobileClient } from '../api/OrinMobileClient';
 import {
@@ -104,6 +113,38 @@ export function OnboardingConnectScreen({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastRetryAction, setLastRetryAction] = useState<(() => Promise<void>) | null>(null);
+
+  const ambientPulse = useSharedValue(1);
+  const stageOpacity = useSharedValue(0);
+  const stageTranslateY = useSharedValue(14);
+
+  useEffect(() => {
+    ambientPulse.value = withRepeat(
+      withSequence(
+        withTiming(1.08, { duration: 3200, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.95, { duration: 3200, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      true,
+    );
+  }, [ambientPulse]);
+
+  useEffect(() => {
+    stageOpacity.value = 0;
+    stageTranslateY.value = 12;
+    stageOpacity.value = withTiming(1, { duration: 280, easing: Easing.inOut(Easing.ease) });
+    stageTranslateY.value = withSpring(0);
+  }, [mode, stageOpacity, stageTranslateY]);
+
+  const ambientHaloStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: ambientPulse.value }],
+    opacity: 0.14 + (ambientPulse.value - 0.95) * 0.4,
+  }));
+
+  const stageAnimStyle = useAnimatedStyle(() => ({
+    opacity: stageOpacity.value,
+    transform: [{ translateY: stageTranslateY.value }],
+  }));
 
   const friendlyErrorFor = useCallback(
     (err: unknown): string => {
@@ -420,12 +461,30 @@ export function OnboardingConnectScreen({
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.screen, { backgroundColor: tokens.colors.background }]}
     >
+      {/* Ambient Liquid Glass glow backdrop (open canvas, zero stacked cards) */}
+      <View style={styles.ambientLayer} pointerEvents="none">
+        <Animated.View
+          style={[
+            styles.ambientOrbPrimary,
+            { backgroundColor: tokens.colors.accent },
+            ambientHaloStyle,
+          ]}
+        />
+        <View
+          style={[
+            styles.ambientRing,
+            { borderColor: tokens.colors.glassBorder },
+          ]}
+        />
+      </View>
+
       <ScrollView
+        keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scrollContent,
           {
-            paddingTop: Math.max(insets.top + 24, 40),
-            paddingBottom: Math.max(insets.bottom + 24, 32),
+            paddingTop: Math.max(insets.top + 28, 48),
+            paddingBottom: Math.max(insets.bottom + 28, 36),
           },
         ]}
       >
@@ -433,16 +492,54 @@ export function OnboardingConnectScreen({
           <Pressable
             testID="onboarding-cancel-button"
             onPress={onCancel}
-            style={styles.backButton}
+            style={[
+              styles.backPill,
+              {
+                borderColor: tokens.colors.glassBorder,
+                backgroundColor: tokens.colors.glassTint,
+              },
+            ]}
           >
-            <Text style={{ color: tokens.colors.textSecondary, fontSize: tokens.typography.size.sm }}>
+            <Text style={{ color: tokens.colors.textSecondary, fontSize: tokens.typography.size.xs, fontWeight: '600' }}>
               {t('common.back')}
             </Text>
           </Pressable>
         ) : null}
 
         <View style={styles.hero}>
-          <PulseAvatarSkia family="orb" preset="aura" size={92} state={loading ? 'reflecting' : 'idle'} />
+          <View
+            style={[
+              styles.brandEyebrowPill,
+              {
+                borderColor: tokens.colors.glassBorder,
+                backgroundColor: tokens.colors.glassTint,
+              },
+            ]}
+          >
+            <View style={[styles.brandEyebrowDot, { backgroundColor: tokens.colors.accent }]} />
+            <Text style={[styles.brandEyebrowText, { color: tokens.colors.textSecondary }]}>
+              {t('common.appName').toUpperCase()}
+            </Text>
+          </View>
+
+          <View style={styles.avatarStage}>
+            <View
+              style={[
+                styles.avatarGlassHalo,
+                {
+                  borderColor: tokens.colors.glassBorder,
+                  backgroundColor: tokens.colors.glassTint,
+                },
+              ]}
+            />
+            <PulseAvatarSkia
+              family="orb"
+              preset="aura"
+              size={98}
+              state={loading ? 'reflecting' : 'idle'}
+            />
+          </View>
+
           <Text
             style={[
               styles.title,
@@ -470,11 +567,15 @@ export function OnboardingConnectScreen({
         </View>
 
         {errorMessage ? (
-          <LiquidGlassCard
+          <View
             testID="onboarding-error-banner"
-            radius={tokens.radii.lg}
-            style={[styles.errorCard, { borderColor: tokens.colors.danger }]}
-            contentStyle={styles.errorContent}
+            style={[
+              styles.errorStrip,
+              {
+                borderColor: tokens.colors.danger,
+                backgroundColor: tokens.colors.glassTint,
+              },
+            ]}
           >
             <Text style={[styles.errorText, { color: tokens.colors.danger }]}>{errorMessage}</Text>
             {lastRetryAction ? (
@@ -489,7 +590,7 @@ export function OnboardingConnectScreen({
                 </Text>
               </Pressable>
             ) : null}
-          </LiquidGlassCard>
+          </View>
         ) : null}
 
         {loading ? (
@@ -501,6 +602,7 @@ export function OnboardingConnectScreen({
           </View>
         ) : null}
 
+        <Animated.View style={stageAnimStyle}>
         {mode === 'welcome' ? (
           <View style={styles.sectionStack}>
             <Pressable
@@ -512,9 +614,16 @@ export function OnboardingConnectScreen({
                 {
                   backgroundColor: tokens.colors.accent,
                   borderRadius: tokens.radii.pill,
+                  shadowColor: tokens.colors.accent,
                 },
               ]}
             >
+              <View style={styles.qrGlyph}>
+                <View style={[styles.qrCornerTL, { borderColor: tokens.colors.accentContrast }]} />
+                <View style={[styles.qrCornerTR, { borderColor: tokens.colors.accentContrast }]} />
+                <View style={[styles.qrCornerBL, { borderColor: tokens.colors.accentContrast }]} />
+                <View style={[styles.qrCornerBR, { borderColor: tokens.colors.accentContrast }]} />
+              </View>
               <Text style={[styles.primaryButtonText, { color: tokens.colors.accentContrast }]}>
                 {t('onboarding.scanQr')}
               </Text>
@@ -541,10 +650,19 @@ export function OnboardingConnectScreen({
               </Text>
             </Pressable>
 
-            <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
-              <Text style={[styles.fieldLabel, { color: tokens.colors.textSecondary }]}>
+            <View style={styles.hairlineDividerRow}>
+              <View style={[styles.hairlineLine, { backgroundColor: tokens.colors.divider }]} />
+              <Text style={[styles.hairlineLabel, { color: tokens.colors.textMuted }]}>
                 {t('onboarding.pasteQrLabel')}
               </Text>
+              <View style={[styles.hairlineLine, { backgroundColor: tokens.colors.divider }]} />
+            </View>
+
+            <LiquidGlassCard
+              radius={tokens.radii.pill}
+              style={styles.inlineLinkBar}
+              contentStyle={styles.inlineLinkBarContent}
+            >
               <TextInput
                 testID="onboarding-paste-qr-input"
                 value={qrInput}
@@ -553,14 +671,7 @@ export function OnboardingConnectScreen({
                 placeholderTextColor={tokens.colors.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={[
-                  styles.input,
-                  {
-                    color: tokens.colors.textPrimary,
-                    backgroundColor: tokens.colors.surfaceSubtle,
-                    borderColor: tokens.colors.glassBorder,
-                  },
-                ]}
+                style={[styles.inlineLinkInput, { color: tokens.colors.textPrimary }]}
               />
               <Pressable
                 testID="onboarding-paste-qr-submit"
@@ -568,14 +679,24 @@ export function OnboardingConnectScreen({
                 disabled={!qrInput.trim() || loading}
                 onPress={() => void handleQrPayload(qrInput)}
                 style={[
-                  styles.inlineAction,
+                  styles.inlineLinkSubmit,
                   {
-                    backgroundColor: tokens.colors.accentSoft,
+                    backgroundColor: qrInput.trim()
+                      ? tokens.colors.accent
+                      : tokens.colors.surfaceSubtle,
                     opacity: !qrInput.trim() || loading ? 0.5 : 1,
                   },
                 ]}
               >
-                <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
+                <Text
+                  style={{
+                    color: qrInput.trim()
+                      ? tokens.colors.accentContrast
+                      : tokens.colors.textSecondary,
+                    fontWeight: '600',
+                    fontSize: 13,
+                  }}
+                >
                   {t('onboarding.useQrLinkButton')}
                 </Text>
               </Pressable>
@@ -584,9 +705,9 @@ export function OnboardingConnectScreen({
         ) : null}
 
         {mode === 'scanner' ? (
-          <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
+          <View testID="onboarding-scanner" style={styles.openFormSection}>
             {cameraPermission?.granted ? (
-              <View style={styles.cameraContainer}>
+              <View style={[styles.cameraContainer, { borderColor: tokens.colors.glassBorder }]}>
                 <CameraView
                   testID="onboarding-camera-view"
                   style={styles.camera}
@@ -597,10 +718,24 @@ export function OnboardingConnectScreen({
                     void handleQrPayload(data);
                   }}
                 />
+                <View style={styles.viewfinderOverlay} pointerEvents="none">
+                  <View style={[styles.vfBracketTL, { borderColor: tokens.colors.accent }]} />
+                  <View style={[styles.vfBracketTR, { borderColor: tokens.colors.accent }]} />
+                  <View style={[styles.vfBracketBL, { borderColor: tokens.colors.accent }]} />
+                  <View style={[styles.vfBracketBR, { borderColor: tokens.colors.accent }]} />
+                </View>
               </View>
             ) : (
-              <View style={styles.permissionBox}>
-                <Text style={{ color: tokens.colors.textSecondary, textAlign: 'center' }}>
+              <View
+                style={[
+                  styles.permissionBox,
+                  {
+                    borderColor: tokens.colors.glassBorder,
+                    backgroundColor: tokens.colors.glassTint,
+                  },
+                ]}
+              >
+                <Text style={{ color: tokens.colors.textSecondary, textAlign: 'center', lineHeight: 20 }}>
                   {t('onboarding.cameraPermissionRequired')}
                 </Text>
                 <Pressable
@@ -615,7 +750,7 @@ export function OnboardingConnectScreen({
               </View>
             )}
 
-            <Text style={[styles.fieldLabel, { color: tokens.colors.textSecondary, marginTop: 12 }]}>
+            <Text style={[styles.fieldLabel, { color: tokens.colors.textSecondary, marginTop: 8 }]}>
               {t('onboarding.pasteQrLabel')}
             </Text>
             <TextInput
@@ -630,7 +765,7 @@ export function OnboardingConnectScreen({
                 styles.input,
                 {
                   color: tokens.colors.textPrimary,
-                  backgroundColor: tokens.colors.surfaceSubtle,
+                  backgroundColor: tokens.colors.glassTint,
                   borderColor: tokens.colors.glassBorder,
                 },
               ]}
@@ -638,7 +773,15 @@ export function OnboardingConnectScreen({
             <View style={styles.rowActions}>
               <Pressable
                 onPress={() => setMode('welcome')}
-                style={[styles.inlineAction, { backgroundColor: tokens.colors.surfaceSubtle, flex: 1 }]}
+                style={[
+                  styles.inlineAction,
+                  {
+                    backgroundColor: tokens.colors.glassTint,
+                    borderColor: tokens.colors.glassBorder,
+                    borderWidth: 1,
+                    flex: 1,
+                  },
+                ]}
               >
                 <Text style={{ color: tokens.colors.textSecondary, fontWeight: '600' }}>
                   {t('common.back')}
@@ -655,11 +798,11 @@ export function OnboardingConnectScreen({
                 </Text>
               </Pressable>
             </View>
-          </LiquidGlassCard>
+          </View>
         ) : null}
 
         {mode === 'invite' ? (
-          <LiquidGlassCard testID="onboarding-invite-form" radius={tokens.radii.card} contentStyle={styles.cardBody}>
+          <View testID="onboarding-invite-form" style={styles.openFormSection}>
             {invitePreview?.use_shared_ai_pool ? (
               <View style={[styles.poolBadge, { backgroundColor: tokens.colors.accentSoft }]}>
                 <Text style={{ color: tokens.colors.accent, fontSize: 12, fontWeight: '600' }}>
@@ -742,11 +885,11 @@ export function OnboardingConnectScreen({
                 {t('onboarding.acceptInviteButton')}
               </Text>
             </Pressable>
-          </LiquidGlassCard>
+          </View>
         ) : null}
 
         {mode === 'manual' ? (
-          <LiquidGlassCard testID="onboarding-manual-form" radius={tokens.radii.card} contentStyle={styles.cardBody}>
+          <View testID="onboarding-manual-form" style={styles.openFormSection}>
             <Text style={[styles.fieldLabel, { color: tokens.colors.textSecondary }]}>
               {t('onboarding.serverUrlLabel')}
             </Text>
@@ -889,8 +1032,9 @@ export function OnboardingConnectScreen({
                 </Text>
               </Pressable>
             </View>
-          </LiquidGlassCard>
+          </View>
         ) : null}
+        </Animated.View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -899,85 +1043,238 @@ export function OnboardingConnectScreen({
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
+    overflow: 'hidden',
+  },
+  ambientLayer: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+  },
+  ambientOrbPrimary: {
+    position: 'absolute',
+    top: -110,
+    width: 340,
+    height: 340,
+    borderRadius: 170,
+  },
+  ambientRing: {
+    position: 'absolute',
+    top: 32,
+    width: 260,
+    height: 260,
+    borderRadius: 130,
+    borderWidth: 1,
+    opacity: 0.35,
   },
   scrollContent: {
-    paddingHorizontal: 22,
-    gap: 18,
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    gap: 22,
   },
-  backButton: {
+  backPill: {
     alignSelf: 'flex-start',
-    paddingVertical: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   hero: {
     alignItems: 'center',
-    gap: 10,
-    marginBottom: 4,
+    gap: 12,
+    marginBottom: 8,
+  },
+  brandEyebrowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  brandEyebrowDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  brandEyebrowText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.8,
+  },
+  avatarStage: {
+    width: 120,
+    height: 120,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 4,
+  },
+  avatarGlassHalo: {
+    position: 'absolute',
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    borderWidth: 1,
+    opacity: 0.55,
   },
   title: {
     fontWeight: '700',
     textAlign: 'center',
+    letterSpacing: -0.6,
   },
   subtitle: {
     textAlign: 'center',
-    lineHeight: 20,
-    paddingHorizontal: 10,
+    lineHeight: 21,
+    paddingHorizontal: 12,
+    maxWidth: 320,
   },
   sectionStack: {
     gap: 14,
   },
+  openFormSection: {
+    gap: 11,
+  },
   primaryButton: {
-    height: 54,
+    height: 56,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 22,
+    paddingHorizontal: 24,
+    gap: 10,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.28,
+    shadowRadius: 20,
+    elevation: 5,
+  },
+  qrGlyph: {
+    width: 16,
+    height: 16,
+    position: 'relative',
+  },
+  qrCornerTL: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 6,
+    height: 6,
+    borderTopWidth: 2,
+    borderLeftWidth: 2,
+    borderTopLeftRadius: 2,
+  },
+  qrCornerTR: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 6,
+    height: 6,
+    borderTopWidth: 2,
+    borderRightWidth: 2,
+    borderTopRightRadius: 2,
+  },
+  qrCornerBL: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    width: 6,
+    height: 6,
+    borderBottomWidth: 2,
+    borderLeftWidth: 2,
+    borderBottomLeftRadius: 2,
+  },
+  qrCornerBR: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 6,
+    height: 6,
+    borderBottomWidth: 2,
+    borderRightWidth: 2,
+    borderBottomRightRadius: 2,
   },
   primaryButtonText: {
     fontSize: 16,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   secondaryButton: {
-    height: 50,
+    height: 52,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 20,
+    paddingHorizontal: 22,
   },
   secondaryButtonText: {
     fontSize: 15,
     fontWeight: '600',
   },
-  cardBody: {
-    padding: 18,
+  hairlineDividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
+    marginTop: 8,
+  },
+  hairlineLine: {
+    flex: 1,
+    height: 1,
+  },
+  hairlineLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  inlineLinkBar: {
+    width: '100%',
+  },
+  inlineLinkBarContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  inlineLinkInput: {
+    flex: 1,
+    height: 40,
+    fontSize: 14,
+  },
+  inlineLinkSubmit: {
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   fieldLabel: {
     fontSize: 12,
     fontWeight: '600',
+    letterSpacing: 0.2,
   },
   input: {
-    height: 46,
-    borderRadius: 14,
+    height: 48,
+    borderRadius: 16,
     borderWidth: 1,
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     fontSize: 15,
   },
   inlineAction: {
-    height: 44,
+    height: 46,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
   },
   rowActions: {
     flexDirection: 'row',
     gap: 10,
-    marginTop: 8,
+    marginTop: 10,
   },
   switchRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 4,
+    paddingVertical: 4,
   },
   advancedToggle: {
     alignSelf: 'flex-start',
@@ -987,16 +1284,65 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cameraContainer: {
-    height: 220,
-    borderRadius: 18,
+    height: 240,
+    borderRadius: 24,
+    borderWidth: 1,
     overflow: 'hidden',
+    position: 'relative',
   },
   camera: {
     flex: 1,
   },
+  viewfinderOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    margin: 28,
+  },
+  vfBracketTL: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 24,
+    height: 24,
+    borderTopWidth: 3,
+    borderLeftWidth: 3,
+    borderTopLeftRadius: 8,
+  },
+  vfBracketTR: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 24,
+    height: 24,
+    borderTopWidth: 3,
+    borderRightWidth: 3,
+    borderTopRightRadius: 8,
+  },
+  vfBracketBL: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    width: 24,
+    height: 24,
+    borderBottomWidth: 3,
+    borderLeftWidth: 3,
+    borderBottomLeftRadius: 8,
+  },
+  vfBracketBR: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 24,
+    height: 24,
+    borderBottomWidth: 3,
+    borderRightWidth: 3,
+    borderBottomRightRadius: 8,
+  },
   permissionBox: {
-    paddingVertical: 24,
-    gap: 12,
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+    borderRadius: 24,
+    borderWidth: 1,
+    gap: 14,
     alignItems: 'center',
   },
   poolBadge: {
@@ -1005,10 +1351,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     alignSelf: 'flex-start',
   },
-  errorCard: {
+  errorStrip: {
     borderWidth: 1,
-  },
-  errorContent: {
+    borderRadius: 18,
     padding: 14,
     gap: 10,
   },

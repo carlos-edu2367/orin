@@ -18,12 +18,13 @@ import stat
 import subprocess
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.engine import Engine
 
 from agentos.installation import orin_paths
 from agentos.permissions.taint import is_untrusted_tool_name
 from agentos.persistence.postgres.schema import (
+    agent_memories,
     code_mode_checks,
     code_mode_runs,
     conversation_activity_events,
@@ -32,13 +33,14 @@ from agentos.persistence.postgres.schema import (
     conversations,
     pipeline_runs,
     projects,
+    pulse_initiatives,
     pulse_objectives,
     schedules,
     workspace_roots,
 )
 from agentos.profile_files.binding import ProfileFolderRejected, resolve_inside
 
-from .models import ObservationBatch, ObservationDelta, PulseInstance
+from .models import ObservationBatch, ObservationDelta, PulseContextSnapshot, PulseInstance
 from .store import PulseStore
 
 TRACKED_FILE_EXTENSIONS: frozenset[str] = frozenset(
@@ -391,14 +393,20 @@ class ConversationsCollector:
                 .mappings()
                 .all()
             )
-            snippets_by_turn: dict[str, str] = {}
+            user_snippets_by_turn: dict[str, str] = {}
+            assistant_snippets_by_turn: dict[str, str] = {}
             for msg in msg_rows:
                 tid = str(msg.get("turn_id") or "")
                 if not tid:
                     continue
                 content = " ".join(str(msg.get("content") or "").split()).strip()
-                if content:
-                    snippets_by_turn[tid] = content[:200]
+                if not content:
+                    continue
+                role = str(msg.get("role") or "").strip().lower()
+                if role == "user":
+                    user_snippets_by_turn[tid] = content[:180]
+                else:
+                    assistant_snippets_by_turn[tid] = content[:180]
 
         for row in turn_rows:
             row_id = int(row["id"])
@@ -411,7 +419,12 @@ class ConversationsCollector:
             project_id = str(row["project_id"]) if row.get("project_id") else None
             turn_tainted = bool(row.get("initial_turn_tainted")) or (turn_id in tainted_turns)
             kind = "turn_failed" if state in {"failed", "cancelled", "interrupted"} else "turn_completed"
-            snippet = snippets_by_turn.get(turn_id, "")
+            user_snip = user_snippets_by_turn.get(turn_id, "")
+            asst_snip = assistant_snippets_by_turn.get(turn_id, "")
+            if user_snip and asst_snip:
+                snippet = f"User: {user_snip} | Reply: {asst_snip}"
+            else:
+                snippet = user_snip or asst_snip
             summary = f"[{state}] {conv_title}: {snippet}" if snippet else f"[{state}] {conv_title}"
             occurred_at = _ensure_utc(row.get("finished_at") or row.get("updated_at"))
             tags = ("conversation", state)
@@ -429,9 +442,12 @@ class ConversationsCollector:
                     occurred_at=occurred_at,
                     metadata={
                         "conversation_id": conv_id,
+                        "conversation_title": conv_title,
                         "turn_id": turn_id,
                         "state": state,
                         "mode": str(row.get("mode") or "chat"),
+                        "user_snippet": user_snip,
+                        "assistant_snippet": asst_snip,
                     },
                 )
             )
@@ -1248,6 +1264,381 @@ class SystemEventsCollector:
         }
 
 
+class MemoriesCollector:
+    """Collect newly saved or updated durable user/project memories for ``pulse.user_id`` (Zero-LLM, O(delta))."""
+
+    name = "memories"
+
+    def collect(
+        self,
+        engine: Engine,
+        pulse: PulseInstance,
+        cursor: Mapping[str, Any],
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[ObservationDelta], dict[str, Any]]:
+        utc_now = _utcnow(now)
+        seen_memories: dict[str, str] = {
+            str(k): str(v)
+            for k, v in (cursor.get("seen_memories") or {}).items()
+            if isinstance(k, str)
+        }
+        scoped_projects = tuple(pulse.scoped_project_ids)
+        deltas: list[ObservationDelta] = []
+
+        with engine.connect() as conn:
+            stmt = (
+                select(
+                    agent_memories.c.memory_id,
+                    agent_memories.c.fact,
+                    agent_memories.c.kind,
+                    agent_memories.c.tags,
+                    agent_memories.c.project_id,
+                    agent_memories.c.salience,
+                    agent_memories.c.trust,
+                    agent_memories.c.source_kind,
+                    agent_memories.c.updated_at,
+                )
+                .where(
+                    agent_memories.c.user_id == pulse.user_id,
+                    agent_memories.c.status == "active",
+                    agent_memories.c.superseded_by.is_(None),
+                )
+                .order_by(agent_memories.c.updated_at.desc())
+                .limit(40)
+            )
+            if scoped_projects:
+                stmt = stmt.where(
+                    or_(
+                        agent_memories.c.project_id.is_(None),
+                        agent_memories.c.project_id.in_(scoped_projects),
+                    )
+                )
+            rows = conn.execute(stmt).mappings().all()
+
+        for row in reversed(rows):
+            mem_id = str(row["memory_id"])
+            updated_at = _ensure_utc(row.get("updated_at")) or utc_now
+            sig = updated_at.isoformat()
+            if seen_memories.get(mem_id) == sig:
+                continue
+            seen_memories[mem_id] = sig
+
+            fact = " ".join(str(row.get("fact") or "").split()).strip()
+            if not fact:
+                continue
+            salience = float(row.get("salience") if row.get("salience") is not None else 0.5)
+            kind = str(row.get("kind") or "fact").strip().lower()
+            if salience < 0.40 and kind not in {"preference", "milestone", "operational"}:
+                continue
+
+            project_id = str(row["project_id"]) if row.get("project_id") else None
+            trust_val = int(row.get("trust") if row.get("trust") is not None else 1)
+            source_kind = str(row.get("source_kind") or "agent").strip().lower()
+            is_tainted = trust_val <= 0 or source_kind in {"web", "external", "mcp", "untrusted"}
+
+            raw_tags = row.get("tags")
+            extra_tags: list[str] = []
+            if isinstance(raw_tags, list):
+                extra_tags = [str(t).strip().lower() for t in raw_tags[:5] if str(t).strip()]
+            topic_tags = tuple(dict.fromkeys(("memory", kind, *extra_tags)))
+
+            deltas.append(
+                ObservationDelta(
+                    collector_name=self.name,
+                    kind="memory_updated",
+                    summary=f"[{kind}] {fact}"[:400],
+                    source_ref=f"memory:{mem_id}",
+                    tainted=is_tainted,
+                    project_id=project_id,
+                    topic_tags=topic_tags,
+                    occurred_at=updated_at,
+                    metadata={
+                        "memory_id": mem_id,
+                        "memory_kind": kind,
+                        "salience": round(salience, 3),
+                    },
+                )
+            )
+
+        if len(seen_memories) > 500:
+            seen_memories = dict(list(seen_memories.items())[-500:])
+
+        return deltas, {"seen_memories": seen_memories}
+
+
+def build_recent_context_snapshot(
+    engine: Engine,
+    store: PulseStore,
+    pulse: PulseInstance,
+    *,
+    now: datetime | None = None,
+) -> PulseContextSnapshot:
+    """Build a compact, strictly user-isolated context snapshot for Dots-style Pulse reflection."""
+    utc_now = _utcnow(now)
+    conv_cutoff = utc_now - timedelta(hours=72)
+    fail_cutoff = utc_now - timedelta(hours=24)
+    init_cutoff = utc_now - timedelta(hours=48)
+    waiting_cutoff = utc_now - _WAITING_TURN_THRESHOLD
+    scoped_projects = tuple(pulse.scoped_project_ids)
+
+    def _db_cutoff(dt: datetime) -> datetime:
+        return dt.replace(tzinfo=None) if engine.dialect.name == "sqlite" else dt
+
+    recent_convs: list[dict[str, Any]] = []
+    active_projs: list[dict[str, Any]] = []
+    stalled_failed: list[dict[str, Any]] = []
+    recent_mems: list[dict[str, Any]] = []
+    recent_inits: list[dict[str, Any]] = []
+    last_pulse_user_msg: datetime | None = None
+
+    with engine.connect() as conn:
+        # 1) Active projects (non-archived)
+        proj_stmt = (
+            select(
+                projects.c.project_id,
+                projects.c.name,
+                projects.c.description,
+                projects.c.updated_at,
+            )
+            .where(
+                projects.c.user_id == pulse.user_id,
+                projects.c.archived_at.is_(None),
+            )
+            .order_by(projects.c.updated_at.desc())
+            .limit(8)
+        )
+        if scoped_projects:
+            proj_stmt = proj_stmt.where(projects.c.project_id.in_(scoped_projects))
+        proj_rows = conn.execute(proj_stmt).mappings().all()
+        proj_names: dict[str, str] = {}
+        for prow in proj_rows:
+            pid = str(prow["project_id"])
+            pname = str(prow.get("name") or pid).strip()
+            proj_names[pid] = pname
+            active_projs.append(
+                {
+                    "project_id": pid,
+                    "name": pname,
+                    "description": " ".join(str(prow.get("description") or "").split()).strip()[:140],
+                    "updated_at": (_ensure_utc(prow.get("updated_at")) or utc_now).isoformat(),
+                }
+            )
+
+        # 2) Recent non-Pulse conversations (last 72h)
+        conv_stmt = (
+            select(
+                conversations.c.conversation_id,
+                conversations.c.title,
+                conversations.c.mode,
+                conversations.c.state,
+                conversations.c.project_id,
+                conversations.c.updated_at,
+            )
+            .where(
+                conversations.c.user_id == pulse.user_id,
+                conversations.c.mode.notin_(("pulse", "friend")),
+                conversations.c.updated_at >= _db_cutoff(conv_cutoff),
+            )
+            .order_by(conversations.c.updated_at.desc())
+            .limit(6)
+        )
+        if scoped_projects:
+            conv_stmt = conv_stmt.where(conversations.c.project_id.in_(scoped_projects))
+        conv_rows = conn.execute(conv_stmt).mappings().all()
+
+        conv_ids = [str(r["conversation_id"]) for r in conv_rows]
+        last_user_msg_by_conv: dict[str, str] = {}
+        if conv_ids:
+            u_msgs = (
+                conn.execute(
+                    select(
+                        conversation_messages.c.conversation_id,
+                        conversation_messages.c.content,
+                        conversation_messages.c.sequence,
+                    )
+                    .where(
+                        conversation_messages.c.user_id == pulse.user_id,
+                        conversation_messages.c.conversation_id.in_(conv_ids),
+                        conversation_messages.c.role == "user",
+                    )
+                    .order_by(conversation_messages.c.sequence.asc())
+                )
+                .mappings()
+                .all()
+            )
+            for mrow in u_msgs:
+                cid = str(mrow["conversation_id"])
+                text = " ".join(str(mrow.get("content") or "").split()).strip()
+                if text:
+                    last_user_msg_by_conv[cid] = text[:160]
+
+        for crow in conv_rows:
+            cid = str(crow["conversation_id"])
+            pid = str(crow["project_id"]) if crow.get("project_id") else None
+            recent_convs.append(
+                {
+                    "conversation_id": cid,
+                    "title": str(crow.get("title") or "Conversation").strip()[:100],
+                    "mode": str(crow.get("mode") or "chat"),
+                    "state": str(crow.get("state") or "completed"),
+                    "project_id": pid,
+                    "project_name": proj_names.get(pid, "") if pid else "",
+                    "last_user_snippet": last_user_msg_by_conv.get(cid, ""),
+                    "updated_at": (_ensure_utc(crow.get("updated_at")) or utc_now).isoformat(),
+                }
+            )
+
+        # 3) Stalled waiting_user turns (>= 10 min) or recent failed/interrupted turns (last 24h)
+        stalled_stmt = (
+            select(
+                conversation_turns.c.turn_id,
+                conversation_turns.c.conversation_id,
+                conversation_turns.c.state,
+                conversation_turns.c.updated_at,
+                conversations.c.title.label("conversation_title"),
+                conversations.c.project_id,
+                conversations.c.mode,
+            )
+            .join(
+                conversations,
+                (conversations.c.conversation_id == conversation_turns.c.conversation_id)
+                & (conversations.c.user_id == pulse.user_id),
+            )
+            .where(
+                conversation_turns.c.user_id == pulse.user_id,
+                conversation_turns.c.initiator_kind != "pulse",
+                conversation_turns.c.state.in_(("waiting_user", "failed", "interrupted")),
+                conversation_turns.c.updated_at >= _db_cutoff(fail_cutoff),
+            )
+            .order_by(conversation_turns.c.updated_at.desc())
+            .limit(8)
+        )
+        if scoped_projects:
+            stalled_stmt = stalled_stmt.where(conversations.c.project_id.in_(scoped_projects))
+        stalled_rows = conn.execute(stalled_stmt).mappings().all()
+        seen_stalled_convs: set[str] = set()
+        for srow in stalled_rows:
+            cid = str(srow["conversation_id"])
+            if cid in seen_stalled_convs:
+                continue
+            state = str(srow.get("state") or "").strip().lower()
+            updated = _ensure_utc(srow.get("updated_at")) or utc_now
+            if state == "waiting_user" and updated > waiting_cutoff:
+                continue
+            seen_stalled_convs.add(cid)
+            stalled_failed.append(
+                {
+                    "conversation_id": cid,
+                    "turn_id": str(srow["turn_id"]),
+                    "title": str(srow.get("conversation_title") or "Conversation").strip()[:100],
+                    "state": state,
+                    "mode": str(srow.get("mode") or "chat"),
+                    "project_id": str(srow["project_id"]) if srow.get("project_id") else None,
+                    "minutes_ago": max(1, int((utc_now - updated).total_seconds() // 60)),
+                }
+            )
+            if len(stalled_failed) >= 6:
+                break
+
+        # 4) Top active memories (user-scoped + scoped projects)
+        mem_stmt = (
+            select(
+                agent_memories.c.memory_id,
+                agent_memories.c.fact,
+                agent_memories.c.kind,
+                agent_memories.c.project_id,
+                agent_memories.c.salience,
+                agent_memories.c.trust,
+                agent_memories.c.source_kind,
+            )
+            .where(
+                agent_memories.c.user_id == pulse.user_id,
+                agent_memories.c.status == "active",
+                agent_memories.c.superseded_by.is_(None),
+            )
+            .order_by(agent_memories.c.salience.desc(), agent_memories.c.updated_at.desc())
+            .limit(10)
+        )
+        if scoped_projects:
+            mem_stmt = mem_stmt.where(
+                or_(
+                    agent_memories.c.project_id.is_(None),
+                    agent_memories.c.project_id.in_(scoped_projects),
+                )
+            )
+        for mrow in conn.execute(mem_stmt).mappings().all():
+            fact = " ".join(str(mrow.get("fact") or "").split()).strip()
+            if not fact:
+                continue
+            trust_val = int(mrow.get("trust") if mrow.get("trust") is not None else 1)
+            source_kind = str(mrow.get("source_kind") or "agent").strip().lower()
+            recent_mems.append(
+                {
+                    "memory_id": str(mrow["memory_id"]),
+                    "kind": str(mrow.get("kind") or "fact"),
+                    "fact": fact[:220],
+                    "project_id": str(mrow["project_id"]) if mrow.get("project_id") else None,
+                    "tainted": trust_val <= 0 or source_kind in {"web", "external", "mcp", "untrusted"},
+                }
+            )
+
+        # 5) Recently sent proactive initiatives (last 48h) so the LLM avoids repetition
+        init_rows = (
+            conn.execute(
+                select(
+                    pulse_initiatives.c.title,
+                    pulse_initiatives.c.kind,
+                    pulse_initiatives.c.state,
+                    pulse_initiatives.c.project_id,
+                    pulse_initiatives.c.created_at,
+                )
+                .where(
+                    pulse_initiatives.c.user_id == pulse.user_id,
+                    pulse_initiatives.c.pulse_id == pulse.pulse_id,
+                    pulse_initiatives.c.created_at >= _db_cutoff(init_cutoff),
+                )
+                .order_by(pulse_initiatives.c.created_at.desc())
+                .limit(6)
+            )
+            .mappings()
+            .all()
+        )
+        for irow in init_rows:
+            recent_inits.append(
+                {
+                    "title": str(irow.get("title") or "").strip()[:100],
+                    "kind": str(irow.get("kind") or ""),
+                    "state": str(irow.get("state") or ""),
+                    "project_id": str(irow["project_id"]) if irow.get("project_id") else None,
+                    "created_at": (_ensure_utc(irow.get("created_at")) or utc_now).isoformat(),
+                }
+            )
+
+        # 6) Last user message in Pulse's primary conversation (for active-chat grace)
+        if pulse.primary_conversation_id:
+            last_msg_dt = conn.execute(
+                select(conversation_messages.c.created_at)
+                .where(
+                    conversation_messages.c.conversation_id == pulse.primary_conversation_id,
+                    conversation_messages.c.user_id == pulse.user_id,
+                    conversation_messages.c.role == "user",
+                )
+                .order_by(conversation_messages.c.sequence.desc())
+                .limit(1)
+            ).scalar()
+            last_pulse_user_msg = _ensure_utc(last_msg_dt)
+
+    return PulseContextSnapshot(
+        recent_conversations=tuple(recent_convs),
+        active_projects=tuple(active_projs),
+        stalled_or_failed_sessions=tuple(stalled_failed),
+        recent_memories=tuple(recent_mems),
+        recent_initiatives=tuple(recent_inits),
+        last_pulse_user_message_at=last_pulse_user_msg,
+    )
+
+
 def collect_all_deltas(
     engine: Engine,
     store: PulseStore,
@@ -1259,7 +1650,7 @@ def collect_all_deltas(
     update_status_provider: UpdateStatusProvider | None = None,
     now: datetime | None = None,
 ) -> ObservationBatch:
-    """Run all 5 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
+    """Run all 6 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
     utc_now = _utcnow(now)
     all_deltas: list[ObservationDelta] = []
     updated_cursors: dict[str, dict[str, Any]] = {}
@@ -1305,6 +1696,13 @@ def collect_all_deltas(
     all_deltas.extend(sys_deltas)
     updated_cursors[sys_collector.name] = sys_next
 
+    mem_collector = MemoriesCollector()
+    mem_cursor = store.get_cursor(pulse.pulse_id, mem_collector.name)
+    mem_deltas, mem_next = mem_collector.collect(engine, pulse, mem_cursor, now=utc_now)
+    store.set_cursor(pulse.user_id, pulse.pulse_id, mem_collector.name, mem_next, last_delta_count=len(mem_deltas))
+    all_deltas.extend(mem_deltas)
+    updated_cursors[mem_collector.name] = mem_next
+
     any_tainted = any(d.tainted for d in all_deltas)
     return ObservationBatch(
         pulse_id=pulse.pulse_id,
@@ -1321,10 +1719,12 @@ __all__ = [
     "EXTERNAL_DOCUMENT_EXTENSIONS",
     "ExternalMonitorsCollector",
     "FilesAndProjectsCollector",
+    "MemoriesCollector",
     "MonitorProvider",
     "ObjectivesAndGoalsCollector",
     "SystemEventsCollector",
     "TRACKED_FILE_EXTENSIONS",
     "UpdateStatusProvider",
+    "build_recent_context_snapshot",
     "collect_all_deltas",
 ]

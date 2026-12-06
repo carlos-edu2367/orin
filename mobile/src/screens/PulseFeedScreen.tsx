@@ -367,17 +367,13 @@ export function PulseFeedScreen({
           />
         )}
         ListEmptyComponent={
-          <LiquidGlassCard
-            testID="feed-empty-state"
-            radius={tokens.radii.card}
-            contentStyle={styles.emptyContent}
-          >
+          <View testID="feed-empty-state" style={styles.emptyContent}>
             <PulseAvatarSkia
               family={activePulse.mascot_family}
               preset={activePulse.mascot_preset}
               mascotConfig={activePulse.mascot_config}
               state="idle"
-              size={64}
+              size={72}
               name={activePulse.display_name}
             />
             <Text
@@ -406,7 +402,7 @@ export function PulseFeedScreen({
                   style={[
                     styles.starterChip,
                     {
-                      backgroundColor: tokens.colors.surfaceSubtle,
+                      backgroundColor: tokens.colors.glassTint,
                       borderColor: tokens.colors.glassBorder,
                     },
                   ]}
@@ -417,22 +413,25 @@ export function PulseFeedScreen({
                 </Pressable>
               ))}
             </View>
-          </LiquidGlassCard>
+          </View>
         }
       />
 
-      {/* Detail Modal */}
-      <Modal
-        visible={Boolean(selectedInitiative)}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setSelectedInitiative(null)}
-      >
-        <View style={styles.modalOverlay}>
-          {selectedInitiative ? (
+      {/* Detail Modal — mounted only when open with shader disabled for Android Modal safety */}
+      {selectedInitiative ? (
+        <Modal
+          visible
+          transparent
+          statusBarTranslucent
+          animationType="fade"
+          onRequestClose={() => setSelectedInitiative(null)}
+        >
+          <View style={styles.modalOverlay}>
             <LiquidGlassCard
               testID="feed-detail-modal"
               radius={tokens.radii.sheet}
+              useShader={false}
+              elevated
               style={styles.detailModalCard}
               contentStyle={styles.detailModalContent}
             >
@@ -518,9 +517,9 @@ export function PulseFeedScreen({
                 </Text>
               </Pressable>
             </LiquidGlassCard>
-          ) : null}
-        </View>
-      </Modal>
+          </View>
+        </Modal>
+      ) : null}
     </View>
   );
 }

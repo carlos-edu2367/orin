@@ -1052,16 +1052,21 @@ export function OrinActivityCenter({
                 ? (event.payload.payload as Record<string, unknown>)
                 : event.payload
             const initiativeId = typeof rawData.initiative_id === 'string' ? rawData.initiative_id.trim() : ''
+            const rawKind = typeof rawData.kind === 'string' ? rawData.kind.trim().toLowerCase() : ''
+            const rawUrgency = typeof rawData.urgency === 'string' ? rawData.urgency.trim().toLowerCase() : 'normal'
             const rawTitle = typeof rawData.title === 'string' ? rawData.title.trim() : ''
+            const rawProactiveMessage =
+              typeof rawData.proactive_message === 'string' ? rawData.proactive_message.trim() : ''
             const rawSummary = typeof rawData.summary === 'string' ? rawData.summary.trim() : ''
             const pulseName = typeof rawData.pulse_name === 'string' && rawData.pulse_name.trim()
               ? rawData.pulse_name.trim()
               : 'Orin Pulse'
-            if (rawTitle) {
+            const isQueuedQuietDigest = rawUrgency === 'digest' && rawKind !== 'daily_digest'
+            if (!isQueuedQuietDigest && (rawTitle || rawProactiveMessage)) {
               const safeId = initiativeId.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64)
               notifySystem({
-                title: `${pulseName}: ${rawTitle}`,
-                body: rawSummary || rawTitle,
+                title: rawTitle ? `${pulseName}: ${rawTitle}` : pulseName,
+                body: rawProactiveMessage || rawSummary || rawTitle,
                 kind: 'attention',
                 tag: safeId ? `orin:pulse:${safeId}` : 'orin:pulse:initiative',
               })

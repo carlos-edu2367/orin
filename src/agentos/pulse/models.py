@@ -336,6 +336,7 @@ class ReflectionProposal:
     kind: str
     title: str
     summary_markdown: str = ""
+    proactive_message: str = ""
     why_now: str = ""
     urgency: str = "normal"
     objective_id: str | None = None
@@ -345,6 +346,63 @@ class ReflectionProposal:
     dedupe_key: str = ""
     actions_schema: tuple[dict[str, Any], ...] = ()
     scores: DecisionScores | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ProactivePacingConfig:
+    """Anti-spam and pacing limits for periodic Pulse proactive outreach."""
+
+    cooldown_minutes: int = 60
+    max_daily_proactive: int = 4
+    max_per_cycle: int = 1
+    similar_topic_hours: int = 12
+    active_chat_grace_minutes: int = 5
+    proactive_chat_enabled: bool = True
+
+    @classmethod
+    def from_pulse(cls, pulse: PulseInstance) -> ProactivePacingConfig:
+        raw = pulse.quiet_hours if isinstance(pulse.quiet_hours, dict) else {}
+
+        def _int_opt(key: str, default: int, *, low: int, high: int) -> int:
+            val = raw.get(key)
+            if val is None:
+                return default
+            try:
+                return max(low, min(high, int(val)))
+            except (TypeError, ValueError):
+                return default
+
+        raw_chat = raw.get("proactive_chat_enabled")
+        chat_enabled = True if raw_chat is None else bool(raw_chat)
+        return cls(
+            cooldown_minutes=_int_opt("cooldown_minutes", 60, low=0, high=1440),
+            max_daily_proactive=_int_opt("max_daily_proactive", 4, low=1, high=24),
+            max_per_cycle=_int_opt("max_per_cycle", 1, low=1, high=5),
+            similar_topic_hours=_int_opt("similar_topic_hours", 12, low=0, high=168),
+            active_chat_grace_minutes=_int_opt("active_chat_grace_minutes", 5, low=0, high=120),
+            proactive_chat_enabled=chat_enabled,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class PulseContextSnapshot:
+    """Compact, user-isolated snapshot of recent user context for Dots-style Pulse reflection."""
+
+    recent_conversations: tuple[dict[str, Any], ...] = ()
+    active_projects: tuple[dict[str, Any], ...] = ()
+    stalled_or_failed_sessions: tuple[dict[str, Any], ...] = ()
+    recent_memories: tuple[dict[str, Any], ...] = ()
+    recent_initiatives: tuple[dict[str, Any], ...] = ()
+    last_pulse_user_message_at: datetime | None = None
+
+    @property
+    def has_context(self) -> bool:
+        return bool(
+            self.recent_conversations
+            or self.active_projects
+            or self.stalled_or_failed_sessions
+            or self.recent_memories
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,7 +531,9 @@ __all__ = [
     "DecisionScores",
     "ObservationBatch",
     "ObservationDelta",
+    "ProactivePacingConfig",
     "PulseConflictError",
+    "PulseContextSnapshot",
     "PulseCycleResult",
     "PulseError",
     "PulseEventRecord",

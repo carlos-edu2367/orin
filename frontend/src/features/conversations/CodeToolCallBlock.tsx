@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ActivityDiffHunk, ConversationActivityEvent, StructuredPatchHunk } from './activityTypes'
+import { classifyToolAnimationGroup } from './toolAnimationGroup'
 
 export type CodeToolCallBlockProps = {
   event: ConversationActivityEvent
@@ -98,6 +99,7 @@ export function CodeToolCallBlock({
   const [terminalExpanded, setTerminalExpanded] = useState(Boolean(defaultExpanded))
 
   const visualStatus = resolveVisualStatus(event)
+  const toolGroup = classifyToolAnimationGroup(toolName, event.toolKind, event.type)
   const isCancelled =
     event.state === 'cancelled' ||
     event.status === 'cancelled' ||
@@ -218,6 +220,7 @@ export function CodeToolCallBlock({
       className="code-tool-call-block my-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)]/70 text-[var(--text-primary)] overflow-hidden"
       data-testid="code-tool-call-block"
       data-tool-name={toolName}
+      data-tool-group={toolGroup}
       data-status={visualStatus}
     >
       <div
@@ -240,7 +243,7 @@ export function CodeToolCallBlock({
         }
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className={`text-[11px] leading-none ${statusDotClass}`} aria-hidden="true">
+          <span className={`code-tool-call-block__status-dot text-[11px] leading-none ${statusDotClass}`} aria-hidden="true">
             ●
           </span>
           <span className="truncate">

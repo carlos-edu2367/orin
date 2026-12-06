@@ -345,4 +345,77 @@ describe('Zero-Knowledge WakePayload & PushNotificationService', () => {
     expect(cleared).toBe(true);
     expect(dismissed).toEqual(['init_upd_1']);
   });
+
+  it('prefers proactive_message body and suppresses quiet-hours digest items on Direct SSE', async () => {
+    const vault = new SecureAccountVault();
+    const storage = new ProfileScopedStorage();
+    const scheduled: Array<Record<string, unknown>> = [];
+
+    const service = new PushNotificationService({
+      vault,
+      storage,
+      getAccounts: () => [accHome],
+      getClientForAccount: () => ({} as OrinMobileClient),
+      presenter: {
+        scheduleNotificationAsync: async (req) => {
+          scheduled.push(req as unknown as Record<string, unknown>);
+          return req.identifier;
+        },
+        dismissNotificationAsync: async () => undefined,
+      },
+    });
+
+    // Quiet-hours queued digest (not daily_digest) must NOT trigger an immediate local notification
+    const quietShown = await service.presentDirectStreamEvent(accHome, {
+      id: 'pulse:79',
+      event: 'pulse.initiative.created',
+      data: '{}',
+      parsedData: {
+        kind: 'pulse.initiative.created',
+        pulse_id: 'pls_1',
+        payload: {
+          initiative_id: 'init_quiet_1',
+          kind: 'proposal',
+          state: 'ready',
+          urgency: 'digest',
+          tainted: false,
+          pulse_name: 'Nova',
+          title: 'Revisar orçamento',
+          proactive_message: 'Vi sua nota sobre orçamento.',
+        },
+      },
+    });
+    expect(quietShown).toBe(false);
+    expect(scheduled).toHaveLength(0);
+
+    // Normal proactive opportunity prefers natural proactive_message over summary
+    const shown = await service.presentDirectStreamEvent(accHome, {
+      id: 'pulse:80',
+      event: 'pulse.initiative.created',
+      data: '{}',
+      parsedData: {
+        kind: 'pulse.initiative.created',
+        pulse_id: 'pls_1',
+        payload: {
+          initiative_id: 'init_dots_1',
+          kind: 'proposal',
+          state: 'ready',
+          urgency: 'normal',
+          tainted: false,
+          pulse_name: 'Nova',
+          title: 'Validar OAuth',
+          summary: 'Resumo curto.',
+          proactive_message: 'Vi que você mexeu no OAuth — quer que eu rode os testes agora?',
+        },
+      },
+    });
+    expect(shown).toBe(true);
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0]).toMatchObject({
+      identifier: 'init_dots_1',
+      content: {
+        body: 'Vi que você mexeu no OAuth — quer que eu rode os testes agora?',
+      },
+    });
+  });
 });

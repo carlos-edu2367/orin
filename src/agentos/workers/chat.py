@@ -2745,20 +2745,51 @@ class ChatWorker:
                 _LOGGER.debug("could not load pulse instance for conversation %s", conv_id, exc_info=True)
 
         user_pref_lang: str | None = None
+        user_ui_locale: str | None = None
         if uid:
             try:
                 from agentos.i18n.store import UserLanguageStore
 
                 prefs = UserLanguageStore(engine).get(uid)
                 user_pref_lang = prefs.preferred_language
+                user_ui_locale = prefs.ui_locale
             except Exception:
                 _LOGGER.debug("could not load user language preferences for %s", uid, exc_info=True)
 
-        from agentos.i18n.language import resolve_effective_response_language
+        from agentos.i18n.language import (
+            DEFAULT_RESPONSE_LANGUAGE,
+            normalize_response_language,
+            resolve_effective_response_language,
+        )
+
+        inferred_hint: str | None = None
+        if (
+            is_background
+            and uid
+            and normalize_response_language(pulse_language) == DEFAULT_RESPONSE_LANGUAGE
+            and normalize_response_language(user_pref_lang) == DEFAULT_RESPONSE_LANGUAGE
+        ):
+            try:
+                from agentos.i18n.store import infer_recent_user_language_hint
+
+                extra_texts: list[str] = []
+                prompt_text = str(turn.get("user_message") or turn.get("message") or "").strip()
+                if prompt_text:
+                    extra_texts.append(prompt_text)
+                inferred_hint = infer_recent_user_language_hint(
+                    engine,
+                    uid,
+                    conversation_id=conv_id or None,
+                    extra_texts=extra_texts,
+                )
+            except Exception:
+                _LOGGER.debug("could not infer recent user language hint for %s", uid, exc_info=True)
 
         eff_lang, auto_match = resolve_effective_response_language(
             pulse_language=pulse_language,
             user_preferred_language=user_pref_lang,
+            message_language_hint=inferred_hint,
+            ui_locale=user_ui_locale,
             background=is_background,
         )
         enriched = dict(turn)

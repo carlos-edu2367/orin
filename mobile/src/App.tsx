@@ -3,6 +3,13 @@ import { Linking, Modal, StatusBar, StyleSheet, View } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { LiveVoiceSocket } from './api/liveVoiceSocket';
 import type { SseFrame } from './api/mobileStreamClient';
@@ -27,7 +34,7 @@ import { AccountsProvider, useAccounts } from './state/AccountsContext';
 import type { PushMode, PushUrgencyPolicy } from './storage/types';
 import { ThemeProvider, useTheme } from './theme/ThemeContext';
 
-const CURRENT_APK_VERSION = '1.0.2';
+const CURRENT_APK_VERSION = '1.0.3';
 
 type ActiveSheet = 'none' | 'studio' | 'objectives' | 'discord' | 'accounts';
 
@@ -102,11 +109,27 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>('none');
   const [addingAccount, setAddingAccount] = useState(false);
   const [selectedPulseId, setSelectedPulseId] = useState<string | null>(null);
+  const [ensuredConvByPulse, setEnsuredConvByPulse] = useState<Record<string, string>>({});
   const [chatDraftSeed, setChatDraftSeed] = useState('');
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [voiceState, setVoiceState] = useState<VoiceStageState>('listening');
   const [voiceCaption, setVoiceCaption] = useState('');
   const [voiceAudioLevel, setVoiceAudioLevel] = useState(0.15);
+
+  const tabOpacity = useSharedValue(1);
+  const tabShiftY = useSharedValue(0);
+
+  useEffect(() => {
+    tabOpacity.value = 0.72;
+    tabShiftY.value = 8;
+    tabOpacity.value = withTiming(1, { duration: 220, easing: Easing.inOut(Easing.ease) });
+    tabShiftY.value = withSpring(0);
+  }, [activeTab, tabOpacity, tabShiftY]);
+
+  const animatedBodyStyle = useAnimatedStyle(() => ({
+    opacity: tabOpacity.value,
+    transform: [{ translateY: tabShiftY.value }],
+  }));
 
   const voiceSocketRef = useRef<LiveVoiceSocket | null>(null);
   const voiceOpenRef = useRef(false);
@@ -280,10 +303,13 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     queryFn: () => activeClient!.getCompatibility(),
   });
 
+  const activeConversationId =
+    activePulse.primary_conversation_id ?? ensuredConvByPulse[activePulse.pulse_id] ?? null;
+
   const conversationQuery = useQuery({
-    queryKey: ['pulse-conversation', activeAccountKey, activePulse.primary_conversation_id],
-    enabled: Boolean(activeClient && activeAccountKey && activePulse.primary_conversation_id),
-    queryFn: () => activeClient!.getConversation(activePulse.primary_conversation_id!),
+    queryKey: ['pulse-conversation', activeAccountKey, activeConversationId],
+    enabled: Boolean(activeClient && activeAccountKey && activeConversationId),
+    queryFn: () => activeClient!.getConversation(activeConversationId!),
   });
 
   const objectivesQuery = useQuery({
@@ -426,7 +452,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
     <View style={[styles.shell, { backgroundColor: tokens.colors.background }]}>
       <StatusBar barStyle={resolvedScheme === 'dark' ? 'light-content' : 'dark-content'} />
 
-      <View style={styles.body}>
+      <Animated.View style={[styles.body, animatedBodyStyle]}>
         {activeTab === 'feed' ? (
           <PulseFeedScreen
             activePulse={activePulse}
@@ -447,7 +473,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
           <PulseChatScreen
             key={activePulse.pulse_id}
             activePulse={activePulse}
-            conversationId={activePulse.primary_conversation_id}
+            conversationId={activeConversationId}
             activityCursor={conversationQuery.data?.activity_cursor ?? null}
             messages={conversationQuery.data?.messages ?? []}
             turns={conversationQuery.data?.turns ?? []}
@@ -456,6 +482,13 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
             initialDraft={chatDraftSeed}
             onMessageSent={(_text, conversationId) => {
               setChatDraftSeed('');
+              if (conversationId && activePulse.primary_conversation_id !== conversationId) {
+                setEnsuredConvByPulse((prev) => ({
+                  ...prev,
+                  [activePulse.pulse_id]: conversationId,
+                }));
+                void pulsesQuery.refetch();
+              }
               pushService.cachePulseConversationId(
                 activeAccount.accountKey,
                 activePulse.pulse_id,
@@ -494,7 +527,7 @@ export function PulseShell({ deepLinkUrl, onClearDeepLink }: PulseShellProps): R
             onOpenAccounts={() => setActiveSheet('accounts')}
           />
         ) : null}
-      </View>
+      </Animated.View>
 
       <FloatingBottomDock
         activeTab={activeTab}

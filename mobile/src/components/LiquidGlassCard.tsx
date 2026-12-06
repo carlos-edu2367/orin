@@ -18,6 +18,8 @@ export interface LiquidGlassCardProps {
   readonly radius?: number;
   readonly intensityOverride?: GlassIntensity;
   readonly elevated?: boolean;
+  /** Disable Skia Shader canvas (recommended inside Android Modals to prevent surface deadlocks). */
+  readonly useShader?: boolean;
   readonly testID?: string;
   readonly accessibilityLabel?: string;
 }
@@ -57,6 +59,7 @@ export function LiquidGlassCard({
   radius,
   intensityOverride,
   elevated = false,
+  useShader = true,
   testID,
   accessibilityLabel,
 }: LiquidGlassCardProps): React.ReactElement {
@@ -67,7 +70,10 @@ export function LiquidGlassCard({
   const effectiveIntensity = intensityOverride ?? glassIntensity;
   const intensityFactor = GLASS_INTENSITY_FACTOR[effectiveIntensity];
 
-  const shaderEffect = useMemo(() => compileLiquidGlassEffect(), []);
+  const shaderEffect = useMemo(
+    () => (useShader ? compileLiquidGlassEffect() : null),
+    [useShader],
+  );
 
   const uniforms = useMemo(() => {
     const fallbackTint: RgbaTuple =
@@ -97,7 +103,8 @@ export function LiquidGlassCard({
   ]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
+    const width = Math.round(event.nativeEvent.layout.width);
+    const height = Math.round(event.nativeEvent.layout.height);
     if (width > 0 && height > 0 && (width !== size.width || height !== size.height)) {
       setSize({ width, height });
     }
@@ -129,18 +136,32 @@ export function LiquidGlassCard({
           </Canvas>
         </View>
       ) : (
-        <View
-          pointerEvents="none"
-          style={[
-            styles.fallbackSheen,
-            {
-              borderTopLeftRadius: effectiveRadius,
-              borderTopRightRadius: effectiveRadius,
-              backgroundColor: tokens.colors.glassSpecular,
-              opacity: resolvedScheme === 'dark' ? 0.08 * intensityFactor : 0.35 * intensityFactor,
-            },
-          ]}
-        />
+        <>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.fallbackSheen,
+              {
+                borderTopLeftRadius: effectiveRadius,
+                borderTopRightRadius: effectiveRadius,
+                backgroundColor: tokens.colors.glassSpecular,
+                opacity: resolvedScheme === 'dark' ? 0.09 * intensityFactor : 0.36 * intensityFactor,
+              },
+            ]}
+          />
+          <View
+            pointerEvents="none"
+            style={[
+              styles.specularHairline,
+              {
+                left: Math.min(effectiveRadius, 18),
+                right: Math.min(effectiveRadius, 18),
+                backgroundColor: tokens.colors.glassSpecular,
+                opacity: resolvedScheme === 'dark' ? 0.28 : 0.72,
+              },
+            ]}
+          />
+        </>
       )}
       <View style={[styles.content, contentStyle]}>{children}</View>
     </View>
@@ -168,6 +189,11 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 18,
+  },
+  specularHairline: {
+    position: 'absolute',
+    top: 0,
+    height: 1,
   },
   content: {
     position: 'relative',

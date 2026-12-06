@@ -1,6 +1,15 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
@@ -31,6 +40,33 @@ export function FloatingBottomDock({
   };
 
   const isChatHighlighted = activeTab === 'chat' || voiceActive;
+  const pulseBeacon = useSharedValue(1);
+  const pillScale = useSharedValue(1);
+
+  useEffect(() => {
+    if (isChatHighlighted) {
+      pulseBeacon.value = withRepeat(
+        withSequence(
+          withTiming(1.3, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+          withTiming(0.88, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
+        ),
+        -1,
+        true,
+      );
+      pillScale.value = withSpring(1.02);
+    } else {
+      pulseBeacon.value = withTiming(1, { duration: 240 });
+      pillScale.value = withSpring(1);
+    }
+  }, [isChatHighlighted, pillScale, pulseBeacon]);
+
+  const animatedBeaconStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pulseBeacon.value }],
+  }));
+
+  const animatedPillStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pillScale.value }],
+  }));
 
   return (
     <View
@@ -94,6 +130,7 @@ export function FloatingBottomDock({
         </Pressable>
 
         {/* Center: Active Pulse pill */}
+        <Animated.View style={animatedPillStyle}>
         <Pressable
           testID="tab-chat"
           accessibilityRole="tab"
@@ -119,7 +156,7 @@ export function FloatingBottomDock({
               },
             ]}
           >
-            <View
+            <Animated.View
               style={[
                 styles.pulseDotInner,
                 {
@@ -127,6 +164,7 @@ export function FloatingBottomDock({
                     ? tokens.colors.accentContrast
                     : tokens.colors.textSecondary,
                 },
+                animatedBeaconStyle,
               ]}
             />
           </View>
@@ -143,6 +181,7 @@ export function FloatingBottomDock({
             {t('dock.chat')}
           </Text>
         </Pressable>
+        </Animated.View>
 
         {/* Right: Grid / Hub */}
         <Pressable

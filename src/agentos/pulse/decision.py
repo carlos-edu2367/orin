@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Set
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import hashlib
 import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .models import DecisionScores, PulseInstance, PulseObjective, ReflectionProposal
+from .models import (
+    DecisionScores,
+    ProactivePacingConfig,
+    PulseInstance,
+    PulseObjective,
+    ReflectionProposal,
+)
 from .store import PulseStore
 
 DEFAULT_DECISION_THRESHOLD = 0.55
@@ -196,6 +202,30 @@ def _compute_scores(
     )
 
 
+def resolve_adaptive_pacing(
+    store: PulseStore,
+    pulse_id: str,
+    pacing: ProactivePacingConfig,
+    *,
+    now: datetime | None = None,
+) -> tuple[int, int, float]:
+    """Compute feedback-modulated ``(cooldown_minutes, max_daily_proactive, threshold_boost)``.
+
+    Strictly adjusts pacing/receptivity only — never touches ``autonomy_level`` or permissions.
+    """
+    counts = store.recent_feedback_counts(pulse_id, within_days=7, now=now)
+    too_frequent = int(counts.get("too_frequent") or 0)
+    negative = int(counts.get("not_relevant") or 0) + int(counts.get("reject") or 0)
+    positive = int(counts.get("approve") or 0) + int(counts.get("helpful") or 0)
+    net_negative = max(0, negative - positive)
+
+    extra_cooldown = min(300, too_frequent * 60 + (30 if net_negative >= 2 else 0))
+    effective_cooldown = min(1440, max(0, int(pacing.cooldown_minutes) + extra_cooldown))
+    effective_daily_cap = max(1, int(pacing.max_daily_proactive) - min(too_frequent, max(0, int(pacing.max_daily_proactive) - 1)))
+    threshold_boost = min(0.20, round(too_frequent * 0.05 + (0.05 if net_negative >= 2 else 0.0), 4))
+    return effective_cooldown, effective_daily_cap, threshold_boost
+
+
 def evaluate_proposal(
     store: PulseStore,
     pulse: PulseInstance,
@@ -211,8 +241,11 @@ def evaluate_proposal(
     requires_network: bool = False,
     requires_mcp: bool = False,
     mutates: bool = False,
+    pacing: ProactivePacingConfig | None = None,
+    last_user_chat_at: datetime | None = None,
+    cycle_accepted_count: int = 0,
 ) -> DecisionOutcome:
-    """Evaluate a reflection proposal against the 7-criterion matrix, contention, Quiet Hours, and Taint Gate."""
+    """Evaluate a reflection proposal against the 7-criterion matrix, anti-spam pacing, contention, Quiet Hours, and Taint Gate."""
     utc_now = _utcnow(now)
     weights = topic_weights or {}
     scores = _compute_scores(proposal, weights)
@@ -267,16 +300,67 @@ def evaluate_proposal(
     if store.has_recent_dedupe_key(pulse.pulse_id, dedupe_key, within_days=7, now=utc_now):
         return _skip("duplicate_recent")
 
-    # 4) Anti-noise composite score threshold.
-    if composite < float(threshold):
-        return _skip("below_threshold")
-
-    # 5) Quiet Hours conversion (non-immediate -> digest).
+    # Resolve effective urgency and Quiet Hours conversion early so pacing rules
+    # distinguish immediate alerts, normal proactive outreach, and quiet-hours digests.
     effective_urgency = str(proposal.urgency or "normal").strip().lower()
     if effective_urgency not in {"immediate", "normal", "digest"}:
         effective_urgency = "normal"
     if is_in_quiet_hours(pulse.quiet_hours, utc_now) and effective_urgency != "immediate":
         effective_urgency = "digest"
+
+    effective_threshold = float(threshold)
+    eff_cooldown = 0
+    eff_daily_cap = 0
+    if pacing is not None:
+        eff_cooldown, eff_daily_cap, threshold_boost = resolve_adaptive_pacing(
+            store,
+            pulse.pulse_id,
+            pacing,
+            now=utc_now,
+        )
+        if effective_urgency != "immediate":
+            effective_threshold = min(0.90, effective_threshold + threshold_boost)
+
+    # 4) Anti-noise composite score threshold (feedback-adjusted when pacing is active).
+    if composite < effective_threshold:
+        return _skip("below_threshold")
+
+    # 5) Anti-spam & pacing gates (non-immediate outreach only).
+    if pacing is not None and effective_urgency != "immediate":
+        if int(cycle_accepted_count) >= max(1, int(pacing.max_per_cycle)):
+            return _skip("cycle_proactive_cap")
+
+        if (
+            effective_urgency != "digest"
+            and last_user_chat_at is not None
+            and int(pacing.active_chat_grace_minutes) > 0
+            and (utc_now - _utcnow(last_user_chat_at)) < timedelta(minutes=int(pacing.active_chat_grace_minutes))
+        ):
+            return _skip("user_actively_chatting")
+
+        if int(pacing.similar_topic_hours) > 0 and store.has_similar_recent_initiative(
+            pulse.pulse_id,
+            title=proposal.title,
+            project_id=proposal.project_id,
+            topic_tags=proposal.topic_tags,
+            within_hours=int(pacing.similar_topic_hours),
+            now=utc_now,
+        ):
+            return _skip("similar_recent_topic")
+
+        if effective_urgency != "digest" and eff_cooldown > 0:
+            last_sent = store.last_proactive_initiative_at(pulse.pulse_id)
+            if last_sent is not None and (utc_now - last_sent) < timedelta(minutes=eff_cooldown):
+                return _skip("cooldown_active")
+
+        if effective_urgency != "digest" and eff_daily_cap > 0:
+            sent_24h = store.count_proactive_initiatives_since(
+                pulse.pulse_id,
+                utc_now - timedelta(hours=24),
+                exclude_urgencies=("digest",),
+            )
+            if sent_24h >= eff_daily_cap:
+                return _skip("daily_proactive_cap")
 
     is_mutating, is_network_or_mcp = _proposal_action_flags(
         proposal,
@@ -404,4 +488,5 @@ __all__ = [
     "compute_dedupe_key",
     "evaluate_proposal",
     "is_in_quiet_hours",
+    "resolve_adaptive_pacing",
 ]

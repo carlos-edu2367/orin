@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationActivityEvent } from './activityTypes'
 import { useKeybindingHandlers } from '../keybindings/engine'
+import { isInternalSystemMessage } from './internalMessages'
 
-export type TranscriptMessage = { message_id: string; role: 'user' | 'assistant'; content: string; turn_id?: string | null }
+export type TranscriptMessage = { message_id: string; role: 'user' | 'assistant'; content: string; turn_id?: string | null; internal?: boolean }
 export type TranscriptEntry = {
   id: string
   kind: 'user' | 'assistant' | 'thinking' | 'tool' | 'hook' | 'agent' | 'event'
@@ -104,6 +105,10 @@ export function buildTranscript(messages: readonly TranscriptMessage[], events: 
     out.push(...(byTurn.get(turnId) ?? []))
   }
   for (const message of messages) {
+    if (isInternalSystemMessage(message)) {
+      place(message.turn_id)
+      continue
+    }
     if (message.role === 'assistant') place(message.turn_id)
     if (message.content.trim()) {
       out.push({ id: message.message_id, kind: message.role, label: message.role === 'user' ? 'Você' : 'Orin', body: message.content })

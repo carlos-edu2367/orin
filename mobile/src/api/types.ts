@@ -305,6 +305,7 @@ export interface ConversationMessage {
   readonly role: 'user' | 'assistant' | 'system';
   readonly content: string;
   readonly created_at?: string | null;
+  readonly internal?: boolean;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -328,6 +329,7 @@ export interface ConversationRecord {
 export interface SendPulseMessageInput {
   readonly message: string;
   readonly live_mode?: boolean;
+  readonly idempotency_key?: string;
 }
 
 export interface SendPulseMessageResponse {

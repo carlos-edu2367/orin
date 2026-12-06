@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -9,12 +10,17 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
-from agentos.persistence.postgres.schema import user_language_preferences, users
+from agentos.persistence.postgres.schema import (
+    conversation_messages,
+    user_language_preferences,
+    users,
+)
 
 from .language import (
     DEFAULT_RESPONSE_LANGUAGE,
     DEFAULT_UI_LOCALE,
     UiLocale,
+    detect_text_language_hint,
     normalize_response_language,
     normalize_ui_locale,
 )
@@ -163,8 +169,91 @@ class UserLanguageStore:
         )
 
 
+def infer_recent_user_language_hint(
+    engine: Engine,
+    user_id: str,
+    *,
+    conversation_id: str | None = None,
+    extra_texts: Sequence[str] = (),
+    max_messages: int = 12,
+) -> str | None:
+    """Infer a language hint from the user's recent human chat messages (plus optional context texts).
+
+    Used when both ``pulse.response_language`` and ``user.preferred_language`` are ``'auto'`` in
+    background/proactive runs so Pulse speaks the user's actual language instead of defaulting to
+    English. Internal system/wakeup messages are excluded.
+    """
+    uid = str(user_id or "").strip()
+    cid = str(conversation_id or "").strip() or None
+    limit = max(1, min(int(max_messages), 40))
+
+    try:
+        from agentos.conversations.internal_messages import is_internal_system_user_message
+    except Exception:
+        is_internal_system_user_message = None  # type: ignore[assignment]
+
+    def _filter_human(contents: Sequence[object]) -> list[str]:
+        out: list[str] = []
+        for raw in contents:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if is_internal_system_user_message is not None and is_internal_system_user_message(
+                role="user",
+                content=text,
+            ):
+                continue
+            out.append(text[:600])
+        return out
+
+    if uid:
+        try:
+            with engine.connect() as conn:
+                if cid:
+                    conv_rows = conn.execute(
+                        select(conversation_messages.c.content)
+                        .where(
+                            conversation_messages.c.user_id == uid,
+                            conversation_messages.c.conversation_id == cid,
+                            conversation_messages.c.role == "user",
+                        )
+                        .order_by(
+                            conversation_messages.c.sequence.desc(),
+                            conversation_messages.c.created_at.desc(),
+                        )
+                        .limit(limit * 2)
+                    ).scalars().all()
+                    conv_texts = _filter_human(conv_rows)[:limit]
+                    if conv_texts:
+                        hint = detect_text_language_hint(conv_texts)
+                        if hint:
+                            return hint
+
+                recent_rows = conn.execute(
+                    select(conversation_messages.c.content)
+                    .where(
+                        conversation_messages.c.user_id == uid,
+                        conversation_messages.c.role == "user",
+                    )
+                    .order_by(conversation_messages.c.created_at.desc())
+                    .limit(limit * 2)
+                ).scalars().all()
+                recent_texts = _filter_human(recent_rows)[:limit]
+                if recent_texts:
+                    hint = detect_text_language_hint(recent_texts)
+                    if hint:
+                        return hint
+        except Exception:
+            pass
+
+    if extra_texts:
+        return detect_text_language_hint(extra_texts)
+    return None
+
+
 __all__ = [
     "UserLanguagePrefs",
     "UserLanguageStore",
+    "infer_recent_user_language_hint",
     "upsert_language_preferences_in_connection",
 ]

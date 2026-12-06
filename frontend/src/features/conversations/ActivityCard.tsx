@@ -9,6 +9,7 @@ import { AgentMessageBox } from './AgentMessageBox'
 import { AgentProgressRow } from './AgentProgressRow'
 import type { AgentMessagesState } from './agentMessages'
 import type { AgentProgressData } from './agentTree'
+import { classifyToolAnimationGroup } from './toolAnimationGroup'
 import { StructuredDiffView, type WorkspaceFilePreviewHandler } from './WorkspaceFileCard'
 
 type ActivityCardProps = {
@@ -56,6 +57,7 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
         : group.kind
   const glyph = GLYPHS[glyphKey] ?? '◦'
   const running = group.state === 'waiting_tool' || group.state === 'working' || group.state === 'waiting_agent'
+  const toolGroup = classifyToolAnimationGroup(firstTool?.toolName, glyphKey, latestEvent?.type)
   const failedCalls = group.events.filter(
     (event) => event.state === 'failed' && !isWaitingModelEvent(event),
   ).length
@@ -124,6 +126,8 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
       className={`activity-card${isTool ? ' activity-card--tool' : ''}`}
       data-state={group.state}
       data-kind={group.kind}
+      data-tool-group={toolGroup}
+      data-running={running ? 'true' : 'false'}
       // No layout animation: a stream of dozens of rows would re-measure and
       // tween every sibling on each new event, which both costs frames and lets
       // a screenshot or a fast reader catch two rows mid-flight on top of each

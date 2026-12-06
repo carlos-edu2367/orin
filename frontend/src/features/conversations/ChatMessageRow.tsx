@@ -1,5 +1,6 @@
-import { motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { memo, type ReactNode } from 'react'
+import { ORIN_EASE_SNAPPY } from '../../styles/motion'
 import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
 import type { ConversationMessage, ConversationMode } from '../../api/conversations'
@@ -17,6 +18,7 @@ import type { MergeResolveDetails } from './MergeConflictCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
 import { MessageCommandChip } from './MessageCommandChip'
+import { isInternalSystemMessage } from './internalMessages'
 import { TurnTimeline } from './TurnTimeline'
 import type { TurnTimelineItem } from './turnTimelineFold'
 import type { UserQuestionAnswer } from './UserQuestionCard'
@@ -154,6 +156,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   pulseAvatar,
 }: ChatMessageRowProps) {
   const { t } = useI18n()
+  const reduceMotion = useReducedMotion()
+  if (isInternalSystemMessage(item)) {
+    return null
+  }
   let bodyContent: ReactNode
   if (timeline) {
     const timelineTextSegments = timeline.filter(
@@ -231,7 +237,7 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     )
   } else if (item.role === 'assistant' && item.content) {
     bodyContent = (
-      <>
+      <div className="chat-message__text-enter">
         <MarkdownMessage
           content={item.content}
           conversationId={conversationId}
@@ -246,23 +252,33 @@ export const ChatMessageRow = memo(function ChatMessageRow({
             {turnWorkDurationLabel}
           </div>
         )}
-      </>
+      </div>
     )
   } else if (item.command) {
     bodyContent = <MessageCommandChip command={item.command} />
   } else if (item.role === 'assistant' && !item.content && (item.status === 'streaming' || item.status === 'queued')) {
     bodyContent = (
-      <div className="assistant-live-placeholder" data-testid="assistant-live-placeholder">
-        <span className="agent-pulse__dot" aria-hidden="true" />
-        <span className="agent-pulse__label--shimmer">
-          {item.status === 'queued'
-            ? (queuedBehindQuestion ? t('common.chat.queuedBehindQuestion') : t('common.chat.queued'))
-            : t('common.chat.thinking')}
-        </span>
-      </div>
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={`live-${item.status}`}
+          className="assistant-live-placeholder"
+          data-testid="assistant-live-placeholder"
+          initial={reduceMotion ? false : { opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+          transition={{ duration: 0.2, ease: ORIN_EASE_SNAPPY }}
+        >
+          <span className="agent-pulse__dot" aria-hidden="true" />
+          <span className="agent-pulse__label--shimmer">
+            {item.status === 'queued'
+              ? (queuedBehindQuestion ? t('common.chat.queuedBehindQuestion') : t('common.chat.queued'))
+              : t('common.chat.thinking')}
+          </span>
+        </motion.div>
+      </AnimatePresence>
     )
   } else {
-    bodyContent = <p>{item.content || placeholderForMessage(item)}</p>
+    bodyContent = <p className="chat-message__text-enter">{item.content || placeholderForMessage(item)}</p>
   }
 
   const inner = (
@@ -364,9 +380,10 @@ export const ChatMessageRow = memo(function ChatMessageRow({
     <motion.article
       className={rowClassName}
       data-sticky-user-id={item.role === 'user' ? item.message_id : undefined}
-      initial={{ opacity: 0, y: 8 }}
+      initial={reduceMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, ease: [0.22, 0.61, 0.36, 1] }}
+      exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+      transition={{ duration: 0.26, ease: ORIN_EASE_SNAPPY }}
     >
       {inner}
     </motion.article>

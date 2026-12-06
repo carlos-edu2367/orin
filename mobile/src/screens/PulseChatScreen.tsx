@@ -5,12 +5,24 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { OrinMobileClient } from '../api/OrinMobileClient';
 import { SseFrameParser, type SseFrame } from '../api/mobileStreamClient';
@@ -22,8 +34,10 @@ import type {
 import { LinkedContextCard, type LinkedContextItem } from '../components/LinkedContextCard';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
+import { resolvePulseAvatarVisual } from '../components/pulseAvatarPaths';
 import { useI18n, type SupportedLocale } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
+import { isInternalSystemMessage } from '../utils/internalMessages';
 
 const LONG_MESSAGE_THRESHOLD = 420;
 
@@ -150,6 +164,145 @@ function extractFrameEventType(frame: SseFrame): string {
 
 const ACTIVE_TURN_STATES = new Set(['running', 'queued', 'starting', 'streaming']);
 
+function AnimatedMessageRow({
+  children,
+  animate = true,
+}: {
+  readonly children: React.ReactNode;
+  readonly animate?: boolean;
+}): React.ReactElement {
+  const opacity = useSharedValue(animate ? 0 : 1);
+  const translateY = useSharedValue(animate ? 10 : 0);
+
+  useEffect(() => {
+    if (!animate) return;
+    opacity.value = withTiming(1, { duration: 240, easing: Easing.inOut(Easing.ease) });
+    translateY.value = withSpring(0);
+  }, [animate, opacity, translateY]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    opacity: opacity.value,
+    transform: [{ translateY: translateY.value }],
+  }));
+
+  return <Animated.View style={animStyle}>{children}</Animated.View>;
+}
+
+function PulseThinkingWave({
+  label,
+  accentColor,
+  textColor,
+}: {
+  readonly label: string;
+  readonly accentColor: string;
+  readonly textColor: string;
+}): React.ReactElement {
+  const dot1 = useSharedValue(0.35);
+  const dot2 = useSharedValue(0.35);
+  const dot3 = useSharedValue(0.35);
+
+  useEffect(() => {
+    dot1.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.3, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      true,
+    );
+    dot2.value = withRepeat(
+      withSequence(
+        withTiming(0.3, { duration: 160 }),
+        withTiming(1, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.3, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      true,
+    );
+    dot3.value = withRepeat(
+      withSequence(
+        withTiming(0.3, { duration: 320 }),
+        withTiming(1, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.3, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      true,
+    );
+  }, [dot1, dot2, dot3]);
+
+  const s1 = useAnimatedStyle(() => ({
+    opacity: dot1.value,
+    transform: [{ scale: 0.78 + dot1.value * 0.34 }],
+  }));
+  const s2 = useAnimatedStyle(() => ({
+    opacity: dot2.value,
+    transform: [{ scale: 0.78 + dot2.value * 0.34 }],
+  }));
+  const s3 = useAnimatedStyle(() => ({
+    opacity: dot3.value,
+    transform: [{ scale: 0.78 + dot3.value * 0.34 }],
+  }));
+
+  return (
+    <View style={styles.typingRow} testID="chat-typing-indicator">
+      <View style={styles.typingDotsRow}>
+        <Animated.View style={[styles.typingDot, { backgroundColor: accentColor }, s1]} />
+        <Animated.View style={[styles.typingDot, { backgroundColor: accentColor }, s2]} />
+        <Animated.View style={[styles.typingDot, { backgroundColor: accentColor }, s3]} />
+      </View>
+      <Text style={{ color: textColor, fontSize: 13 }}>{label}</Text>
+    </View>
+  );
+}
+
+/**
+ * Lightweight native dot thumbnail safe inside Android Modals (zero Skia Canvas).
+ */
+function PulseDotBadge({
+  pulse,
+  size = 34,
+}: {
+  readonly pulse: PulseInstance;
+  readonly size?: number;
+}): React.ReactElement {
+  const visual = useMemo(
+    () => resolvePulseAvatarVisual(pulse.mascot_family, pulse.mascot_preset, pulse.mascot_config),
+    [pulse.mascot_config, pulse.mascot_family, pulse.mascot_preset],
+  );
+  const { palette } = visual;
+  return (
+    <View
+      style={[
+        styles.dotBadgeOuter,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: palette.mid,
+          borderColor: palette.rim,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.dotBadgeHighlight,
+          {
+            width: Math.max(6, size * 0.24),
+            height: Math.max(6, size * 0.24),
+            borderRadius: Math.max(3, size * 0.12),
+            top: size * 0.16,
+            left: size * 0.2,
+          },
+        ]}
+      />
+      <View style={styles.dotBadgeEyes}>
+        <View style={[styles.dotBadgeEye, { backgroundColor: palette.feature }]} />
+        <View style={[styles.dotBadgeEye, { backgroundColor: palette.feature }]} />
+      </View>
+    </View>
+  );
+}
+
 function extractFramePayload(frame: SseFrame): Record<string, unknown> {
   if (!isRecord(frame.parsedData)) {
     return {};
@@ -217,7 +370,11 @@ export function PulseChatScreen({
   const [attachOpen, setAttachOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [showJumpToBottom, setShowJumpToBottom] = useState(false);
 
+  const listRef = useRef<FlatList<ConversationMessage> | null>(null);
+  const isPinnedToBottomRef = useRef(true);
+  const hasInitialScrolledRef = useRef(false);
   const streamAbortRef = useRef<AbortController | null>(null);
   const activeStreamConvRef = useRef<string | null>(null);
   const activityCursorRef = useRef<string | null>(activityCursor);
@@ -225,6 +382,16 @@ export function PulseChatScreen({
   const localMsgSeqRef = useRef(0);
   const onTurnCompletedRef = useRef(onTurnCompleted);
   onTurnCompletedRef.current = onTurnCompleted;
+
+  const scrollToBottom = useCallback((animated: boolean) => {
+    const list = listRef.current;
+    if (!list || typeof list.scrollToEnd !== 'function') return;
+    try {
+      list.scrollToEnd({ animated });
+    } catch {
+      // Safe fallback in unit test environments.
+    }
+  }, []);
 
   useEffect(() => {
     if (initialDraft.trim().length > 0) {
@@ -245,6 +412,11 @@ export function PulseChatScreen({
   useEffect(() => {
     setOptimisticEntries([]);
     setStreamingReply(null);
+    setDrawerOpen(false);
+    setAttachOpen(false);
+    setShowJumpToBottom(false);
+    isPinnedToBottomRef.current = true;
+    hasInitialScrolledRef.current = false;
     return () => {
       stopActiveStream();
     };
@@ -477,7 +649,10 @@ export function PulseChatScreen({
   }, [turns]);
 
   const visibleMessages = useMemo(() => {
-    const filtered = messages.filter((msg) => msg.role === 'user' || msg.role === 'assistant');
+    const filtered = messages.filter(
+      (msg) =>
+        (msg.role === 'user' || msg.role === 'assistant') && !isInternalSystemMessage(msg),
+    );
     const serverIds = new Set(
       filtered.map((m) => m.message_id ?? m.id).filter((id): id is string => Boolean(id)),
     );
@@ -517,6 +692,58 @@ export function PulseChatScreen({
     return combined;
   }, [isStreaming, messages, optimisticEntries, streamingReply]);
 
+  // Keep chat positioned at the newest message on initial load, switch, send, or streaming updates.
+  useEffect(() => {
+    if (visibleMessages.length === 0) return;
+    if (!hasInitialScrolledRef.current) {
+      hasInitialScrolledRef.current = true;
+      scrollToBottom(false);
+      const rafId =
+        typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame(() => scrollToBottom(false))
+          : null;
+      return () => {
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId);
+        }
+      };
+    }
+    if (isPinnedToBottomRef.current) {
+      scrollToBottom(true);
+    }
+    return undefined;
+  }, [scrollToBottom, visibleMessages.length, streamingReply]);
+
+  const handleListScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const distanceFromBottom =
+      contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    const pinned = distanceFromBottom <= 96;
+    isPinnedToBottomRef.current = pinned;
+    setShowJumpToBottom(!pinned && contentSize.height > layoutMeasurement.height + 140);
+  }, []);
+
+  const handleContentSizeChange = useCallback(() => {
+    if (visibleMessages.length === 0) return;
+    if (!hasInitialScrolledRef.current) {
+      hasInitialScrolledRef.current = true;
+      scrollToBottom(false);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => scrollToBottom(false));
+      }
+      return;
+    }
+    if (isPinnedToBottomRef.current) {
+      scrollToBottom(false);
+    }
+  }, [scrollToBottom, visibleMessages.length]);
+
+  const handleListLayout = useCallback(() => {
+    if (visibleMessages.length > 0 && isPinnedToBottomRef.current) {
+      scrollToBottom(false);
+    }
+  }, [scrollToBottom, visibleMessages.length]);
+
   const hasText = draft.trim().length > 0;
 
   const handleSend = async () => {
@@ -527,8 +754,14 @@ export function PulseChatScreen({
     setDraft('');
 
     const serverMatchingCount = messages.filter(
-      (msg) => msg.role === 'user' && msg.content.trim() === trimmed,
+      (msg) =>
+        msg.role === 'user' &&
+        !isInternalSystemMessage(msg) &&
+        msg.content.trim() === trimmed,
     ).length;
+
+    isPinnedToBottomRef.current = true;
+    setShowJumpToBottom(false);
 
     localMsgSeqRef.current += 1;
     const localMsg: ConversationMessage = {
@@ -622,71 +855,81 @@ export function PulseChatScreen({
         : item.content;
 
     const linkedContext = extractLinkedContext(item);
+    const isStreamingMsg = item.message_id === 'streaming-assistant';
+    const shouldAnimateEntry =
+      index >= Math.max(0, visibleMessages.length - 6) ||
+      Boolean(item.message_id?.startsWith('local-'));
 
     return (
-      <View style={styles.messageGroup}>
-        {dividerLabel ? (
-          <View style={styles.dividerRow}>
-            <Text
-              testID="chat-timestamp-divider"
-              style={[
-                styles.dividerText,
-                {
-                  color: tokens.colors.textMuted,
-                  fontSize: tokens.typography.size.xs,
-                },
-              ]}
-            >
-              {dividerLabel}
-            </Text>
-          </View>
-        ) : null}
-
-        <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowPulse]}>
-          <View
-            testID={isUser ? 'chat-bubble-user' : 'chat-bubble-pulse'}
-            style={[
-              styles.bubble,
-              {
-                borderRadius: tokens.radii.bubble,
-                backgroundColor: isUser ? tokens.colors.userBubble : tokens.colors.pulseBubble,
-                borderColor: isUser ? 'transparent' : tokens.colors.glassBorder,
-                borderWidth: isUser ? 0 : 1,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.bubbleText,
-                {
-                  color: isUser ? tokens.colors.userBubbleText : tokens.colors.pulseBubbleText,
-                  fontSize: tokens.typography.size.md,
-                  lineHeight: tokens.typography.lineHeight.md,
-                },
-              ]}
-            >
-              {displayText}
-            </Text>
-
-            {isLongAssistant ? (
-              <Pressable
-                testID="chat-show-more-button"
-                accessibilityRole="button"
-                onPress={() => toggleExpand(msgKey)}
-                style={styles.showMoreButton}
+      <AnimatedMessageRow animate={shouldAnimateEntry}>
+        <View style={styles.messageGroup}>
+          {dividerLabel ? (
+            <View style={styles.dividerRow}>
+              <Text
+                testID="chat-timestamp-divider"
+                style={[
+                  styles.dividerText,
+                  {
+                    color: tokens.colors.textMuted,
+                    fontSize: tokens.typography.size.xs,
+                  },
+                ]}
               >
-                <Text style={[styles.showMoreText, { color: tokens.colors.accent }]}>
-                  {isExpanded ? t('chat.showLess') : t('chat.showMore')}
-                </Text>
-              </Pressable>
-            ) : null}
+                {dividerLabel}
+              </Text>
+            </View>
+          ) : null}
 
-            {linkedContext ? (
-              <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
-            ) : null}
+          <View style={[styles.bubbleRow, isUser ? styles.bubbleRowUser : styles.bubbleRowPulse]}>
+            <View
+              testID={isUser ? 'chat-bubble-user' : 'chat-bubble-pulse'}
+              style={[
+                isUser ? styles.bubbleUser : styles.bubblePulseEditorial,
+                isUser
+                  ? {
+                      borderRadius: tokens.radii.bubble,
+                      borderBottomRightRadius: 8,
+                      backgroundColor: tokens.colors.userBubble,
+                      borderColor: tokens.colors.glassBorder,
+                    }
+                  : {
+                      borderLeftColor: isStreamingMsg ? tokens.colors.accent : 'transparent',
+                    },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.bubbleText,
+                  {
+                    color: isUser ? tokens.colors.userBubbleText : tokens.colors.pulseBubbleText,
+                    fontSize: tokens.typography.size.md,
+                    lineHeight: tokens.typography.lineHeight.md,
+                  },
+                ]}
+              >
+                {displayText}
+              </Text>
+
+              {isLongAssistant ? (
+                <Pressable
+                  testID="chat-show-more-button"
+                  accessibilityRole="button"
+                  onPress={() => toggleExpand(msgKey)}
+                  style={styles.showMoreButton}
+                >
+                  <Text style={[styles.showMoreText, { color: tokens.colors.accent }]}>
+                    {isExpanded ? t('chat.showLess') : t('chat.showMore')}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              {linkedContext ? (
+                <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
+              ) : null}
+            </View>
           </View>
         </View>
-      </View>
+      </AnimatedMessageRow>
     );
   };
 
@@ -730,11 +973,13 @@ export function PulseChatScreen({
             preset={activePulse.mascot_preset}
             mascotConfig={activePulse.mascot_config}
             state={
-              isTyping || isStreaming
-                ? 'reflecting'
-                : activePulse.status === 'paused'
-                  ? 'paused'
-                  : 'idle'
+              isStreaming && Boolean(streamingReply?.trim())
+                ? 'speaking'
+                : isTyping || isStreaming
+                  ? 'reflecting'
+                  : activePulse.status === 'paused'
+                    ? 'paused'
+                    : 'idle'
             }
             size={54}
             name={activePulse.display_name}
@@ -783,11 +1028,20 @@ export function PulseChatScreen({
 
       {/* Message Thread */}
       <FlatList
+        ref={listRef}
         testID="chat-message-list"
         data={visibleMessages}
         keyExtractor={(item, idx) => item.message_id ?? item.id ?? `msg-${idx}`}
         renderItem={renderMessageItem}
         contentContainerStyle={styles.threadContent}
+        initialNumToRender={30}
+        maxToRenderPerBatch={20}
+        windowSize={11}
+        keyboardShouldPersistTaps="handled"
+        onContentSizeChange={handleContentSizeChange}
+        onLayout={handleListLayout}
+        onScroll={handleListScroll}
+        scrollEventThrottle={64}
         ListEmptyComponent={
           <View style={styles.emptyState}>
             <Text
@@ -816,14 +1070,35 @@ export function PulseChatScreen({
         }
         ListFooterComponent={
           isTyping || (isStreaming && !streamingReply) ? (
-            <View style={styles.typingRow}>
-              <Text style={{ color: tokens.colors.textMuted, fontSize: 13 }}>
-                {t('chat.typing', { name: activePulse.display_name })}
-              </Text>
-            </View>
+            <PulseThinkingWave
+              label={t('chat.typing', { name: activePulse.display_name })}
+              accentColor={tokens.colors.accent}
+              textColor={tokens.colors.textMuted}
+            />
           ) : null
         }
       />
+
+      {showJumpToBottom ? (
+        <Pressable
+          testID="chat-scroll-to-bottom"
+          accessibilityRole="button"
+          onPress={() => {
+            isPinnedToBottomRef.current = true;
+            setShowJumpToBottom(false);
+            scrollToBottom(true);
+          }}
+          style={[
+            styles.jumpToBottomBtn,
+            {
+              backgroundColor: tokens.colors.glassTint,
+              borderColor: tokens.colors.glassBorder,
+            },
+          ]}
+        >
+          <Text style={[styles.jumpToBottomGlyph, { color: tokens.colors.textPrimary }]}>v</Text>
+        </Pressable>
+      ) : null}
 
       {sendError ? (
         <View style={styles.sendErrorBar}>
@@ -892,108 +1167,166 @@ export function PulseChatScreen({
         </LiquidGlassCard>
       </View>
 
-      {/* Quick Pulse & Account Drawer Modal */}
-      <Modal visible={drawerOpen} transparent animationType="fade" onRequestClose={() => setDrawerOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setDrawerOpen(false)}>
-          <LiquidGlassCard
-            testID="chat-pulse-drawer"
-            radius={tokens.radii.sheet}
-            style={styles.sheetCard}
-            contentStyle={styles.sheetContent}
-          >
-            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
-              {t('chat.drawerTitle')}
-            </Text>
-            {(pulses.length > 0 ? pulses : [activePulse]).map((pulse) => (
-              <Pressable
-                key={pulse.pulse_id}
-                testID={`chat-drawer-pulse-${pulse.pulse_id}`}
-                onPress={() => {
-                  onSelectPulse?.(pulse.pulse_id);
-                  setDrawerOpen(false);
-                }}
-                style={[
-                  styles.drawerItem,
-                  {
-                    backgroundColor:
-                      pulse.pulse_id === activePulse.pulse_id
-                        ? tokens.colors.accentSoft
-                        : tokens.colors.surfaceSubtle,
-                  },
-                ]}
-              >
-                <PulseAvatarSkia
-                  family={pulse.mascot_family}
-                  preset={pulse.mascot_preset}
-                  mascotConfig={pulse.mascot_config}
-                  size={34}
-                  name={pulse.display_name}
-                />
-                <View style={styles.drawerTextWrap}>
-                  <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 15 }}>
-                    {pulse.display_name}
+      {/* Quick Pulse & Account Drawer Modal — mounted only when open, shader disabled for Android Modal stability */}
+      {drawerOpen ? (
+        <Modal
+          visible
+          transparent
+          statusBarTranslucent
+          animationType="fade"
+          onRequestClose={() => setDrawerOpen(false)}
+        >
+          <View style={styles.modalRoot}>
+            <Pressable
+              style={styles.modalBackdropOverlay}
+              onPress={() => setDrawerOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+            />
+            <LiquidGlassCard
+              testID="chat-pulse-drawer"
+              radius={tokens.radii.sheet}
+              useShader={false}
+              elevated
+              style={styles.sheetCard}
+              contentStyle={styles.sheetContent}
+            >
+              <View style={styles.sheetHandle} />
+              <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+                {t('chat.drawerTitle')}
+              </Text>
+              <ScrollView style={styles.drawerScroll} showsVerticalScrollIndicator={false}>
+                {(pulses.length > 0 ? pulses : [activePulse]).map((pulse) => {
+                  const isActive = pulse.pulse_id === activePulse.pulse_id;
+                  return (
+                    <Pressable
+                      key={pulse.pulse_id}
+                      testID={`chat-drawer-pulse-${pulse.pulse_id}`}
+                      onPress={() => {
+                        setDrawerOpen(false);
+                        onSelectPulse?.(pulse.pulse_id);
+                      }}
+                      style={[
+                        styles.drawerItem,
+                        {
+                          backgroundColor: isActive
+                            ? tokens.colors.accentSoft
+                            : 'transparent',
+                          borderColor: isActive
+                            ? tokens.colors.accent
+                            : tokens.colors.divider,
+                        },
+                      ]}
+                    >
+                      <PulseDotBadge pulse={pulse} size={34} />
+                      <View style={styles.drawerTextWrap}>
+                        <Text
+                          style={{
+                            color: tokens.colors.textPrimary,
+                            fontWeight: '600',
+                            fontSize: 15,
+                          }}
+                        >
+                          {pulse.display_name}
+                        </Text>
+                        {pulse.role_summary ? (
+                          <Text
+                            numberOfLines={1}
+                            style={{ color: tokens.colors.textSecondary, fontSize: 12 }}
+                          >
+                            {pulse.role_summary}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {isActive ? (
+                        <View
+                          style={[
+                            styles.activeIndicatorDot,
+                            { backgroundColor: tokens.colors.accent },
+                          ]}
+                        />
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+
+              {onOpenHub ? (
+                <Pressable
+                  testID="chat-drawer-open-hub"
+                  onPress={() => {
+                    setDrawerOpen(false);
+                    onOpenHub();
+                  }}
+                  style={[styles.drawerHubBtn, { borderColor: tokens.colors.glassBorder }]}
+                >
+                  <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
+                    {t('chat.openHub')}
                   </Text>
-                  {pulse.role_summary ? (
-                    <Text numberOfLines={1} style={{ color: tokens.colors.textSecondary, fontSize: 12 }}>
-                      {pulse.role_summary}
-                    </Text>
-                  ) : null}
-                </View>
-              </Pressable>
-            ))}
+                </Pressable>
+              ) : null}
+            </LiquidGlassCard>
+          </View>
+        </Modal>
+      ) : null}
 
-            {onOpenHub ? (
-              <Pressable
-                testID="chat-drawer-open-hub"
-                onPress={() => {
-                  setDrawerOpen(false);
-                  onOpenHub();
-                }}
-                style={[styles.drawerHubBtn, { borderColor: tokens.colors.glassBorder }]}
-              >
-                <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 14 }}>
-                  {t('chat.openHub')}
-                </Text>
-              </Pressable>
-            ) : null}
-          </LiquidGlassCard>
-        </Pressable>
-      </Modal>
-
-      {/* Attachment Sheet Modal */}
-      <Modal visible={attachOpen} transparent animationType="fade" onRequestClose={() => setAttachOpen(false)}>
-        <Pressable style={styles.modalBackdrop} onPress={() => setAttachOpen(false)}>
-          <LiquidGlassCard
-            testID="chat-attach-sheet"
-            radius={tokens.radii.sheet}
-            style={styles.sheetCard}
-            contentStyle={styles.sheetContent}
-          >
-            <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
-              {t('chat.attachmentsTitle')}
-            </Text>
-            {(['camera', 'gallery', 'document'] as const).map((source) => (
-              <Pressable
-                key={source}
-                testID={`chat-attach-${source}`}
-                onPress={() => {
-                  setAttachOpen(false);
-                  onAttach?.(source);
-                }}
-                style={[styles.drawerItem, { backgroundColor: tokens.colors.surfaceSubtle }]}
-              >
-                <Text style={{ color: tokens.colors.textPrimary, fontWeight: '500', fontSize: 15 }}>
-                  {source === 'camera'
-                    ? t('chat.cameraOption')
-                    : source === 'gallery'
-                      ? t('chat.galleryOption')
-                      : t('chat.documentOption')}
-                </Text>
-              </Pressable>
-            ))}
-          </LiquidGlassCard>
-        </Pressable>
-      </Modal>
+      {/* Attachment Sheet Modal — mounted only when open, shader disabled for Android Modal stability */}
+      {attachOpen ? (
+        <Modal
+          visible
+          transparent
+          statusBarTranslucent
+          animationType="fade"
+          onRequestClose={() => setAttachOpen(false)}
+        >
+          <View style={styles.modalRoot}>
+            <Pressable
+              style={styles.modalBackdropOverlay}
+              onPress={() => setAttachOpen(false)}
+              accessibilityRole="button"
+              accessibilityLabel={t('common.close')}
+            />
+            <LiquidGlassCard
+              testID="chat-attach-sheet"
+              radius={tokens.radii.sheet}
+              useShader={false}
+              elevated
+              style={styles.sheetCard}
+              contentStyle={styles.sheetContent}
+            >
+              <View style={styles.sheetHandle} />
+              <Text style={[styles.sheetTitle, { color: tokens.colors.textPrimary }]}>
+                {t('chat.attachmentsTitle')}
+              </Text>
+              {(['camera', 'gallery', 'document'] as const).map((source) => (
+                <Pressable
+                  key={source}
+                  testID={`chat-attach-${source}`}
+                  onPress={() => {
+                    setAttachOpen(false);
+                    onAttach?.(source);
+                  }}
+                  style={[
+                    styles.drawerItem,
+                    {
+                      backgroundColor: 'transparent',
+                      borderColor: tokens.colors.divider,
+                    },
+                  ]}
+                >
+                  <Text style={{ color: tokens.colors.textPrimary, fontWeight: '500', fontSize: 15 }}>
+                    {source === 'camera'
+                      ? t('chat.cameraOption')
+                      : source === 'gallery'
+                        ? t('chat.galleryOption')
+                        : t('chat.documentOption')}
+                  </Text>
+                </Pressable>
+              ))}
+            </LiquidGlassCard>
+          </View>
+        </Modal>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
@@ -1081,10 +1414,18 @@ const styles = StyleSheet.create({
   bubbleRowPulse: {
     justifyContent: 'flex-start',
   },
-  bubble: {
-    maxWidth: '84%',
+  bubbleUser: {
+    maxWidth: '82%',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingVertical: 11,
+    borderWidth: 1,
+  },
+  bubblePulseEditorial: {
+    maxWidth: '94%',
+    paddingVertical: 6,
+    paddingLeft: 10,
+    paddingRight: 4,
+    borderLeftWidth: 2,
   },
   bubbleText: {
     fontWeight: '400',
@@ -1114,8 +1455,62 @@ const styles = StyleSheet.create({
     lineHeight: 21,
   },
   typingRow: {
-    paddingHorizontal: 8,
-    paddingVertical: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+  },
+  typingDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  typingDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  jumpToBottomBtn: {
+    position: 'absolute',
+    right: 18,
+    bottom: 78,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  jumpToBottomGlyph: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  dotBadgeOuter: {
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  dotBadgeHighlight: {
+    position: 'absolute',
+    backgroundColor: 'rgba(255, 255, 255, 0.55)',
+  },
+  dotBadgeEyes: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+  },
+  dotBadgeEye: {
+    width: 3.5,
+    height: 3.5,
+    borderRadius: 2,
+  },
+  activeIndicatorDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
   sendErrorBar: {
     paddingHorizontal: 20,
@@ -1169,11 +1564,14 @@ const styles = StyleSheet.create({
     height: 2,
     borderRadius: 1,
   },
-  modalBackdrop: {
+  modalRoot: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
     justifyContent: 'flex-end',
     padding: 16,
+  },
+  modalBackdropOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.48)',
   },
   sheetCard: {
     width: '100%',
@@ -1181,6 +1579,17 @@ const styles = StyleSheet.create({
   sheetContent: {
     padding: 18,
     gap: 10,
+  },
+  sheetHandle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.22)',
+    alignSelf: 'center',
+    marginBottom: 4,
+  },
+  drawerScroll: {
+    maxHeight: 320,
   },
   sheetTitle: {
     fontSize: 16,
@@ -1190,9 +1599,12 @@ const styles = StyleSheet.create({
   drawerItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
     borderRadius: 16,
+    borderWidth: 1,
     gap: 12,
+    marginBottom: 8,
   },
   drawerTextWrap: {
     flex: 1,

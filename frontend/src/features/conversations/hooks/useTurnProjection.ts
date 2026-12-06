@@ -3,6 +3,7 @@ import type { Conversation, ConversationMessage, ConversationTurn } from '../../
 import type { ConversationActivityEvent } from '../activityTypes'
 import { buildMessageTimelines } from '../turnTimelineFold'
 import { collectDurableSettledPermissions } from '../permissionState'
+import { isInternalSystemMessage } from '../internalMessages'
 
 export const QUESTION_ANSWERS_HEADER = 'Respostas às perguntas do agente:'
 export const QUEUED_ANSWER_MESSAGE_PREFIX = 'queued-answer-'
@@ -106,7 +107,9 @@ export function useTurnProjection({
   )
 
   const messages = useMemo(() => {
-    const base = (conversation?.messages ?? []).filter((item) => !isQuestionAnswerMessage(item))
+    const base = (conversation?.messages ?? []).filter(
+      (item) => !isQuestionAnswerMessage(item) && !isInternalSystemMessage(item),
+    )
     const lastAssistantIndexByTurn = new Map<string, number>()
     base.forEach((item, index) => {
       if (item.role === 'assistant' && item.turn_id) lastAssistantIndexByTurn.set(item.turn_id, index)

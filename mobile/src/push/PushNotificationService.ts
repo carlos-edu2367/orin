@@ -219,9 +219,13 @@ export class PushNotificationService {
       (typeof envelope.pulse_id === 'string' && envelope.pulse_id.trim()) ||
       (typeof payload.pulse_id === 'string' && payload.pulse_id.trim()) ||
       null;
+    const rawKind = typeof payload.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
     const rawUrgency = typeof payload.urgency === 'string' ? payload.urgency : 'normal';
     const urgency: PushUrgency =
       rawUrgency === 'immediate' || rawUrgency === 'digest' ? rawUrgency : 'normal';
+    if (frame.event === 'pulse.initiative.created' && urgency === 'digest' && rawKind !== 'daily_digest') {
+      return false;
+    }
     const state = typeof payload.state === 'string' ? payload.state : 'ready';
     const requiresApproval = state === 'awaiting_approval';
     const tainted = payload.tainted === true;
@@ -230,6 +234,8 @@ export class PushNotificationService {
         ? payload.pulse_name.trim()
         : translate(account.uiLocale, 'common.appName');
     const rawTitle = typeof payload.title === 'string' ? payload.title.trim() : '';
+    const rawProactiveMessage =
+      typeof payload.proactive_message === 'string' ? payload.proactive_message.trim() : '';
     const rawSummary = typeof payload.summary === 'string' ? payload.summary.trim() : '';
 
     const detail: MobileNotificationDetail = {
@@ -239,7 +245,11 @@ export class PushNotificationService {
       pulse_name: pulseName,
       initiative_id: initiativeId,
       title: rawTitle || pulseName,
-      summary: rawSummary || rawTitle || translate(account.uiLocale, 'feed.dailyDigestSubtitle', { name: pulseName }),
+      summary:
+        rawProactiveMessage ||
+        rawSummary ||
+        rawTitle ||
+        translate(account.uiLocale, 'feed.dailyDigestSubtitle', { name: pulseName }),
       urgency,
       tainted,
       actions: requiresApproval ? ['approve', 'snooze', 'reject'] : ['reply'],

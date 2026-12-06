@@ -748,10 +748,35 @@ class HTTPProviderStreamTransport:
             return messages
         return [*head, marked]
 
+    @staticmethod
+    def _normalize_anthropic_turn_roles(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+        """Ensure Anthropic messages start with a ``user`` message and merge consecutive plain-text ``assistant`` check-ins."""
+        if not messages:
+            return messages
+        normalized: list[dict[str, object]] = []
+        for item in messages:
+            if (
+                normalized
+                and item.get("role") == "assistant"
+                and normalized[-1].get("role") == "assistant"
+                and isinstance(item.get("content"), str)
+                and isinstance(normalized[-1].get("content"), str)
+            ):
+                prev_text = str(normalized[-1]["content"]).strip()
+                curr_text = str(item["content"]).strip()
+                merged = f"{prev_text}\n\n{curr_text}" if (prev_text and curr_text) else (prev_text or curr_text)
+                normalized[-1] = {**normalized[-1], "content": merged}
+            else:
+                normalized.append(item)
+        if normalized and normalized[0].get("role") == "assistant":
+            normalized.insert(0, {"role": "user", "content": "[Proactive Pulse check-in]"})
+        return normalized
+
     def _anthropic_request(self, messages: list, tools: list, tool_choice: object, requested: object) -> tuple[str, dict[str, str], dict[str, object]]:
         messages = project_messages(messages, "anthropic")
         system_items = [item for item in messages if item.get("role") == "system"]
         messages = [item for item in messages if item.get("role") != "system"]
+        messages = self._normalize_anthropic_turn_roles(messages)
         messages = self._with_cache_breakpoints(messages)
         # Anthropic requires max_tokens, so an uncapped turn still has to
         # name a number here; every other provider simply omits the field.

@@ -1627,6 +1627,135 @@ class PulseStore:
             ).scalar()
             return found is not None
 
+    def count_proactive_initiatives_since(
+        self,
+        pulse_id: str,
+        since: datetime,
+        *,
+        exclude_kinds: Sequence[str] = ("daily_digest",),
+        exclude_urgencies: Sequence[str] = (),
+    ) -> int:
+        cutoff = _db_dt(self._engine, since)
+        stmt = select(func.count(pulse_initiatives.c.initiative_id)).where(
+            pulse_initiatives.c.pulse_id == pulse_id,
+            pulse_initiatives.c.created_at >= cutoff,
+        )
+        clean_kinds = tuple(str(k).strip().lower() for k in exclude_kinds if str(k).strip())
+        if clean_kinds:
+            stmt = stmt.where(pulse_initiatives.c.kind.notin_(clean_kinds))
+        clean_urgencies = tuple(str(u).strip().lower() for u in exclude_urgencies if str(u).strip())
+        if clean_urgencies:
+            stmt = stmt.where(pulse_initiatives.c.urgency.notin_(clean_urgencies))
+        with self._engine.connect() as conn:
+            return int(conn.execute(stmt).scalar() or 0)
+
+    def last_proactive_initiative_at(
+        self,
+        pulse_id: str,
+        *,
+        exclude_kinds: Sequence[str] = ("daily_digest",),
+        exclude_urgencies: Sequence[str] = ("digest",),
+    ) -> datetime | None:
+        stmt = (
+            select(pulse_initiatives.c.created_at)
+            .where(pulse_initiatives.c.pulse_id == pulse_id)
+            .order_by(pulse_initiatives.c.created_at.desc())
+            .limit(1)
+        )
+        clean_kinds = tuple(str(k).strip().lower() for k in exclude_kinds if str(k).strip())
+        if clean_kinds:
+            stmt = stmt.where(pulse_initiatives.c.kind.notin_(clean_kinds))
+        clean_urgencies = tuple(str(u).strip().lower() for u in exclude_urgencies if str(u).strip())
+        if clean_urgencies:
+            stmt = stmt.where(pulse_initiatives.c.urgency.notin_(clean_urgencies))
+        with self._engine.connect() as conn:
+            val = conn.execute(stmt).scalar()
+        return _ensure_utc(val)
+
+    def recent_feedback_counts(
+        self,
+        pulse_id: str,
+        *,
+        within_days: int = 7,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(days=max(1, int(within_days))))
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                select(
+                    pulse_feedback_signals.c.signal_kind,
+                    func.count(pulse_feedback_signals.c.signal_id),
+                )
+                .where(
+                    pulse_feedback_signals.c.pulse_id == pulse_id,
+                    pulse_feedback_signals.c.created_at >= cutoff,
+                )
+                .group_by(pulse_feedback_signals.c.signal_kind)
+            ).all()
+        return {str(kind): int(cnt or 0) for kind, cnt in rows if kind}
+
+    def has_similar_recent_initiative(
+        self,
+        pulse_id: str,
+        *,
+        title: str = "",
+        project_id: str | None = None,
+        topic_tags: Sequence[str] = (),
+        within_hours: int = 12,
+        now: datetime | None = None,
+    ) -> bool:
+        if int(within_hours) <= 0:
+            return False
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(hours=int(within_hours)))
+        generic_tags = frozenset({"conversation", "project", "memory", "general", "system", "code", "proactive"})
+
+        def _tokens(raw: str) -> set[str]:
+            return {
+                tok
+                for tok in re.findall(r"[a-z0-9_]{3,}", str(raw or "").lower())
+                if tok not in {"para", "com", "que", "voc", "voce", "the", "and", "for", "with", "from", "your"}
+            }
+
+        cand_tokens = _tokens(title)
+        cand_tags = {str(t).strip().lower() for t in topic_tags if str(t).strip()}
+        cand_specific = cand_tags - generic_tags
+
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(
+                        pulse_initiatives.c.title,
+                        pulse_initiatives.c.project_id,
+                        pulse_initiatives.c.topic_tags_json,
+                    )
+                    .where(
+                        pulse_initiatives.c.pulse_id == pulse_id,
+                        pulse_initiatives.c.kind != "daily_digest",
+                        pulse_initiatives.c.state != "cancelled",
+                        pulse_initiatives.c.created_at >= cutoff,
+                    )
+                    .order_by(pulse_initiatives.c.created_at.desc())
+                    .limit(25)
+                )
+                .mappings()
+                .all()
+            )
+
+        for row in rows:
+            existing_tokens = _tokens(str(row.get("title") or ""))
+            if cand_tokens and existing_tokens:
+                union = cand_tokens | existing_tokens
+                if union and (len(cand_tokens & existing_tokens) / len(union)) >= 0.60:
+                    return True
+
+            existing_pid = str(row["project_id"]) if row.get("project_id") else None
+            existing_tags = {str(t).strip().lower() for t in _loads_json_list(row.get("topic_tags_json")) if str(t).strip()}
+            if project_id and existing_pid and project_id == existing_pid:
+                overlap_specific = cand_specific & (existing_tags - generic_tags)
+                if overlap_specific or len(cand_tags & existing_tags) >= 2:
+                    return True
+        return False
+
     def list_feed(
         self,
         user_id: str,

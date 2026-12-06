@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto';
 import type { AccountTokens, AuthKind } from '../storage/types';
 import {
   OrinApiError,
@@ -59,6 +60,18 @@ export interface OrinMobileClientConfig {
 }
 
 const DEFAULT_REFRESH_SKEW_SECONDS = 60;
+
+function generateIdempotencyKey(): string {
+  try {
+    if (typeof Crypto?.randomUUID === 'function') {
+      return `mob_${Crypto.randomUUID()}`;
+    }
+  } catch {
+    // Fallback below.
+  }
+  const randomPart = Math.random().toString(36).slice(2, 12);
+  return `mob_${Date.now().toString(36)}_${randomPart}`;
+}
 
 async function parseErrorBody(response: Response): Promise<{
   message: string;
@@ -231,6 +244,7 @@ export class OrinMobileClient {
       bearerOverride?: string | null;
       signal?: AbortSignal;
       expectEmpty?: boolean;
+      idempotencyKey?: string;
     } = {},
   ): Promise<T> {
     const method = options.method ?? 'GET';
@@ -242,6 +256,9 @@ export class OrinMobileClient {
       };
       if (options.body !== undefined) {
         headers['Content-Type'] = 'application/json';
+      }
+      if (options.idempotencyKey) {
+        headers['Idempotency-Key'] = options.idempotencyKey;
       }
       if (useAuth) {
         const token = bearerOverride !== undefined ? bearerOverride : await this.resolveBearerToken();
@@ -521,9 +538,10 @@ export class OrinMobileClient {
     if (typeof input.live_mode === 'boolean') {
       payload.live_mode = input.live_mode;
     }
+    const idempotencyKey = input.idempotency_key?.trim() || generateIdempotencyKey();
     return this.requestJson<SendPulseMessageResponse>(
       `/v1/conversations/${encodeURIComponent(conversationId)}/messages`,
-      { method: 'POST', body: payload },
+      { method: 'POST', body: payload, idempotencyKey },
     );
   }
 

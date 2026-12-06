@@ -17,6 +17,7 @@ import {
 import { setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
 import { usePulseLive } from '../../pulse/PulseLiveContext'
 import type { ConversationActivityEvent } from '../activityTypes'
+import { isInternalSystemMessage } from '../internalMessages'
 import type { LiveVoiceTranscriptItem } from '../LiveVoiceStage'
 
 export type UseChatVoiceAndSceneOptions = {
@@ -197,7 +198,9 @@ export function useChatVoiceAndScene({
     return messages
       .filter(
         (m): m is ConversationMessage & { role: 'user' | 'assistant' } =>
-          (m.role === 'user' || m.role === 'assistant') && m.content.trim().length > 0,
+          (m.role === 'user' || m.role === 'assistant') &&
+          !isInternalSystemMessage(m) &&
+          m.content.trim().length > 0,
       )
       .slice(-6)
       .map((m) => {

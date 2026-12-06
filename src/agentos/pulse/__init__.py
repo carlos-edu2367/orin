@@ -7,9 +7,12 @@ from .collectors import (
     EXTERNAL_DOCUMENT_EXTENSIONS,
     ExternalMonitorsCollector,
     FilesAndProjectsCollector,
+    MemoriesCollector,
     MonitorProvider,
     ObjectivesAndGoalsCollector,
+    SystemEventsCollector,
     TRACKED_FILE_EXTENSIONS,
+    build_recent_context_snapshot,
     collect_all_deltas,
 )
 from .decision import (
@@ -20,6 +23,7 @@ from .decision import (
     compute_dedupe_key,
     evaluate_proposal,
     is_in_quiet_hours,
+    resolve_adaptive_pacing,
 )
 from .engine import (
     PulseEngine,
@@ -29,11 +33,17 @@ from .engine import (
 )
 from .feedback import PulseFeedbackService
 from .orchestrator import PulseOrchestrator
+from .proactive_delivery import (
+    deliver_proactive_chat_message,
+    format_proactive_message_text,
+)
 from .models import (
     DecisionScores,
     ObservationBatch,
     ObservationDelta,
+    ProactivePacingConfig,
     PulseConflictError,
+    PulseContextSnapshot,
     PulseCycleResult,
     PulseError,
     PulseEventRecord,
@@ -105,13 +115,16 @@ __all__ = [
     "FilesAndProjectsCollector",
     "MAX_TOPIC_MODULATION",
     "MAX_TRAIT_DELTA_PER_SESSION",
+    "MemoriesCollector",
     "MonitorProvider",
     "ObjectivesAndGoalsCollector",
     "ObservationBatch",
     "ObservationDelta",
     "PULSE_REFLECTION_INSTRUCTION",
     "ParsedPulsePrompt",
+    "ProactivePacingConfig",
     "PulseConflictError",
+    "PulseContextSnapshot",
     "PulseCycleResult",
     "PulseEngine",
     "PulseError",
@@ -134,6 +147,7 @@ __all__ = [
     "ReflectionProposal",
     "ReflectionRunner",
     "SLUG_RE",
+    "SystemEventsCollector",
     "TRACKED_FILE_EXTENSIONS",
     "TRAIT_BOUNDS",
     "VALID_BOND_STAGES",
@@ -152,12 +166,15 @@ __all__ = [
     "bond_stage_for_affinity",
     "build_pulse_reflection_instruction",
     "build_pulse_worktree_branch",
+    "build_recent_context_snapshot",
     "build_reflection_prompt",
     "clamp_traits",
     "collect_all_deltas",
     "compile_persona_rubric",
     "compute_dedupe_key",
+    "deliver_proactive_chat_message",
     "evaluate_proposal",
+    "format_proactive_message_text",
     "get_template",
     "is_in_quiet_hours",
     "legacy_orb_theme_to_mascot_config",
@@ -165,5 +182,6 @@ __all__ = [
     "parse_pulse_from_prompt",
     "parse_soul_markdown",
     "render_soul_markdown",
+    "resolve_adaptive_pacing",
     "validate_pulse_slug",
 ]

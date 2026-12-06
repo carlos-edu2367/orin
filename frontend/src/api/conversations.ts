@@ -95,7 +95,7 @@ export type ConversationSummary = Pick<Conversation, 'conversation_id' | 'title'
   permission_mode?: PermissionMode
   updated_at?: string | null
 }
-export type ConversationMessage = { message_id: string; sequence?: number; role: 'user' | 'assistant'; content: string; status: string; retryable: boolean; attachments: MessageAttachment[]; command: MessageCommand | null; turn_id?: string | null }
+export type ConversationMessage = { message_id: string; sequence?: number; role: 'user' | 'assistant'; content: string; status: string; retryable: boolean; attachments: MessageAttachment[]; command: MessageCommand | null; turn_id?: string | null; internal?: boolean }
 export type ConversationTurn = { turn_id: string; state: string; created_at: string; started_at: string | null; finished_at: string | null; scheduled_by_schedule_id: string | null; code_mode: 'code' | null }
 
 export type SendMessageInput = {
@@ -2044,6 +2044,7 @@ function parseConversationMessagesList(rawMessages: unknown[]): ConversationMess
       attachments: parseMessageAttachments(m.attachments),
       command: parseMessageCommand(m.command),
       turn_id: typeof m.turn_id === 'string' && m.turn_id ? m.turn_id : null,
+      ...(m.internal === true ? { internal: true } : {}),
     }
   })
 }

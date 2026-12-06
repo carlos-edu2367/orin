@@ -10,6 +10,7 @@ import './styles/index.css'
 // preflight without any !important.
 import './styles/agentos.css'
 import './styles/liquidGlass.css'
+import './styles/chatLiquidGlass.css'
 import './styles/workspaceShellLayout.css'
 import './styles/live.css'
 import './styles/sessions.css'

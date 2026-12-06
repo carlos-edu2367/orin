@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -7,10 +7,16 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { OrinMobileClient } from '../api/OrinMobileClient';
 import type { CreatePulseInput, PulseInstance } from '../api/types';
-import { LiquidGlassCard } from '../components/LiquidGlassCard';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
 import { useI18n, type SupportedLocale } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
@@ -81,6 +87,19 @@ export function PulseHubScreen({
   const [creatingTemplate, setCreatingTemplate] = useState<string | null>(null);
   const [freeformLang, setFreeformLang] = useState(responseLanguage);
   const [hubError, setHubError] = useState<string | null>(null);
+
+  const enterOpacity = useSharedValue(0);
+  const enterY = useSharedValue(10);
+
+  useEffect(() => {
+    enterOpacity.value = withTiming(1, { duration: 260, easing: Easing.inOut(Easing.ease) });
+    enterY.value = withSpring(0);
+  }, [enterOpacity, enterY]);
+
+  const enterStyle = useAnimatedStyle(() => ({
+    opacity: enterOpacity.value,
+    transform: [{ translateY: enterY.value }],
+  }));
 
   const primaryPulses = pulses.filter((p) => p.is_primary);
   const extraPulses = pulses.filter((p) => !p.is_primary);
@@ -216,8 +235,8 @@ export function PulseHubScreen({
         </Text>
       ) : null}
 
-      {/* Pulse Switcher */}
-      <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
+      {/* Open Minimalist Pulse Switcher (no stacked card boxes) */}
+      <Animated.View style={[styles.sectionBlock, enterStyle]}>
         {primaryPulses.map(renderPulseRow)}
         {extraPulses.length > 0 ? (
           <>
@@ -232,7 +251,13 @@ export function PulseHubScreen({
           testID="hub-new-pulse-button"
           accessibilityRole="button"
           onPress={() => setShowTemplatePicker((prev) => !prev)}
-          style={[styles.newPulseBtn, { borderColor: tokens.colors.accent }]}
+          style={[
+            styles.newPulseBtn,
+            {
+              borderColor: tokens.colors.glassBorder,
+              backgroundColor: tokens.colors.glassTint,
+            },
+          ]}
         >
           <Text style={{ color: tokens.colors.accent, fontWeight: '700', fontSize: 14 }}>
             + {t('studio.createPulse')}
@@ -248,7 +273,13 @@ export function PulseHubScreen({
                 accessibilityRole="button"
                 disabled={creatingTemplate !== null}
                 onPress={() => void handleCreateFromTemplate(tpl)}
-                style={[styles.templateChip, { backgroundColor: tokens.colors.surfaceSubtle }]}
+                style={[
+                  styles.templateChip,
+                  {
+                    backgroundColor: tokens.colors.glassTint,
+                    borderColor: tokens.colors.glassBorder,
+                  },
+                ]}
               >
                 <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 13 }}>
                   {t(tpl.labelKey)}
@@ -257,57 +288,85 @@ export function PulseHubScreen({
             ))}
           </View>
         ) : null}
-      </LiquidGlassCard>
+      </Animated.View>
 
-      {/* Quick Sheet Cards */}
-      <View style={styles.sheetCardsGrid}>
-        <Pressable testID="hub-open-studio" accessibilityRole="button" onPress={onOpenStudio}>
-          <LiquidGlassCard radius={tokens.radii.lg} contentStyle={styles.quickCard}>
-            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '700', fontSize: 16 }}>
+      <View style={[styles.sectionHairline, { backgroundColor: tokens.colors.divider }]} />
+
+      {/* Fluid Action Rows (anti-card minimalist list) */}
+      <View style={styles.actionList}>
+        <Pressable
+          testID="hub-open-studio"
+          accessibilityRole="button"
+          onPress={onOpenStudio}
+          style={[styles.actionRow, { borderBottomColor: tokens.colors.divider }]}
+        >
+          <View style={styles.actionRowText}>
+            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 16 }}>
               {t('studio.hubCardStudio')}
             </Text>
             <Text style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>
               {t('studio.hubCardStudioDesc')}
             </Text>
-          </LiquidGlassCard>
+          </View>
+          <Text style={[styles.chevron, { color: tokens.colors.textMuted }]}>›</Text>
         </Pressable>
 
-        <Pressable testID="hub-open-objectives" accessibilityRole="button" onPress={onOpenObjectives}>
-          <LiquidGlassCard radius={tokens.radii.lg} contentStyle={styles.quickCard}>
-            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '700', fontSize: 16 }}>
+        <Pressable
+          testID="hub-open-objectives"
+          accessibilityRole="button"
+          onPress={onOpenObjectives}
+          style={[styles.actionRow, { borderBottomColor: tokens.colors.divider }]}
+        >
+          <View style={styles.actionRowText}>
+            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 16 }}>
               {t('studio.hubCardObjectives')}
             </Text>
             <Text style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>
               {t('studio.hubCardObjectivesDesc')}
             </Text>
-          </LiquidGlassCard>
+          </View>
+          <Text style={[styles.chevron, { color: tokens.colors.textMuted }]}>›</Text>
         </Pressable>
 
-        <Pressable testID="hub-open-discord" accessibilityRole="button" onPress={onOpenDiscord}>
-          <LiquidGlassCard radius={tokens.radii.lg} contentStyle={styles.quickCard}>
-            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '700', fontSize: 16 }}>
+        <Pressable
+          testID="hub-open-discord"
+          accessibilityRole="button"
+          onPress={onOpenDiscord}
+          style={[styles.actionRow, { borderBottomColor: tokens.colors.divider }]}
+        >
+          <View style={styles.actionRowText}>
+            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 16 }}>
               {t('studio.hubCardDiscord')}
             </Text>
             <Text style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>
               {t('studio.hubCardDiscordDesc')}
             </Text>
-          </LiquidGlassCard>
+          </View>
+          <Text style={[styles.chevron, { color: tokens.colors.textMuted }]}>›</Text>
         </Pressable>
 
-        <Pressable testID="hub-open-accounts" accessibilityRole="button" onPress={onOpenAccounts}>
-          <LiquidGlassCard radius={tokens.radii.lg} contentStyle={styles.quickCard}>
-            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '700', fontSize: 16 }}>
+        <Pressable
+          testID="hub-open-accounts"
+          accessibilityRole="button"
+          onPress={onOpenAccounts}
+          style={[styles.actionRow, { borderBottomColor: 'transparent' }]}
+        >
+          <View style={styles.actionRowText}>
+            <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 16 }}>
               {t('studio.hubCardAccounts')}
             </Text>
             <Text style={{ color: tokens.colors.textSecondary, fontSize: 13 }}>
               {t('studio.hubCardAccountsDesc')}
             </Text>
-          </LiquidGlassCard>
+          </View>
+          <Text style={[styles.chevron, { color: tokens.colors.textMuted }]}>›</Text>
         </Pressable>
       </View>
 
-      {/* Language Selector */}
-      <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
+      <View style={[styles.sectionHairline, { backgroundColor: tokens.colors.divider }]} />
+
+      {/* Open Language Section */}
+      <View style={styles.sectionBlock}>
         <Text style={[styles.sectionTitle, { color: tokens.colors.textPrimary }]}>
           {t('studio.languageSection')}
         </Text>
@@ -325,7 +384,9 @@ export function PulseHubScreen({
                 styles.choiceChip,
                 {
                   backgroundColor:
-                    locale === loc ? tokens.colors.accent : tokens.colors.surfaceSubtle,
+                    locale === loc ? tokens.colors.accent : tokens.colors.glassTint,
+                  borderColor:
+                    locale === loc ? tokens.colors.accent : tokens.colors.glassBorder,
                 },
               ]}
             >
@@ -355,15 +416,17 @@ export function PulseHubScreen({
             styles.input,
             {
               color: tokens.colors.textPrimary,
-              backgroundColor: tokens.colors.surfaceSubtle,
+              backgroundColor: tokens.colors.glassTint,
               borderColor: tokens.colors.glassBorder,
             },
           ]}
         />
-      </LiquidGlassCard>
+      </View>
 
-      {/* Theme & Glass Intensity */}
-      <LiquidGlassCard radius={tokens.radii.card} contentStyle={styles.cardBody}>
+      <View style={[styles.sectionHairline, { backgroundColor: tokens.colors.divider }]} />
+
+      {/* Open Theme & Glass Intensity Section */}
+      <View style={styles.sectionBlock}>
         <Text style={[styles.sectionTitle, { color: tokens.colors.textPrimary }]}>
           {t('studio.appearanceSection')}
         </Text>
@@ -378,7 +441,9 @@ export function PulseHubScreen({
                 styles.choiceChip,
                 {
                   backgroundColor:
-                    mode === pref ? tokens.colors.accent : tokens.colors.surfaceSubtle,
+                    mode === pref ? tokens.colors.accent : tokens.colors.glassTint,
+                  borderColor:
+                    mode === pref ? tokens.colors.accent : tokens.colors.glassBorder,
                 },
               ]}
             >
@@ -410,10 +475,9 @@ export function PulseHubScreen({
                 styles.choiceChip,
                 {
                   backgroundColor:
-                    glassIntensity === level ? tokens.colors.accentSoft : tokens.colors.surfaceSubtle,
+                    glassIntensity === level ? tokens.colors.accentSoft : tokens.colors.glassTint,
                   borderColor:
                     glassIntensity === level ? tokens.colors.accent : tokens.colors.glassBorder,
-                  borderWidth: 1,
                 },
               ]}
             >
@@ -427,7 +491,7 @@ export function PulseHubScreen({
             </Pressable>
           ))}
         </View>
-      </LiquidGlassCard>
+      </View>
     </ScrollView>
   );
 }
@@ -437,33 +501,39 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    paddingHorizontal: 18,
-    paddingBottom: 28,
-    gap: 14,
+    paddingHorizontal: 22,
+    paddingBottom: 34,
+    gap: 16,
   },
   heading: {
     fontWeight: '700',
+    letterSpacing: -0.6,
   },
-  cardBody: {
-    padding: 16,
+  sectionBlock: {
     gap: 10,
+  },
+  sectionHairline: {
+    height: 1,
+    width: '100%',
   },
   sectionLabel: {
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginTop: 4,
+    letterSpacing: 0.8,
+    marginTop: 6,
   },
   sectionTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
+    letterSpacing: -0.2,
   },
   pulseRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 10,
-    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 18,
     borderWidth: 1,
     gap: 12,
   },
@@ -482,7 +552,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   newPulseBtn: {
-    height: 44,
+    height: 46,
     borderRadius: 999,
     borderWidth: 1,
     alignItems: 'center',
@@ -495,16 +565,30 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   templateChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderRadius: 999,
+    borderWidth: 1,
   },
-  sheetCardsGrid: {
-    gap: 10,
+  actionList: {
+    gap: 2,
   },
-  quickCard: {
-    padding: 16,
-    gap: 4,
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    gap: 12,
+  },
+  actionRowText: {
+    flex: 1,
+    gap: 3,
+  },
+  chevron: {
+    fontSize: 22,
+    fontWeight: '300',
+    lineHeight: 24,
   },
   chipRow: {
     flexDirection: 'row',
@@ -513,14 +597,15 @@ const styles = StyleSheet.create({
   },
   choiceChip: {
     paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 999,
+    borderWidth: 1,
   },
   input: {
-    height: 44,
-    borderRadius: 14,
+    height: 46,
+    borderRadius: 16,
     borderWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     fontSize: 14,
   },
 });

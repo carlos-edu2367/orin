@@ -10,6 +10,10 @@ from sqlalchemy.engine import Connection, Engine
 
 from agentos.agentic.events import AgentActivityEventType
 from agentos.api.contracts import ApplicationNotFoundError
+from agentos.conversations.internal_messages import (
+    is_internal_system_user_message,
+    load_schedule_sources_by_id,
+)
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
     conversation_message_attachments,
@@ -1134,6 +1138,42 @@ def _serialize_commands(command_rows: Sequence[Mapping[str, object]]) -> dict[st
     }
 
 
+def _serialize_message(
+    m: Mapping[str, object],
+    *,
+    attachments_by_message: Mapping[str, list[dict[str, object]]],
+    command_by_message: Mapping[str, dict[str, object]],
+    turn_by_message: Mapping[str, str],
+    turn_by_id: Mapping[str, Mapping[str, object]],
+    schedule_sources: Mapping[str, str],
+) -> dict[str, object]:
+    turn_id = str(m["turn_id"]) if m.get("turn_id") else turn_by_message.get(str(m["message_id"]))
+    turn = turn_by_id.get(turn_id) if turn_id else None
+    sched_id = str(turn["scheduled_by_schedule_id"]) if turn and turn.get("scheduled_by_schedule_id") else None
+    sched_source = schedule_sources.get(sched_id) if sched_id else None
+    initiator_kind = str(turn["initiator_kind"]) if turn and turn.get("initiator_kind") else None
+    is_internal = is_internal_system_user_message(
+        m["role"],
+        m["content"],
+        schedule_source=sched_source,
+        initiator_kind=initiator_kind,
+    )
+    payload: dict[str, object] = {
+        "message_id": m["message_id"],
+        "sequence": int(m["sequence"]),
+        "role": m["role"],
+        "content": m["content"],
+        "status": m["status"],
+        "retryable": bool(m["retryable"]),
+        "attachments": attachments_by_message.get(str(m["message_id"]), []),
+        "command": command_by_message.get(str(m["message_id"])),
+        "turn_id": turn_id,
+    }
+    if is_internal:
+        payload["internal"] = True
+    return payload
+
+
 def _serialize_turns(turns: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
     return [
         {
@@ -1394,6 +1434,8 @@ def query_conversation_snapshot(
                         context_usage = repair_context_usage(plain_ctx)
                         break
 
+        schedule_sources = load_schedule_sources_by_id(c, turns)
+
     if activity_store is not None and not hasattr(activity_store, "_encode_cursor"):
         cursor: str = "0"
         while True:
@@ -1451,18 +1493,16 @@ def query_conversation_snapshot(
     conv_mode = raw_conv_mode if raw_conv_mode in {"chat", "code", "friend", "pulse"} else "chat"
     conv_perm = str(conv.get("permission_mode") or ("accept_edits" if conv_mode == "code" else "ask_permissions"))
 
+    turn_by_id = {str(t["turn_id"]): t for t in turns}
     serialized_messages = [
-        {
-            "message_id": m["message_id"],
-            "sequence": int(m["sequence"]),
-            "role": m["role"],
-            "content": m["content"],
-            "status": m["status"],
-            "retryable": bool(m["retryable"]),
-            "attachments": attachments_by_message.get(str(m["message_id"]), []),
-            "command": command_by_message.get(str(m["message_id"])),
-            "turn_id": str(m["turn_id"]) if m.get("turn_id") else turn_by_message.get(str(m["message_id"])),
-        }
+        _serialize_message(
+            m,
+            attachments_by_message=attachments_by_message,
+            command_by_message=command_by_message,
+            turn_by_message=turn_by_message,
+            turn_by_id=turn_by_id,
+            schedule_sources=schedule_sources,
+        )
         for m in messages
     ]
 
@@ -1612,6 +1652,7 @@ def query_older_messages(
             attachment_rows = []
             command_rows = []
             matching_turns = []
+        schedule_sources = load_schedule_sources_by_id(c, all_conv_turns)
 
     attachments_by_message = _serialize_attachments(attachment_rows)
     command_by_message = _serialize_commands(command_rows)
@@ -1656,19 +1697,17 @@ def query_older_messages(
                 has_more_turns = True
                 oldest_turn_cursor = str(boundary_pk)
 
+    turn_by_id = {str(t["turn_id"]): t for t in all_conv_turns}
     return {
         "messages": [
-            {
-                "message_id": m["message_id"],
-                "sequence": int(m["sequence"]),
-                "role": m["role"],
-                "content": m["content"],
-                "status": m["status"],
-                "retryable": bool(m["retryable"]),
-                "attachments": attachments_by_message.get(str(m["message_id"]), []),
-                "command": command_by_message.get(str(m["message_id"])),
-                "turn_id": str(m["turn_id"]) if m.get("turn_id") else turn_by_message.get(str(m["message_id"])),
-            }
+            _serialize_message(
+                m,
+                attachments_by_message=attachments_by_message,
+                command_by_message=command_by_message,
+                turn_by_message=turn_by_message,
+                turn_by_id=turn_by_id,
+                schedule_sources=schedule_sources,
+            )
             for m in messages
         ],
         "turns": _serialize_turns(matching_turns),
@@ -1945,6 +1984,7 @@ def query_conversation_turns_page(
                         "payload": payload if isinstance(payload, dict) else {},
                     }
                 )
+        schedule_sources = load_schedule_sources_by_id(c, turns)
 
     attachments_by_message = _serialize_attachments(attachment_rows)
     command_by_message = _serialize_commands(command_rows)
@@ -1964,18 +2004,16 @@ def query_conversation_turns_page(
         }
         for t in turns
     ]
+    turn_by_id = {str(t["turn_id"]): t for t in turns}
     serialized_messages = [
-        {
-            "message_id": m["message_id"],
-            "sequence": int(m["sequence"]),
-            "role": m["role"],
-            "content": m["content"],
-            "status": m["status"],
-            "retryable": bool(m["retryable"]),
-            "attachments": attachments_by_message.get(str(m["message_id"]), []),
-            "command": command_by_message.get(str(m["message_id"])),
-            "turn_id": str(m["turn_id"]) if m.get("turn_id") else turn_by_message.get(str(m["message_id"])),
-        }
+        _serialize_message(
+            m,
+            attachments_by_message=attachments_by_message,
+            command_by_message=command_by_message,
+            turn_by_message=turn_by_message,
+            turn_by_id=turn_by_id,
+            schedule_sources=schedule_sources,
+        )
         for m in msg_rows
     ]
 

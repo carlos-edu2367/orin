@@ -18,6 +18,7 @@ import type { ConversationActivityEvent } from '../activityTypes'
 import { noticeForEvent, resolvePermissionRequestId } from '../../notifications/agentNotices'
 import type { ConversationNoticeScheduler } from '../../notifications/replyNotice'
 import { notifySystem, windowIsAway } from '../../notifications/systemNotify'
+import { PULSE_UPDATED_EVENT } from '../../pulse/pulseNavigation'
 
 function isFreshNotice(occurredAt?: string | null): boolean {
   if (!occurredAt) return true
@@ -570,6 +571,31 @@ export function useConversationStream({
     setPushNotice,
     shownNoticesRef,
   ])
+
+  useEffect(() => {
+    if (!conversationId || typeof window === 'undefined') return
+    const handlePulseUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, unknown> | undefined>).detail
+      if (!detail || typeof detail !== 'object') return
+      const payload =
+        detail.payload && typeof detail.payload === 'object' && !Array.isArray(detail.payload)
+          ? (detail.payload as Record<string, unknown>)
+          : detail
+      const nested =
+        payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload)
+          ? (payload.payload as Record<string, unknown>)
+          : payload
+      const targetConversationId =
+        typeof nested.conversation_id === 'string' ? nested.conversation_id.trim() : ''
+      if (targetConversationId && targetConversationId === conversationId) {
+        void loadSnapshot(false).catch(() => undefined)
+      }
+    }
+    window.addEventListener(PULSE_UPDATED_EVENT, handlePulseUpdated)
+    return () => {
+      window.removeEventListener(PULSE_UPDATED_EVENT, handlePulseUpdated)
+    }
+  }, [conversationId, loadSnapshot])
 
   return {
     loading,

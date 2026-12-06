@@ -29,23 +29,46 @@ export const KeyboardAvoidingView = createHostComponent('KeyboardAvoidingView');
 export const Image = createHostComponent('Image');
 export const StatusBar = createHostComponent('StatusBar');
 
-export function FlatList<T>({
-  data = [],
-  renderItem,
-  keyExtractor,
-  ListHeaderComponent,
-  ListFooterComponent,
-  ListEmptyComponent,
-  ...props
-}: {
-  data?: readonly T[] | null;
-  renderItem: (info: { item: T; index: number }) => React.ReactElement | null;
-  keyExtractor?: (item: T, index: number) => string;
+export const __flatListScrollToEndCalls: Array<{ animated?: boolean }> = [];
+
+export function __resetFlatListScrollCalls(): void {
+  __flatListScrollToEndCalls.length = 0;
+}
+
+interface MockFlatListProps {
+  data?: readonly any[] | null;
+  renderItem?: (info: { item: any; index: number }) => React.ReactElement | null;
+  keyExtractor?: (item: any, index: number) => string;
   ListHeaderComponent?: React.ReactNode | React.ComponentType;
   ListFooterComponent?: React.ReactNode | React.ComponentType;
   ListEmptyComponent?: React.ReactNode | React.ComponentType;
-  [key: string]: unknown;
-}): React.ReactElement {
+  [key: string]: any;
+}
+
+export const FlatList = React.forwardRef<
+  { scrollToEnd: (opts?: { animated?: boolean }) => void },
+  MockFlatListProps
+>(function FlatList(
+  {
+    data = [],
+    renderItem,
+    keyExtractor,
+    ListHeaderComponent,
+    ListFooterComponent,
+    ListEmptyComponent,
+    ...props
+  },
+  ref,
+): React.ReactElement {
+  React.useImperativeHandle(
+    ref,
+    () => ({
+      scrollToEnd: (opts?: { animated?: boolean }) => {
+        __flatListScrollToEndCalls.push(opts ?? {});
+      },
+    }),
+    [],
+  );
   const items = Array.isArray(data) ? data : [];
   const renderSlot = (slot?: React.ReactNode | React.ComponentType) => {
     if (!slot) return null;
@@ -57,17 +80,21 @@ export function FlatList<T>({
   };
   return React.createElement(
     'FlatList',
-    props,
+    { ...props, data },
     renderSlot(ListHeaderComponent),
     items.length === 0
       ? renderSlot(ListEmptyComponent)
       : items.map((item, index) => {
           const key = keyExtractor ? keyExtractor(item, index) : String(index);
-          return React.createElement(React.Fragment, { key }, renderItem({ item, index }));
+          return React.createElement(
+            React.Fragment,
+            { key },
+            renderItem ? renderItem({ item, index }) : null,
+          );
         }),
     renderSlot(ListFooterComponent),
   );
-}
+});
 
 export const StyleSheet = {
   create: <T extends Record<string, unknown>>(styles: T): T => styles,

@@ -14,6 +14,7 @@ from agentos.i18n import (
     UserLanguagePrefs,
     UserLanguageStore,
     build_language_policy_block,
+    detect_text_language_hint,
     normalize_response_language,
     normalize_ui_locale,
     resolve_effective_response_language,
@@ -255,3 +256,49 @@ def test_user_language_store_works_for_local_user_and_syncs_server_user(tmp_path
             assert dict(p_row2) == {"ui_locale": "pt-BR", "preferred_language": "es"}
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        ("o meu pulse me manda msg em ingles proativamente, ta errado", "pt-BR"),
+        ("Preciso que você olhe `src/agentos/pulse/engine.py` e corrija isso pra mim hoje", "pt-BR"),
+        ("Please check the latest deployment logs and let me know what failed", "en"),
+        ("¿Puedes revisar por qué el mensaje proactivo llega en inglés hoy?", "es"),
+        ("Bonjour, merci de vérifier pourquoi ce message est envoyé en anglais aujourd'hui", "fr"),
+        ("Hallo, bitte prüfe warum diese Nachricht heute auf Englisch gesendet wird", "de"),
+        ("今日のプロアクティブメッセージを確認してください", "ja"),
+        ("https://example.com/foo/bar `pytest tests/unit`", None),
+    ],
+)
+def test_detect_text_language_hint(sample: str, expected: str | None) -> None:
+    assert detect_text_language_hint(sample) == expected
+
+
+def test_resolve_effective_response_language_background_respects_ui_locale_and_hint() -> None:
+    # When preferred_language is auto and no message hint exists, non-default ui_locale wins over 'en'
+    assert resolve_effective_response_language(
+        pulse_language=None,
+        user_preferred_language="auto",
+        message_language_hint=None,
+        ui_locale="pt-BR",
+        background=True,
+    ) == ("pt-BR", False)
+
+    # Message language hint beats ui_locale (e.g. user uses English UI but chats in Spanish or Portuguese)
+    assert resolve_effective_response_language(
+        pulse_language=None,
+        user_preferred_language="auto",
+        message_language_hint="es",
+        ui_locale="pt-BR",
+        background=True,
+    ) == ("es", False)
+
+    # Explicit pulse or user preference still beats both hint and ui_locale
+    assert resolve_effective_response_language(
+        pulse_language="ja",
+        user_preferred_language="auto",
+        message_language_hint="pt-BR",
+        ui_locale="pt-BR",
+        background=True,
+    ) == ("ja", False)

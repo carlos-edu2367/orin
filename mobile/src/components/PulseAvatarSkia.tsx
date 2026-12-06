@@ -37,6 +37,7 @@ export interface PulseAvatarSkiaProps {
   readonly name?: string;
   readonly accessibilityLabel?: string;
   readonly testID?: string;
+  readonly animated?: boolean;
 }
 
 function clampAudio(level?: number): number {
@@ -80,6 +81,7 @@ export function PulseAvatarSkia({
   name,
   accessibilityLabel,
   testID = 'pulse-avatar-skia',
+  animated = true,
 }: PulseAvatarSkiaProps): React.ReactElement {
   const normalizedSize = Number.isFinite(size) && size > 0 ? size : 56;
   const clampedAudio = clampAudio(audioLevel);
@@ -92,48 +94,167 @@ export function PulseAvatarSkia({
   );
 
   const breath = useSharedValue(1);
-  const blink = useSharedValue(1);
+  const driftY = useSharedValue(0);
+  const tiltDeg = useSharedValue(0);
+  const haloPulse = useSharedValue(1);
+  const orbitDeg = useSharedValue(0);
+  const voiceWave = useSharedValue(0);
   const audioScale = useSharedValue(1);
 
+  const isActiveVoice = semanticState === 'listening' || semanticState === 'speaking';
+  const isOrbital =
+    semanticState === 'reflecting' ||
+    semanticState === 'observing' ||
+    semanticState === 'orchestrating';
+  const isApproval = semanticState === 'needs_approval';
+  const isCelebrating = semanticState === 'celebrating';
+
   useEffect(() => {
+    if (!animated || semanticState === 'paused') {
+      breath.value = 1;
+      driftY.value = 0;
+      tiltDeg.value = 0;
+      haloPulse.value = 0.85;
+      orbitDeg.value = 0;
+      voiceWave.value = 0;
+      return;
+    }
+
+    const halfBreathMs = Math.max(450, Math.round(stateSpec.breathingDurationMs / 2));
     breath.value = withRepeat(
       withSequence(
         withTiming(1 + stateSpec.breathAmplitude, {
-          duration: stateSpec.breathingDurationMs / 2,
+          duration: halfBreathMs,
           easing: Easing.inOut(Easing.ease),
         }),
-        withTiming(1 - stateSpec.breathAmplitude * 0.5, {
-          duration: stateSpec.breathingDurationMs / 2,
+        withTiming(1 - stateSpec.breathAmplitude * 0.45, {
+          duration: halfBreathMs,
           easing: Easing.inOut(Easing.ease),
         }),
       ),
       -1,
       true,
     );
-  }, [breath, stateSpec.breathAmplitude, stateSpec.breathingDurationMs]);
 
-  useEffect(() => {
-    if (semanticState === 'paused') {
-      blink.value = 0.2;
-      return;
-    }
-    blink.value = withRepeat(
+    const floatAmp = isCelebrating ? 4.5 : isActiveVoice ? 3.2 : 2.6;
+    const floatHalfMs = isCelebrating ? 550 : isActiveVoice ? 1100 : 2300;
+    driftY.value = withRepeat(
       withSequence(
-        withTiming(1, { duration: 3400 }),
-        withTiming(0.12, { duration: 90 }),
-        withTiming(1, { duration: 110 }),
+        withTiming(-floatAmp, {
+          duration: floatHalfMs,
+          easing: Easing.inOut(Easing.ease),
+        }),
+        withTiming(floatAmp * 0.35, {
+          duration: floatHalfMs,
+          easing: Easing.inOut(Easing.ease),
+        }),
       ),
       -1,
-      false,
+      true,
     );
-  }, [blink, semanticState]);
+
+    if (isOrbital || isCelebrating) {
+      const angleAmp = isCelebrating ? 4 : 2.2;
+      tiltDeg.value = withRepeat(
+        withSequence(
+          withTiming(angleAmp, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
+          withTiming(-angleAmp, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
+        ),
+        -1,
+        true,
+      );
+    } else {
+      tiltDeg.value = withTiming(0, { duration: 320 });
+    }
+
+    haloPulse.value = withRepeat(
+      withSequence(
+        withTiming(1.12, {
+          duration: isActiveVoice || isApproval ? 950 : 2500,
+          easing: Easing.inOut(Easing.ease),
+        }),
+        withTiming(0.94, {
+          duration: isActiveVoice || isApproval ? 950 : 2500,
+          easing: Easing.inOut(Easing.ease),
+        }),
+      ),
+      -1,
+      true,
+    );
+
+    if (isOrbital) {
+      orbitDeg.value = 0;
+      orbitDeg.value = withRepeat(
+        withTiming(360, {
+          duration: semanticState === 'orchestrating' ? 3800 : 5400,
+          easing: Easing.linear,
+        }),
+        -1,
+        false,
+      );
+    } else {
+      orbitDeg.value = 0;
+    }
+
+    if (isActiveVoice || isApproval || isCelebrating) {
+      voiceWave.value = withRepeat(
+        withSequence(
+          withTiming(1, {
+            duration: isCelebrating ? 700 : 1200,
+            easing: Easing.inOut(Easing.ease),
+          }),
+          withTiming(0, {
+            duration: isCelebrating ? 700 : 1200,
+            easing: Easing.inOut(Easing.ease),
+          }),
+        ),
+        -1,
+        false,
+      );
+    } else {
+      voiceWave.value = 0;
+    }
+  }, [
+    animated,
+    breath,
+    driftY,
+    haloPulse,
+    isActiveVoice,
+    isApproval,
+    isCelebrating,
+    isOrbital,
+    orbitDeg,
+    semanticState,
+    stateSpec.breathAmplitude,
+    stateSpec.breathingDurationMs,
+    tiltDeg,
+    voiceWave,
+  ]);
 
   useEffect(() => {
     audioScale.value = withSpring(1 + clampedAudio * 0.14);
   }, [audioScale, clampedAudio]);
 
   const animatedContainerStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: breath.value * audioScale.value }],
+    transform: [
+      { translateY: driftY.value },
+      { rotate: `${tiltDeg.value}deg` },
+      { scale: breath.value * audioScale.value },
+    ],
+  }));
+
+  const animatedHaloStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: haloPulse.value }],
+    opacity: 0.24 + (haloPulse.value - 0.94) * 1.1,
+  }));
+
+  const animatedOrbitStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${orbitDeg.value}deg` }],
+  }));
+
+  const animatedWaveStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: 0.96 + voiceWave.value * 0.22 }],
+    opacity: (1 - voiceWave.value * 0.65) * 0.55,
   }));
 
   const scaleFactor = normalizedSize / 120;
@@ -190,6 +311,84 @@ export function PulseAvatarSkia({
       accessibilityLabel={computedLabel}
       style={[styles.wrapper, { width: normalizedSize, height: normalizedSize }]}
     >
+      {/* Breathing outer atmospheric halo (mirrors Desktop PulseAvatar) */}
+      {animated && semanticState !== 'paused' ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.ambientHaloRing,
+            {
+              width: normalizedSize * 1.18,
+              height: normalizedSize * 1.18,
+              borderRadius: (normalizedSize * 1.18) / 2,
+              backgroundColor: haloColor,
+            },
+            animatedHaloStyle,
+          ]}
+        />
+      ) : null}
+
+      {/* Voice / approval / celebration expanding pulse ring */}
+      {animated && (isActiveVoice || isApproval || isCelebrating) ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.waveRing,
+            {
+              width: normalizedSize * 1.12,
+              height: normalizedSize * 1.12,
+              borderRadius: (normalizedSize * 1.12) / 2,
+              borderColor: haloColor,
+            },
+            animatedWaveStyle,
+          ]}
+        />
+      ) : null}
+
+      {/* Reflecting / observing / orchestrating rotating orbital satellites */}
+      {animated && isOrbital ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.orbitLayer,
+            {
+              width: normalizedSize * 1.16,
+              height: normalizedSize * 1.16,
+              borderRadius: (normalizedSize * 1.16) / 2,
+              borderColor: haloColor,
+            },
+            animatedOrbitStyle,
+          ]}
+        >
+          <View
+            style={[
+              styles.orbitSatellite,
+              {
+                width: Math.max(4, normalizedSize * 0.09),
+                height: Math.max(4, normalizedSize * 0.09),
+                borderRadius: Math.max(2, normalizedSize * 0.045),
+                backgroundColor: haloColor,
+                top: -Math.max(2, normalizedSize * 0.045),
+              },
+            ]}
+          />
+          {semanticState === 'orchestrating' ? (
+            <View
+              style={[
+                styles.orbitSatellite,
+                {
+                  width: Math.max(3, normalizedSize * 0.07),
+                  height: Math.max(3, normalizedSize * 0.07),
+                  borderRadius: Math.max(2, normalizedSize * 0.035),
+                  backgroundColor: palette.rim,
+                  bottom: -Math.max(2, normalizedSize * 0.035),
+                },
+              ]}
+            />
+          ) : null}
+        </Animated.View>
+      ) : null}
+
       <Animated.View style={[styles.animatedFill, animatedContainerStyle]}>
         <Canvas style={{ width: normalizedSize, height: normalizedSize }}>
           <Group transform={[{ scale: scaleFactor }]}>
@@ -364,6 +563,25 @@ const styles = StyleSheet.create({
   wrapper: {
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'visible',
+  },
+  ambientHaloRing: {
+    position: 'absolute',
+  },
+  waveRing: {
+    position: 'absolute',
+    borderWidth: 1.5,
+  },
+  orbitLayer: {
+    position: 'absolute',
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.72,
+  },
+  orbitSatellite: {
+    position: 'absolute',
   },
   animatedFill: {
     width: '100%',

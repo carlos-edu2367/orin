@@ -9,6 +9,7 @@ import { useTheme } from '../../app/ThemeContext'
 import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
+import { classifyToolAnimationGroup } from './toolAnimationGroup'
 import { CaveatsNotice, UnverifiedNotice } from './CodeModeCard'
 import { VerificationCard } from './VerificationCard'
 import { PipelineRunCard } from '../pipelines/PipelineRunCard'
@@ -494,6 +495,12 @@ function CodeToolBatch({
   const runningEvent = [...events].reverse().find((ev) => resolveVisualStatus(ev) === 'running')
   const hasFailed = events.some((ev) => resolveVisualStatus(ev) === 'failed')
   const runningSig = runningEvent ? formatToolSignature(runningEvent) : null
+  const primaryBatchEvent = runningEvent ?? events[events.length - 1] ?? events[0]
+  const batchToolGroup = classifyToolAnimationGroup(
+    primaryBatchEvent?.toolName,
+    primaryBatchEvent?.toolKind,
+    primaryBatchEvent?.type,
+  )
 
   const dotClass = runningEvent
     ? 'text-amber-400 animate-pulse'
@@ -505,6 +512,8 @@ function CodeToolBatch({
     <div
       className="code-tool-batch my-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)]/60 px-3 py-1.5 text-[12px] text-[var(--text-primary)]"
       data-testid="code-tool-batch"
+      data-tool-group={batchToolGroup}
+      data-running={runningEvent ? 'true' : 'false'}
     >
       <button
         type="button"
@@ -1774,11 +1783,16 @@ export const TurnTimeline = memo(function TurnTimeline({
             continue
           }
           if (item.kind === 'text') {
+            const isSegmentStreaming = !turnCompleted && idx === lastTextIndex
             timelineNodes.push(
-              <div key={item.id} className="turn-timeline__text">
+              <div
+                key={item.id}
+                className="turn-timeline__text"
+                data-streaming={isSegmentStreaming ? 'true' : 'false'}
+              >
                 <PacedMarkdownBlock
                   content={item.content}
-                  streaming={!turnCompleted && idx === lastTextIndex}
+                  streaming={isSegmentStreaming}
                   conversationId={conversationId}
                   client={client}
                   onPreview={onPreview}
