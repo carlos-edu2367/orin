@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,9 +25,13 @@ _log = logging.getLogger("orin.remote_access.cloudflared")
 
 CLOUDFLARED_RELEASES_BASE = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 TRYCLOUDFLARE_URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+TUNNEL_REGISTERED_RE = re.compile(r"registered tunnel connection", re.IGNORECASE)
 DOWNLOAD_CHUNK_BYTES = 256 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 30.0
 TUNNEL_START_TIMEOUT_SECONDS = 30.0
+TUNNEL_REGISTER_GRACE_SECONDS = 8.0
+TUNNEL_HEALTH_PROBE_TIMEOUT_SECONDS = 15.0
+TUNNEL_HEALTH_PROBE_INTERVAL_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +201,7 @@ class CloudflaredTunnelProcess:
         self._process: subprocess.Popen[str] | None = None
         self._reader_thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._registered = threading.Event()
         self._stopping = threading.Event()
         self._lock = threading.Lock()
         self._public_url: str | None = None
@@ -212,6 +218,7 @@ class CloudflaredTunnelProcess:
         return proc is not None and proc.poll() is None
 
     def start(self, *, timeout: float = TUNNEL_START_TIMEOUT_SECONDS) -> str:
+        started_at = time.monotonic()
         cmd = [
             str(self._binary),
             "tunnel",
@@ -261,6 +268,22 @@ class CloudflaredTunnelProcess:
                 f"O Cloudflare Tunnel encerrou antes de publicar a URL.{f' ({tail})' if tail else ''}",
                 code="cloudflared_exited_early",
             )
+
+        # Wait briefly for cloudflared to register at least one edge connection so the
+        # tunnel is actually routable before the Desktop exposes the URL/QR code.
+        elapsed = time.monotonic() - started_at
+        remaining = max(0.0, timeout - elapsed)
+        register_wait = min(remaining, TUNNEL_REGISTER_GRACE_SECONDS)
+        if register_wait > 0.0 and not self._registered.is_set():
+            self._registered.wait(timeout=register_wait)
+
+        if not self.is_alive and not self._stopping.is_set():
+            tail = self._tail_summary()
+            self.stop()
+            raise RemoteAccessError(
+                f"O Cloudflare Tunnel encerrou antes de conectar à borda.{f' ({tail})' if tail else ''}",
+                code="cloudflared_exited_early",
+            )
         return url
 
     def _pump_output(self) -> None:
@@ -280,6 +303,8 @@ class CloudflaredTunnelProcess:
                         with self._lock:
                             self._public_url = match.group(0)
                         self._ready.set()
+                    if TUNNEL_REGISTERED_RE.search(line):
+                        self._registered.set()
             except Exception:
                 _log.debug("cloudflared stdout reader ended", exc_info=True)
             finally:
@@ -289,6 +314,7 @@ class CloudflaredTunnelProcess:
                     pass
         code = proc.wait()
         self._ready.set()
+        self._registered.set()
         if not self._stopping.is_set() and self._on_exit is not None:
             self._on_exit(code, self._tail_summary())
 
@@ -317,12 +343,67 @@ class CloudflaredTunnelProcess:
             self._process = None
 
 
+def probe_tunnel_health(
+    public_url: str,
+    *,
+    timeout: float = TUNNEL_HEALTH_PROBE_TIMEOUT_SECONDS,
+    interval: float = TUNNEL_HEALTH_PROBE_INTERVAL_SECONDS,
+    is_alive: Callable[[], bool] | None = None,
+    should_abort: Callable[[], bool] | None = None,
+    opener: Callable[..., Any] = urlopen,
+) -> bool:
+    """Poll ``<public_url>/healthz`` until the Cloudflare Quick Tunnel DNS & edge route respond 200.
+
+    Returns ``True`` once reachable, or ``False`` if aborted / timed out (best-effort so
+    restrictive local proxies never permanently block an otherwise live tunnel).
+    """
+    health_url = f"{public_url.rstrip('/')}/healthz"
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    sleep_step = max(0.1, float(interval))
+
+    while time.monotonic() < deadline:
+        if should_abort is not None and should_abort():
+            return False
+        if is_alive is not None and not is_alive():
+            return False
+
+        remaining = max(0.5, deadline - time.monotonic())
+        req = Request(
+            health_url,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "Orin-Desktop/1.1 (+https://github.com/carlos-edu2367/orin)",
+            },
+        )
+        try:
+            with opener(req, timeout=min(4.0, remaining)) as resp:
+                status = getattr(resp, "status", None)
+                if status is None and hasattr(resp, "getcode"):
+                    status = resp.getcode()
+                if status is not None and 200 <= int(status) < 300:
+                    return True
+        except (HTTPError, URLError, OSError, TimeoutError):
+            pass
+
+        if should_abort is not None and should_abort():
+            return False
+        if is_alive is not None and not is_alive():
+            return False
+        pause = min(sleep_step, max(0.0, deadline - time.monotonic()))
+        if pause > 0:
+            time.sleep(pause)
+
+    return False
+
+
 __all__ = [
     "CLOUDFLARED_RELEASES_BASE",
     "CloudflaredDownloadSpec",
     "CloudflaredTunnelProcess",
     "TRYCLOUDFLARE_URL_RE",
+    "TUNNEL_REGISTERED_RE",
     "cloudflared_download_spec",
     "ensure_cloudflared",
     "find_cloudflared",
+    "probe_tunnel_health",
 ]

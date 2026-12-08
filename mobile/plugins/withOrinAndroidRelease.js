@@ -253,6 +253,42 @@ function applyOrinAndroidManifest(androidManifest) {
     });
   }
 
+  // Android 11+ (API 30+) package visibility queries so ACTION_VIEW / ACTION_INSTALL_PACKAGE
+  // for verified APK updates always resolves the system PackageInstaller.
+  if (!Array.isArray(manifest.queries)) {
+    manifest.queries = [];
+  }
+  if (manifest.queries.length === 0) {
+    manifest.queries.push({ intent: [] });
+  }
+  const queryBlock = manifest.queries[0];
+  if (!Array.isArray(queryBlock.intent)) {
+    queryBlock.intent = [];
+  }
+  const hasApkViewQuery = queryBlock.intent.some(
+    (intentEntry) =>
+      intentEntry?.action?.some?.((a) => a?.$?.['android:name'] === 'android.intent.action.VIEW') &&
+      intentEntry?.data?.some?.(
+        (d) => d?.$?.['android:mimeType'] === 'application/vnd.android.package-archive',
+      ),
+  );
+  if (!hasApkViewQuery) {
+    queryBlock.intent.push({
+      action: [{ $: { 'android:name': 'android.intent.action.VIEW' } }],
+      data: [{ $: { 'android:mimeType': 'application/vnd.android.package-archive' } }],
+    });
+  }
+  const hasInstallPackageQuery = queryBlock.intent.some((intentEntry) =>
+    intentEntry?.action?.some?.(
+      (a) => a?.$?.['android:name'] === 'android.intent.action.INSTALL_PACKAGE',
+    ),
+  );
+  if (!hasInstallPackageQuery) {
+    queryBlock.intent.push({
+      action: [{ $: { 'android:name': 'android.intent.action.INSTALL_PACKAGE' } }],
+    });
+  }
+
   return androidManifest;
 }
 

@@ -25,6 +25,7 @@ const TestRenderer = require('react-test-renderer') as TestRendererModule;
 const { act } = TestRenderer;
 import { Linking } from 'react-native';
 import * as FileSystem from 'expo-file-system';
+import * as IntentLauncher from 'expo-intent-launcher';
 import { PulseShell } from '../src/App';
 import { OrinMobileClient } from '../src/api/OrinMobileClient';
 import type {
@@ -1696,9 +1697,10 @@ describe('WS6.4 Mobile Screens', () => {
       expect(textContent(findByTestID(renderer.root, 'update-banner-error'))).toContain('SHA-256');
     });
 
-    it('UpdateBannerCard converts verified APK file:// URI via FileSystem.getContentUriAsync to content:// before Linking.openURL (R2-M3)', async () => {
+    it('UpdateBannerCard converts verified APK file:// URI via FileSystem.getContentUriAsync to content:// and launches native PackageInstaller with FLAG_GRANT_READ_URI_PERMISSION (R2-M3)', async () => {
       (Linking.openURL as jest.Mock).mockClear();
       (FileSystem.getContentUriAsync as jest.Mock).mockClear();
+      (IntentLauncher.startActivityAsync as jest.Mock).mockClear();
 
       const validSha = 'c'.repeat(64);
       const compat: MobileCompatibilityResponse = {
@@ -1731,10 +1733,15 @@ describe('WS6.4 Mobile Screens', () => {
       expect(FileSystem.getContentUriAsync).toHaveBeenCalledWith(
         'file:///cache/orin-pulse-1.2.0.apk',
       );
-      expect(Linking.openURL).toHaveBeenCalledTimes(1);
-      const openedUri = (Linking.openURL as jest.Mock).mock.calls[0]?.[0] as string;
-      expect(openedUri.startsWith('content://')).toBe(true);
-      expect(openedUri.startsWith('file://')).toBe(false);
+      expect(Linking.openURL).not.toHaveBeenCalled();
+      expect(IntentLauncher.startActivityAsync).toHaveBeenCalledTimes(1);
+      const [intentAction, intentParams] = (IntentLauncher.startActivityAsync as jest.Mock).mock
+        .calls[0] as [string, { data?: string; type?: string; flags?: number }];
+      expect(intentAction).toBe('android.intent.action.VIEW');
+      expect(intentParams.data?.startsWith('content://')).toBe(true);
+      expect(intentParams.data?.startsWith('file://')).toBe(false);
+      expect(intentParams.type).toBe('application/vnd.android.package-archive');
+      expect(intentParams.flags).toBe(1);
     });
 
     it('PulseShell registers & cleans up notification listeners and ensures conversation before voice connect (M5)', async () => {

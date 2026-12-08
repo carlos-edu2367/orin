@@ -25,6 +25,22 @@ export const deleteAsync = jest.fn(async () => undefined);
 
 export const makeDirectoryAsync = jest.fn(async () => undefined);
 
+export const readDirectoryAsync = jest.fn(async (): Promise<string[]> => []);
+
+export const createDownloadResumable = jest.fn(
+  (
+    uri: string,
+    fileUri: string,
+    _options?: Record<string, unknown>,
+    callback?: (progress: { totalBytesWritten: number; totalBytesExpectedToWrite: number }) => void,
+  ) => ({
+    downloadAsync: async () => {
+      callback?.({ totalBytesWritten: 1024, totalBytesExpectedToWrite: 1024 });
+      return downloadAsync(uri, fileUri);
+    },
+  }),
+);
+
 export const getContentUriAsync = jest.fn(async (uri: string) =>
-  uri.replace(/^file:\/\//, 'content://dev.orin.pulse.fileprovider/cache/'),
+  uri.replace(/^file:\/\/\//, 'content://dev.orin.pulse.FileSystemFileProvider/'),
 );

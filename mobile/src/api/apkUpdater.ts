@@ -1,7 +1,18 @@
 import * as FileSystem from 'expo-file-system';
+import * as IntentLauncher from 'expo-intent-launcher';
+import { Linking, Platform } from 'react-native';
 import { parseUrlParts } from '../utils/url';
 import { Sha256Hasher } from './sha256';
 import type { MobileCompatibilityResponse } from './types';
+
+export const ANDROID_APK_MIME_TYPE = 'application/vnd.android.package-archive';
+/** Intent.FLAG_GRANT_READ_URI_PERMISSION (0x00000001). Do NOT combine with FLAG_ACTIVITY_NEW_TASK when using startActivityForResult. */
+export const ANDROID_FLAG_GRANT_READ_URI_PERMISSION = 1;
+export const ANDROID_ACTION_VIEW = 'android.intent.action.VIEW';
+export const ANDROID_ACTION_INSTALL_PACKAGE = 'android.intent.action.INSTALL_PACKAGE';
+export const ANDROID_ACTION_MANAGE_UNKNOWN_APP_SOURCES =
+  'android.settings.MANAGE_UNKNOWN_APP_SOURCES';
+export const ORIN_ANDROID_PACKAGE_NAME = 'dev.orin.pulse';
 
 /**
  * Chunk size used when streaming an APK from disk to compute its SHA-256 digest.
@@ -206,7 +217,33 @@ export function verifyApkSha256(actualHex: string, expectedHex: string): boolean
   return diff === 0;
 }
 
-export interface ApkDownloadDeps {
+export interface ApkDownloadProgress {
+  readonly phase: 'downloading' | 'verifying';
+  readonly ratio: number | null;
+}
+
+export interface ApkInstallDeps {
+  readonly getContentUriAsync?: (fileUri: string) => Promise<string>;
+  readonly startActivityAsync?: (
+    action: string,
+    params?: IntentLauncher.IntentLauncherParams,
+  ) => Promise<IntentLauncher.IntentLauncherResult>;
+  readonly platformOs?: string;
+}
+
+export type ApkInstallResult =
+  | {
+      readonly ok: true;
+      readonly contentUri: string;
+      readonly resultCode: number;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'unsupported_platform' | 'content_uri_failed' | 'install_intent_failed';
+      readonly errorMessage?: string;
+    };
+
+export interface ApkDownloadDeps extends ApkInstallDeps {
   readonly cacheDirectory?: string | null;
   readonly downloadAsync?: (
     uri: string,
@@ -214,6 +251,7 @@ export interface ApkDownloadDeps {
   ) => Promise<{ readonly uri: string; readonly status: number }>;
   readonly computeFileSha256?: (fileUri: string) => Promise<string>;
   readonly deleteAsync?: (fileUri: string, options?: { idempotent?: boolean }) => Promise<void>;
+  readonly onProgress?: (progress: ApkDownloadProgress) => void;
 }
 
 export type ApkDownloadResult =
@@ -389,19 +427,73 @@ export async function downloadAndVerifyApk(
     return { ok: false, reason: 'invalid_checksum', expectedSha256 };
   }
 
-  const cacheDir = deps.cacheDirectory ?? FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
-  const safeVersion = evaluation.latestVersion.replace(/[^0-9A-Za-z._-]/g, '_');
-  const normalizedDir = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
-  const targetUri = `${normalizedDir}orin-pulse-${safeVersion}.apk`;
-
-  const downloadFn = deps.downloadAsync ?? FileSystem.downloadAsync;
   const deleteFn = deps.deleteAsync ?? FileSystem.deleteAsync;
   const computeShaFn = deps.computeFileSha256 ?? defaultComputeFileSha256;
 
+  // Prefer persistent app-private documentDirectory/orin-updates/ so Android's cache cleaner
+  // cannot evict the verified APK while the user toggles "Install unknown apps" in Settings.
+  let normalizedDir: string;
+  if (deps.cacheDirectory !== undefined && deps.cacheDirectory !== null) {
+    normalizedDir = deps.cacheDirectory.endsWith('/')
+      ? deps.cacheDirectory
+      : `${deps.cacheDirectory}/`;
+  } else if (FileSystem.documentDirectory) {
+    const docBase = FileSystem.documentDirectory.endsWith('/')
+      ? FileSystem.documentDirectory
+      : `${FileSystem.documentDirectory}/`;
+    normalizedDir = `${docBase}orin-updates/`;
+    try {
+      await FileSystem.makeDirectoryAsync?.(normalizedDir, { intermediates: true });
+      // Remove stale APKs from previous updates to avoid wasting storage.
+      if (typeof FileSystem.readDirectoryAsync === 'function') {
+        const entries = await FileSystem.readDirectoryAsync(normalizedDir);
+        for (const entry of entries) {
+          if (entry.endsWith('.apk')) {
+            await deleteFn(`${normalizedDir}${entry}`, { idempotent: true }).catch(() => undefined);
+          }
+        }
+      }
+    } catch {
+      // Fall back to cacheDirectory if creating updates subdirectory fails.
+      const fallbackDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? '';
+      normalizedDir = fallbackDir.endsWith('/') ? fallbackDir : `${fallbackDir}/`;
+    }
+  } else {
+    const cacheDir = FileSystem.cacheDirectory ?? '';
+    normalizedDir = cacheDir.endsWith('/') ? cacheDir : `${cacheDir}/`;
+  }
+
+  const safeVersion = evaluation.latestVersion.replace(/[^0-9A-Za-z._-]/g, '_');
+  const targetUri = `${normalizedDir}orin-pulse-${safeVersion}.apk`;
+
   let downloadedUri = targetUri;
+  deps.onProgress?.({ phase: 'downloading', ratio: 0 });
   try {
-    const result = await downloadFn(evaluation.downloadUrl, targetUri);
-    if (result.status < 200 || result.status >= 300) {
+    let result: { readonly uri: string; readonly status: number } | null = null;
+    if (!deps.downloadAsync && typeof FileSystem.createDownloadResumable === 'function') {
+      const resumable = FileSystem.createDownloadResumable(
+        evaluation.downloadUrl,
+        targetUri,
+        {},
+        (progressEvent) => {
+          const total = progressEvent.totalBytesExpectedToWrite;
+          const ratio =
+            typeof total === 'number' && total > 0
+              ? Math.max(0, Math.min(1, progressEvent.totalBytesWritten / total))
+              : null;
+          deps.onProgress?.({ phase: 'downloading', ratio });
+        },
+      );
+      const resumableResult = await resumable.downloadAsync();
+      if (resumableResult) {
+        result = { uri: resumableResult.uri, status: resumableResult.status };
+      }
+    } else {
+      const downloadFn = deps.downloadAsync ?? FileSystem.downloadAsync;
+      result = await downloadFn(evaluation.downloadUrl, targetUri);
+    }
+
+    if (!result || result.status < 200 || result.status >= 300) {
       await deleteFn(targetUri, { idempotent: true }).catch(() => undefined);
       return { ok: false, reason: 'download_failed' };
     }
@@ -411,6 +503,7 @@ export async function downloadAndVerifyApk(
     return { ok: false, reason: 'download_failed' };
   }
 
+  deps.onProgress?.({ phase: 'verifying', ratio: null });
   try {
     const actualSha256 = (await computeShaFn(downloadedUri)).trim().toLowerCase();
     if (!verifyApkSha256(actualSha256, expectedSha256)) {
@@ -431,5 +524,110 @@ export async function downloadAndVerifyApk(
       expectedSha256,
       actualSha256: null,
     };
+  }
+}
+
+/**
+ * Launches Android's native PackageInstaller for a locally downloaded, SHA-256-verified APK.
+ * Uses `expo-intent-launcher` with `FLAG_GRANT_READ_URI_PERMISSION` and MIME type
+ * `application/vnd.android.package-archive` (which `Linking.openURL(contentUri)` cannot pass),
+ * allowing seamless in-place updates over the existing app without uninstalling.
+ */
+export async function installVerifiedApk(
+  fileUri: string,
+  deps: ApkInstallDeps = {},
+): Promise<ApkInstallResult> {
+  const os = deps.platformOs ?? Platform.OS;
+  if (os !== 'android') {
+    return { ok: false, reason: 'unsupported_platform' };
+  }
+
+  const getContentUri = deps.getContentUriAsync ?? FileSystem.getContentUriAsync;
+  const startActivity = deps.startActivityAsync ?? IntentLauncher.startActivityAsync;
+
+  let contentUri: string;
+  try {
+    contentUri = await getContentUri(fileUri);
+    if (!contentUri || !contentUri.startsWith('content://')) {
+      return {
+        ok: false,
+        reason: 'content_uri_failed',
+        errorMessage: 'Expected a content:// URI from FileSystem.getContentUriAsync',
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'content_uri_failed',
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const intentParams: IntentLauncher.IntentLauncherParams = {
+    data: contentUri,
+    type: ANDROID_APK_MIME_TYPE,
+    flags: ANDROID_FLAG_GRANT_READ_URI_PERMISSION,
+  };
+
+  try {
+    const res = await startActivity(ANDROID_ACTION_VIEW, intentParams);
+    return {
+      ok: true,
+      contentUri,
+      resultCode: typeof res?.resultCode === 'number' ? res.resultCode : 0,
+    };
+  } catch (viewErr) {
+    // Fallback to ACTION_INSTALL_PACKAGE for OEMs that prefer the explicit install action.
+    try {
+      const res = await startActivity(ANDROID_ACTION_INSTALL_PACKAGE, intentParams);
+      return {
+        ok: true,
+        contentUri,
+        resultCode: typeof res?.resultCode === 'number' ? res.resultCode : 0,
+      };
+    } catch (installErr) {
+      const message =
+        installErr instanceof Error
+          ? installErr.message
+          : viewErr instanceof Error
+            ? viewErr.message
+            : String(installErr);
+      return {
+        ok: false,
+        reason: 'install_intent_failed',
+        errorMessage: message,
+      };
+    }
+  }
+}
+
+/**
+ * Opens Android's "Install unknown apps" settings page directly for Orin Pulse so the user
+ * can grant REQUEST_INSTALL_PACKAGES and immediately install the verified APK.
+ */
+export async function openInstallUnknownAppsSettings(
+  packageName: string = ORIN_ANDROID_PACKAGE_NAME,
+  deps: Pick<ApkInstallDeps, 'startActivityAsync' | 'platformOs'> = {},
+): Promise<boolean> {
+  const os = deps.platformOs ?? Platform.OS;
+  if (os !== 'android') {
+    return false;
+  }
+  const startActivity = deps.startActivityAsync ?? IntentLauncher.startActivityAsync;
+  try {
+    await startActivity(ANDROID_ACTION_MANAGE_UNKNOWN_APP_SOURCES, {
+      data: `package:${packageName}`,
+    });
+    return true;
+  } catch {
+    try {
+      if (typeof Linking.openSettings === 'function') {
+        await Linking.openSettings();
+        return true;
+      }
+    } catch {
+      // Ignore settings fallback error.
+    }
+    return false;
   }
 }

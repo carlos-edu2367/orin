@@ -155,4 +155,53 @@ describe('qrParser & normalizeServerUrl', () => {
       isLocalHttp: true,
     });
   });
+
+  it('normalizes schemeless tunnel domains, http://*.trycloudflare.com, schemeless /pair & /invite, and pasted punctuation', () => {
+    // Bare trycloudflare domain without https://
+    expect(
+      parseOnboardingLink('together-geometry-recognised-webster.trycloudflare.com'),
+    ).toEqual({
+      kind: 'server',
+      serverUrl: 'https://together-geometry-recognised-webster.trycloudflare.com',
+      host: 'together-geometry-recognised-webster.trycloudflare.com',
+      isLocalHttp: false,
+    });
+
+    // Accidental http:// on trycloudflare upgrades safely to https://
+    expect(
+      normalizeServerUrl('http://together-geometry-recognised-webster.trycloudflare.com/'),
+    ).toEqual({
+      serverUrl: 'https://together-geometry-recognised-webster.trycloudflare.com',
+      host: 'together-geometry-recognised-webster.trycloudflare.com',
+      isLocalHttp: false,
+    });
+
+    // Schemeless /pair and /invite links
+    expect(
+      parseOnboardingLink('my-tunnel.trycloudflare.com/pair?code=XYZ789'),
+    ).toEqual({
+      kind: 'pair',
+      serverUrl: 'https://my-tunnel.trycloudflare.com',
+      pairingCode: 'XYZ789',
+      isLocalHttp: false,
+    });
+
+    expect(
+      parseOnboardingLink('my-tunnel.trycloudflare.com/invite/inv_token_42'),
+    ).toEqual({
+      kind: 'invite',
+      serverUrl: 'https://my-tunnel.trycloudflare.com',
+      inviteToken: 'inv_token_42',
+      isLocalHttp: false,
+    });
+
+    // Invisible chars, trailing dot, surrounding quotes/whitespace from chat copy-paste
+    expect(
+      normalizeServerUrl('  \u200B"https://my-tunnel.trycloudflare.com."\n'),
+    ).toEqual({
+      serverUrl: 'https://my-tunnel.trycloudflare.com',
+      host: 'my-tunnel.trycloudflare.com',
+      isLocalHttp: false,
+    });
+  });
 });

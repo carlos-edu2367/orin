@@ -44,9 +44,34 @@ export interface OnboardingConnectScreenProps {
   readonly onCancel?: () => void;
   readonly createClient?: (serverUrl: string, patToken?: string | null) => OrinMobileClient;
   readonly deviceName?: string;
+  readonly probeRetryDelaysMs?: readonly number[];
 }
 
 type OnboardingMode = 'welcome' | 'scanner' | 'invite' | 'manual';
+type ErrorContext = 'qr' | 'pair' | 'invite' | 'manual';
+
+const DEFAULT_PROBE_RETRY_DELAYS_MS: readonly number[] = [0, 800, 1500];
+
+function isTransientProbeError(err: unknown): boolean {
+  if (err instanceof QrParseError) {
+    return false;
+  }
+  if (err instanceof OrinApiError) {
+    return (
+      err.retryable ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504 ||
+      (err.status >= 520 && err.status <= 530)
+    );
+  }
+  return true;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function buildDefaultClient(serverUrl: string, patToken?: string | null): OrinMobileClient {
   if (patToken) {
@@ -83,6 +108,7 @@ export function OnboardingConnectScreen({
   onCancel,
   createClient = buildDefaultClient,
   deviceName = 'Orin Android',
+  probeRetryDelaysMs = DEFAULT_PROBE_RETRY_DELAYS_MS,
 }: OnboardingConnectScreenProps): React.ReactElement {
   const { tokens } = useTheme();
   const { t, locale, setLocale } = useI18n();
@@ -148,19 +174,36 @@ export function OnboardingConnectScreen({
   }));
 
   const friendlyErrorFor = useCallback(
-    (err: unknown): string => {
+    (err: unknown, context: ErrorContext = 'qr'): string => {
       if (err instanceof QrParseError) {
         if (err.code === 'CLEARTEXT_HTTP_DISALLOWED') {
           return t('onboarding.allowLocalHttpWarning');
         }
+        if (err.code === 'PUBLIC_HTTP_FORBIDDEN') {
+          return t('onboarding.httpsRequired');
+        }
         return t('onboarding.invalidQr');
       }
       if (err instanceof OrinApiError) {
-        if (err.status === 404 || err.status === 410) {
-          return t('onboarding.inviteExpired');
+        if (err.status === 429) {
+          return t('onboarding.rateLimited');
         }
-        if (err.status === 401 && /pair/i.test(err.message)) {
-          return t('onboarding.inviteExpired');
+        if (err.status === 404 || err.status === 410) {
+          return context === 'invite'
+            ? t('onboarding.inviteExpired')
+            : t('onboarding.connectionFailed');
+        }
+        if (err.status === 401 || err.status === 403) {
+          if (context === 'pair' || /pair/i.test(err.message)) {
+            return t('onboarding.pairingCodeExpired');
+          }
+          if (context === 'invite') {
+            return t('onboarding.inviteExpired');
+          }
+          return t('onboarding.invalidCredentials');
+        }
+        if ((err.status === 400 || err.status === 422) && context === 'manual') {
+          return t('onboarding.credentialsRequired');
         }
         return t('onboarding.connectionFailed');
       }
@@ -170,13 +213,60 @@ export function OnboardingConnectScreen({
   );
 
   const validateServerAndCompat = useCallback(
-    async (serverUrl: string): Promise<MobileCompatibilityResponse> => {
-      setStatusMessage(t('onboarding.validatingServer'));
-      const probeClient = createClient(serverUrl);
-      await probeClient.checkHealth();
-      return probeClient.getCompatibility();
+    async (
+      serverUrl: string,
+    ): Promise<{ compat: MobileCompatibilityResponse; resolvedServerUrl: string }> => {
+      const probeOnce = async (candidateUrl: string): Promise<MobileCompatibilityResponse> => {
+        const probeClient = createClient(candidateUrl);
+        await probeClient.checkHealth();
+        return probeClient.getCompatibility();
+      };
+
+      const attemptWithRetries = async (
+        candidateUrl: string,
+      ): Promise<MobileCompatibilityResponse> => {
+        const delays = probeRetryDelaysMs.length > 0 ? probeRetryDelaysMs : [0];
+        let lastErr: unknown;
+        for (let i = 0; i < delays.length; i += 1) {
+          if (i > 0) {
+            setStatusMessage(t('onboarding.retryingConnection'));
+            await sleepMs(delays[i]);
+          } else {
+            setStatusMessage(t('onboarding.validatingServer'));
+          }
+          try {
+            return await probeOnce(candidateUrl);
+          } catch (err) {
+            lastErr = err;
+            if (!isTransientProbeError(err) || i === delays.length - 1) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr;
+      };
+
+      try {
+        const compat = await attemptWithRetries(serverUrl);
+        return { compat, resolvedServerUrl: serverUrl };
+      } catch (err) {
+        // If user pasted a browser subpath like https://xxx.trycloudflare.com/settings and /settings/healthz returned 404,
+        // automatically retry against the bare origin.
+        const parts = parseUrlParts(serverUrl);
+        if (
+          err instanceof OrinApiError &&
+          err.status === 404 &&
+          parts?.origin &&
+          parts.pathname &&
+          parts.pathname !== '/'
+        ) {
+          const compat = await attemptWithRetries(parts.origin);
+          return { compat, resolvedServerUrl: parts.origin };
+        }
+        throw err;
+      }
     },
-    [createClient, t],
+    [createClient, probeRetryDelaysMs, t],
   );
 
   const finalizeAccount = useCallback(
@@ -193,12 +283,15 @@ export function OnboardingConnectScreen({
     async (rawPayload: string) => {
       setErrorMessage(null);
       setLoading(true);
+      let activeContext: ErrorContext = 'qr';
       const execute = async () => {
         const parsed = parseOnboardingLink(rawPayload, { allowLocalHttp });
-        const compat = await validateServerAndCompat(parsed.serverUrl);
+        activeContext =
+          parsed.kind === 'pair' ? 'pair' : parsed.kind === 'invite' ? 'invite' : 'qr';
+        const { compat, resolvedServerUrl } = await validateServerAndCompat(parsed.serverUrl);
 
         if (parsed.kind === 'server') {
-          setServerAddress(parsed.serverUrl);
+          setServerAddress(resolvedServerUrl);
           if (!username.trim()) {
             setUsername('local');
           }
@@ -207,7 +300,7 @@ export function OnboardingConnectScreen({
           return;
         }
 
-        const client = createClient(parsed.serverUrl);
+        const client = createClient(resolvedServerUrl);
 
         if (parsed.kind === 'pair') {
           const pair = await client.pairWithCode({
@@ -216,14 +309,14 @@ export function OnboardingConnectScreen({
             platform: 'android',
           });
           const me = await client.getMe(pair.access_token);
-          const serverId = deriveServerId(parsed.serverUrl, compat);
+          const serverId = deriveServerId(resolvedServerUrl, compat);
           const deviceId = pair.device.device_id;
           const user = me.user;
           const resolvedUiLocale = resolveLocale(user.ui_locale ?? locale);
           const account: StoredAccount = {
             accountKey: buildAccountKey(serverId, user.user_id),
             serverId,
-            serverUrl: parsed.serverUrl,
+            serverUrl: resolvedServerUrl,
             serverIdHash: compat.server_id_hash ?? null,
             userId: user.user_id,
             username: user.username,
@@ -250,7 +343,7 @@ export function OnboardingConnectScreen({
 
         // Magic Invite QR -> inspect and present 1-screen accept form
         const preview = await client.inspectInvite(parsed.inviteToken);
-        setInviteServerUrl(parsed.serverUrl);
+        setInviteServerUrl(resolvedServerUrl);
         setInviteToken(parsed.inviteToken);
         setInvitePreview(preview);
         setInviteDisplayName(preview.suggested_display_name ?? '');
@@ -264,7 +357,7 @@ export function OnboardingConnectScreen({
       try {
         await execute();
       } catch (err) {
-        setErrorMessage(friendlyErrorFor(err));
+        setErrorMessage(friendlyErrorFor(err, activeContext));
         setScanHandled(false);
       } finally {
         setLoading(false);
@@ -293,14 +386,14 @@ export function OnboardingConnectScreen({
 
   const handleAcceptInvite = async () => {
     if (!inviteUsername.trim() || !invitePassword.trim()) {
-      setErrorMessage(t('onboarding.connectionFailed'));
+      setErrorMessage(t('onboarding.credentialsRequired'));
       return;
     }
     setErrorMessage(null);
     setLoading(true);
     const execute = async () => {
-      const compat = await validateServerAndCompat(inviteServerUrl);
-      const client = createClient(inviteServerUrl);
+      const { compat, resolvedServerUrl } = await validateServerAndCompat(inviteServerUrl);
+      const client = createClient(resolvedServerUrl);
       const accepted = await client.acceptInviteNative(inviteToken, {
         username: inviteUsername.trim(),
         password: invitePassword,
@@ -310,12 +403,12 @@ export function OnboardingConnectScreen({
         device_name: deviceName,
         platform: 'android',
       });
-      const serverId = deriveServerId(inviteServerUrl, compat);
+      const serverId = deriveServerId(resolvedServerUrl, compat);
       const resolvedUiLocale = resolveLocale(accepted.user.ui_locale ?? locale);
       const account: StoredAccount = {
         accountKey: buildAccountKey(serverId, accepted.user.user_id),
         serverId,
-        serverUrl: inviteServerUrl,
+        serverUrl: resolvedServerUrl,
         serverIdHash: compat.server_id_hash ?? null,
         userId: accepted.user.user_id,
         username: accepted.user.username,
@@ -342,7 +435,7 @@ export function OnboardingConnectScreen({
     try {
       await execute();
     } catch (err) {
-      setErrorMessage(friendlyErrorFor(err));
+      setErrorMessage(friendlyErrorFor(err, 'invite'));
     } finally {
       setLoading(false);
       setStatusMessage(null);
@@ -350,16 +443,33 @@ export function OnboardingConnectScreen({
   };
 
   const handleManualConnect = async () => {
+    // If user pasted a pairing/invite link into the manual address input, handle it automatically.
+    try {
+      const detected = parseOnboardingLink(serverAddress, { allowLocalHttp });
+      if (detected.kind === 'pair' || detected.kind === 'invite') {
+        await handleQrPayload(serverAddress);
+        return;
+      }
+    } catch {
+      // Fall through so normalizeServerUrl reports the exact validation error below.
+    }
+
+    const usingPat = showAdvanced && Boolean(apiKey.trim());
+    if (!usingPat && (!username.trim() || !password)) {
+      setErrorMessage(t('onboarding.credentialsRequired'));
+      return;
+    }
+
     setErrorMessage(null);
     setLoading(true);
     const execute = async () => {
       const normalized = normalizeServerUrl(serverAddress, { allowLocalHttp });
-      const compat = await validateServerAndCompat(normalized.serverUrl);
-      const serverId = deriveServerId(normalized.serverUrl, compat);
+      const { compat, resolvedServerUrl } = await validateServerAndCompat(normalized.serverUrl);
+      const serverId = deriveServerId(resolvedServerUrl, compat);
 
       if (showAdvanced && apiKey.trim()) {
         const cleanPat = apiKey.trim();
-        const patClient = createClient(normalized.serverUrl, cleanPat);
+        const patClient = createClient(resolvedServerUrl, cleanPat);
         const [me, prefs] = await Promise.all([
           patClient.getMe(),
           patClient.getPreferences(),
@@ -369,7 +479,7 @@ export function OnboardingConnectScreen({
         const account: StoredAccount = {
           accountKey: buildAccountKey(serverId, user.user_id),
           serverId,
-          serverUrl: normalized.serverUrl,
+          serverUrl: resolvedServerUrl,
           serverIdHash: compat.server_id_hash ?? null,
           userId: user.user_id,
           username: user.username,
@@ -389,7 +499,7 @@ export function OnboardingConnectScreen({
         return;
       }
 
-      const client = createClient(normalized.serverUrl);
+      const client = createClient(resolvedServerUrl);
       const pair = await client.pairWithPassword({
         username: username.trim(),
         password,
@@ -403,7 +513,7 @@ export function OnboardingConnectScreen({
       const account: StoredAccount = {
         accountKey: buildAccountKey(serverId, user.user_id),
         serverId,
-        serverUrl: normalized.serverUrl,
+        serverUrl: resolvedServerUrl,
         serverIdHash: compat.server_id_hash ?? null,
         userId: user.user_id,
         username: user.username,
@@ -431,7 +541,7 @@ export function OnboardingConnectScreen({
     try {
       await execute();
     } catch (err) {
-      setErrorMessage(friendlyErrorFor(err));
+      setErrorMessage(friendlyErrorFor(err, 'manual'));
     } finally {
       setLoading(false);
       setStatusMessage(null);
@@ -445,7 +555,9 @@ export function OnboardingConnectScreen({
     try {
       await lastRetryAction();
     } catch (err) {
-      setErrorMessage(friendlyErrorFor(err));
+      setErrorMessage(
+        friendlyErrorFor(err, mode === 'manual' ? 'manual' : mode === 'invite' ? 'invite' : 'qr'),
+      );
     } finally {
       setLoading(false);
       setStatusMessage(null);
@@ -655,7 +767,7 @@ export function OnboardingConnectScreen({
             </View>
 
             <LiquidGlassCard
-              radius={tokens.radii.pill}
+              radius={tokens.radii.card}
               style={styles.inlineLinkBar}
               contentStyle={styles.inlineLinkBarContent}
             >
@@ -667,6 +779,7 @@ export function OnboardingConnectScreen({
                 placeholderTextColor={tokens.colors.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
+                keyboardType="url"
                 style={[styles.inlineLinkInput, { color: tokens.colors.textPrimary }]}
               />
               <Pressable
@@ -1222,21 +1335,20 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   inlineLinkBarContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingLeft: 16,
-    paddingRight: 6,
-    paddingVertical: 6,
-    gap: 8,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10,
   },
   inlineLinkInput: {
-    flex: 1,
-    height: 40,
+    width: '100%',
+    height: 42,
     fontSize: 14,
   },
   inlineLinkSubmit: {
-    height: 38,
-    paddingHorizontal: 14,
+    height: 40,
+    paddingHorizontal: 16,
     borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',

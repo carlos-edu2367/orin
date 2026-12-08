@@ -55,6 +55,22 @@ export type ParsedOnboardingLink =
 
 const DANGEROUS_SCHEME_REGEX = /^(javascript|data|file|content|vbscript|blob|ftp|tel|mailto|sms):/i;
 const HAS_SCHEME_REGEX = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//;
+const INVISIBLE_CHARS_REGEX = /[\u200B-\u200D\uFEFF\u00AD]/g;
+
+function sanitizeRawUrlInput(raw: string): string {
+  return raw
+    .replace(INVISIBLE_CHARS_REGEX, '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .replace(/^[<"'`]+/, '')
+    .replace(/[>"'`,;]+$/, '')
+    .trim();
+}
+
+function isTryCloudflareHost(hostname: string): boolean {
+  const clean = hostname.toLowerCase().replace(/\.+$/, '');
+  return clean.endsWith('.trycloudflare.com') && clean.length > '.trycloudflare.com'.length;
+}
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -77,27 +93,29 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   return false;
 }
 
-function rejectDangerousOrCredentials(raw: string): void {
-  const trimmed = raw.trim();
+function rejectDangerousOrCredentials(raw: string): string {
+  const trimmed = sanitizeRawUrlInput(raw);
   if (!trimmed) {
     throw new QrParseError('EMPTY_INPUT', 'Server address or QR payload is empty');
   }
   if (DANGEROUS_SCHEME_REGEX.test(trimmed)) {
     throw new QrParseError('DANGEROUS_SCHEME', 'Unsupported or dangerous URL scheme');
   }
+  return trimmed;
 }
 
 /**
  * Normalizes a manual server address (`orin.example.com` -> `https://orin.example.com`).
  * Enforces HTTPS by default; permits `http://` ONLY for loopback or RFC1918 LAN addresses
  * when `allowLocalHttp: true` is explicitly opted in.
+ * Automatically upgrades `http://*.trycloudflare.com` to `https://` because Cloudflare Quick Tunnels
+ * are strictly HTTPS.
  */
 export function normalizeServerUrl(
   rawInput: string,
   options: UrlParseOptions = {},
 ): NormalizedServerUrl {
-  rejectDangerousOrCredentials(rawInput);
-  const trimmed = rawInput.trim();
+  const trimmed = rejectDangerousOrCredentials(rawInput);
 
   // Reject schemes without // such as custom dangerous protocols.
   const colonIdx = trimmed.indexOf(':');
@@ -112,11 +130,25 @@ export function normalizeServerUrl(
     }
   }
 
-  const candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
+  let candidate = hasExplicitScheme ? trimmed : `https://${trimmed}`;
 
-  const parsed = parseUrlParts(candidate);
+  let parsed = parseUrlParts(candidate);
   if (!parsed) {
     throw new QrParseError('INVALID_URL', 'Invalid server URL');
+  }
+
+  // Strip accidental trailing dot on bare hostnames copied from chat/prose (e.g. `xxx.trycloudflare.com.`)
+  if (parsed.hostname.endsWith('.')) {
+    const cleanHost = parsed.hostname.replace(/\.+$/, '');
+    if (cleanHost) {
+      const rebuiltHost = parsed.port ? `${cleanHost}:${parsed.port}` : cleanHost;
+      const cleanPathOnly = parsed.pathname === '/' ? '' : parsed.pathname;
+      candidate = `${parsed.protocol}//${rebuiltHost}${cleanPathOnly}${parsed.search}${parsed.hash}`;
+      parsed = parseUrlParts(candidate);
+      if (!parsed) {
+        throw new QrParseError('INVALID_URL', 'Invalid server URL');
+      }
+    }
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
@@ -129,6 +161,14 @@ export function normalizeServerUrl(
 
   if (!parsed.hostname) {
     throw new QrParseError('INVALID_URL', 'Server hostname is required');
+  }
+
+  // Cloudflare Quick Tunnels are always HTTPS; transparently upgrade http://*.trycloudflare.com
+  if (parsed.protocol === 'http:' && isTryCloudflareHost(parsed.hostname)) {
+    const upgraded = parseUrlParts(candidate.replace(/^http:\/\//i, 'https://'));
+    if (upgraded) {
+      parsed = upgraded;
+    }
   }
 
   const isHttp = parsed.protocol === 'http:';
@@ -168,8 +208,7 @@ export function parseQrPayload(
   rawInput: string,
   options: UrlParseOptions = {},
 ): ParsedQrPayload {
-  rejectDangerousOrCredentials(rawInput);
-  const trimmed = rawInput.trim();
+  const trimmed = rejectDangerousOrCredentials(rawInput);
 
   const parsed = parseUrlParts(trimmed);
   if (!parsed) {
@@ -270,8 +309,7 @@ export function parseOnboardingLink(
   rawInput: string,
   options: UrlParseOptions = {},
 ): ParsedOnboardingLink {
-  rejectDangerousOrCredentials(rawInput);
-  const trimmed = rawInput.trim();
+  const trimmed = rejectDangerousOrCredentials(rawInput);
 
   try {
     return parseQrPayload(trimmed, options);
@@ -282,6 +320,25 @@ export function parseOnboardingLink(
     // If it was an invalid `orin://` action, do not treat it as a hostname.
     if (/^orin:/i.test(trimmed)) {
       throw err;
+    }
+  }
+
+  // Also accept schemeless `/pair?code=...` and `/invite/<token>` links (e.g. `xxx.trycloudflare.com/pair?code=...`)
+  if (!HAS_SCHEME_REGEX.test(trimmed)) {
+    const colonIdx = trimmed.indexOf(':');
+    const slashIdx = trimmed.indexOf('/');
+    const looksLikeNonPortScheme =
+      colonIdx > 0 &&
+      (slashIdx === -1 || colonIdx < slashIdx) &&
+      !/^\d+(?:\/|$)/.test(trimmed.slice(colonIdx + 1));
+    if (!looksLikeNonPortScheme) {
+      try {
+        return parseQrPayload(`https://${trimmed}`, options);
+      } catch (err) {
+        if (!(err instanceof QrParseError) || err.code !== 'UNSUPPORTED_QR_FORMAT') {
+          throw err;
+        }
+      }
     }
   }
 

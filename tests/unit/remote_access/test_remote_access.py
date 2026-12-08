@@ -270,3 +270,91 @@ def test_remote_access_end_to_end_security_boundary(tmp_path: Path) -> None:
     finally:
         manager.shutdown()
         engine.dispose()
+
+
+def test_cloudflared_waits_for_registration_and_probes_tunnel_health(tmp_path: Path) -> None:
+    import threading
+    from urllib.error import URLError
+
+    from agentos.remote_access.cloudflared import CloudflaredTunnelProcess, probe_tunnel_health
+
+    class _FakeResp:
+        def __init__(self, status: int) -> None:
+            self.status = status
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    attempts = {"count": 0}
+
+    def _flaky_opener(_req: Any, timeout: float = 4.0) -> _FakeResp:
+        attempts["count"] += 1
+        if attempts["count"] < 3:
+            raise URLError("temporary NXDOMAIN")
+        return _FakeResp(200)
+
+    assert (
+        probe_tunnel_health(
+            "https://demo-tunnel.trycloudflare.com",
+            timeout=5.0,
+            interval=0.05,
+            opener=_flaky_opener,
+        )
+        is True
+    )
+    assert attempts["count"] == 3
+
+    # Verify CloudflaredTunnelProcess observes both URL and Registered tunnel connection
+    registered_seen = threading.Event()
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self._alive = True
+            self._lines = iter(
+                [
+                    "INF |  https://ready-edge-orin.trycloudflare.com  |\n",
+                    "INF Registered tunnel connection connIndex=0\n",
+                ]
+            )
+            self.stdout = self._iter_lines()
+
+        def _iter_lines(self):
+            for line in self._lines:
+                if "Registered tunnel connection" in line:
+                    registered_seen.set()
+                yield line
+            # Keep alive until terminated
+            while self._alive:
+                threading.Event().wait(0.05)
+
+        def poll(self) -> int | None:
+            return None if self._alive else 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            while self._alive:
+                threading.Event().wait(0.05)
+            return 0
+
+        def terminate(self) -> None:
+            self._alive = False
+
+        def kill(self) -> None:
+            self._alive = False
+
+    fake_proc = _FakeProc()
+    fake_bin = tmp_path / "cloudflared"
+    fake_bin.write_bytes(b"bin")
+    proc_wrapper = CloudflaredTunnelProcess(
+        fake_bin,
+        "http://127.0.0.1:49200",
+        popen=lambda *args, **kwargs: fake_proc,  # type: ignore[return-value]
+    )
+    try:
+        url = proc_wrapper.start(timeout=5.0)
+        assert url == "https://ready-edge-orin.trycloudflare.com"
+        assert registered_seen.is_set()
+    finally:
+        proc_wrapper.stop()

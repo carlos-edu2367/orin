@@ -14,7 +14,12 @@ from agentos.accounts.services import AccountServices
 from agentos.accounts.store import FIRST_USER_ID, normalize_username
 from agentos.installation import orin_paths
 
-from .cloudflared import CloudflaredTunnelProcess, ensure_cloudflared, find_cloudflared
+from .cloudflared import (
+    CloudflaredTunnelProcess,
+    ensure_cloudflared,
+    find_cloudflared,
+    probe_tunnel_health,
+)
 from .config import (
     DEFAULT_LAN_PORT,
     RemoteAccessConfig,
@@ -45,6 +50,7 @@ class RemoteAccessManager:
         find_binary: Callable[[Path], Path | None] = find_cloudflared,
         tunnel_factory: Callable[..., CloudflaredTunnelProcess] = CloudflaredTunnelProcess,
         lan_ip_detector: Callable[[], str | None] = detect_lan_ipv4,
+        reachability_probe: Callable[..., bool] | None = None,
     ) -> None:
         self._accounts = accounts
         self._config_store = config_store or RemoteAccessConfigStore()
@@ -54,6 +60,12 @@ class RemoteAccessManager:
         self._find_binary = find_binary
         self._tunnel_factory = tunnel_factory
         self._lan_ip_detector = lan_ip_detector
+        # Only run live DNS/HTTPS readiness probes by default when using real cloudflared.
+        self._reachability_probe = (
+            reachability_probe
+            if reachability_probe is not None
+            else (probe_tunnel_health if tunnel_factory is CloudflaredTunnelProcess else None)
+        )
 
         self._app: Any = None
         self._lock = threading.RLock()
@@ -316,11 +328,30 @@ class RemoteAccessManager:
             tunnel = self._tunnel_factory(binary, target_url, on_exit=_on_tunnel_exit)
             public_url = tunnel.start()
 
+            if self._reachability_probe is not None:
+                reachable = self._reachability_probe(
+                    public_url,
+                    is_alive=lambda: bool(getattr(tunnel, "is_alive", True)),
+                    should_abort=lambda: gen != self._generation,
+                )
+                if not reachable:
+                    _log.info(
+                        "Cloudflare tunnel %s did not answer /healthz within probe window; continuing while tunnel is alive",
+                        public_url,
+                    )
+
             with self._lock:
                 if gen != self._generation:
                     tunnel.stop()
                     server.stop()
                     return
+                if not getattr(tunnel, "is_alive", True):
+                    tunnel.stop()
+                    server.stop()
+                    raise RemoteAccessError(
+                        "O túnel Cloudflare encerrou antes de ficar acessível.",
+                        code="cloudflared_exited_early",
+                    )
                 self._tunnel = tunnel
                 self._public_url = public_url
                 self._state = "running"

@@ -283,6 +283,7 @@ export class OrinMobileClient {
       auth?: boolean;
       bearerOverride?: string | null;
       signal?: AbortSignal;
+      timeoutMs?: number;
       expectEmpty?: boolean;
       idempotencyKey?: string;
     } = {},
@@ -306,12 +307,30 @@ export class OrinMobileClient {
           headers.Authorization = `Bearer ${token}`;
         }
       }
-      return this.fetchImpl(this.url(path), {
-        method,
-        headers,
-        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-        signal: options.signal,
-      });
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+      let effectiveSignal = options.signal;
+      if (
+        !effectiveSignal &&
+        typeof options.timeoutMs === 'number' &&
+        options.timeoutMs > 0 &&
+        typeof AbortController !== 'undefined'
+      ) {
+        const controller = new AbortController();
+        effectiveSignal = controller.signal;
+        timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs);
+      }
+      try {
+        return await this.fetchImpl(this.url(path), {
+          method,
+          headers,
+          body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+          signal: effectiveSignal,
+        });
+      } finally {
+        if (timeoutHandle !== null) {
+          clearTimeout(timeoutHandle);
+        }
+      }
     };
 
     let response = await execute(options.bearerOverride);
@@ -345,14 +364,18 @@ export class OrinMobileClient {
 
   // ---- Health & Compatibility ----
 
-  checkHealth(signal?: AbortSignal): Promise<HealthResponse> {
-    return this.requestJson<HealthResponse>('/healthz', { auth: false, signal });
+  checkHealth(signal?: AbortSignal, timeoutMs = 10000): Promise<HealthResponse> {
+    return this.requestJson<HealthResponse>('/healthz', { auth: false, signal, timeoutMs });
   }
 
-  getCompatibility(signal?: AbortSignal): Promise<MobileCompatibilityResponse> {
+  getCompatibility(
+    signal?: AbortSignal,
+    timeoutMs = 10000,
+  ): Promise<MobileCompatibilityResponse> {
     return this.requestJson<MobileCompatibilityResponse>('/v1/mobile/compatibility', {
       auth: false,
       signal,
+      timeoutMs,
     });
   }
 

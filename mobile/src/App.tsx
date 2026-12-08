@@ -59,7 +59,7 @@ import type { PendingAttachment } from './utils/attachments';
 const CURRENT_APK_VERSION =
   typeof appConfig?.expo?.version === 'string' && appConfig.expo.version.trim()
     ? appConfig.expo.version.trim()
-    : '1.1.0';
+    : '1.1.1';
 
 type ActiveSheet = 'none' | 'studio' | 'objectives' | 'discord' | 'accounts';
 
