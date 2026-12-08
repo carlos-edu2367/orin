@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import inspect
 import json
 import logging
 from typing import Any
@@ -146,6 +147,40 @@ def needs_orchestration_on_approve(initiative: Any) -> bool:
     return False
 
 
+def _call_dispatch_initiative(
+    orchestrator: Any,
+    user_id: str,
+    pulse: PulseInstance,
+    initiative: PulseInitiative,
+    *,
+    approved_by_human: bool,
+    idempotency_key: str,
+) -> PulseInitiative:
+    """Invoke ``orchestrator.dispatch_initiative`` passing ``idempotency_key`` when supported."""
+    dispatch_fn = orchestrator.dispatch_initiative
+    try:
+        params = inspect.signature(dispatch_fn).parameters
+        accepts_idem = "idempotency_key" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_idem = True
+    if accepts_idem:
+        return dispatch_fn(
+            user_id,
+            pulse,
+            initiative,
+            approved_by_human=approved_by_human,
+            idempotency_key=idempotency_key,
+        )
+    return dispatch_fn(
+        user_id,
+        pulse,
+        initiative,
+        approved_by_human=approved_by_human,
+    )
+
+
 def approve_and_dispatch_initiative(
     store: PulseStore,
     orchestrator: PulseOrchestrator | None,
@@ -179,7 +214,8 @@ def approve_and_dispatch_initiative(
 
     if dispatch and should_dispatch and orchestrator is not None:
         try:
-            dispatched_init = orchestrator.dispatch_initiative(
+            dispatched_init = _call_dispatch_initiative(
+                orchestrator,
                 user_id,
                 pulse,
                 updated,
@@ -457,7 +493,8 @@ class PulseActionResolver:
             if kind == "approve_initiative":
                 initiative_id = str(dispatch_intent["initiative_id"])
                 initiative = self._store.get_initiative(user_id, initiative_id)
-                dispatched_init = self._get_orchestrator().dispatch_initiative(
+                dispatched_init = _call_dispatch_initiative(
+                    self._get_orchestrator(),
                     user_id,
                     pulse,
                     initiative,
