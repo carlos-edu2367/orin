@@ -469,16 +469,22 @@ def test_b05_denylist_blocks_orin_master_key_npm_authtoken_and_pattern_secrets_i
     assert seen == {"APP_MASTER_KEY": None, "NPM_CONFIG__AUTHTOKEN": None, "PGPASSWORD": None}
 
     bg_file = ws_dir / "bg_b05.json"
+    bg_tmp = ws_dir / "bg_b05.json.tmp"
     bg_py = ws_dir / "bg_b05.py"
     bg_py.write_text(
-        f"import json, os; open({str(bg_file)!r}, 'w', encoding='utf-8').write(json.dumps({{'APP_MASTER_KEY': os.environ.get('APP_MASTER_KEY'), 'NPM_CONFIG__AUTHTOKEN': os.environ.get('NPM_CONFIG__AUTHTOKEN')}}))\n",
+        "import json, os\n"
+        f"tmp_path = {str(bg_tmp)!r}\n"
+        f"final_path = {str(bg_file)!r}\n"
+        "with open(tmp_path, 'w', encoding='utf-8') as fh:\n"
+        "    json.dump({'APP_MASTER_KEY': os.environ.get('APP_MASTER_KEY'), 'NPM_CONFIG__AUTHTOKEN': os.environ.get('NPM_CONFIG__AUTHTOKEN')}, fh)\n"
+        "os.replace(tmp_path, final_path)\n",
         encoding="utf-8",
     )
     bg_out = toolset.invoke("run_command", {"command": f'"{sys.executable}" "{bg_py}"', "background": True})
     assert bg_out.status == "succeeded", bg_out.content
     import time as _time
 
-    deadline = _time.monotonic() + 5.0
+    deadline = _time.monotonic() + 10.0
     while not bg_file.is_file() and _time.monotonic() < deadline:
         _time.sleep(0.05)
     assert bg_file.is_file()
