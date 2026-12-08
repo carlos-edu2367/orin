@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+import json
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -1169,6 +1170,16 @@ def _serialize_message(
         "command": command_by_message.get(str(m["message_id"])),
         "turn_id": turn_id,
     }
+    raw_metadata = m.get("metadata_json")
+    if isinstance(raw_metadata, Mapping):
+        payload["metadata"] = dict(raw_metadata)
+    elif isinstance(raw_metadata, str) and raw_metadata.strip():
+        try:
+            parsed_metadata = json.loads(raw_metadata)
+            if isinstance(parsed_metadata, dict):
+                payload["metadata"] = parsed_metadata
+        except ValueError:
+            pass
     if m.get("created_at") is not None:
         payload["created_at"] = _format_occurred_at(m["created_at"])
     if is_internal:

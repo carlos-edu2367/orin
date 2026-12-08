@@ -44,7 +44,7 @@ export function LinkedContextCard({
       onPress={() => onPress?.(item)}
       style={({ pressed }) => [styles.pressable, pressed ? styles.pressed : null]}
     >
-      <LiquidGlassCard radius={tokens.radii.md} contentStyle={styles.cardContent}>
+      <LiquidGlassCard radius={tokens.radii.md} useShader={false} contentStyle={styles.cardContent}>
         <View style={styles.leftCluster}>
           <View style={[styles.dot, { backgroundColor: tokens.colors.accent }]} />
           <View style={styles.textBlock}>

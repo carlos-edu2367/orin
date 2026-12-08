@@ -19,15 +19,24 @@ from agentos.i18n.language import resolve_effective_response_language
 from agentos.i18n.store import UserLanguageStore
 from agentos.memory.friend_persona import VALID_ORB_THEMES, FriendPersonaStore
 from agentos.persistence.postgres.agent_memory import PostgresAgentMemoryStore
+from agentos.pulse.action_resolver import (
+    PulseActionConflictError,
+    PulseActionResolver,
+    approve_and_dispatch_initiative,
+    needs_orchestration_on_approve,
+)
 from agentos.pulse.engine import PulseEngine
 from agentos.pulse.feedback import PulseFeedbackService
 from agentos.pulse.models import (
+    FEED_TAB_KINDS,
+    IDEAS_TAB_KINDS,
     PulseConflictError,
     PulseInstance,
     PulseNotFoundError,
     PulsePrimaryDeleteError,
     PulseTaintBlockedError,
     PulseValidationError,
+    default_feed_instructions_for_language,
 )
 from agentos.pulse.soul_sync import (
     MIN_CANDOR,
@@ -44,19 +53,7 @@ _NON_ORCHESTRATED_KINDS = frozenset({"daily_digest", "objective_suggestion"})
 
 
 def _needs_orchestration_on_approve(initiative: Any) -> bool:
-    if getattr(initiative, "orchestrated_conversation_id", None):
-        return False
-    state = str(getattr(initiative, "state", "") or "").strip().lower()
-    if state == "awaiting_approval":
-        return True
-    if state == "snoozed":
-        kind = str(getattr(initiative, "kind", "") or "").strip().lower()
-        return bool(
-            getattr(initiative, "tainted", False)
-            or getattr(initiative, "actions_schema", ())
-            or (kind and kind not in _NON_ORCHESTRATED_KINDS)
-        )
-    return False
+    return needs_orchestration_on_approve(initiative)
 
 
 class CreatePulseRequest(BaseModel):
@@ -120,6 +117,10 @@ class CreateObjectiveRequest(BaseModel):
     horizon: str = Field(default="mid_term", max_length=24)
     autonomy_override: int | None = Field(default=None, ge=0, le=4)
     target_date: datetime | None = None
+    category: str = Field(default="custom", max_length=32)
+    cadence_minutes: int | None = Field(default=None, ge=15, le=43200)
+    tracking_config: dict[str, Any] | None = None
+    last_check_summary: str | None = Field(default=None, max_length=500)
 
 
 class UpdateObjectiveRequest(BaseModel):
@@ -134,6 +135,26 @@ class UpdateObjectiveRequest(BaseModel):
     autonomy_override: int | None = Field(default=None, ge=0, le=4)
     target_date: datetime | None = None
     confirm: bool | None = None
+    category: str | None = Field(default=None, max_length=32)
+    cadence_minutes: int | None = Field(default=None, ge=15, le=43200)
+    tracking_config: dict[str, Any] | None = None
+    last_check_summary: str | None = Field(default=None, max_length=500)
+
+
+class UpdateFeedInstructionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    feed_instructions: str | None = Field(default=None, max_length=2000)
+    dismissed: bool | None = None
+
+
+class ResolveProactiveActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: str = Field(..., min_length=1, max_length=255)
+    group_id: str = Field(..., min_length=1, max_length=64)
+    option_id: str = Field(..., min_length=1, max_length=64)
+    resolved_via: Literal["web", "desktop", "android", "mobile", "discord", "api"] = "mobile"
 
 
 class InitiativeDecisionRequest(BaseModel):
@@ -324,6 +345,24 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
     async def _handle_pulse_primary_delete(_: Request, exc: PulsePrimaryDeleteError) -> JSONResponse:
         return _pulse_error(409, "CONFLICT", "pulse_primary_cannot_be_deleted", str(exc))
 
+    @app.exception_handler(PulseActionConflictError)
+    async def _handle_pulse_action_conflict(_: Request, exc: PulseActionConflictError) -> JSONResponse:
+        content: dict[str, Any] = {
+            "code": exc.code,
+            "error": {
+                "code": exc.code,
+                "category": "CONFLICT",
+                "message": str(exc),
+                "message_key": exc.code,
+                "correlation_id": f"corr_{uuid4().hex}",
+                "retryable": exc.code == "action_in_progress",
+            },
+        }
+        if exc.resolved_option_id is not None:
+            content["resolved_option_id"] = exc.resolved_option_id
+            content["error"]["resolved_option_id"] = exc.resolved_option_id
+        return JSONResponse(status_code=409, content=content)
+
     @app.exception_handler(PulseConflictError)
     async def _handle_pulse_conflict(_: Request, exc: PulseConflictError) -> JSONResponse:
         return _pulse_error(409, "CONFLICT", "pulse_conflict", str(exc))
@@ -465,6 +504,8 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
         pulse_id: str | None = None,
         state: str | None = None,
         project_id: str | None = None,
+        tab: Literal["all", "feed", "ideas"] | None = None,
+        kinds: str | None = None,
         cursor: str | None = None,
         limit: int = Query(default=20, ge=1, le=100),
     ) -> JSONResponse:
@@ -477,11 +518,19 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                 purpose="pulse.feed",
             )
             store = _pulse_store_for(services)
+            resolved_kinds: tuple[str, ...] | None = None
+            if kinds is not None and kinds.strip():
+                resolved_kinds = tuple(k.strip() for k in kinds.split(",") if k.strip())
+            elif tab == "feed":
+                resolved_kinds = FEED_TAB_KINDS
+            elif tab == "ideas":
+                resolved_kinds = IDEAS_TAB_KINDS
             items, next_cursor = store.list_feed(
                 principal.user_id,
                 pulse_id=pulse_id,
                 state=state,
                 project_id=project_id,
+                kinds=resolved_kinds,
                 cursor=cursor,
                 limit=limit,
             )
@@ -563,6 +612,10 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                 horizon=payload.horizon,
                 autonomy_override=payload.autonomy_override,
                 target_date=payload.target_date,
+                category=payload.category,
+                cadence_minutes=payload.cadence_minutes,
+                tracking_config=payload.tracking_config,
+                last_check_summary=payload.last_check_summary,
             )
             store.emit_event(
                 principal.user_id,
@@ -624,6 +677,10 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                 "horizon",
                 "autonomy_override",
                 "target_date",
+                "category",
+                "cadence_minutes",
+                "tracking_config",
+                "last_check_summary",
             ):
                 if field_name in fields_set:
                     kwargs[field_name] = getattr(payload, field_name)
@@ -645,6 +702,51 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             return {**data, "objective": data}
 
         return JSONResponse(await run_in_threadpool(_update_obj), status_code=200)
+
+    # ------------------------------------------------------------------
+    # 7b. DELETE /v1/pulses/objectives/{objective_id}  (MUST precede /{pulse_id})
+    # ------------------------------------------------------------------
+
+    @app.delete("/v1/pulses/objectives/{objective_id}")
+    async def delete_pulse_objective(
+        objective_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _delete_obj() -> dict[str, Any]:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="pulse.interact",
+                resource_id=objective_id,
+                purpose="pulse.objective.delete",
+            )
+            store = _pulse_store_for(services)
+            deleted = store.delete_objective(principal.user_id, objective_id)
+            return {"objective_id": objective_id, "deleted": deleted}
+
+        return JSONResponse(await run_in_threadpool(_delete_obj), status_code=200)
+
+    # ------------------------------------------------------------------
+    # 7c. POST /v1/pulses/objectives/{objective_id}/check-now  (MUST precede /{pulse_id})
+    # ------------------------------------------------------------------
+
+    @app.post("/v1/pulses/objectives/{objective_id}/check-now")
+    async def check_pulse_objective_now(
+        objective_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _check_now() -> dict[str, Any]:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="pulse.interact",
+                resource_id=objective_id,
+                purpose="pulse.objective.check",
+            )
+            engine_svc = _pulse_engine_for(services)
+            return engine_svc.check_objective_now(principal.user_id, objective_id)
+
+        return JSONResponse(await run_in_threadpool(_check_now), status_code=200)
 
     # ------------------------------------------------------------------
     # 8. POST /v1/pulses/initiatives/{initiative_id}/decision  (MUST precede /{pulse_id})
@@ -681,30 +783,18 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             dispatched = False
 
             if payload.decision == "approve":
-                should_dispatch = _needs_orchestration_on_approve(initiative)
-                updated = store.transition_initiative_state(
+                pulse_engine = _pulse_engine_for(services)
+                orchestrator = getattr(pulse_engine, "_orchestrator", None)
+                updated, _exec_status, dispatched = approve_and_dispatch_initiative(
+                    store,
+                    orchestrator,
                     principal.user_id,
+                    pulse,
                     initiative_id,
-                    expected_states=("evaluating", "awaiting_approval", "ready", "snoozed"),
-                    new_state="approved",
                     resolved_via=payload.resolved_via,
-                    resolved_at=now,
+                    dispatch=payload.dispatch,
+                    now=now,
                 )
-                if updated is None:
-                    raise PulseConflictError(
-                        "Initiative cannot be approved from its current state."
-                    )
-                if payload.dispatch and should_dispatch:
-                    pulse_engine = _pulse_engine_for(services)
-                    orchestrator = getattr(pulse_engine, "_orchestrator", None)
-                    if orchestrator is not None:
-                        updated = orchestrator.dispatch_initiative(
-                            principal.user_id,
-                            pulse,
-                            updated,
-                            approved_by_human=True,
-                        )
-                        dispatched = True
             elif payload.decision == "snooze":
                 snoozed_until = (
                     payload.snoozed_until
@@ -1320,6 +1410,147 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             return {**data, "cycle": data}
 
         return JSONResponse(await run_in_threadpool(_reflect), status_code=200)
+
+    # ------------------------------------------------------------------
+    # 15. GET /v1/pulses/{pulse_id}/feed/instructions
+    # ------------------------------------------------------------------
+
+    @app.get("/v1/pulses/{pulse_id}/feed/instructions")
+    async def get_pulse_feed_instructions(
+        pulse_id: str,
+        request: Request,
+    ) -> JSONResponse:
+        def _get() -> dict[str, Any]:
+            principal = principal_for(request)
+            services.security.authorize(
+                principal,
+                action="pulse.read",
+                resource_id=pulse_id,
+                purpose="pulse.feed",
+            )
+            store = _pulse_store_for(services)
+            pulse = store.get_pulse(principal.user_id, pulse_id)
+            effective = (
+                pulse.feed_instructions
+                if (pulse.feed_instructions and pulse.feed_instructions.strip())
+                else default_feed_instructions_for_language(pulse.response_language)
+            )
+            return {
+                "pulse_id": pulse.pulse_id,
+                "feed_instructions": pulse.feed_instructions,
+                "effective_feed_instructions": effective,
+                "dismissed": pulse.feed_instructions_dismissed,
+                "updated_at": pulse.updated_at.isoformat() if pulse.updated_at else None,
+            }
+
+        return JSONResponse(await run_in_threadpool(_get), status_code=200)
+
+    # ------------------------------------------------------------------
+    # 16. PATCH /v1/pulses/{pulse_id}/feed/instructions
+    # ------------------------------------------------------------------
+
+    @app.patch("/v1/pulses/{pulse_id}/feed/instructions")
+    async def update_pulse_feed_instructions(
+        pulse_id: str,
+        payload: UpdateFeedInstructionsRequest,
+        request: Request,
+    ) -> JSONResponse:
+        def _patch() -> dict[str, Any]:
+            principal = principal_for(request, mutable=True)
+            services.security.authorize(
+                principal,
+                action="pulse.interact",
+                resource_id=pulse_id,
+                purpose="pulse.feed.instructions",
+            )
+            store = _pulse_store_for(services)
+            fields_set = payload.model_fields_set
+            kwargs: dict[str, Any] = {}
+            if "feed_instructions" in fields_set:
+                kwargs["feed_instructions"] = payload.feed_instructions
+            if "dismissed" in fields_set and payload.dismissed is not None:
+                kwargs["feed_instructions_dismissed"] = bool(payload.dismissed)
+            updated = store.update_pulse(principal.user_id, pulse_id, **kwargs)
+            store.emit_event(
+                principal.user_id,
+                updated.pulse_id,
+                "pulse.feed.updated",
+                {
+                    "pulse_id": updated.pulse_id,
+                    "instructions_updated": True,
+                    "dismissed": updated.feed_instructions_dismissed,
+                },
+            )
+            effective = (
+                updated.feed_instructions
+                if (updated.feed_instructions and updated.feed_instructions.strip())
+                else default_feed_instructions_for_language(updated.response_language)
+            )
+            return {
+                "pulse_id": updated.pulse_id,
+                "feed_instructions": updated.feed_instructions,
+                "effective_feed_instructions": effective,
+                "dismissed": updated.feed_instructions_dismissed,
+                "updated_at": updated.updated_at.isoformat() if updated.updated_at else None,
+            }
+
+        return JSONResponse(await run_in_threadpool(_patch), status_code=200)
+
+    # ------------------------------------------------------------------
+    # 17. POST /v1/pulses/{pulse_id}/actions/resolve
+    # ------------------------------------------------------------------
+
+    @app.post("/v1/pulses/{pulse_id}/actions/resolve")
+    async def resolve_pulse_proactive_action(
+        pulse_id: str,
+        payload: ResolveProactiveActionRequest,
+        request: Request,
+        background_tasks: BackgroundTasks,
+    ) -> JSONResponse:
+        def _resolve() -> tuple[dict[str, Any], Any]:
+            principal = principal_for(request, mutable=True)
+            # Baseline interact check before DB inspection; granular approve check runs inside authorize_fn.
+            services.security.authorize(
+                principal,
+                action="pulse.interact",
+                resource_id=pulse_id,
+                purpose="pulse.action.resolve",
+            )
+            pulse_engine = _pulse_engine_for(services)
+            resolver = PulseActionResolver(
+                _engine_for(services),
+                store=_pulse_store_for(services),
+                orchestrator=getattr(pulse_engine, "_orchestrator", None),
+                chat_store=getattr(services, "conversation_application", None),
+                notification_router=getattr(services, "notification_router", None),
+                profile_files=_profile_files_flag(services),
+                sandbox_manager=getattr(services, "sandbox_manager", None),
+            )
+
+            def _authorize_inspected(insp: Any) -> None:
+                if insp.requires_approve:
+                    services.security.authorize(
+                        principal,
+                        action="pulse.approve",
+                        resource_id=pulse_id,
+                        purpose="pulse.action.resolve",
+                    )
+
+            return resolver.resolve_action(
+                principal.user_id,
+                pulse_id,
+                message_id=payload.message_id,
+                group_id=payload.group_id,
+                option_id=payload.option_id,
+                resolved_via=payload.resolved_via,
+                authorize_fn=_authorize_inspected,
+                defer_notifications=True,
+            )
+
+        body, bg_fn = await run_in_threadpool(_resolve)
+        if callable(bg_fn):
+            background_tasks.add_task(bg_fn)
+        return JSONResponse(body, status_code=200)
 
 
 __all__ = [

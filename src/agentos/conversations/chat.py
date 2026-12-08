@@ -22,6 +22,10 @@ from sqlalchemy.exc import IntegrityError
 from agentos import fast_json
 from agentos.api.contracts import ApplicationConflictError, ApplicationNotFoundError, ApplicationValidationError
 from agentos.conversations.agent_controls import AgentControlStore
+from agentos.conversations.sequence import (
+    allocate_conversation_sequences,
+    run_serialized_conversation_write,
+)
 from agentos.api.events import CursorError
 from agentos.agentic.events import AgentActivityEvent, AgentActivityEventType
 from agentos.agentic.text_sanitize import sanitize_assistant_text
@@ -1409,18 +1413,25 @@ class PostgresChatStore:
         if resolved_initiator_kind not in {"person", "schedule", "pulse", "subagent"}:
             raise ValueError("initiator_kind is invalid")
         now = datetime.now(UTC)
-        with self._engine.begin() as c:
+        def _create_in_tx(c: Connection) -> tuple[ChatReceipt, bool, str | None, str | None, str | None]:
+            nonlocal conversation_id, provider, model_id, workspace_id, permission_mode
             previous = c.execute(select(conversation_turns).where(conversation_turns.c.user_id == user_id, conversation_turns.c.idempotency_key == idempotency_key)).mappings().first()
             if previous:
                 row = c.execute(select(conversations).where(conversations.c.conversation_id == previous["conversation_id"])).mappings().one()
-                return ChatReceipt(
-                    previous["conversation_id"],
-                    row["title"],
-                    previous["turn_id"],
-                    previous["assistant_message_id"],
-                    previous["state"],
-                    mode=str(row.get("mode") or "chat"),
-                    permission_mode=str(row.get("permission_mode") or "ask_permissions"),
+                return (
+                    ChatReceipt(
+                        previous["conversation_id"],
+                        row["title"],
+                        previous["turn_id"],
+                        previous["assistant_message_id"],
+                        previous["state"],
+                        mode=str(row.get("mode") or "chat"),
+                        permission_mode=str(row.get("permission_mode") or "ask_permissions"),
+                    ),
+                    False,
+                    None,
+                    None,
+                    None,
                 )
             if conversation_id is None:
                 conversation_id = new_conversation_id or _id("chat")
@@ -1471,7 +1482,7 @@ class PostgresChatStore:
                     ).values(provider=provider, model_id=model_id))
                 else:
                     provider, model_id = row["provider"], row["model_id"]
-                sequence = int(c.execute(select(func.max(conversation_messages.c.sequence)).where(conversation_messages.c.conversation_id == conversation_id)).scalar() or 0) + 1
+                sequence = allocate_conversation_sequences(c, conversation_id=conversation_id, user_id=user_id, count=2)
                 # A normal follow-up message is also a valid answer to the
                 # last structured prompt. Close it before queuing the next
                 # turn so reloading the chat never presents stale forms again.
@@ -1587,11 +1598,19 @@ class PostgresChatStore:
             })
             if execution_result.get("outcome") not in {"accepted", "already_applied"}:
                 raise RuntimeError("canonical execution creation was not accepted")
-        receipt = ChatReceipt(
-            conversation_id, _title(title_source), turn_id, assistant_message_id, "queued",
-            mode=conv_mode, permission_mode=conv_perm,
+            created_receipt = ChatReceipt(
+                conversation_id, _title(title_source), turn_id, assistant_message_id, "queued",
+                mode=conv_mode, permission_mode=conv_perm,
+            )
+            return created_receipt, True, conversation_id, turn_id, execution_id
+
+        receipt, created_new, created_cid, created_turn_id, created_execution_id = run_serialized_conversation_write(
+            self._engine,
+            conversation_id=conversation_id,
+            fn=_create_in_tx,
         )
-        self._activity({"conversation_id": conversation_id, "turn_id": turn_id, "execution_id": execution_id, "user_id": user_id}, AgentActivityEventType.TURN_STARTED, "Execução agendada na fila" if scheduled_by_schedule_id else "Turn queued", {"scheduled_by_schedule_id": scheduled_by_schedule_id} if scheduled_by_schedule_id else None)
+        if created_new and created_cid is not None and created_turn_id is not None and created_execution_id is not None:
+            self._activity({"conversation_id": created_cid, "turn_id": created_turn_id, "execution_id": created_execution_id, "user_id": user_id}, AgentActivityEventType.TURN_STARTED, "Execução agendada na fila" if scheduled_by_schedule_id else "Turn queued", {"scheduled_by_schedule_id": scheduled_by_schedule_id} if scheduled_by_schedule_id else None)
         return receipt
 
     def fork(self, conversation_id: str, user_id: str, *, before_message_id: str | None = None, title: str | None = None) -> dict[str, object]:

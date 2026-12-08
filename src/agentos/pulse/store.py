@@ -39,6 +39,8 @@ from .models import (
     VALID_INITIATIVE_STATES,
     VALID_INITIATIVE_URGENCIES,
     VALID_MASCOT_FAMILIES,
+    VALID_OBJECTIVE_CATEGORIES,
+    VALID_OBJECTIVE_CHECK_STATUSES,
     VALID_OBJECTIVE_HORIZONS,
     VALID_OBJECTIVE_PRIORITIES,
     VALID_OBJECTIVE_SOURCES,
@@ -217,6 +219,10 @@ class PulseStore:
                 row.get("deep_reflect_hours") if row.get("deep_reflect_hours") is not None else 6
             ),
             quiet_hours=quiet_hours,
+            feed_instructions=(
+                str(row["feed_instructions"]) if row.get("feed_instructions") is not None else None
+            ),
+            feed_instructions_dismissed=bool(row.get("feed_instructions_dismissed")),
             primary_conversation_id=(
                 str(row["primary_conversation_id"]) if row.get("primary_conversation_id") else None
             ),
@@ -255,6 +261,22 @@ class PulseStore:
             freshness_score=float(row.get("freshness_score") if row.get("freshness_score") is not None else 1.0),
             last_signal_at=_ensure_utc(row.get("last_signal_at")),
             target_date=_ensure_utc(row.get("target_date")),
+            category=str(row.get("category") or "custom"),
+            cadence_minutes=(
+                int(row["cadence_minutes"]) if row.get("cadence_minutes") is not None else None
+            ),
+            last_checked_at=_ensure_utc(row.get("last_checked_at")),
+            next_check_at=_ensure_utc(row.get("next_check_at")),
+            last_check_summary=(
+                str(row["last_check_summary"]) if row.get("last_check_summary") is not None else None
+            ),
+            last_check_status=(
+                str(row["last_check_status"]) if row.get("last_check_status") is not None else None
+            ),
+            last_check_evidence=tuple(
+                dict(e) for e in _loads_json_list(row.get("last_check_evidence_json")) if isinstance(e, Mapping)
+            ),
+            tracking_config=_loads_json_dict(row.get("tracking_config_json")),
             created_at=_ensure_utc(row.get("created_at")),
             updated_at=_ensure_utc(row.get("updated_at")),
         )
@@ -297,6 +319,7 @@ class PulseStore:
             tokens_spent=int(row.get("tokens_spent") or 0),
             tainted=bool(row.get("tainted")),
             actions_schema=actions,
+            metadata=_loads_json_dict(row.get("metadata_json")),
             resolved_via=str(row["resolved_via"]) if row.get("resolved_via") else None,
             resolved_at=_ensure_utc(row.get("resolved_at")),
             snoozed_until=_ensure_utc(row.get("snoozed_until")),
@@ -774,6 +797,8 @@ class PulseStore:
         check_interval_minutes: int = _UNSET,
         deep_reflect_hours: int = _UNSET,
         quiet_hours: Mapping[str, Any] | None = _UNSET,
+        feed_instructions: str | None = _UNSET,
+        feed_instructions_dismissed: bool = _UNSET,
         primary_conversation_id: str | None = _UNSET,
         last_observed_at: datetime | None = _UNSET,
         last_reflected_at: datetime | None = _UNSET,
@@ -923,6 +948,18 @@ class PulseStore:
 
             if quiet_hours is not _UNSET:
                 values["quiet_hours_json"] = _dumps_json(dict(quiet_hours)) if isinstance(quiet_hours, Mapping) else None
+
+            if feed_instructions is not _UNSET:
+                if feed_instructions is None or not str(feed_instructions).strip():
+                    values["feed_instructions"] = None
+                else:
+                    clean_fi = str(feed_instructions).strip()
+                    if len(clean_fi) > 2000:
+                        raise PulseValidationError("feed_instructions must be <= 2000 characters")
+                    values["feed_instructions"] = clean_fi
+
+            if feed_instructions_dismissed is not _UNSET:
+                values["feed_instructions_dismissed"] = bool(feed_instructions_dismissed)
 
             if primary_conversation_id is not _UNSET:
                 values["primary_conversation_id"] = (
@@ -1162,6 +1199,11 @@ class PulseStore:
         horizon: str = "mid_term",
         autonomy_override: int | None = None,
         target_date: datetime | None = None,
+        category: str = "custom",
+        cadence_minutes: int | None = None,
+        tracking_config: Mapping[str, Any] | None = None,
+        check_immediately: bool = False,
+        last_check_summary: str | None = None,
     ) -> PulseObjective:
         """Create a Pulse objective. Security invariant: ``source_kind='inferred'`` always forces ``status='suggested'``."""
         uid = self._validate_user_id(user_id)
@@ -1186,6 +1228,18 @@ class PulseStore:
         if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
             raise PulseValidationError(f"Invalid horizon: {horizon!r}")
 
+        clean_category = str(category or "custom").strip().lower()
+        if clean_category not in VALID_OBJECTIVE_CATEGORIES:
+            raise PulseValidationError(f"Invalid category: {category!r}")
+
+        clean_cadence: int | None = None
+        if cadence_minutes is not None:
+            clean_cadence = int(cadence_minutes)
+            if not (15 <= clean_cadence <= 43200):
+                raise PulseValidationError("cadence_minutes must be between 15 and 43200")
+
+        clean_tracking = dict(tracking_config) if isinstance(tracking_config, Mapping) else {}
+
         if autonomy_override is not None:
             level = int(autonomy_override)
             if not (0 <= level <= 4):
@@ -1195,6 +1249,9 @@ class PulseStore:
 
         now = _utcnow()
         now_db = _db_dt(self._engine, now)
+        next_check: datetime | None = None
+        if clean_status == "active" and clean_cadence is not None:
+            next_check = now if check_immediately else now + timedelta(minutes=clean_cadence)
         objective_id = f"obj_{uuid.uuid4().hex[:20]}"
 
         with self._engine.begin() as conn:
@@ -1224,6 +1281,18 @@ class PulseStore:
                     freshness_score=1.0,
                     last_signal_at=now_db,
                     target_date=_db_dt(self._engine, target_date),
+                    category=clean_category,
+                    cadence_minutes=clean_cadence,
+                    last_checked_at=None,
+                    next_check_at=_db_dt(self._engine, next_check),
+                    last_check_summary=(
+                        str(last_check_summary).strip()[:500]
+                        if last_check_summary is not None and str(last_check_summary).strip()
+                        else None
+                    ),
+                    last_check_status=None,
+                    last_check_evidence_json="[]",
+                    tracking_config_json=_dumps_json(clean_tracking),
                     created_at=now_db,
                     updated_at=now_db,
                 )
@@ -1246,13 +1315,23 @@ class PulseStore:
         last_signal_at: datetime | None = _UNSET,
         target_date: datetime | None = _UNSET,
         tainted: bool = _UNSET,
+        category: str = _UNSET,
+        cadence_minutes: int | None = _UNSET,
+        tracking_config: Mapping[str, Any] = _UNSET,
+        last_check_summary: str | None = _UNSET,
+        last_check_status: str | None = _UNSET,
+        last_checked_at: datetime | None = _UNSET,
+        next_check_at: datetime | None = _UNSET,
+        last_check_evidence: Sequence[Mapping[str, Any]] = _UNSET,
+        conn: Connection | None = None,
     ) -> PulseObjective:
         uid = self._validate_user_id(user_id)
-        now_db = _db_dt(self._engine, _utcnow())
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
 
-        with self._engine.begin() as conn:
+        def _apply(active_conn: Connection) -> PulseObjective:
             existing = (
-                conn.execute(
+                active_conn.execute(
                     select(pulse_objectives).where(
                         pulse_objectives.c.objective_id == objective_id,
                         pulse_objectives.c.user_id == uid,
@@ -1276,13 +1355,15 @@ class PulseStore:
                 if project_id is None or not str(project_id).strip():
                     values["project_id"] = None
                 else:
-                    validated = self._validate_owned_projects(conn, uid, (str(project_id).strip(),))
+                    validated = self._validate_owned_projects(active_conn, uid, (str(project_id).strip(),))
                     values["project_id"] = validated[0]
+            effective_status = str(existing.get("status") or "active")
             if status is not _UNSET:
                 clean_status = str(status).strip().lower()
                 if clean_status not in VALID_OBJECTIVE_STATUSES:
                     raise PulseValidationError(f"Invalid objective status: {status!r}")
                 values["status"] = clean_status
+                effective_status = clean_status
             if priority is not _UNSET:
                 clean_priority = str(priority).strip().lower()
                 if clean_priority not in VALID_OBJECTIVE_PRIORITIES:
@@ -1293,6 +1374,61 @@ class PulseStore:
                 if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
                     raise PulseValidationError(f"Invalid horizon: {horizon!r}")
                 values["horizon"] = clean_horizon
+            if category is not _UNSET:
+                clean_category = str(category or "custom").strip().lower()
+                if clean_category not in VALID_OBJECTIVE_CATEGORIES:
+                    raise PulseValidationError(f"Invalid category: {category!r}")
+                values["category"] = clean_category
+            effective_cadence = (
+                int(existing["cadence_minutes"]) if existing.get("cadence_minutes") is not None else None
+            )
+            if cadence_minutes is not _UNSET:
+                if cadence_minutes is None:
+                    values["cadence_minutes"] = None
+                    effective_cadence = None
+                    if next_check_at is _UNSET:
+                        values["next_check_at"] = None
+                else:
+                    clean_cadence = int(cadence_minutes)
+                    if not (15 <= clean_cadence <= 43200):
+                        raise PulseValidationError("cadence_minutes must be between 15 and 43200")
+                    values["cadence_minutes"] = clean_cadence
+                    effective_cadence = clean_cadence
+                    if next_check_at is _UNSET and effective_status == "active":
+                        values["next_check_at"] = _db_dt(
+                            self._engine, now + timedelta(minutes=clean_cadence)
+                        )
+            elif status is not _UNSET and effective_status == "active" and effective_cadence is not None:
+                if next_check_at is _UNSET and existing.get("next_check_at") is None:
+                    values["next_check_at"] = _db_dt(
+                        self._engine, now + timedelta(minutes=effective_cadence)
+                    )
+            if tracking_config is not _UNSET:
+                values["tracking_config_json"] = _dumps_json(
+                    dict(tracking_config) if isinstance(tracking_config, Mapping) else {}
+                )
+            if last_check_summary is not _UNSET:
+                values["last_check_summary"] = (
+                    str(last_check_summary).strip()[:500]
+                    if last_check_summary is not None and str(last_check_summary).strip()
+                    else None
+                )
+            if last_check_status is not _UNSET:
+                if last_check_status is None:
+                    values["last_check_status"] = None
+                else:
+                    clean_cs = str(last_check_status).strip().lower()
+                    if clean_cs not in VALID_OBJECTIVE_CHECK_STATUSES:
+                        raise PulseValidationError(f"Invalid last_check_status: {last_check_status!r}")
+                    values["last_check_status"] = clean_cs
+            if last_checked_at is not _UNSET:
+                values["last_checked_at"] = _db_dt(self._engine, last_checked_at)
+            if next_check_at is not _UNSET:
+                values["next_check_at"] = _db_dt(self._engine, next_check_at)
+            if last_check_evidence is not _UNSET:
+                values["last_check_evidence_json"] = _dumps_json(
+                    [dict(item) for item in last_check_evidence if isinstance(item, Mapping)]
+                )
             if autonomy_override is not _UNSET:
                 if autonomy_override is None:
                     values["autonomy_override"] = None
@@ -1310,7 +1446,7 @@ class PulseStore:
             if tainted is not _UNSET:
                 values["tainted"] = bool(tainted)
 
-            conn.execute(
+            active_conn.execute(
                 update(pulse_objectives)
                 .where(
                     pulse_objectives.c.objective_id == objective_id,
@@ -1318,7 +1454,279 @@ class PulseStore:
                 )
                 .values(**values)
             )
-        return self.get_objective(uid, objective_id)
+            reloaded = (
+                active_conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            return self._row_to_objective(reloaded)
+
+        if conn is not None:
+            return _apply(conn)
+        with self._engine.begin() as active_conn:
+            return _apply(active_conn)
+
+    def delete_objective(self, user_id: str, objective_id: str) -> bool:
+        """Delete an owned Pulse objective permanently."""
+        uid = self._validate_user_id(user_id)
+        with self._engine.begin() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_objectives.c.pulse_id).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise PulseNotFoundError(f"Objective not found: {objective_id}")
+            pulse_id = str(row["pulse_id"])
+            res = conn.execute(
+                delete(pulse_objectives).where(
+                    pulse_objectives.c.objective_id == objective_id,
+                    pulse_objectives.c.user_id == uid,
+                )
+            )
+            deleted = int(res.rowcount or 0) > 0
+        if deleted:
+            self.emit_event(
+                uid,
+                pulse_id,
+                "pulse.objective.updated",
+                {"objective_id": objective_id, "deleted": True},
+            )
+        return deleted
+
+    def list_due_objectives(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> list[PulseObjective]:
+        """List active objectives with a configured cadence that are due for checking."""
+        uid = self._validate_user_id(user_id)
+        cutoff = _db_dt(self._engine, _utcnow(now))
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    select(pulse_objectives)
+                    .where(
+                        pulse_objectives.c.user_id == uid,
+                        pulse_objectives.c.pulse_id == pulse_id,
+                        pulse_objectives.c.status == "active",
+                        pulse_objectives.c.cadence_minutes.is_not(None),
+                        or_(
+                            pulse_objectives.c.next_check_at.is_(None),
+                            pulse_objectives.c.next_check_at <= cutoff,
+                        ),
+                    )
+                    .order_by(pulse_objectives.c.next_check_at.asc(), pulse_objectives.c.created_at.asc())
+                )
+                .mappings()
+                .all()
+            )
+        return [self._row_to_objective(r) for r in rows]
+
+    def record_objective_check(
+        self,
+        user_id: str,
+        objective_id: str,
+        *,
+        status: str,
+        summary: str,
+        evidence: Sequence[Mapping[str, Any]] = (),
+        checked_at: datetime | None = None,
+        next_check_at: datetime | None = None,
+        conn: Connection | None = None,
+    ) -> PulseObjective:
+        """Persist an objective check result honoring P1-1: never advance last_checked_at without verified evidence."""
+        uid = self._validate_user_id(user_id)
+        clean_status = str(status or "").strip().lower()
+        if clean_status not in VALID_OBJECTIVE_CHECK_STATUSES:
+            raise PulseValidationError(f"Invalid objective check status: {status!r}")
+        now = _utcnow(checked_at)
+        now_db = _db_dt(self._engine, now)
+        clean_evidence = [dict(e) for e in evidence if isinstance(e, Mapping)]
+        clean_summary = str(summary or "").strip()[:500] or None
+
+        def _apply(active_conn: Connection) -> PulseObjective:
+            existing = (
+                active_conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                raise PulseNotFoundError(f"Objective not found: {objective_id}")
+
+            cadence = (
+                int(existing["cadence_minutes"]) if existing.get("cadence_minutes") is not None else None
+            )
+            computed_next = next_check_at
+            if computed_next is None and cadence is not None:
+                if clean_status == "failed":
+                    computed_next = now + timedelta(minutes=min(cadence, 60))
+                else:
+                    computed_next = now + timedelta(minutes=cadence)
+
+            values: dict[str, Any] = {
+                "last_check_status": clean_status,
+                "last_check_summary": clean_summary,
+                "last_check_evidence_json": _dumps_json(clean_evidence),
+                "updated_at": now_db,
+            }
+            if computed_next is not None:
+                values["next_check_at"] = _db_dt(self._engine, computed_next)
+
+            # P1-1 invariant: only advance last_checked_at and freshness when verified with real evidence.
+            if clean_status in ("success", "partial") and len(clean_evidence) > 0:
+                values["last_checked_at"] = now_db
+                values["freshness_score"] = 1.0
+                values["last_signal_at"] = now_db
+
+            active_conn.execute(
+                update(pulse_objectives)
+                .where(
+                    pulse_objectives.c.objective_id == objective_id,
+                    pulse_objectives.c.user_id == uid,
+                )
+                .values(**values)
+            )
+            reloaded = (
+                active_conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            return self._row_to_objective(reloaded)
+
+        if conn is not None:
+            return _apply(conn)
+        with self._engine.begin() as active_conn:
+            return _apply(active_conn)
+
+    def patch_objective_tracking_config(
+        self,
+        user_id: str,
+        objective_id: str,
+        *,
+        add_sources: Sequence[str] = (),
+        remove_sources: Sequence[str] = (),
+        add_criteria: Sequence[str] = (),
+        cadence_minutes: int | None = _UNSET,
+        notes: str | None = _UNSET,
+        auto_check_approved: bool | None = _UNSET,
+        conn: Connection | None = None,
+    ) -> PulseObjective:
+        """Safely merge tracking configuration updates on an owned objective."""
+        uid = self._validate_user_id(user_id)
+        now = _utcnow()
+        now_db = _db_dt(self._engine, now)
+
+        def _apply(active_conn: Connection) -> PulseObjective:
+            existing = (
+                active_conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                raise PulseNotFoundError(f"Objective not found: {objective_id}")
+
+            cfg = _loads_json_dict(existing.get("tracking_config_json"))
+            sources = [str(s).strip() for s in cfg.get("sources", []) if isinstance(s, str) and s.strip()]
+            criteria = [str(c).strip() for c in cfg.get("criteria", []) if isinstance(c, str) and c.strip()]
+
+            remove_set = {str(s).strip().lower() for s in remove_sources if str(s).strip()}
+            if remove_set:
+                sources = [s for s in sources if s.lower() not in remove_set]
+            existing_lower = {s.lower() for s in sources}
+            for src in add_sources:
+                clean_src = str(src or "").strip()[:160]
+                if clean_src and clean_src.lower() not in existing_lower:
+                    sources.append(clean_src)
+                    existing_lower.add(clean_src.lower())
+
+            criteria_lower = {c.lower() for c in criteria}
+            for crit in add_criteria:
+                clean_crit = str(crit or "").strip()[:200]
+                if clean_crit and clean_crit.lower() not in criteria_lower:
+                    criteria.append(clean_crit)
+                    criteria_lower.add(clean_crit.lower())
+
+            cfg["sources"] = sources[:20]
+            cfg["criteria"] = criteria[:20]
+            if notes is not _UNSET:
+                cfg["notes"] = str(notes or "").strip()[:500]
+            if auto_check_approved is not _UNSET:
+                cfg["auto_check_approved"] = bool(auto_check_approved)
+
+            values: dict[str, Any] = {
+                "tracking_config_json": _dumps_json(cfg),
+                "updated_at": now_db,
+            }
+            if cadence_minutes is not _UNSET:
+                if cadence_minutes is None:
+                    values["cadence_minutes"] = None
+                    values["next_check_at"] = None
+                else:
+                    clean_cadence = int(cadence_minutes)
+                    if not (15 <= clean_cadence <= 43200):
+                        raise PulseValidationError("cadence_minutes must be between 15 and 43200")
+                    values["cadence_minutes"] = clean_cadence
+                    if str(existing.get("status") or "active") == "active":
+                        values["next_check_at"] = _db_dt(
+                            self._engine, now + timedelta(minutes=clean_cadence)
+                        )
+            elif existing.get("cadence_minutes") is not None and str(existing.get("status") or "active") == "active":
+                values["next_check_at"] = _db_dt(
+                    self._engine, now + timedelta(minutes=int(existing["cadence_minutes"]))
+                )
+
+            active_conn.execute(
+                update(pulse_objectives)
+                .where(
+                    pulse_objectives.c.objective_id == objective_id,
+                    pulse_objectives.c.user_id == uid,
+                )
+                .values(**values)
+            )
+            reloaded = (
+                active_conn.execute(
+                    select(pulse_objectives).where(
+                        pulse_objectives.c.objective_id == objective_id,
+                        pulse_objectives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            return self._row_to_objective(reloaded)
+
+        if conn is not None:
+            return _apply(conn)
+        with self._engine.begin() as active_conn:
+            return _apply(active_conn)
 
     # ------------------------------------------------------------------
     # Initiatives CRUD & Feed pagination
@@ -1347,6 +1755,7 @@ class PulseStore:
         tokens_spent: int = 0,
         tainted: bool = False,
         actions_schema: Sequence[Mapping[str, Any]] = (),
+        metadata: Mapping[str, Any] | None = None,
         snoozed_until: datetime | None = None,
         created_at: datetime | None = None,
     ) -> PulseInitiative:
@@ -1418,6 +1827,7 @@ class PulseStore:
                     tokens_spent=max(0, int(tokens_spent)),
                     tainted=bool(tainted),
                     actions_schema_json=_dumps_json([dict(a) for a in actions_schema]),
+                    metadata_json=_dumps_json(dict(metadata or {})),
                     resolved_via=None,
                     resolved_at=None,
                     snoozed_until=_db_dt(self._engine, snoozed_until),
@@ -1463,6 +1873,7 @@ class PulseStore:
         tokens_spent: int = _UNSET,
         tainted: bool = _UNSET,
         actions_schema: Sequence[Mapping[str, Any]] = _UNSET,
+        metadata: Mapping[str, Any] = _UNSET,
         resolved_via: str | None = _UNSET,
         resolved_at: datetime | None = _UNSET,
         snoozed_until: datetime | None = _UNSET,
@@ -1526,6 +1937,8 @@ class PulseStore:
                 values["tainted"] = bool(tainted)
             if actions_schema is not _UNSET:
                 values["actions_schema_json"] = _dumps_json([dict(a) for a in actions_schema])
+            if metadata is not _UNSET:
+                values["metadata_json"] = _dumps_json(dict(metadata or {}))
             if resolved_via is not _UNSET:
                 values["resolved_via"] = str(resolved_via).strip()[:24] if resolved_via else None
             if resolved_at is not _UNSET:
@@ -1553,6 +1966,7 @@ class PulseStore:
         resolved_via: str | None = _UNSET,
         resolved_at: datetime | None = _UNSET,
         snoozed_until: datetime | None = _UNSET,
+        conn: Connection | None = None,
     ) -> PulseInitiative | None:
         """Atomically compare-and-swap an initiative's state if currently in ``expected_states``."""
         uid = self._validate_user_id(user_id)
@@ -1582,8 +1996,8 @@ class PulseStore:
         if snoozed_until is not _UNSET:
             values["snoozed_until"] = _db_dt(self._engine, snoozed_until)
 
-        with self._engine.begin() as conn:
-            result = conn.execute(
+        def _apply(active_conn: Connection) -> PulseInitiative | None:
+            result = active_conn.execute(
                 update(pulse_initiatives)
                 .where(
                     pulse_initiatives.c.initiative_id == initiative_id,
@@ -1595,7 +2009,7 @@ class PulseStore:
             if result.rowcount != 1:
                 return None
             row = (
-                conn.execute(
+                active_conn.execute(
                     select(pulse_initiatives).where(
                         pulse_initiatives.c.initiative_id == initiative_id,
                         pulse_initiatives.c.user_id == uid,
@@ -1604,7 +2018,52 @@ class PulseStore:
                 .mappings()
                 .first()
             )
+            return self._row_to_initiative(row) if row is not None else None
+
+        if conn is not None:
+            return _apply(conn)
+        with self._engine.begin() as active_conn:
+            return _apply(active_conn)
+
+    def find_recent_initiative_by_dedupe_key(
+        self,
+        pulse_id: str,
+        dedupe_key: str,
+        *,
+        within_hours: int = 72,
+        now: datetime | None = None,
+    ) -> PulseInitiative | None:
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(hours=max(0, int(within_hours))))
+        with self._engine.connect() as conn:
+            row = (
+                conn.execute(
+                    select(pulse_initiatives)
+                    .where(
+                        pulse_initiatives.c.pulse_id == pulse_id,
+                        pulse_initiatives.c.dedupe_key == dedupe_key,
+                        pulse_initiatives.c.created_at >= cutoff,
+                    )
+                    .order_by(pulse_initiatives.c.created_at.desc())
+                    .limit(1)
+                )
+                .mappings()
+                .first()
+            )
         return self._row_to_initiative(row) if row is not None else None
+
+    def count_feed_items_since(self, pulse_id: str, since: datetime) -> int:
+        cutoff = _db_dt(self._engine, since)
+        with self._engine.connect() as conn:
+            return int(
+                conn.execute(
+                    select(func.count(pulse_initiatives.c.initiative_id)).where(
+                        pulse_initiatives.c.pulse_id == pulse_id,
+                        pulse_initiatives.c.kind == "feed_item",
+                        pulse_initiatives.c.created_at >= cutoff,
+                    )
+                ).scalar()
+                or 0
+            )
 
     def has_recent_dedupe_key(
         self,
@@ -1632,7 +2091,7 @@ class PulseStore:
         pulse_id: str,
         since: datetime,
         *,
-        exclude_kinds: Sequence[str] = ("daily_digest",),
+        exclude_kinds: Sequence[str] = ("daily_digest", "feed_item"),
         exclude_urgencies: Sequence[str] = (),
     ) -> int:
         cutoff = _db_dt(self._engine, since)
@@ -1653,7 +2112,7 @@ class PulseStore:
         self,
         pulse_id: str,
         *,
-        exclude_kinds: Sequence[str] = ("daily_digest",),
+        exclude_kinds: Sequence[str] = ("daily_digest", "feed_item"),
         exclude_urgencies: Sequence[str] = ("digest",),
     ) -> datetime | None:
         stmt = (
@@ -1763,6 +2222,7 @@ class PulseStore:
         pulse_id: str | None = None,
         state: str | None = None,
         project_id: str | None = None,
+        kinds: Sequence[str] | None = None,
         cursor: str | None = None,
         limit: int = 20,
     ) -> tuple[list[PulseInitiative], str | None]:
@@ -1780,6 +2240,18 @@ class PulseStore:
             stmt = stmt.where(pulse_initiatives.c.state == clean_state)
         if project_id is not None:
             stmt = stmt.where(pulse_initiatives.c.project_id == project_id)
+        if kinds is not None:
+            clean_kinds: list[str] = []
+            for raw_k in kinds:
+                ck = str(raw_k or "").strip().lower()
+                if not ck:
+                    continue
+                if ck not in VALID_INITIATIVE_KINDS:
+                    raise PulseValidationError(f"Invalid initiative kind: {raw_k!r}")
+                if ck not in clean_kinds:
+                    clean_kinds.append(ck)
+            if clean_kinds:
+                stmt = stmt.where(pulse_initiatives.c.kind.in_(clean_kinds))
         if cursor is not None and str(cursor).strip():
             cursor_dt, cursor_id = _decode_feed_cursor(str(cursor).strip())
             cursor_dt_db = _db_dt(self._engine, cursor_dt)

@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
-  BackHandler,
+  ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -9,25 +10,26 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { OrinMobileClient } from '../api/OrinMobileClient';
-import type {
-  MobileCompatibilityResponse,
-  PulseInitiative,
-  PulseInstance,
+import {
+  OrinApiError,
+  type FeedInstructionsRecord,
+  type LinkPreviewItem,
+  type MobileCompatibilityResponse,
+  type PulseInitiative,
+  type PulseInstance,
 } from '../api/types';
-import { LiquidGlassCard } from '../components/LiquidGlassCard';
+import { FeedInstructionsCard } from '../components/FeedInstructionsCard';
+import { DOCK_HEIGHT } from '../components/FloatingBottomDock';
+import { InTreeSheetOverlay } from '../components/InTreeSheetOverlay';
+import { LinkPreviewCard } from '../components/LinkPreviewCard';
 import { MarkdownText } from '../components/MarkdownText';
-import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
+import { PulseIcon, type PulseIconName } from '../components/PulseIcon';
 import { UpdateBannerCard } from '../components/UpdateBannerCard';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
+import { parseUtcAwareDate } from '../utils/url';
 
 export interface PulseFeedScreenProps {
   readonly activePulse: PulseInstance;
@@ -36,6 +38,18 @@ export interface PulseFeedScreenProps {
   readonly userName?: string;
   readonly currentVersion?: string;
   readonly compatibility?: MobileCompatibilityResponse | null;
+  readonly hideHeader?: boolean;
+  readonly accountScope?: string;
+  readonly instructions?: FeedInstructionsRecord | null;
+  readonly instructionsVisibleOverride?: boolean;
+  readonly instructionsEditingOverride?: boolean;
+  readonly loading?: boolean;
+  readonly refreshing?: boolean;
+  readonly errorMessage?: string | null;
+  readonly onRefresh?: () => void;
+  readonly onClearInstructionsOverride?: () => void;
+  readonly onSaveInstructions?: (nextText: string) => Promise<boolean>;
+  readonly onDismissInstructions?: () => Promise<void>;
   readonly onDecisionCompleted?: (
     initiativeId: string,
     decision: 'approve' | 'snooze' | 'reject',
@@ -44,246 +58,186 @@ export interface PulseFeedScreenProps {
   readonly onStarterPrompt: (prompt: string) => void;
 }
 
-const SWIPE_THRESHOLD = 90;
-
-function extractWorktreeBranch(initiative: PulseInitiative): string | null {
-  const rec = initiative as unknown as Record<string, unknown>;
-  if (typeof rec.worktree_branch === 'string' && rec.worktree_branch.trim()) {
-    return rec.worktree_branch.trim();
+function resolveSemanticIcon(initiative: PulseInitiative): PulseIconName {
+  const iconKind =
+    typeof initiative.metadata?.icon_kind === 'string'
+      ? initiative.metadata.icon_kind.toLowerCase()
+      : '';
+  switch (iconKind) {
+    case 'news':
+      return 'news';
+    case 'spark':
+      return 'spark';
+    case 'code':
+      return 'code';
+    case 'video':
+      return 'video';
+    case 'home':
+      return 'home';
+    case 'calendar':
+      return 'calendar';
+    case 'chart':
+      return 'chart';
+    case 'shield':
+      return 'shield';
+    case 'search':
+      return 'search';
+    case 'goal':
+      return 'goals';
+    default:
+      if (initiative.kind === 'daily_digest') return 'calendar';
+      if (initiative.kind === 'code_preparation') return 'code';
+      if (initiative.kind === 'investigation') return 'search';
+      return 'news';
   }
-  return null;
 }
 
-interface SwipeableInitiativeCardProps {
-  readonly initiative: PulseInitiative;
-  readonly busy: boolean;
-  readonly onApprove: () => void;
-  readonly onSnooze: () => void;
-  readonly onReject: () => void;
-  readonly onDiscuss: () => void;
-  readonly onOpenDetail: () => void;
-}
-
-function SwipeableInitiativeCard({
-  initiative,
-  busy,
-  onApprove,
-  onSnooze,
-  onReject,
-  onDiscuss,
-  onOpenDetail,
-}: SwipeableInitiativeCardProps): React.ReactElement {
-  const { tokens } = useTheme();
-  const { t } = useI18n();
-  const translateX = useSharedValue(0);
-
-  const panGesture = Gesture.Pan()
-    .runOnJS(true)
-    .activeOffsetX([-16, 16])
-    .failOffsetY([-12, 12])
-    .onUpdate((event) => {
-      translateX.value = Math.max(-140, Math.min(140, event.translationX));
-    })
-    .onEnd((event) => {
-      if (event.translationX > SWIPE_THRESHOLD) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-          () => undefined,
-        );
-        onApprove();
-      } else if (event.translationX < -SWIPE_THRESHOLD) {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => undefined);
-        onSnooze();
-      }
-      translateX.value = withSpring(0);
+function extractInitiativePreviews(initiative: PulseInitiative): readonly LinkPreviewItem[] {
+  const raw = initiative.metadata?.link_previews;
+  if (!Array.isArray(raw)) return [];
+  const out: LinkPreviewItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+    const domain = typeof rec.domain === 'string' ? rec.domain.trim() : '';
+    if (!url || !title) continue;
+    out.push({
+      url,
+      domain,
+      title,
+      description: typeof rec.description === 'string' ? rec.description : null,
+      thumbnail_library_item_id:
+        typeof rec.thumbnail_library_item_id === 'string' ? rec.thumbnail_library_item_id : null,
     });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
-  }));
-
-  const branch = extractWorktreeBranch(initiative);
-
-  return (
-    <GestureDetector gesture={panGesture}>
-      <Animated.View style={[styles.cardMotionWrap, animatedStyle]}>
-        <Pressable
-          testID={`feed-card-${initiative.initiative_id}`}
-          onPress={onOpenDetail}
-          accessibilityRole="button"
-          accessibilityLabel={initiative.title}
-        >
-          <View
-            style={[
-              styles.cardContent,
-              {
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: tokens.colors.divider,
-              },
-            ]}
-          >
-            <View style={styles.cardHeaderRow}>
-              <Text
-                style={[
-                  styles.pulseLabel,
-                  { color: tokens.colors.accent, fontSize: tokens.typography.size.xs },
-                ]}
-              >
-                {initiative.pulse_name ?? initiative.kind}
-              </Text>
-              {branch ? (
-                <View
-                  testID={`feed-branch-${initiative.initiative_id}`}
-                  style={[styles.branchPill, { backgroundColor: tokens.colors.surfaceSubtle }]}
-                >
-                  <Text style={{ color: tokens.colors.textSecondary, fontSize: 11, fontWeight: '600' }}>
-                    {t('feed.worktreeBranch', { branch })}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            <Text
-              style={[
-                styles.cardTitle,
-                { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.md },
-              ]}
-            >
-              {initiative.title}
-            </Text>
-
-            <MarkdownText content={initiative.summary_markdown} />
-
-            {initiative.tainted ? (
-              <View
-                testID={`feed-taint-warning-${initiative.initiative_id}`}
-                style={[
-                  styles.taintBox,
-                  {
-                    backgroundColor: tokens.colors.taintBg,
-                    borderColor: tokens.colors.taintBorder,
-                  },
-                ]}
-              >
-                <Text style={[styles.taintTitle, { color: tokens.colors.taintText }]}>
-                  {t('feed.taintWarningTitle')}
-                </Text>
-                <Text style={[styles.taintBody, { color: tokens.colors.taintText }]}>
-                  {t('feed.taintWarningBody')}
-                </Text>
-              </View>
-            ) : null}
-
-            <View style={styles.cardActions}>
-              <Pressable
-                testID={`feed-approve-${initiative.initiative_id}`}
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={onApprove}
-                style={[
-                  styles.actionPill,
-                  {
-                    backgroundColor: tokens.colors.accent,
-                    opacity: busy ? 0.6 : 1,
-                  },
-                ]}
-              >
-                <Text style={{ color: tokens.colors.accentContrast, fontWeight: '700', fontSize: 13 }}>
-                  {t('feed.approve')}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                testID={`feed-snooze-${initiative.initiative_id}`}
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={onSnooze}
-                style={[styles.actionPill, { backgroundColor: tokens.colors.surfaceSubtle }]}
-              >
-                <Text style={{ color: tokens.colors.textPrimary, fontWeight: '600', fontSize: 13 }}>
-                  {t('feed.snooze')}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                testID={`feed-reject-${initiative.initiative_id}`}
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={onReject}
-                style={[styles.actionPill, { backgroundColor: tokens.colors.surfaceSubtle }]}
-              >
-                <Text style={{ color: tokens.colors.textSecondary, fontWeight: '600', fontSize: 13 }}>
-                  {t('feed.reject')}
-                </Text>
-              </Pressable>
-
-              <Pressable
-                testID={`feed-discuss-${initiative.initiative_id}`}
-                accessibilityRole="button"
-                onPress={onDiscuss}
-                style={[styles.actionPill, { backgroundColor: tokens.colors.accentSoft }]}
-              >
-                <Text style={{ color: tokens.colors.accent, fontWeight: '600', fontSize: 13 }}>
-                  {t('feed.discuss')}
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      </Animated.View>
-    </GestureDetector>
-  );
+function formatShortTime(iso: string | null | undefined, locale: string): string {
+  const dt = parseUtcAwareDate(iso);
+  if (!dt) return '';
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const dd = dt.getDate();
+  const mo = dt.getMonth() + 1;
+  return locale === 'pt-BR' ? `${dd}/${mo} ${hh}:${mm}` : `${mo}/${dd} ${hh}:${mm}`;
 }
 
 export function PulseFeedScreen({
   activePulse,
   initiatives,
   client,
-  userName,
-  currentVersion = '1.0.0',
-  compatibility,
+  currentVersion = '1.0.6',
+  compatibility = null,
+  hideHeader = false,
+  accountScope,
+  instructions = null,
+  instructionsVisibleOverride = false,
+  instructionsEditingOverride = false,
+  loading = false,
+  refreshing = false,
+  errorMessage = null,
+  onRefresh,
+  onClearInstructionsOverride,
+  onSaveInstructions,
+  onDismissInstructions,
   onDecisionCompleted,
   onDiscussInitiative,
   onStarterPrompt,
 }: PulseFeedScreenProps): React.ReactElement {
   const { tokens } = useTheme();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const insets = useSafeAreaInsets();
 
-  const [resolvedIds, setResolvedIds] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [resolvedIds, setResolvedIds] = useState<Record<string, boolean>>({});
   const [selectedInitiative, setSelectedInitiative] = useState<PulseInitiative | null>(null);
-
-  useEffect(() => {
-    if (!selectedInitiative || typeof BackHandler?.addEventListener !== 'function') {
-      return undefined;
-    }
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSelectedInitiative(null);
-      return true;
-    });
-    return () => {
-      sub?.remove?.();
-    };
-  }, [selectedInitiative]);
+  const [localDismissed, setLocalDismissed] = useState<boolean | null>(null);
+  const [localInstructionsText, setLocalInstructionsText] = useState<string | null>(null);
+  const [instructionsSaving, setInstructionsSaving] = useState(false);
+  const [instructionsError, setInstructionsError] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
 
   const visibleInitiatives = useMemo(
-    () => initiatives.filter((item) => !resolvedIds[item.initiative_id]),
+    () =>
+      initiatives.filter(
+        (item) =>
+          !resolvedIds[item.initiative_id] &&
+          item.state !== 'rejected' &&
+          item.state !== 'cancelled',
+      ),
     [initiatives, resolvedIds],
   );
 
-  const greetingText = useMemo(() => {
-    const hour = new Date().getHours();
-    const base =
-      hour < 12
-        ? t('feed.greetingMorning')
-        : hour < 18
-          ? t('feed.greetingAfternoon')
-          : t('feed.greetingEvening');
-    if (userName && userName.trim()) {
-      return t('feed.greetingWithName', { greeting: base, name: userName.trim() });
+  const effectiveInstructions =
+    localInstructionsText ??
+    instructions?.effective_feed_instructions ??
+    activePulse.effective_feed_instructions ??
+    t('feed.defaultInstructions');
+
+  const isDismissed =
+    localDismissed !== null
+      ? localDismissed
+      : Boolean(instructions?.dismissed ?? activePulse.feed_instructions_dismissed);
+
+  const showInstructionsCard = !isDismissed || instructionsVisibleOverride;
+
+  const handleSaveInstructions = useCallback(
+    async (nextText: string): Promise<boolean> => {
+      setInstructionsSaving(true);
+      setInstructionsError(null);
+      try {
+        if (onSaveInstructions) {
+          const ok = await onSaveInstructions(nextText);
+          if (ok) {
+            setLocalInstructionsText(nextText || t('feed.defaultInstructions'));
+            setLocalDismissed(false);
+            onClearInstructionsOverride?.();
+          }
+          return ok;
+        }
+        if (client) {
+          const updated = await client.updateFeedInstructions(activePulse.pulse_id, {
+            feed_instructions: nextText || null,
+            dismissed: false,
+          });
+          setLocalInstructionsText(updated.effective_feed_instructions);
+          setLocalDismissed(updated.dismissed);
+          onClearInstructionsOverride?.();
+          return true;
+        }
+        setLocalInstructionsText(nextText || t('feed.defaultInstructions'));
+        return true;
+      } catch {
+        setInstructionsError(t('feed.instructionsSaveFailed'));
+        return false;
+      } finally {
+        setInstructionsSaving(false);
+      }
+    },
+    [activePulse.pulse_id, client, onClearInstructionsOverride, onSaveInstructions, t],
+  );
+
+  const handleDismissInstructions = useCallback(async () => {
+    const prevDismissed = isDismissed;
+    setLocalDismissed(true);
+    setInstructionsError(null);
+    onClearInstructionsOverride?.();
+    try {
+      if (onDismissInstructions) {
+        await onDismissInstructions();
+      } else if (client) {
+        await client.updateFeedInstructions(activePulse.pulse_id, { dismissed: true });
+      }
+    } catch {
+      // Optimistic rollback on failure
+      setLocalDismissed(prevDismissed);
+      setInstructionsError(t('feed.instructionsSaveFailed'));
     }
-    return base;
-  }, [t, userName]);
+  }, [activePulse.pulse_id, client, isDismissed, onClearInstructionsOverride, onDismissInstructions, t]);
 
   const handleDecision = async (
     initiative: PulseInitiative,
@@ -291,6 +245,7 @@ export function PulseFeedScreen({
   ) => {
     if (busyId === initiative.initiative_id) return;
     setBusyId(initiative.initiative_id);
+    setActionToast(null);
     try {
       if (client) {
         await client.decideInitiative(initiative.initiative_id, {
@@ -309,6 +264,13 @@ export function PulseFeedScreen({
         setSelectedInitiative(null);
       }
       onDecisionCompleted?.(initiative.initiative_id, decision);
+    } catch (error) {
+      if (error instanceof OrinApiError && error.status === 409) {
+        setActionToast(t('feed.alreadyUpdated'));
+        onRefresh?.();
+      } else {
+        setActionToast(t('feed.actionFailed'));
+      }
     } finally {
       setBusyId(null);
     }
@@ -320,7 +282,7 @@ export function PulseFeedScreen({
     t('feed.starterPrompt3'),
   ];
 
-  const selectedBranch = selectedInitiative ? extractWorktreeBranch(selectedInitiative) : null;
+  const listBottomPadding = DOCK_HEIGHT + Math.max(insets.bottom, 12) + 28;
 
   return (
     <View style={[styles.screen, { backgroundColor: tokens.colors.background }]}>
@@ -328,210 +290,367 @@ export function PulseFeedScreen({
         testID="pulse-feed-list"
         data={visibleInitiatives}
         keyExtractor={(item) => item.initiative_id}
+        initialNumToRender={12}
+        maxToRenderPerBatch={10}
+        windowSize={7}
+        removeClippedSubviews={Platform.OS === 'android'}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
         contentContainerStyle={[
           styles.listContent,
           {
-            paddingTop: Math.max(insets.top + 14, 24),
+            paddingTop: hideHeader ? 12 : Math.max(insets.top + 14, 24),
+            paddingBottom: listBottomPadding,
           },
         ]}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
-            <View style={styles.heroRow}>
-              <PulseAvatarSkia
-                family={activePulse.mascot_family}
-                preset={activePulse.mascot_preset}
-                mascotConfig={activePulse.mascot_config}
-                state={visibleInitiatives.length > 0 ? 'needs_approval' : 'idle'}
-                size={72}
-                name={activePulse.display_name}
-              />
-              <View style={styles.heroText}>
-                <Text
-                  testID="feed-greeting"
-                  style={[
-                    styles.greetingTitle,
-                    { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.xl },
-                  ]}
-                >
-                  {greetingText}
-                </Text>
-                <Text
-                  style={[
-                    styles.greetingSub,
-                    { color: tokens.colors.textSecondary, fontSize: tokens.typography.size.sm },
-                  ]}
-                >
-                  {t('feed.subtitle')}
-                </Text>
-              </View>
-            </View>
+            <Text
+              testID="feed-screen-title"
+              maxFontSizeMultiplier={1.4}
+              style={[
+                styles.screenTitle,
+                { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.xxl },
+              ]}
+            >
+              {t('feed.museTitle')}
+            </Text>
 
             <UpdateBannerCard currentVersion={currentVersion} compatibility={compatibility} />
-          </View>
-        }
-        renderItem={({ item }) => (
-          <SwipeableInitiativeCard
-            initiative={item}
-            busy={busyId === item.initiative_id}
-            onApprove={() => void handleDecision(item, 'approve')}
-            onSnooze={() => void handleDecision(item, 'snooze')}
-            onReject={() => void handleDecision(item, 'reject')}
-            onDiscuss={() => onDiscussInitiative(item)}
-            onOpenDetail={() => setSelectedInitiative(item)}
-          />
-        )}
-        ListEmptyComponent={
-          <View testID="feed-empty-state" style={styles.emptyContent}>
-            <PulseAvatarSkia
-              family={activePulse.mascot_family}
-              preset={activePulse.mascot_preset}
-              mascotConfig={activePulse.mascot_config}
-              state="idle"
-              size={72}
-              name={activePulse.display_name}
-            />
-            <Text
-              style={[
-                styles.emptyTitle,
-                { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.lg },
-              ]}
-            >
-              {t('feed.emptyTitle')}
-            </Text>
-            <Text
-              style={[
-                styles.emptySubtitle,
-                { color: tokens.colors.textSecondary, fontSize: tokens.typography.size.sm },
-              ]}
-            >
-              {t('feed.emptySubtitle')}
-            </Text>
-            <View style={styles.starterStack}>
-              {starterPrompts.map((prompt, index) => (
-                <Pressable
-                  key={prompt}
-                  testID={`feed-starter-prompt-${index}`}
-                  accessibilityRole="button"
-                  onPress={() => onStarterPrompt(prompt)}
-                  style={[
-                    styles.starterChip,
-                    {
-                      backgroundColor: tokens.colors.glassTint,
-                      borderColor: tokens.colors.glassBorder,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: tokens.colors.textPrimary, fontSize: 14, fontWeight: '500' }}>
-                    {prompt}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        }
-      />
 
-      {/* Detail Overlay — in-tree View instead of native Android Modal to avoid Fabric/Skia surface deadlock */}
-      {selectedInitiative ? (
-        <View style={styles.modalOverlay} testID="feed-detail-overlay">
-          <Pressable
-            style={StyleSheet.absoluteFillObject}
-            onPress={() => setSelectedInitiative(null)}
-            accessibilityRole="button"
-            accessibilityLabel={t('common.close')}
-          />
-          <LiquidGlassCard
-              testID="feed-detail-modal"
-              radius={tokens.radii.sheet}
-              useShader={false}
-              elevated
-              style={styles.detailModalCard}
-              contentStyle={styles.detailModalContent}
-            >
-              <ScrollView>
-                <View style={styles.modalHeaderRow}>
-                  <Text
-                    style={[
-                      styles.modalTitle,
-                      { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.lg },
-                    ]}
+            {showInstructionsCard ? (
+              <FeedInstructionsCard
+                instructionsText={effectiveInstructions}
+                saving={instructionsSaving}
+                errorMessage={instructionsError}
+                initialEditing={instructionsEditingOverride}
+                onSave={handleSaveInstructions}
+                onDismiss={handleDismissInstructions}
+              />
+            ) : null}
+
+            {errorMessage ? (
+              <View
+                testID="feed-error-banner"
+                style={[
+                  styles.errorBanner,
+                  {
+                    backgroundColor: tokens.colors.surface,
+                    borderColor: tokens.colors.danger,
+                  },
+                ]}
+              >
+                <Text style={[styles.errorText, { color: tokens.colors.danger }]}>
+                  {errorMessage}
+                </Text>
+                {onRefresh ? (
+                  <Pressable
+                    testID="feed-retry-button"
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.retry')}
+                    onPress={onRefresh}
+                    style={styles.retryBtn}
                   >
-                    {selectedInitiative.title}
-                  </Text>
-                  <Pressable onPress={() => setSelectedInitiative(null)}>
-                    <Text style={{ color: tokens.colors.textSecondary, fontWeight: '600' }}>
-                      {t('common.close')}
+                    <Text style={[styles.retryText, { color: tokens.colors.accent }]}>
+                      {t('common.retry')}
                     </Text>
                   </Pressable>
+                ) : null}
+              </View>
+            ) : null}
+
+            {actionToast ? (
+              <Text
+                testID="feed-action-toast"
+                style={[styles.toastText, { color: tokens.colors.textSecondary }]}
+              >
+                {actionToast}
+              </Text>
+            ) : null}
+          </View>
+        }
+        renderItem={({ item }) => {
+          const iconName = resolveSemanticIcon(item);
+          const previews = extractInitiativePreviews(item);
+          const timestampLabel = formatShortTime(item.updated_at ?? item.created_at, locale);
+          const isBusy = busyId === item.initiative_id;
+          const needsDecision =
+            item.state === 'awaiting_approval' || item.state === 'ready';
+
+          return (
+            <Pressable
+              testID={`feed-card-${item.initiative_id}`}
+              accessibilityRole="button"
+              accessibilityLabel={item.title}
+              onPress={() => setSelectedInitiative(item)}
+              style={[
+                styles.editorialRow,
+                {
+                  borderBottomColor: tokens.colors.divider,
+                },
+              ]}
+            >
+              <View style={styles.rowHeader}>
+                <View
+                  style={[
+                    styles.iconBadge,
+                    { backgroundColor: tokens.colors.surfaceSubtle },
+                  ]}
+                >
+                  <PulseIcon name={iconName} size={17} color={tokens.colors.accent} />
                 </View>
 
-                {selectedBranch ? (
-                  <View
-                    style={[
-                      styles.branchPill,
-                      { backgroundColor: tokens.colors.accentSoft, alignSelf: 'flex-start', marginBottom: 10 },
-                    ]}
-                  >
-                    <Text style={{ color: tokens.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                      {t('feed.worktreeBranch', { branch: selectedBranch })}
+                <View style={styles.rowTextCol}>
+                  <View style={styles.titleLine}>
+                    <Text
+                      maxFontSizeMultiplier={1.4}
+                      style={[
+                        styles.itemTitle,
+                        { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.md },
+                      ]}
+                    >
+                      {item.title}
                     </Text>
+                    {timestampLabel ? (
+                      <Text
+                        style={[
+                          styles.timeText,
+                          { color: tokens.colors.textMuted, fontSize: tokens.typography.size.xs },
+                        ]}
+                      >
+                        {timestampLabel}
+                      </Text>
+                    ) : null}
                   </View>
-                ) : null}
 
-                {selectedInitiative.tainted ? (
-                  <View
+                  {item.tainted ? (
+                    <View
+                      testID={`feed-taint-warning-${item.initiative_id}`}
+                      style={[
+                        styles.taintPill,
+                        {
+                          backgroundColor: tokens.colors.taintBg,
+                          borderColor: tokens.colors.taintBorder,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.taintText, { color: tokens.colors.taintText }]}>
+                        {t('feed.taintWarning')}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <View style={styles.summaryWrap}>
+                    <MarkdownText
+                      content={item.summary_markdown}
+                      textColor={tokens.colors.textSecondary}
+                      fontSize={tokens.typography.size.sm}
+                      lineHeight={21}
+                    />
+                  </View>
+
+                  {previews.map((preview, idx) => (
+                    <LinkPreviewCard
+                      key={`${item.initiative_id}-lp-${idx}`}
+                      item={preview}
+                      client={client}
+                      pulseId={activePulse.pulse_id}
+                      accountScope={accountScope}
+                    />
+                  ))}
+
+                  <View style={styles.quickActionsRow}>
+                    {needsDecision ? (
+                      <Pressable
+                        testID={`feed-approve-${item.initiative_id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('feed.approve')}
+                        disabled={isBusy}
+                        onPress={() => void handleDecision(item, 'approve')}
+                        style={[
+                          styles.quickActionPill,
+                          { backgroundColor: tokens.colors.accentSoft },
+                        ]}
+                      >
+                        <Text style={[styles.quickActionText, { color: tokens.colors.accent }]}>
+                          {t('feed.approve')}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      testID={`feed-discuss-${item.initiative_id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('feed.discuss')}
+                      disabled={isBusy}
+                      onPress={() => onDiscussInitiative(item)}
+                      style={[
+                        styles.quickActionPill,
+                        { backgroundColor: tokens.colors.surfaceSubtle },
+                      ]}
+                    >
+                      <Text style={[styles.quickActionText, { color: tokens.colors.textPrimary }]}>
+                        {t('feed.discuss')}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      testID={`feed-reject-${item.initiative_id}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('feed.dismiss')}
+                      disabled={isBusy}
+                      onPress={() => void handleDecision(item, 'reject')}
+                      style={styles.dismissTextBtn}
+                    >
+                      <Text style={[styles.quickActionText, { color: tokens.colors.textMuted }]}>
+                        {t('feed.dismiss')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            </Pressable>
+          );
+        }}
+        ListEmptyComponent={
+          loading ? (
+            <View testID="feed-loading" style={styles.emptyContent}>
+              <ActivityIndicator size="small" color={tokens.colors.accent} />
+              <Text style={{ color: tokens.colors.textSecondary, fontSize: 14 }}>
+                {t('common.loading')}
+              </Text>
+            </View>
+          ) : (
+            <View testID="feed-empty-state" style={styles.emptyContent}>
+              <View style={[styles.emptyIconCircle, { backgroundColor: tokens.colors.surface }]}>
+                <PulseIcon name="feed" size={26} color={tokens.colors.accent} />
+              </View>
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={[
+                  styles.emptyTitle,
+                  { color: tokens.colors.textPrimary, fontSize: tokens.typography.size.lg },
+                ]}
+              >
+                {t('feed.emptyTitle')}
+              </Text>
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={[
+                  styles.emptySubtitle,
+                  { color: tokens.colors.textSecondary, fontSize: tokens.typography.size.sm },
+                ]}
+              >
+                {t('feed.emptySubtitle')}
+              </Text>
+              {onRefresh ? (
+                <Pressable
+                  testID="feed-empty-refresh"
+                  accessibilityRole="button"
+                  onPress={onRefresh}
+                  style={[styles.emptyCta, { backgroundColor: tokens.colors.accentSoft }]}
+                >
+                  <Text style={[styles.emptyCtaText, { color: tokens.colors.accent }]}>
+                    {t('feed.refreshNow')}
+                  </Text>
+                </Pressable>
+              ) : null}
+
+              <View style={styles.starterList}>
+                {starterPrompts.map((prompt, idx) => (
+                  <Pressable
+                    key={idx}
+                    testID={`feed-starter-prompt-${idx}`}
+                    accessibilityRole="button"
+                    onPress={() => onStarterPrompt(prompt)}
                     style={[
-                      styles.taintBox,
+                      styles.starterChip,
                       {
-                        backgroundColor: tokens.colors.taintBg,
-                        borderColor: tokens.colors.taintBorder,
-                        marginBottom: 12,
+                        backgroundColor: tokens.colors.surface,
+                        borderColor: tokens.colors.glassBorder,
                       },
                     ]}
                   >
-                    <Text style={[styles.taintTitle, { color: tokens.colors.taintText }]}>
-                      {t('feed.taintWarningTitle')}
+                    <Text
+                      style={{
+                        color: tokens.colors.textPrimary,
+                        fontSize: tokens.typography.size.sm,
+                      }}
+                    >
+                      {prompt}
                     </Text>
-                    <Text style={[styles.taintBody, { color: tokens.colors.taintText }]}>
-                      {t('feed.taintWarningBody')}
-                    </Text>
-                  </View>
-                ) : null}
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          )
+        }
+      />
 
-                <Text style={{ color: tokens.colors.textMuted, fontSize: 12, fontWeight: '600', marginBottom: 6 }}>
-                  {t('feed.evidenceTitle')}
-                </Text>
-                <Text
-                  style={{
-                    color: tokens.colors.textSecondary,
-                    fontSize: tokens.typography.size.sm,
-                    lineHeight: 22,
-                  }}
-                >
-                  {selectedInitiative.summary_markdown}
-                </Text>
-              </ScrollView>
-
+      {/* Detail In-Tree Sheet */}
+      <InTreeSheetOverlay
+        visible={Boolean(selectedInitiative)}
+        onClose={() => setSelectedInitiative(null)}
+        closeLabel={t('common.close')}
+        testID="feed-detail-sheet"
+      >
+        {selectedInitiative ? (
+          <View
+            style={[
+              styles.detailSheet,
+              {
+                backgroundColor: tokens.colors.backgroundElevated,
+                borderTopColor: tokens.colors.glassBorder,
+                paddingBottom: Math.max(insets.bottom, 18),
+              },
+            ]}
+          >
+            <View style={styles.detailHandleRow}>
+              <View style={[styles.detailHandle, { backgroundColor: tokens.colors.divider }]} />
+            </View>
+            <ScrollView style={styles.detailScroll} contentContainerStyle={styles.detailBody}>
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={[styles.detailTitle, { color: tokens.colors.textPrimary }]}
+              >
+                {selectedInitiative.title}
+              </Text>
+              <MarkdownText
+                content={selectedInitiative.summary_markdown}
+                textColor={tokens.colors.textSecondary}
+                fontSize={tokens.typography.size.md}
+                lineHeight={22}
+              />
+            </ScrollView>
+            <View style={[styles.detailFooter, { borderTopColor: tokens.colors.divider }]}>
               <Pressable
-                testID="feed-modal-discuss"
+                testID="feed-detail-discuss"
                 accessibilityRole="button"
                 onPress={() => {
                   const target = selectedInitiative;
                   setSelectedInitiative(null);
                   onDiscussInitiative(target);
                 }}
-                style={[
-                  styles.discussModalButton,
-                  { backgroundColor: tokens.colors.accent, borderRadius: tokens.radii.pill },
-                ]}
+                style={[styles.detailPrimaryBtn, { backgroundColor: tokens.colors.accent }]}
               >
-                <Text style={{ color: tokens.colors.accentContrast, fontWeight: '700', fontSize: 15 }}>
-                  {t('feed.discussWithPulse')}
+                <Text style={[styles.detailBtnText, { color: tokens.colors.accentContrast }]}>
+                  {t('feed.discuss')}
                 </Text>
               </Pressable>
-            </LiquidGlassCard>
-        </View>
-      ) : null}
+              <Pressable
+                testID="feed-detail-dismiss"
+                accessibilityRole="button"
+                onPress={() => void handleDecision(selectedInitiative, 'reject')}
+                style={[styles.detailSecondaryBtn, { borderColor: tokens.colors.glassBorder }]}
+              >
+                <Text style={[styles.detailBtnText, { color: tokens.colors.textSecondary }]}>
+                  {t('feed.dismiss')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+      </InTreeSheetOverlay>
     </View>
   );
 }
@@ -542,86 +661,131 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: 18,
-    paddingBottom: 24,
   },
   headerBlock: {
-    marginBottom: 12,
+    marginBottom: 6,
   },
-  heroRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    marginBottom: 16,
-  },
-  heroText: {
-    flex: 1,
-    gap: 4,
-  },
-  greetingTitle: {
+  screenTitle: {
     fontWeight: '700',
+    letterSpacing: -0.4,
+    marginBottom: 14,
   },
-  greetingSub: {
-    lineHeight: 19,
-  },
-  cardMotionWrap: {
-    marginBottom: 4,
-  },
-  cardContent: {
-    paddingVertical: 14,
-    paddingHorizontal: 2,
-    gap: 8,
-  },
-  cardHeaderRow: {
+  errorBanner: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 10,
   },
-  pulseLabel: {
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
+  errorText: {
+    flex: 1,
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '600',
   },
-  branchPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
+  retryBtn: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 6,
   },
-  cardTitle: {
-    fontWeight: '700',
-  },
-  cardSummary: {
-    lineHeight: 20,
-  },
-  taintBox: {
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 12,
-    gap: 4,
-  },
-  taintTitle: {
+  retryText: {
     fontSize: 13,
     fontWeight: '700',
   },
-  taintBody: {
+  toastText: {
     fontSize: 12,
-    lineHeight: 17,
+    marginBottom: 10,
   },
-  cardActions: {
+  editorialRow: {
+    paddingVertical: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  rowHeader: {
     flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  iconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  rowTextCol: {
+    flex: 1,
+    flexShrink: 1,
+    gap: 6,
+  },
+  titleLine: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  itemTitle: {
+    flex: 1,
+    flexShrink: 1,
+    fontWeight: '700',
+    lineHeight: 21,
+  },
+  timeText: {
+    fontWeight: '500',
+    marginTop: 2,
+  },
+  taintPill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  taintText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  summaryWrap: {
+    marginTop: 2,
+  },
+  quickActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 4,
+    marginTop: 6,
   },
-  actionPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+  quickActionPill: {
+    minHeight: 34,
+    paddingHorizontal: 12,
     borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dismissTextBtn: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    justifyContent: 'center',
+  },
+  quickActionText: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   emptyContent: {
-    padding: 24,
     alignItems: 'center',
+    paddingVertical: 32,
     gap: 10,
+  },
+  emptyIconCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   emptyTitle: {
     fontWeight: '700',
@@ -630,47 +794,84 @@ const styles = StyleSheet.create({
   emptySubtitle: {
     textAlign: 'center',
     lineHeight: 20,
+    maxWidth: 300,
   },
-  starterStack: {
+  emptyCta: {
+    minHeight: 40,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  emptyCtaText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  starterList: {
     width: '100%',
     gap: 8,
-    marginTop: 8,
+    marginTop: 12,
   },
   starterChip: {
     paddingHorizontal: 14,
     paddingVertical: 12,
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  modalOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 80,
-    elevation: 28,
-    backgroundColor: 'rgba(0, 0, 0, 0.56)',
-    justifyContent: 'flex-end',
-    padding: 14,
+  detailSheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    maxHeight: '78%',
   },
-  detailModalCard: {
-    maxHeight: '80%',
-  },
-  detailModalContent: {
-    padding: 20,
-    gap: 14,
-  },
-  modalHeaderRow: {
-    flexDirection: 'row',
+  detailHandleRow: {
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 10,
+    paddingTop: 10,
+    paddingBottom: 6,
   },
-  modalTitle: {
+  detailHandle: {
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+  },
+  detailScroll: {
+    maxHeight: 380,
+  },
+  detailBody: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  detailTitle: {
+    fontSize: 18,
     fontWeight: '700',
-    flex: 1,
+    lineHeight: 24,
   },
-  discussModalButton: {
-    height: 48,
+  detailFooter: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  detailPrimaryBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  detailSecondaryBtn: {
+    minHeight: 44,
+    paddingHorizontal: 18,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

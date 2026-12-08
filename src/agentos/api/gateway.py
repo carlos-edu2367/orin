@@ -4256,6 +4256,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_preview_proxy_routes(app, services, principal_for)
     from .pulse_routes import register_pulse_routes
     register_pulse_routes(app, services, principal_for)
+    from .pulse_library_routes import register_pulse_library_routes
+    register_pulse_library_routes(app, services, principal_for)
     from .friend_routes import register_friend_routes
     register_friend_routes(app, services, principal_for)
     from .friend_delivery_routes import register_friend_delivery_routes

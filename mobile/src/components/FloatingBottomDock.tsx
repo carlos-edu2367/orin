@@ -1,79 +1,64 @@
-import React, { useEffect } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import Animated, {
-  Easing,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withSequence,
-  withSpring,
-  withTiming,
-} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useI18n } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
 import { LiquidGlassCard } from './LiquidGlassCard';
+import { PulseIcon, type PulseIconName } from './PulseIcon';
 
-export type MobileTabId = 'feed' | 'chat' | 'hub';
+export type MobileTabId = 'chat' | 'feed' | 'ideas' | 'goals' | 'files';
+
+export const DOCK_HEIGHT = 56;
 
 export interface FloatingBottomDockProps {
   readonly activeTab: MobileTabId;
   readonly onSelectTab: (tab: MobileTabId) => void;
+  readonly feedPendingCount?: number;
+  readonly ideasPendingCount?: number;
   readonly pendingCount?: number;
   readonly voiceActive?: boolean;
+  readonly hidden?: boolean;
 }
+
+const TAB_ITEMS: readonly { readonly id: MobileTabId; readonly icon: PulseIconName }[] = [
+  { id: 'chat', icon: 'chat' },
+  { id: 'feed', icon: 'feed' },
+  { id: 'ideas', icon: 'ideas' },
+  { id: 'goals', icon: 'goals' },
+  { id: 'files', icon: 'files' },
+];
 
 export function FloatingBottomDock({
   activeTab,
   onSelectTab,
+  feedPendingCount = 0,
+  ideasPendingCount = 0,
   pendingCount = 0,
   voiceActive = false,
-}: FloatingBottomDockProps): React.ReactElement {
+  hidden = false,
+}: FloatingBottomDockProps): React.ReactElement | null {
   const { tokens } = useTheme();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+
+  if (hidden) {
+    return null;
+  }
+
+  const effectiveIdeasBadge = ideasPendingCount > 0 ? ideasPendingCount : pendingCount;
 
   const handlePress = (tab: MobileTabId) => {
     void Haptics.selectionAsync().catch(() => undefined);
     onSelectTab(tab);
   };
 
-  const isChatHighlighted = activeTab === 'chat' || voiceActive;
-  const pulseBeacon = useSharedValue(1);
-  const pillScale = useSharedValue(1);
-
-  useEffect(() => {
-    if (isChatHighlighted) {
-      pulseBeacon.value = withRepeat(
-        withSequence(
-          withTiming(1.3, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
-          withTiming(0.88, { duration: 1100, easing: Easing.inOut(Easing.ease) }),
-        ),
-        -1,
-        true,
-      );
-      pillScale.value = withSpring(1.02);
-    } else {
-      pulseBeacon.value = withTiming(1, { duration: 240 });
-      pillScale.value = withSpring(1);
-    }
-  }, [isChatHighlighted, pillScale, pulseBeacon]);
-
-  const animatedBeaconStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pulseBeacon.value }],
-  }));
-
-  const animatedPillStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: pillScale.value }],
-  }));
-
   return (
     <View
       style={[
         styles.outer,
         {
-          paddingBottom: Math.max(insets.bottom, tokens.spacing.sm),
+          paddingBottom: Math.max(insets.bottom, 12),
         },
       ]}
       pointerEvents="box-none"
@@ -85,131 +70,45 @@ export function FloatingBottomDock({
         style={styles.dockShell}
         contentStyle={styles.dockContent}
       >
-        {/* Left: Home / Feed */}
-        <Pressable
-          testID="tab-feed"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: activeTab === 'feed' }}
-          accessibilityLabel={t('dock.feed')}
-          onPress={() => handlePress('feed')}
-          style={[
-            styles.iconButton,
-            activeTab === 'feed' ? { backgroundColor: tokens.colors.accentSoft } : null,
-          ]}
-        >
-          <View style={styles.homeGlyph}>
-            <View
+        {TAB_ITEMS.map((item) => {
+          const isSelected = activeTab === item.id || (item.id === 'chat' && voiceActive);
+          const showDot =
+            (item.id === 'ideas' && effectiveIdeasBadge > 0) ||
+            (item.id === 'feed' && feedPendingCount > 0);
+          return (
+            <Pressable
+              key={item.id}
+              testID={`tab-${item.id}`}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isSelected }}
+              accessibilityLabel={t(`dock.${item.id}`)}
+              onPress={() => handlePress(item.id)}
               style={[
-                styles.homeRoof,
-                {
-                  borderColor:
-                    activeTab === 'feed' ? tokens.colors.accent : tokens.colors.textSecondary,
-                },
+                styles.tabButton,
+                isSelected ? { backgroundColor: tokens.colors.accentSoft } : null,
               ]}
-            />
-            <View
-              style={[
-                styles.homeBase,
-                {
-                  borderColor:
-                    activeTab === 'feed' ? tokens.colors.accent : tokens.colors.textSecondary,
-                },
-              ]}
-            />
-          </View>
-          {pendingCount > 0 ? (
-            <View
-              testID="tab-feed-badge"
-              style={[styles.badge, { backgroundColor: tokens.colors.accent }]}
             >
-              <Text style={[styles.badgeText, { color: tokens.colors.accentContrast }]}>
-                {pendingCount > 99 ? '99+' : String(pendingCount)}
-              </Text>
-            </View>
-          ) : null}
-        </Pressable>
-
-        {/* Center: Active Pulse pill */}
-        <Animated.View style={animatedPillStyle}>
-        <Pressable
-          testID="tab-chat"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: isChatHighlighted }}
-          accessibilityLabel={t('dock.chat')}
-          onPress={() => handlePress('chat')}
-          style={[
-            styles.centerPill,
-            {
-              backgroundColor: isChatHighlighted
-                ? tokens.colors.accent
-                : tokens.colors.surfaceSubtle,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.pulseDotOuter,
-              {
-                borderColor: isChatHighlighted
-                  ? tokens.colors.accentContrast
-                  : tokens.colors.textSecondary,
-              },
-            ]}
-          >
-            <Animated.View
-              style={[
-                styles.pulseDotInner,
-                {
-                  backgroundColor: isChatHighlighted
-                    ? tokens.colors.accentContrast
-                    : tokens.colors.textSecondary,
-                },
-                animatedBeaconStyle,
-              ]}
-            />
-          </View>
-          <Text
-            style={[
-              styles.centerLabel,
-              {
-                color: isChatHighlighted
-                  ? tokens.colors.accentContrast
-                  : tokens.colors.textSecondary,
-              },
-            ]}
-          >
-            {t('dock.chat')}
-          </Text>
-        </Pressable>
-        </Animated.View>
-
-        {/* Right: Grid / Hub */}
-        <Pressable
-          testID="tab-hub"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: activeTab === 'hub' }}
-          accessibilityLabel={t('dock.hub')}
-          onPress={() => handlePress('hub')}
-          style={[
-            styles.iconButton,
-            activeTab === 'hub' ? { backgroundColor: tokens.colors.accentSoft } : null,
-          ]}
-        >
-          <View style={styles.gridGlyph}>
-            {[0, 1, 2, 3].map((idx) => (
-              <View
-                key={idx}
-                style={[
-                  styles.gridDot,
-                  {
-                    backgroundColor:
-                      activeTab === 'hub' ? tokens.colors.accent : tokens.colors.textSecondary,
-                  },
-                ]}
+              <PulseIcon
+                name={item.icon}
+                size={21}
+                color={isSelected ? tokens.colors.accent : tokens.colors.textSecondary}
+                strokeWidth={isSelected ? 2.1 : 1.75}
               />
-            ))}
-          </View>
-        </Pressable>
+              {showDot ? (
+                <View
+                  testID={`tab-${item.id}-badge`}
+                  style={[
+                    styles.dotBadge,
+                    {
+                      backgroundColor: tokens.colors.accent,
+                      borderColor: tokens.colors.surface,
+                    },
+                  ]}
+                />
+              ) : null}
+            </Pressable>
+          );
+        })}
       </LiquidGlassCard>
     </View>
   );
@@ -217,105 +116,41 @@ export function FloatingBottomDock({
 
 const styles = StyleSheet.create({
   outer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    paddingTop: 8,
+    paddingHorizontal: 18,
+    zIndex: 20,
   },
   dockShell: {
-    minWidth: 236,
+    width: '100%',
+    maxWidth: 368,
+    minHeight: DOCK_HEIGHT,
   },
   dockContent: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 10,
-    paddingVertical: 7,
-    gap: 10,
+    paddingVertical: 6,
   },
-  iconButton: {
-    width: 44,
+  tabButton: {
+    minWidth: 48,
+    minHeight: 44,
     height: 44,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    position: 'relative',
   },
-  homeGlyph: {
-    width: 18,
-    height: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  homeRoof: {
-    width: 12,
-    height: 12,
-    borderTopWidth: 2,
-    borderLeftWidth: 2,
-    transform: [{ rotate: '45deg' }, { translateY: 3 }],
-  },
-  homeBase: {
-    width: 13,
-    height: 8,
-    borderLeftWidth: 2,
-    borderRightWidth: 2,
-    borderBottomWidth: 2,
-    borderBottomLeftRadius: 2,
-    borderBottomRightRadius: 2,
-    marginTop: -4,
-  },
-  badge: {
+  dotBadge: {
     position: 'absolute',
-    top: 4,
-    right: 2,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  badgeText: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  centerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    height: 42,
-    paddingHorizontal: 18,
-    borderRadius: 999,
-    gap: 8,
-  },
-  pulseDotOuter: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    borderWidth: 1.8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pulseDotInner: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  centerLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  gridGlyph: {
-    width: 16,
-    height: 16,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    alignContent: 'space-between',
-  },
-  gridDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 2,
+    top: 8,
+    right: 10,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.5,
   },
 });

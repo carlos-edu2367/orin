@@ -624,6 +624,7 @@ conversation_messages = Table(
     Column("conversation_id", String(255), nullable=False), Column("turn_id", String(255), nullable=True),
     Column("user_id", String(255), nullable=False), Column("role", String(16), nullable=False), Column("content", String(16000), nullable=False),
     Column("sequence", Integer, nullable=False), Column("status", String(32), nullable=False), Column("retryable", Boolean, nullable=False, server_default="false"),
+    Column("metadata_json", Text(), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("conversation_id", "sequence", name="uq_conversation_message_sequence"),
     CheckConstraint("role IN ('user', 'assistant')", name="ck_conversation_message_role"),
@@ -1890,6 +1891,8 @@ pulse_instances = Table(
     Column("check_interval_minutes", Integer, nullable=False, server_default="15"),
     Column("deep_reflect_hours", Integer, nullable=False, server_default="6"),
     Column("quiet_hours_json", Text, nullable=True),
+    Column("feed_instructions", Text, nullable=True),
+    Column("feed_instructions_dismissed", Boolean, nullable=False, server_default=false()),
     Column("primary_conversation_id", String(255), nullable=True),
     Column("cycle_lease_owner", String(64), nullable=True),
     Column("cycle_lease_until", DateTime(timezone=True), nullable=True),
@@ -1952,6 +1955,14 @@ pulse_objectives = Table(
     Column("freshness_score", Float, nullable=False, server_default="1.0"),
     Column("last_signal_at", DateTime(timezone=True), nullable=True),
     Column("target_date", DateTime(timezone=True), nullable=True),
+    Column("category", String(32), nullable=False, server_default="custom"),
+    Column("cadence_minutes", Integer, nullable=True),
+    Column("last_checked_at", DateTime(timezone=True), nullable=True),
+    Column("next_check_at", DateTime(timezone=True), nullable=True),
+    Column("last_check_summary", String(500), nullable=True),
+    Column("last_check_status", String(24), nullable=True),
+    Column("last_check_evidence_json", Text, nullable=False, server_default="[]"),
+    Column("tracking_config_json", Text, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(
@@ -1980,12 +1991,31 @@ pulse_objectives = Table(
         "autonomy_override IS NULL OR (autonomy_override >= 0 AND autonomy_override <= 4)",
         name="ck_pulse_objectives_autonomy_override",
     ),
+    CheckConstraint(
+        "category IN ('health', 'relationships', 'finance', 'career', 'interests', 'productivity', 'custom')",
+        name="ck_pulse_objectives_category",
+    ),
+    CheckConstraint(
+        "cadence_minutes IS NULL OR (cadence_minutes >= 15 AND cadence_minutes <= 43200)",
+        name="ck_pulse_objectives_cadence",
+    ),
+    CheckConstraint(
+        "last_check_status IS NULL OR last_check_status IN "
+        "('success', 'partial', 'failed', 'unsupported', 'needs_execution')",
+        name="ck_pulse_objectives_check_status",
+    ),
 )
 Index(
     "ix_pulse_objectives_user_pulse_status",
     pulse_objectives.c.user_id,
     pulse_objectives.c.pulse_id,
     pulse_objectives.c.status,
+)
+Index(
+    "ix_pulse_objectives_due_check",
+    pulse_objectives.c.user_id,
+    pulse_objectives.c.status,
+    pulse_objectives.c.next_check_at,
 )
 
 pulse_initiatives = Table(
@@ -2012,6 +2042,7 @@ pulse_initiatives = Table(
     Column("tokens_spent", Integer, nullable=False, server_default="0"),
     Column("tainted", Boolean, nullable=False, server_default=false()),
     Column("actions_schema_json", Text, nullable=False, server_default="[]"),
+    Column("metadata_json", Text, nullable=False, server_default="{}"),
     Column("resolved_via", String(24), nullable=True),
     Column("resolved_at", DateTime(timezone=True), nullable=True),
     Column("snoozed_until", DateTime(timezone=True), nullable=True),
@@ -2025,7 +2056,7 @@ pulse_initiatives = Table(
     ),
     CheckConstraint(
         "kind IN ('discovery', 'proposal', 'investigation', 'code_preparation', "
-        "'blocked_followup', 'objective_suggestion', 'daily_digest')",
+        "'blocked_followup', 'objective_suggestion', 'daily_digest', 'feed_item')",
         name="ck_pulse_initiatives_kind",
     ),
     CheckConstraint(
@@ -2251,6 +2282,56 @@ Index(
     user_presence_heartbeats.c.last_seen_at,
 )
 
+pulse_action_resolutions = Table(
+    "pulse_action_resolutions",
+    metadata,
+    Column("resolution_id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("pulse_id", String(64), nullable=False),
+    Column("message_id", String(255), nullable=False),
+    Column("group_id", String(64), nullable=False),
+    Column("option_id", String(64), nullable=False),
+    Column("lease_token", Text, nullable=False),
+    Column("attempt_count", Integer, nullable=False, server_default="1"),
+    Column("state_version", Integer, nullable=False, server_default="1"),
+    Column("status", String(24), nullable=False),
+    Column("execution_status", String(24), nullable=True),
+    Column("result_json", Text, nullable=True),
+    Column("error_message", String(500), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["pulse_id"],
+        ["pulse_instances.pulse_id"],
+        name="fk_pulse_action_resolutions_pulse_id",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint(
+        "message_id",
+        "group_id",
+        name="uq_pulse_action_resolutions_msg_group",
+    ),
+    CheckConstraint(
+        "status IN ('processing', 'dispatch_pending', 'completed', 'failed')",
+        name="ck_pulse_action_resolutions_status",
+    ),
+    CheckConstraint(
+        "execution_status IS NULL OR execution_status IN ('approved', 'queued', 'running', 'failed')",
+        name="ck_pulse_action_resolutions_exec_status",
+    ),
+)
+Index(
+    "ix_pulse_action_resolutions_user_pulse",
+    pulse_action_resolutions.c.user_id,
+    pulse_action_resolutions.c.pulse_id,
+    pulse_action_resolutions.c.created_at,
+)
+Index(
+    "ix_pulse_action_resolutions_dispatch_pending",
+    pulse_action_resolutions.c.status,
+    pulse_action_resolutions.c.updated_at,
+)
+
 
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
@@ -2340,5 +2421,6 @@ __all__ = [
     "discord_pulse_routes",
     "pulse_notification_deliveries",
     "user_presence_heartbeats",
+    "pulse_action_resolutions",
     "create_engine_for_tests",
 ]

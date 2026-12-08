@@ -603,6 +603,27 @@ class ChatWorker:
         if effective_segments is not None and _callable_accepts_kwarg(self.store.finish, "segments"):
             kwargs["segments"] = effective_segments
         self.store.finish(turn, **kwargs)
+        # P1-3: Close out Pulse-orchestrated turns (including external objective check runs).
+        if str(turn.get("initiator_kind") or "").strip().lower() == "pulse" and turn.get("conversation_id") and turn.get("user_id"):
+            try:
+                from agentos.pulse.orchestrator import PulseOrchestrator
+                from agentos.pulse.store import PulseStore
+
+                eng = getattr(self.store, "_engine", None)
+                if eng is not None:
+                    PulseOrchestrator(eng, PulseStore(eng), chat_store=self.store).handle_orchestrated_turn_finished(
+                        str(turn["user_id"]),
+                        conversation_id=str(turn["conversation_id"]),
+                        turn_id=str(turn.get("turn_id") or "") or None,
+                        failed=bool(failed),
+                        error_message=error_message or code,
+                    )
+            except Exception:
+                _LOGGER.debug(
+                    "could not finalize Pulse orchestrated turn for %s",
+                    turn.get("conversation_id"),
+                    exc_info=True,
+                )
 
     def _on_scheduled_turn_finished(
         self,

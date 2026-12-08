@@ -1,4 +1,5 @@
 import * as Crypto from 'expo-crypto';
+import * as FileSystem from 'expo-file-system';
 import type { AccountTokens, AuthKind } from '../storage/types';
 import { buildQueryString } from '../utils/url';
 import {
@@ -22,23 +23,31 @@ import {
   type DiscordIntegrationState,
   type DiscordPulseRoute,
   type EnsurePulseConversationResponse,
+  type FeedInstructionsRecord,
   type HealthResponse,
   type InitiativeDecisionInput,
   type InitiativeDecisionResponse,
   type InvitePreview,
   type MobileCompatibilityResponse,
   type MobileNotificationDetail,
+  type ObjectiveCheckNowResponse,
   type PairWithCodeInput,
   type PairWithPasswordInput,
   type PreferencesEnvelopeResponse,
   type PresenceHeartbeatInput,
   type PresenceHeartbeatResponse,
   type PulseFeedResponse,
+  type PulseFeedTab,
   type PulseInstance,
+  type PulseLibraryResponse,
+  type PulseLibraryTab,
+  type PulseLibraryTextPreview,
   type PulseObjective,
   type ReflectNowResponse,
   type RegisterPushInput,
   type RegisterPushResponse,
+  type ResolveProactiveActionInput,
+  type ResolveProactiveActionResponse,
   type SendPulseMessageInput,
   type SendPulseMessageResponse,
   type StreamTicketPurpose,
@@ -46,6 +55,7 @@ import {
   type TestDiscordInput,
   type TestPushResponse,
   type UpdateDiscordConfigInput,
+  type UpdateFeedInstructionsInput,
   type UpdateObjectiveInput,
   type UpdatePreferencesInput,
   type UpdatePulseInput,
@@ -53,6 +63,26 @@ import {
   type UpsertDiscordPulseRouteInput,
   type UserPreferences,
 } from './types';
+
+function sanitizeCacheSegment(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.+/g, '.').slice(0, 80);
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  return cleaned;
+}
+
+export async function clearAccountLibraryCache(accountScope: string): Promise<void> {
+  const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!baseDir) return;
+  const safeScope = sanitizeCacheSegment(accountScope, 'default');
+  const scopeDir = `${baseDir}orin-library/${safeScope}`;
+  try {
+    await FileSystem.deleteAsync(scopeDir, { idempotent: true });
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -471,15 +501,81 @@ export class OrinMobileClient {
     );
   }
 
-  // ---- Pulse Feed & Initiatives ----
+  // ---- Pulse Feed, Instructions, Initiatives & Proactive Actions ----
 
-  listFeed(params?: { pulse_id?: string; state?: string; limit?: number }): Promise<PulseFeedResponse> {
+  listFeed(params?: {
+    pulse_id?: string;
+    state?: string;
+    tab?: PulseFeedTab;
+    kinds?: string | readonly string[];
+    limit?: number;
+    cursor?: string;
+  }): Promise<PulseFeedResponse> {
+    const kindsParam = Array.isArray(params?.kinds)
+      ? params.kinds.join(',')
+      : typeof params?.kinds === 'string'
+        ? params.kinds
+        : undefined;
     const qs = buildQueryString({
       pulse_id: params?.pulse_id,
       state: params?.state,
+      tab: params?.tab,
+      kinds: kindsParam,
       limit: typeof params?.limit === 'number' ? params.limit : undefined,
+      cursor: params?.cursor,
     });
     return this.requestJson<PulseFeedResponse>(`/v1/pulses/feed${qs ? `?${qs}` : ''}`);
+  }
+
+  listPulseFeed(
+    pulseId?: string,
+    tab?: PulseFeedTab,
+    options?: { state?: string; limit?: number; cursor?: string },
+  ): Promise<PulseFeedResponse> {
+    return this.listFeed({
+      pulse_id: pulseId,
+      tab,
+      state: options?.state,
+      limit: options?.limit,
+      cursor: options?.cursor,
+    });
+  }
+
+  getFeedInstructions(pulseId: string): Promise<FeedInstructionsRecord> {
+    return this.requestJson<FeedInstructionsRecord>(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/feed/instructions`,
+    );
+  }
+
+  updateFeedInstructions(
+    pulseId: string,
+    input: UpdateFeedInstructionsInput,
+  ): Promise<FeedInstructionsRecord> {
+    return this.requestJson<FeedInstructionsRecord>(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/feed/instructions`,
+      {
+        method: 'PATCH',
+        body: input,
+      },
+    );
+  }
+
+  resolveProactiveAction(
+    pulseId: string,
+    input: ResolveProactiveActionInput,
+  ): Promise<ResolveProactiveActionResponse> {
+    return this.requestJson<ResolveProactiveActionResponse>(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/actions/resolve`,
+      {
+        method: 'POST',
+        body: {
+          message_id: input.message_id,
+          group_id: input.group_id,
+          option_id: input.option_id,
+          resolved_via: input.resolved_via ?? 'android',
+        },
+      },
+    );
   }
 
   decideInitiative(
@@ -523,6 +619,129 @@ export class OrinMobileClient {
       `/v1/pulses/objectives/${encodeURIComponent(objectiveId)}`,
       { method: 'PATCH', body: input },
     );
+  }
+
+  deleteObjective(objectiveId: string): Promise<void> {
+    return this.requestJson<void>(
+      `/v1/pulses/objectives/${encodeURIComponent(objectiveId)}`,
+      { method: 'DELETE', expectEmpty: true },
+    );
+  }
+
+  checkObjectiveNow(objectiveId: string): Promise<ObjectiveCheckNowResponse> {
+    return this.requestJson<ObjectiveCheckNowResponse>(
+      `/v1/pulses/objectives/${encodeURIComponent(objectiveId)}/check-now`,
+      { method: 'POST', body: {} },
+    );
+  }
+
+  // ---- Pulse Library (Files & Media) ----
+
+  listLibrary(
+    pulseId: string,
+    params?: { tab?: PulseLibraryTab; q?: string; limit?: number; cursor?: string },
+  ): Promise<PulseLibraryResponse> {
+    const qs = buildQueryString({
+      tab: params?.tab,
+      q: params?.q,
+      limit: typeof params?.limit === 'number' ? params.limit : undefined,
+      cursor: params?.cursor,
+    });
+    return this.requestJson<PulseLibraryResponse>(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/library${qs ? `?${qs}` : ''}`,
+    );
+  }
+
+  listPulseLibrary(
+    pulseId: string,
+    kind?: PulseLibraryTab,
+    params?: { q?: string; limit?: number; cursor?: string },
+  ): Promise<PulseLibraryResponse> {
+    return this.listLibrary(pulseId, {
+      tab: kind ?? 'files',
+      q: params?.q,
+      limit: params?.limit,
+      cursor: params?.cursor,
+    });
+  }
+
+  getLibraryTextPreview(pulseId: string, itemId: string): Promise<PulseLibraryTextPreview> {
+    const qs = buildQueryString({
+      item_id: itemId,
+      preview: 'true',
+    });
+    return this.requestJson<PulseLibraryTextPreview>(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/library/content?${qs}`,
+    );
+  }
+
+  fetchLibraryTextPreview(pulseId: string, itemId: string): Promise<PulseLibraryTextPreview> {
+    return this.getLibraryTextPreview(pulseId, itemId);
+  }
+
+  /**
+   * Downloads a promoted Pulse library attachment into isolated local cache using
+   * `Authorization: Bearer` headers (NEVER tokens in query string).
+   */
+  async downloadLibraryFileToCache(
+    pulseId: string,
+    itemId: string,
+    filenameOrTargetUri: string,
+    options?: { readonly accountScope?: string; readonly download?: boolean },
+  ): Promise<{ readonly uri: string; readonly status: number }> {
+    const qs = buildQueryString({
+      item_id: itemId,
+      ...(options?.download ? { download: 'true' } : {}),
+    });
+    const downloadUrl = this.url(
+      `/v1/pulses/${encodeURIComponent(pulseId)}/library/content?${qs}`,
+    );
+
+    let targetUri = filenameOrTargetUri;
+    if (!targetUri.startsWith('file://')) {
+      const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory ?? 'file:///cache/';
+      const safeScope = sanitizeCacheSegment(options?.accountScope ?? 'default', 'default');
+      const safeItem = sanitizeCacheSegment(itemId, 'item');
+      const safeName = sanitizeCacheSegment(filenameOrTargetUri, 'file.bin');
+      const dirUri = `${baseDir}orin-library/${safeScope}`;
+      if (typeof FileSystem.makeDirectoryAsync === 'function') {
+        await FileSystem.makeDirectoryAsync(dirUri, { intermediates: true }).catch(() => undefined);
+      }
+      targetUri = `${dirUri}/${safeItem}_${safeName}`;
+    }
+
+    const executeDownload = async (bearerOverride?: string | null) => {
+      const token =
+        bearerOverride !== undefined ? bearerOverride : await this.resolveBearerToken();
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return FileSystem.downloadAsync(downloadUrl, targetUri, { headers });
+    };
+
+    let result = await executeDownload();
+    if (result.status === 401 && this.authKind === 'device') {
+      const refreshed = await this.refreshDeviceTokens();
+      result = await executeDownload(refreshed.access_token);
+    }
+
+    if (result.status >= 400) {
+      await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => undefined);
+      throw new OrinApiError(`HTTP ${result.status}`, {
+        status: result.status,
+        code:
+          result.status === 413
+            ? 'payload_too_large'
+            : result.status === 404
+              ? 'not_found'
+              : `http_${result.status}`,
+        category: 'HTTP',
+        retryable: result.status >= 500,
+      });
+    }
+
+    return { uri: result.uri, status: result.status };
   }
 
   // ---- Conversations (Pulse Chat) ----

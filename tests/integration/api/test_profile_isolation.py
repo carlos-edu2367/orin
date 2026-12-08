@@ -129,8 +129,10 @@ OWNED = {
     ("POST", "/v1/pipelines/{pipeline_id}/estimate"),
     ("DELETE", "/v1/auth/devices/{device_id}"),
     ("DELETE", "/v1/auth/pats/{credential_ref}"),
-    # Pulse (Onda 2 / WS2.5 & Onda 4 / WS4.1): every pulse, objective, initiative, soul, and memory belongs strictly to its owner.
+    # Pulse (Onda 2 / WS2.5 & Onda 4 / WS4.1 & Pulse Muse): every pulse, objective, initiative, soul, library, and memory belongs strictly to its owner.
     ("PATCH", "/v1/pulses/objectives/{objective_id}"),
+    ("DELETE", "/v1/pulses/objectives/{objective_id}"),
+    ("POST", "/v1/pulses/objectives/{objective_id}/check-now"),
     ("POST", "/v1/pulses/initiatives/{initiative_id}/decision"),
     ("GET", "/v1/pulses/{pulse_id}"),
     ("PATCH", "/v1/pulses/{pulse_id}"),
@@ -142,6 +144,11 @@ OWNED = {
     ("DELETE", "/v1/pulses/{pulse_id}/memories/{memory_id}"),
     ("POST", "/v1/pulses/{pulse_id}/conversation/ensure"),
     ("POST", "/v1/pulses/{pulse_id}/reflect-now"),
+    ("GET", "/v1/pulses/{pulse_id}/feed/instructions"),
+    ("PATCH", "/v1/pulses/{pulse_id}/feed/instructions"),
+    ("POST", "/v1/pulses/{pulse_id}/actions/resolve"),
+    ("GET", "/v1/pulses/{pulse_id}/library"),
+    ("GET", "/v1/pulses/{pulse_id}/library/content"),
     # Wave 5 (Discord 2.0 Multi-Pulse routing & Zero-Knowledge Mobile Push):
     ("PUT", "/v1/discord/pulse-routes/{pulse_id}"),
     ("DELETE", "/v1/discord/pulse-routes/{pulse_id}"),
@@ -627,3 +634,283 @@ def test_per_profile_settings_do_not_cross(world):
     assert discord_get_a["has_bot_token"] is True
     assert discord_get_a["masked_token_hint"] == "...A9Xz"
     assert discord_get_a["allowed_discord_user_ids"] == ["123456789012345678"]
+
+
+def test_pulse_muse_cross_profile_and_strict_pulse_read_boundary(world):
+    """P0-2 & P1-12: verify cross-profile isolation and strict mode='pulse' boundary under pulse:read."""
+    from datetime import UTC, datetime
+    from sqlalchemy import insert
+
+    from agentos.agentic.workspace import UPLOAD_DIRECTORY, _directory_name
+    from agentos.persistence.postgres.schema import (
+        conversation_message_attachments,
+        conversation_messages,
+        conversations,
+    )
+    from agentos.pulse.proactive_delivery import deliver_proactive_chat_message
+    from agentos.pulse.store import PulseStore
+
+    a = world.admin()
+    b = world.member("bruno", admin=a)
+    store = PulseStore(world.engine)
+    pulse_a = store.ensure_primary(a.user_id)
+    pulse_b = store.ensure_primary(b.user_id)
+
+    # Ensure primary pulse conversations exist
+    ensured_a = a.api.post(f"/v1/pulses/{pulse_a.pulse_id}/conversation/ensure", headers=a.headers())
+    assert ensured_a.status_code == 200, ensured_a.text
+    pulse_a_conv_id = ensured_a.json()["conversation_id"]
+    pulse_a = store.get_pulse(a.user_id, pulse_a.pulse_id)
+
+    ensured_b = b.api.post(f"/v1/pulses/{pulse_b.pulse_id}/conversation/ensure", headers=b.headers())
+    assert ensured_b.status_code == 200, ensured_b.text
+    pulse_b = store.get_pulse(b.user_id, pulse_b.pulse_id)
+
+    # Seed a project (Space) for Profile A
+    proj_resp = a.api.post("/v1/projects", json={"name": f"Espaco {SECRET}"}, headers=a.headers())
+    assert proj_resp.status_code in (200, 201), proj_resp.text
+    project_a_id = proj_resp.json()["project_id"]
+
+    # Seed promoted attachments for Profile A:
+    # (1) mode='pulse' text file + SVG active file
+    # (2) mode='chat' conversation attachment (MUST NOT leak under pulse:read)
+    # (3) mode='code' orchestrated conversation linked to a Pulse initiative (MUST NOT leak under pulse:read!)
+    now_db = datetime.now(UTC).replace(tzinfo=None)
+    managed_root_a = world.services.managed_root_for(a.user_id)
+
+    def _seed_attachment(conv_id: str, mode: str, att_id: str, filename: str, media_type: str, kind: str, body: bytes):
+        ws_dir = managed_root_a / _directory_name(conv_id) / UPLOAD_DIRECTORY
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        (ws_dir / filename).write_bytes(body)
+        msg_id = f"msg_{att_id}"
+        with world.engine.begin() as conn:
+            exists_conv = conn.execute(
+                conversations.select().where(conversations.c.conversation_id == conv_id)
+            ).first()
+            if exists_conv is None:
+                conn.execute(
+                    insert(conversations).values(
+                        conversation_id=conv_id,
+                        user_id=a.user_id,
+                        title=f"Conv {mode}",
+                        provider="openai",
+                        model_id="gpt-4o-mini",
+                        project_id=None,
+                        mode=mode,
+                        permission_mode="ask_permissions",
+                        state="completed",
+                        created_at=now_db,
+                        updated_at=now_db,
+                    )
+                )
+            conn.execute(
+                insert(conversation_messages).values(
+                    message_id=msg_id,
+                    conversation_id=conv_id,
+                    turn_id=None,
+                    user_id=a.user_id,
+                    role="user",
+                    content=f"file {filename}",
+                    sequence=900 + hash(att_id) % 5000,
+                    status="completed",
+                    retryable=False,
+                    created_at=now_db,
+                    updated_at=now_db,
+                )
+            )
+            conn.execute(
+                insert(conversation_message_attachments).values(
+                    attachment_id=att_id,
+                    message_id=msg_id,
+                    conversation_id=conv_id,
+                    user_id=a.user_id,
+                    path=f"{UPLOAD_DIRECTORY}/{filename}",
+                    original_name=filename,
+                    media_type=media_type,
+                    kind=kind,
+                    bytes=len(body),
+                    created_at=now_db,
+                )
+            )
+
+    _seed_attachment(
+        pulse_a_conv_id, "pulse", "att_pulse_note_a1", "nota-pulse.md", "text/markdown", "document",
+        f"# Nota secreta {SECRET}".encode("utf-8"),
+    )
+    _seed_attachment(
+        pulse_a_conv_id, "pulse", "att_pulse_svg_a2", "diagram.svg", "image/svg+xml", "image",
+        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+    )
+    _seed_attachment(
+        "chat_plain_a", "chat", "att_chat_secret_a3", "chat-privado.txt", "text/plain", "document",
+        f"chat secret {SECRET}".encode("utf-8"),
+    )
+    _seed_attachment(
+        "chat_orch_code_a", "code", "att_orch_code_a4", "code-orch.env", "text/plain", "document",
+        f"DB_PASS={SECRET}".encode("utf-8"),
+    )
+    # Link chat_orch_code_a as orchestrated_conversation_id on a Pulse initiative of Profile A!
+    store.create_initiative(
+        a.user_id,
+        pulse_a.pulse_id,
+        kind="code_preparation",
+        title="Orchestrated code prep",
+        dedupe_key="orch-code-boundary-test",
+        state="ready",
+        orchestrated_conversation_id="chat_orch_code_a",
+    )
+
+    # Also stage an unpromoted upload (UploadStaging / upl_*) for Profile A
+    staged_up = a.api.post(
+        "/v1/uploads",
+        files={"file": ("staged-secret.txt", f"STAGED {SECRET}".encode("utf-8"), "text/plain")},
+        headers=a.headers(),
+    )
+    assert staged_up.status_code in (200, 201), staged_up.text
+    staged_upload_id = staged_up.json()["upload_id"]
+
+    # Seed an inline proactive action message on Profile A's Pulse chat
+    delivered_a = deliver_proactive_chat_message(
+        world.engine,
+        user_id=a.user_id,
+        pulse=pulse_a,
+        content="Deseja prosseguir?",
+        metadata={
+            "proactive_actions": {
+                "action_group_id": "actgrp_iso_a",
+                "prompt": "Prosseguir?",
+                "options": [
+                    {
+                        "id": "opt_dismiss",
+                        "label": "Deixar como está",
+                        "decision": "reject",
+                        "action_type": "dismiss",
+                        "style": "secondary",
+                        "payload": {},
+                    }
+                ],
+            }
+        },
+    )
+    assert delivered_a is not None
+    msg_a_id = str(delivered_a["message_id"])
+
+    # 1. Profile B calling GET /v1/pulses/{pulse_id_B}/library NEVER sees Profile A's attachments or Spaces.
+    lib_b = b.api.get(f"/v1/pulses/{pulse_b.pulse_id}/library?tab=files")
+    assert lib_b.status_code == 200, lib_b.text
+    assert SECRET not in lib_b.text
+    assert "att_pulse_note_a1" not in lib_b.text
+    assert project_a_id not in lib_b.text
+
+    # 2. Profile B calling /library/content with Profile A's attachment gets 404.
+    cont_b = b.api.get(f"/v1/pulses/{pulse_b.pulse_id}/library/content", params={"item_id": "att_pulse_note_a1"})
+    assert cont_b.status_code == 404
+
+    # 3. Profile B calling /actions/resolve with Profile A's message_id (using B's pulse_id or A's pulse_id) gets 404.
+    res_b1 = b.api.post(
+        f"/v1/pulses/{pulse_b.pulse_id}/actions/resolve",
+        json={"message_id": msg_a_id, "group_id": "actgrp_iso_a", "option_id": "opt_dismiss", "resolved_via": "mobile"},
+        headers=b.headers(),
+    )
+    assert res_b1.status_code == 404
+    res_b2 = b.api.post(
+        f"/v1/pulses/{pulse_a.pulse_id}/actions/resolve",
+        json={"message_id": msg_a_id, "group_id": "actgrp_iso_a", "option_id": "opt_dismiss", "resolved_via": "mobile"},
+        headers=b.headers(),
+    )
+    assert res_b2.status_code == 404
+
+    # 4 & 5. Profile A using a STRICT pulse:read-only PAT (cookie-free anonymous TestClient):
+    from fastapi.testclient import TestClient
+
+    anon = TestClient(world.app)
+    pat_resp = a.api.post(
+        "/v1/auth/pats",
+        json={"name": "pulse-read-only", "scopes": ["pulse:read"]},
+        headers=a.headers(),
+    )
+    assert pat_resp.status_code in (200, 201), pat_resp.text
+    pulse_read_token = pat_resp.json()["token"]
+    read_headers = {"Authorization": f"Bearer {pulse_read_token}"}
+
+    # List library with pulse:read: ONLY mode='pulse' promoted attachments + project metadata appear!
+    lib_a_files = anon.get(f"/v1/pulses/{pulse_a.pulse_id}/library?tab=files", headers=read_headers)
+    assert lib_a_files.status_code == 200, lib_a_files.text
+    assert lib_a_files.headers.get("cache-control") == "private, no-store"
+    item_ids = {item["item_id"] for item in lib_a_files.json()["items"]}
+    assert "att_pulse_note_a1" in item_ids
+    assert "att_pulse_svg_a2" in item_ids
+    # STRICT P0-2 assertions: staged upload, mode='chat', and orchestrated mode='code' MUST NOT appear!
+    assert staged_upload_id not in item_ids
+    assert "att_chat_secret_a3" not in item_ids
+    assert "att_orch_code_a4" not in item_ids
+
+    # /library/content rejects staged upl_*, chat att_*, orchestrated code att_*, and proj_*!
+    assert anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": staged_upload_id},
+        headers=read_headers,
+    ).status_code in (403, 404)
+    assert anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": "att_chat_secret_a3"},
+        headers=read_headers,
+    ).status_code == 404
+    assert anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": "att_orch_code_a4"},
+        headers=read_headers,
+    ).status_code == 404
+    proj_item_id = project_a_id if project_a_id.startswith("proj_") else f"proj_{project_a_id}"
+    assert anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": proj_item_id},
+        headers=read_headers,
+    ).status_code in (400, 404)
+
+    # /library/content serves legitimate mode='pulse' text preview and safe streaming
+    prev_ok = anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": "att_pulse_note_a1", "preview": "true"},
+        headers=read_headers,
+    )
+    assert prev_ok.status_code == 200, prev_ok.text
+    assert SECRET in prev_ok.json()["content"]
+    assert prev_ok.headers.get("x-content-type-options") == "nosniff"
+    assert prev_ok.headers.get("cache-control") == "private, no-store"
+
+    # Active content (.svg) MUST force Content-Disposition: attachment + application/octet-stream + nosniff
+    svg_resp = anon.get(
+        f"/v1/pulses/{pulse_a.pulse_id}/library/content",
+        params={"item_id": "att_pulse_svg_a2"},
+        headers=read_headers,
+    )
+    assert svg_resp.status_code == 200, svg_resp.text
+    assert svg_resp.headers.get("content-type", "").startswith("application/octet-stream")
+    assert svg_resp.headers.get("content-disposition", "").startswith("attachment;")
+    assert svg_resp.headers.get("x-content-type-options") == "nosniff"
+    assert svg_resp.headers.get("cache-control") == "private, no-store"
+
+    # pulse:read token MUST get 403 on /v1/files, workspace files, and pulse:interact routes!
+    assert anon.get("/v1/files", params={"path": ""}, headers=read_headers).status_code == 403
+    assert anon.patch(
+        f"/v1/pulses/{pulse_a.pulse_id}/feed/instructions",
+        json={"dismissed": True},
+        headers=read_headers,
+    ).status_code == 403
+
+    # Also verify pulse:interact PAT CAN upload via POST /v1/uploads without code:full!
+    interact_pat = a.api.post(
+        "/v1/auth/pats",
+        json={"name": "pulse-interact-only", "scopes": ["pulse:interact"]},
+        headers=a.headers(),
+    )
+    assert interact_pat.status_code in (200, 201), interact_pat.text
+    interact_headers = {"Authorization": f"Bearer {interact_pat.json()['token']}"}
+    up_with_interact = anon.post(
+        "/v1/uploads",
+        files={"file": ("mobile-note.txt", b"hello from mobile pulse", "text/plain")},
+        headers=interact_headers,
+    )
+    assert up_with_interact.status_code in (200, 201), up_with_interact.text
+

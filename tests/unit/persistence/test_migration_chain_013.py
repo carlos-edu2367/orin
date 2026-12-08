@@ -48,6 +48,7 @@ EXPECTED_013_CHAIN = [
     "0083_server_devices_invites_and_shared_pool",
     "0084_pulse_core_and_friend_migration",
     "0085_discord_multi_pulse_and_mobile_push",
+    "0086_pulse_muse_experience",
 ]
 
 

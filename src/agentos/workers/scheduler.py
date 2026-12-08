@@ -149,6 +149,32 @@ def _resolve_pulse_runtime_security(state: dict[str, object]) -> tuple[bool, obj
     return True, verified_manager
 
 
+def _reconcile_pending_pulse_action_dispatches(
+    engine: Engine,
+    *,
+    notification_router: object | None = None,
+    stale_seconds: int = 60,
+    now: datetime | None = None,
+) -> list[dict[str, object]]:
+    """Autonomously reconcile stale ``dispatch_pending`` inline Pulse action resolutions (P1-2)."""
+    try:
+        from agentos.pulse.action_resolver import PulseActionResolver
+
+        resolver = PulseActionResolver(
+            engine,
+            notification_router=notification_router,
+        )
+        return resolver.reconcile_pending_action_dispatches(
+            now=now or datetime.now(UTC),
+            stale_seconds=stale_seconds,
+        )
+    except Exception:
+        logging.getLogger("agentos.workers.scheduler").exception(
+            "pending pulse action dispatch reconciliation failed"
+        )
+        return []
+
+
 def _maybe_run_pulse_cycles(
     engine: Engine,
     executor: ThreadPoolExecutor,
@@ -180,6 +206,12 @@ def _maybe_run_pulse_cycles(
         profile_files, sandbox_manager = _resolve_pulse_runtime_security(state)
 
     def _run() -> list[object]:
+        _reconcile_pending_pulse_action_dispatches(
+            engine,
+            notification_router=notification_router,
+            stale_seconds=60,
+            now=datetime.now(UTC),
+        )
         if not profile_files and not callable(pulse_engine_factory):
             try:
                 from agentos.accounts.store import FIRST_USER_ID
@@ -428,6 +460,13 @@ def run_scheduler_loop(
     lint_state = InstructionLintState()
     next_prune_mono = 0.0
     last_heartbeat_mono: float | None = None
+    # P1-2: Run autonomous reconciliation once at scheduler startup for crash recovery.
+    _reconcile_pending_pulse_action_dispatches(
+        engine,
+        notification_router=notification_router,
+        stale_seconds=60,
+        now=datetime.now(UTC),
+    )
     try:
         while not event.is_set():
             try:

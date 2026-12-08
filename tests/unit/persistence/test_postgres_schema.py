@@ -107,6 +107,7 @@ def test_persistence_schema_contains_only_the_durable_boundary_tables():
         "pulse_instances",
         "pulse_objectives",
         "pulse_initiatives",
+        "pulse_action_resolutions",
         "pulse_observation_cursors",
         "pulse_feedback_signals",
         "pulse_preference_weights",

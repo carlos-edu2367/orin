@@ -36,6 +36,8 @@ from agentos.persistence.postgres.schema import (
     pulse_initiatives,
     pulse_objectives,
     schedules,
+    skill_versions,
+    skills,
     workspace_roots,
 )
 from agentos.profile_files.binding import ProfileFolderRejected, resolve_inside
@@ -865,6 +867,29 @@ class ObjectivesAndGoalsCollector:
                             },
                         )
                     )
+
+            # 1b) Due periodic objective checks (cadence_minutes configured and next_check_at <= now)
+            cadence_min = row.get("cadence_minutes")
+            next_check_dt = _ensure_utc(row.get("next_check_at"))
+            if cadence_min is not None and (next_check_dt is None or next_check_dt <= utc_now):
+                deltas.append(
+                    ObservationDelta(
+                        collector_name=self.name,
+                        kind="objective_check_due",
+                        summary=f"Tracked objective `{title}` is due for periodic verification.",
+                        source_ref=f"objective:{obj_id}",
+                        tainted=tainted,
+                        project_id=project_id,
+                        topic_tags=("objective", "tracking", str(row.get("category") or "custom")),
+                        occurred_at=utc_now,
+                        metadata={
+                            "objective_id": obj_id,
+                            "category": str(row.get("category") or "custom"),
+                            "cadence_minutes": int(cadence_min),
+                            "last_check_status": row.get("last_check_status"),
+                        },
+                    )
+                )
 
             # 2) Freshness decay for objectives without signal > 14 days
             last_sig = _ensure_utc(row.get("last_signal_at") or row.get("updated_at") or row.get("created_at"))
@@ -1753,6 +1778,80 @@ def build_recent_context_snapshot(
             ).scalar()
             last_pulse_user_msg = _ensure_utc(last_msg_dt)
 
+        # 7) Installed active skills (up to 8, owned by user)
+        active_skills: list[dict[str, Any]] = []
+        try:
+            skill_rows = (
+                conn.execute(
+                    select(
+                        skills.c.skill_id,
+                        skill_versions.c.name,
+                        skill_versions.c.description,
+                    )
+                    .join(skill_versions, skill_versions.c.skill_record_id == skills.c.id)
+                    .where(
+                        skills.c.user_id == pulse.user_id,
+                        skills.c.enabled.is_(True),
+                    )
+                    .order_by(skills.c.updated_at.desc(), skill_versions.c.id.desc())
+                    .limit(24)
+                )
+                .mappings()
+                .all()
+            )
+            seen_skills: set[str] = set()
+            for srow in skill_rows:
+                sid = str(srow.get("skill_id") or "").strip()
+                if not sid or sid in seen_skills:
+                    continue
+                seen_skills.add(sid)
+                active_skills.append(
+                    {
+                        "skill_id": sid,
+                        "name": str(srow.get("name") or sid).strip()[:80],
+                        "description": str(srow.get("description") or "").strip()[:160],
+                    }
+                )
+                if len(active_skills) >= 8:
+                    break
+        except Exception:
+            active_skills = []
+
+        # 8) Tracked active objectives with category, cadence, check status, and tracking_config
+        tracked_objectives: list[dict[str, Any]] = []
+        obj_snap_rows = (
+            conn.execute(
+                select(pulse_objectives)
+                .where(
+                    pulse_objectives.c.user_id == pulse.user_id,
+                    pulse_objectives.c.pulse_id == pulse.pulse_id,
+                    pulse_objectives.c.status == "active",
+                )
+                .order_by(pulse_objectives.c.updated_at.desc())
+                .limit(12)
+            )
+            .mappings()
+            .all()
+        )
+        for orow in obj_snap_rows:
+            tracked_objectives.append(
+                {
+                    "objective_id": str(orow["objective_id"]),
+                    "title": str(orow.get("title") or "").strip()[:120],
+                    "category": str(orow.get("category") or "custom"),
+                    "cadence_minutes": (
+                        int(orow["cadence_minutes"]) if orow.get("cadence_minutes") is not None else None
+                    ),
+                    "last_check_status": (
+                        str(orow["last_check_status"]) if orow.get("last_check_status") else None
+                    ),
+                    "last_check_summary": (
+                        str(orow["last_check_summary"])[:240] if orow.get("last_check_summary") else None
+                    ),
+                    "tracking_config": _loads_payload(orow.get("tracking_config_json")),
+                }
+            )
+
     return PulseContextSnapshot(
         recent_conversations=tuple(recent_convs),
         active_sessions=tuple(active_sessions),
@@ -1760,6 +1859,8 @@ def build_recent_context_snapshot(
         stalled_or_failed_sessions=tuple(stalled_failed),
         recent_memories=tuple(recent_mems),
         recent_initiatives=tuple(recent_inits),
+        active_skills=tuple(active_skills),
+        tracked_objectives=tuple(tracked_objectives),
         last_pulse_user_message_at=last_pulse_user_msg,
     )
 

@@ -191,3 +191,73 @@ export function parseUtcAwareDate(iso: string | null | undefined): Date | null {
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed;
 }
+
+const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+function isPrivateOrReservedIpv4(hostname: string): boolean {
+  const match = IPV4_LITERAL_RE.exec(hostname);
+  if (!match) return false;
+  const octets = [
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2], 10),
+    Number.parseInt(match[3], 10),
+    Number.parseInt(match[4], 10),
+  ];
+  if (octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+export interface ValidatedPublicUrl {
+  readonly url: string;
+  readonly domain: string;
+}
+
+/**
+ * Strictly validates that a URL is a public `https://` or `http://` address
+ * (rejecting dangerous schemes, credentials/userinfo, localhost, private/loopback IPs,
+ * IPv6 literals, and local mDNS/internal domains).
+ */
+export function validatePublicHttpUrl(raw: string | null | undefined): ValidatedPublicUrl | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+
+  const parts = parseUrlParts(trimmed);
+  if (!parts) return null;
+  if (parts.protocol !== 'https:' && parts.protocol !== 'http:') return null;
+  if (parts.username || parts.password) return null;
+
+  const hostname = parts.hostname.replace(/\.+$/, '');
+  if (!hostname) return null;
+  // Block bracketed IPv6 literals or raw colon hostnames
+  if (hostname.startsWith('[') || hostname.includes(':')) return null;
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.home.arpa') ||
+    hostname.endsWith('.lan')
+  ) {
+    return null;
+  }
+  if (!hostname.includes('.')) return null;
+  if (isPrivateOrReservedIpv4(hostname)) return null;
+
+  const domain = hostname.startsWith('www.') ? hostname.slice(4) : hostname;
+  return {
+    url: trimmed,
+    domain,
+  };
+}
+

@@ -138,8 +138,9 @@ def required_scopes_for(action: str, purpose: str = "") -> frozenset[str]:
         return frozenset({"admin"})
 
     # W2-D4: MUST precede the ``purp.startswith("pulse.interact")`` check below so that
-    # both ``pulse:interact`` credentials and ``code:full`` PATs can message Pulse/Friend chats.
-    if act == "conversation.send" and purp in {"pulse.interact", "friend.send", "friend.delivery"}:
+    # both ``pulse:interact`` credentials and ``code:full`` PATs can message Pulse/Friend chats
+    # and upload files for Pulse conversations without requiring ``code:full``.
+    if act == "conversation.send" and purp in {"pulse.interact", "friend.send", "friend.delivery", "conversation.upload"}:
         return frozenset({"pulse:interact", "code:full"})
 
     if (

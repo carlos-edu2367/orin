@@ -237,15 +237,26 @@ export class PushNotificationService {
     client: OrinMobileClient,
     onEventOrOptions?:
       | ((accountKey: string, frame: SseFrame) => void)
-      | { readonly onEvent?: (accountKey: string, frame: SseFrame) => void },
+      | {
+          readonly onEvent?: (accountKey: string, frame: SseFrame) => void;
+          readonly onStatusChange?: (
+            accountKey: string,
+            status: 'connecting' | 'connected' | 'reconnecting' | 'stopped',
+          ) => void;
+        },
   ): void {
     const onEvent =
       typeof onEventOrOptions === 'function' ? onEventOrOptions : onEventOrOptions?.onEvent;
+    const onStatusChange =
+      typeof onEventOrOptions === 'function' ? undefined : onEventOrOptions?.onStatusChange;
     this.stopDirectStream(account.accountKey);
     const stream = new MobileStreamClient({
       client,
       onEvent: (frame) => {
         onEvent?.(account.accountKey, frame);
+      },
+      onStatusChange: (status) => {
+        onStatusChange?.(account.accountKey, status);
       },
     });
     this.directStreams.set(account.accountKey, stream);
@@ -297,6 +308,9 @@ export class PushNotificationService {
    * (`pulse.initiative.created`, `pulse.digest.ready`, `notification.dismiss`) arrives over Direct SSE.
    */
   async presentDirectStreamEvent(account: StoredAccount, frame: SseFrame): Promise<boolean> {
+    if (account.pushMode === 'disabled') {
+      return false;
+    }
     const parsed = frame.parsedData;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return false;

@@ -12,6 +12,29 @@ VALID_OBJECTIVE_SOURCES: tuple[str, ...] = ("declared", "inferred", "goal_bridge
 VALID_OBJECTIVE_STATUSES: tuple[str, ...] = ("suggested", "active", "paused", "completed", "archived")
 VALID_OBJECTIVE_PRIORITIES: tuple[str, ...] = ("critical", "high", "normal", "low")
 VALID_OBJECTIVE_HORIZONS: tuple[str, ...] = ("short_term", "mid_term", "long_term", "ongoing")
+VALID_OBJECTIVE_CATEGORIES: tuple[str, ...] = (
+    "health",
+    "relationships",
+    "finance",
+    "career",
+    "interests",
+    "productivity",
+    "custom",
+)
+VALID_OBJECTIVE_CHECK_STATUSES: tuple[str, ...] = (
+    "success",
+    "partial",
+    "failed",
+    "unsupported",
+    "needs_execution",
+)
+VALID_ACTION_RESOLUTION_STATUSES: tuple[str, ...] = (
+    "processing",
+    "dispatch_pending",
+    "completed",
+    "failed",
+)
+VALID_EXECUTION_STATUSES: tuple[str, ...] = ("approved", "queued", "running", "failed")
 VALID_INITIATIVE_KINDS: tuple[str, ...] = (
     "discovery",
     "proposal",
@@ -20,7 +43,32 @@ VALID_INITIATIVE_KINDS: tuple[str, ...] = (
     "blocked_followup",
     "objective_suggestion",
     "daily_digest",
+    "feed_item",
 )
+FEED_TAB_KINDS: tuple[str, ...] = ("feed_item", "discovery", "daily_digest")
+IDEAS_TAB_KINDS: tuple[str, ...] = (
+    "proposal",
+    "code_preparation",
+    "investigation",
+    "blocked_followup",
+    "objective_suggestion",
+)
+DEFAULT_FEED_INSTRUCTIONS_PT = (
+    "Crie um feed com base nos meus interesses, metas e projetos. "
+    "O texto deve ser fácil para entender o essencial com uma leitura rápida e ter um tom claro e direto. "
+    "Evite caça-cliques."
+)
+DEFAULT_FEED_INSTRUCTIONS_EN = (
+    "Build a feed based on my interests, goals, and active projects. "
+    "Keep each item scannable, clear, and direct so I get the essentials fast. Avoid clickbait."
+)
+
+
+def default_feed_instructions_for_language(language: str | None = None) -> str:
+    lang = str(language or "").strip().lower()
+    if lang.startswith("en"):
+        return DEFAULT_FEED_INSTRUCTIONS_EN
+    return DEFAULT_FEED_INSTRUCTIONS_PT
 VALID_INITIATIVE_STATES: tuple[str, ...] = (
     "evaluating",
     "running",
@@ -52,6 +100,9 @@ VALID_PULSE_EVENT_TYPES: tuple[str, ...] = (
     "pulse.objective.updated",
     "pulse.cycle.skipped",
     "pulse.digest.ready",
+    "pulse.action.resolved",
+    "pulse.feed.updated",
+    "pulse.reflection.partial_parse",
     "notification.dismiss",
 )
 
@@ -117,6 +168,8 @@ class PulseInstance:
     check_interval_minutes: int = 15
     deep_reflect_hours: int = 6
     quiet_hours: dict[str, Any] | None = None
+    feed_instructions: str | None = None
+    feed_instructions_dismissed: bool = False
     primary_conversation_id: str | None = None
     cycle_lease_owner: str | None = None
     cycle_lease_until: datetime | None = None
@@ -162,6 +215,13 @@ class PulseInstance:
             "check_interval_minutes": self.check_interval_minutes,
             "deep_reflect_hours": self.deep_reflect_hours,
             "quiet_hours": dict(self.quiet_hours) if self.quiet_hours is not None else None,
+            "feed_instructions": self.feed_instructions,
+            "effective_feed_instructions": (
+                self.feed_instructions
+                if (self.feed_instructions is not None and self.feed_instructions.strip())
+                else default_feed_instructions_for_language(self.response_language)
+            ),
+            "feed_instructions_dismissed": self.feed_instructions_dismissed,
             "primary_conversation_id": self.primary_conversation_id,
             "cycle_lease_owner": self.cycle_lease_owner,
             "cycle_lease_until": _iso(self.cycle_lease_until),
@@ -194,6 +254,14 @@ class PulseObjective:
     freshness_score: float = 1.0
     last_signal_at: datetime | None = None
     target_date: datetime | None = None
+    category: str = "custom"
+    cadence_minutes: int | None = None
+    last_checked_at: datetime | None = None
+    next_check_at: datetime | None = None
+    last_check_summary: str | None = None
+    last_check_status: str | None = None
+    last_check_evidence: tuple[dict[str, Any], ...] = ()
+    tracking_config: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -215,6 +283,14 @@ class PulseObjective:
             "freshness_score": round(float(self.freshness_score), 4),
             "last_signal_at": _iso(self.last_signal_at),
             "target_date": _iso(self.target_date),
+            "category": self.category,
+            "cadence_minutes": self.cadence_minutes,
+            "last_checked_at": _iso(self.last_checked_at),
+            "next_check_at": _iso(self.next_check_at),
+            "last_check_summary": self.last_check_summary,
+            "last_check_status": self.last_check_status,
+            "last_check_evidence": [dict(e) for e in self.last_check_evidence],
+            "tracking_config": dict(self.tracking_config),
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),
         }
@@ -243,6 +319,7 @@ class PulseInitiative:
     tokens_spent: int = 0
     tainted: bool = False
     actions_schema: tuple[dict[str, Any], ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
     resolved_via: str | None = None
     resolved_at: datetime | None = None
     snoozed_until: datetime | None = None
@@ -272,6 +349,7 @@ class PulseInitiative:
             "tokens_spent": self.tokens_spent,
             "tainted": self.tainted,
             "actions_schema": [dict(a) for a in self.actions_schema],
+            "metadata": dict(self.metadata),
             "resolved_via": self.resolved_via,
             "resolved_at": _iso(self.resolved_at),
             "snoozed_until": _iso(self.snoozed_until),
@@ -346,6 +424,13 @@ class ReflectionProposal:
     dedupe_key: str = ""
     actions_schema: tuple[dict[str, Any], ...] = ()
     scores: DecisionScores | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+    quick_actions: dict[str, Any] | None = None
+    source_links: tuple[dict[str, Any], ...] = ()
+    icon_kind: str | None = None
+    source_kind: str | None = None
+    topic_slug: str | None = None
+    action_slug: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +479,8 @@ class PulseContextSnapshot:
     stalled_or_failed_sessions: tuple[dict[str, Any], ...] = ()
     recent_memories: tuple[dict[str, Any], ...] = ()
     recent_initiatives: tuple[dict[str, Any], ...] = ()
+    active_skills: tuple[dict[str, Any], ...] = ()
+    tracked_objectives: tuple[dict[str, Any], ...] = ()
     last_pulse_user_message_at: datetime | None = None
 
     @property

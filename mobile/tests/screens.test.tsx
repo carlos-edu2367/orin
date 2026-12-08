@@ -25,7 +25,6 @@ const TestRenderer = require('react-test-renderer') as TestRendererModule;
 const { act } = TestRenderer;
 import { Linking } from 'react-native';
 import * as FileSystem from 'expo-file-system';
-import { Gesture } from 'react-native-gesture-handler';
 import { PulseShell } from '../src/App';
 import { OrinMobileClient } from '../src/api/OrinMobileClient';
 import type {
@@ -1064,25 +1063,24 @@ describe('WS6.4 Mobile Screens', () => {
       expect(findByTestID(renderer.root, 'feed-starter-prompt-0')).toBeDefined();
     });
 
-    it('configures Gesture.Pan().runOnJS(true) so swipe callbacks never crash UI worklet thread (B4)', () => {
-      const panSpy = jest.spyOn(Gesture, 'Pan');
+    it('renders Muse editorial Feed with FeedInstructionsCard, zero native Modal, and zero Skia Canvas per item', () => {
       const initiatives: PulseInitiative[] = [
         {
-          initiative_id: 'init-swipe',
+          initiative_id: 'init-editorial',
           pulse_id: 'pulse-1',
           pulse_name: 'Nova',
-          kind: 'proposal',
-          title: 'Swipe test card',
-          summary_markdown: 'Safe JS-thread swipe',
+          kind: 'feed_item',
+          title: 'Daily project pulse',
+          summary_markdown: 'Concise direct update without clickbait.',
           urgency: 'normal',
-          state: 'awaiting_approval',
+          state: 'ready',
           tainted: false,
           created_at: '2026-12-04T12:00:00Z',
           updated_at: '2026-12-04T12:00:00Z',
         },
       ];
 
-      renderWithProviders(
+      const { renderer } = renderWithProviders(
         <PulseFeedScreen
           activePulse={makePulse()}
           initiatives={initiatives}
@@ -1092,10 +1090,11 @@ describe('WS6.4 Mobile Screens', () => {
         />,
       );
 
-      expect(panSpy).toHaveBeenCalled();
-      const returnedGesture = panSpy.mock.results[0]?.value as { runOnJS?: jest.Mock };
-      expect(returnedGesture.runOnJS).toHaveBeenCalledWith(true);
-      panSpy.mockRestore();
+      expect(findByTestID(renderer.root, 'feed-instructions-card')).toBeDefined();
+      expect(findByTestID(renderer.root, 'feed-card-init-editorial')).toBeDefined();
+      expect(renderer.root.findAll((el) => el.type === 'Modal')).toHaveLength(0);
+      expect(renderer.root.findAll((el) => el.type === 'Canvas')).toHaveLength(0);
+      renderer.unmount();
     });
   });
 
@@ -1871,9 +1870,9 @@ describe('WS6.4 Mobile Screens', () => {
           true,
         );
 
-        // Tap voice button when activePulse.primary_conversation_id is null -> calls ensurePulseConversation
+        // Tap voice button in UnifiedPulseHeader when activePulse.primary_conversation_id is null -> calls ensurePulseConversation
         await act(async () => {
-          await findByTestID(renderer.root, 'chat-voice-call-button').props.onPress();
+          await findByTestID(renderer.root, 'header-action-voice').props.onPress();
           await new Promise<void>((r) => setTimeout(r, 10));
         });
         expect(

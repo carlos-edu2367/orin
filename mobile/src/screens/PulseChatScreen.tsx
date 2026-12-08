@@ -30,12 +30,20 @@ import { SseFrameParser, type SseFrame } from '../api/mobileStreamClient';
 import type {
   ConversationMessage,
   ConversationTurn,
+  LinkPreviewItem,
+  ProactiveActionGroup,
   PulseInstance,
+  ResolveProactiveActionResponse,
 } from '../api/types';
+import { DOCK_HEIGHT } from '../components/FloatingBottomDock';
 import { LinkedContextCard, type LinkedContextItem } from '../components/LinkedContextCard';
+import { LinkPreviewCard } from '../components/LinkPreviewCard';
 import { LiquidGlassCard } from '../components/LiquidGlassCard';
 import { MarkdownText } from '../components/MarkdownText';
+import { ProactiveActionBlock } from '../components/ProactiveActionBlock';
 import { PulseAvatarSkia } from '../components/PulseAvatarSkia';
+import { PulseIcon } from '../components/PulseIcon';
+import { HEADER_CONTENT_HEIGHT } from '../components/UnifiedPulseHeader';
 import { resolvePulseAvatarVisual } from '../components/pulseAvatarPaths';
 import { useI18n, type SupportedLocale } from '../i18n';
 import { useTheme } from '../theme/ThemeContext';
@@ -59,8 +67,16 @@ export interface PulseChatScreenProps {
   readonly pulses?: readonly PulseInstance[];
   readonly isTyping?: boolean;
   readonly initialDraft?: string;
+  readonly initialAttachment?: PendingAttachment | null;
+  readonly onInitialAttachmentConsumed?: () => void;
+  readonly hideHeader?: boolean;
+  readonly dockVisible?: boolean;
+  readonly accountScope?: string;
+  readonly offline?: boolean;
   readonly onMessageSent?: (text: string, conversationId: string) => void | Promise<void>;
   readonly onTurnCompleted?: (conversationId: string) => void;
+  readonly onProactiveActionResolved?: (response: ResolveProactiveActionResponse) => void;
+  readonly onReloadConversation?: () => void;
   readonly onOpenVoice: () => void;
   readonly onOpenHub?: () => void;
   readonly onSelectPulse?: (pulseId: string) => void;
@@ -227,36 +243,135 @@ function extractActivitySummary(
   return fallback;
 }
 
+function extractProactiveActions(message: ConversationMessage): ProactiveActionGroup | null {
+  const meta = message.metadata;
+  if (!meta || typeof meta !== 'object') return null;
+  const raw = meta.proactive_actions as Record<string, unknown> | undefined;
+  if (!raw || typeof raw !== 'object') return null;
+  const groupId = typeof raw.action_group_id === 'string' ? raw.action_group_id.trim() : '';
+  const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+  if (!groupId || rawOptions.length === 0) return null;
+  const options = rawOptions
+    .filter(
+      (opt): opt is Record<string, unknown> =>
+        Boolean(opt) &&
+        typeof opt === 'object' &&
+        typeof (opt as Record<string, unknown>).id === 'string' &&
+        typeof (opt as Record<string, unknown>).label === 'string',
+    )
+    .map((opt) => {
+      const decision: 'approve' | 'reject' | 'snooze' | undefined =
+        opt.decision === 'approve' || opt.decision === 'reject' || opt.decision === 'snooze'
+          ? opt.decision
+          : undefined;
+      const style: 'primary' | 'secondary' | undefined =
+        opt.style === 'primary' || opt.style === 'secondary' ? opt.style : undefined;
+      return {
+        id: String(opt.id),
+        label: String(opt.label),
+        decision,
+        action_type: typeof opt.action_type === 'string' ? opt.action_type : undefined,
+        style,
+        payload:
+          opt.payload && typeof opt.payload === 'object'
+            ? (opt.payload as Readonly<Record<string, unknown>>)
+            : undefined,
+      };
+    });
+  if (options.length === 0) return null;
+  return {
+    action_group_id: groupId,
+    initiative_id: typeof raw.initiative_id === 'string' ? raw.initiative_id : null,
+    objective_id: typeof raw.objective_id === 'string' ? raw.objective_id : null,
+    prompt: typeof raw.prompt === 'string' ? raw.prompt : null,
+    options,
+    resolved_option_id: typeof raw.resolved_option_id === 'string' ? raw.resolved_option_id : null,
+    resolved_at: typeof raw.resolved_at === 'string' ? raw.resolved_at : null,
+    resolved_via: typeof raw.resolved_via === 'string' ? raw.resolved_via : null,
+    resolved_by_message_id:
+      typeof raw.resolved_by_message_id === 'string' ? raw.resolved_by_message_id : null,
+    execution_status:
+      raw.execution_status === 'approved' ||
+      raw.execution_status === 'queued' ||
+      raw.execution_status === 'running' ||
+      raw.execution_status === 'failed'
+        ? raw.execution_status
+        : null,
+  };
+}
+
+function extractLinkPreviews(message: ConversationMessage): readonly LinkPreviewItem[] {
+  const meta = message.metadata;
+  if (!meta || typeof meta !== 'object') return [];
+  const raw = meta.link_previews;
+  if (!Array.isArray(raw)) return [];
+  const out: LinkPreviewItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    const title = typeof rec.title === 'string' ? rec.title.trim() : '';
+    const domain = typeof rec.domain === 'string' ? rec.domain.trim() : '';
+    if (!url || !title) continue;
+    out.push({
+      url,
+      domain,
+      title,
+      description: typeof rec.description === 'string' ? rec.description : null,
+      thumbnail_library_item_id:
+        typeof rec.thumbnail_library_item_id === 'string' ? rec.thumbnail_library_item_id : null,
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
 interface MemoMessageRowProps {
   readonly item: ConversationMessage;
   readonly msgKey: string;
+  readonly pulseId: string;
+  readonly client: OrinMobileClient | null;
+  readonly accountScope?: string;
+  readonly offline?: boolean;
   readonly dividerLabel: string | null;
   readonly isLongAssistant: boolean;
   readonly isExpanded: boolean;
   readonly displayText: string;
   readonly linkedContext: LinkedContextItem | null;
+  readonly linkPreviews: readonly LinkPreviewItem[];
+  readonly proactiveActions: ProactiveActionGroup | null;
   readonly isStreamingMsg: boolean;
   readonly animateEntry: boolean;
   readonly showMoreLabel: string;
   readonly showLessLabel: string;
   readonly onToggleExpand: (key: string) => void;
   readonly onOpenLinkedContext?: (item: LinkedContextItem) => void;
+  readonly onProactiveActionResolved?: (response: ResolveProactiveActionResponse) => void;
+  readonly onReloadConversation?: () => void;
 }
 
 const MemoMessageRow = memo(function MemoMessageRow({
   item,
   msgKey,
+  pulseId,
+  client,
+  accountScope,
+  offline,
   dividerLabel,
   isLongAssistant,
   isExpanded,
   displayText,
   linkedContext,
+  linkPreviews,
+  proactiveActions,
   isStreamingMsg,
   animateEntry,
   showMoreLabel,
   showLessLabel,
   onToggleExpand,
   onOpenLinkedContext,
+  onProactiveActionResolved,
+  onReloadConversation,
 }: MemoMessageRowProps): React.ReactElement {
   const { tokens } = useTheme();
   const isUser = item.role === 'user';
@@ -335,6 +450,31 @@ const MemoMessageRow = memo(function MemoMessageRow({
 
             {linkedContext ? (
               <LinkedContextCard item={linkedContext} onPress={onOpenLinkedContext} />
+            ) : null}
+
+            {!isUser && linkPreviews.length > 0
+              ? linkPreviews.map((preview, previewIdx) => (
+                  <LinkPreviewCard
+                    key={`${msgKey}-preview-${previewIdx}`}
+                    item={preview}
+                    client={client}
+                    pulseId={pulseId}
+                    accountScope={accountScope}
+                    testID={`chat-link-preview-${previewIdx}`}
+                  />
+                ))
+              : null}
+
+            {!isUser && proactiveActions && !isStreamingMsg ? (
+              <ProactiveActionBlock
+                pulseId={pulseId}
+                messageId={item.message_id ?? item.id ?? msgKey}
+                group={proactiveActions}
+                client={client}
+                offline={offline}
+                onResolved={(_option, response) => onProactiveActionResolved?.(response)}
+                onConflictReload={onReloadConversation}
+              />
             ) : null}
           </View>
         </View>
@@ -528,8 +668,16 @@ export function PulseChatScreen({
   pulses = [],
   isTyping = false,
   initialDraft = '',
+  initialAttachment = null,
+  onInitialAttachmentConsumed,
+  hideHeader = false,
+  dockVisible = false,
+  accountScope,
+  offline = false,
   onMessageSent,
   onTurnCompleted,
+  onProactiveActionResolved,
+  onReloadConversation,
   onOpenVoice,
   onOpenHub,
   onSelectPulse,
@@ -547,8 +695,13 @@ export function PulseChatScreen({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
-  const [pendingAttachments, setPendingAttachments] = useState<readonly PendingAttachment[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<readonly PendingAttachment[]>(
+    () => (initialAttachment ? [initialAttachment] : []),
+  );
+  const consumedAttachmentIdRef = useRef<string | null>(initialAttachment?.id ?? null);
+  const prevConvContextRef = useRef<string>(`${activePulse.pulse_id}::${conversationId ?? ''}`);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [composerHeight, setComposerHeight] = useState(64);
   const [liveActivityLabel, setLiveActivityLabel] = useState<string | null>(null);
   const [liveSteps, setLiveSteps] = useState<readonly LiveActivityStep[]>([]);
   const [sending, setSending] = useState(false);
@@ -652,11 +805,17 @@ export function PulseChatScreen({
 
   // Abort active SSE stream and reset transient chat state on unmount or conversation/pulse switch.
   useEffect(() => {
+    const nextContext = `${activePulse.pulse_id}::${conversationId ?? ''}`;
+    const switchedContext = prevConvContextRef.current !== nextContext;
+    prevConvContextRef.current = nextContext;
+
     setOptimisticEntries([]);
     setStreamingReply(null);
     setLiveActivityLabel(null);
     setLiveSteps([]);
-    setPendingAttachments([]);
+    if (switchedContext) {
+      setPendingAttachments([]);
+    }
     setDrawerOpen(false);
     setAttachOpen(false);
     updateJumpToBottom(false);
@@ -666,6 +825,20 @@ export function PulseChatScreen({
       stopActiveStream();
     };
   }, [activePulse.pulse_id, conversationId, stopActiveStream, updateJumpToBottom]);
+
+  useEffect(() => {
+    if (!initialAttachment) return;
+    if (consumedAttachmentIdRef.current !== initialAttachment.id) {
+      consumedAttachmentIdRef.current = initialAttachment.id;
+      setPendingAttachments((prev) => {
+        if (prev.some((item) => item.id === initialAttachment.id)) {
+          return prev;
+        }
+        return [...prev, initialAttachment].slice(0, MAX_PENDING_ATTACHMENTS);
+      });
+    }
+    onInitialAttachmentConsumed?.();
+  }, [initialAttachment, onInitialAttachmentConsumed]);
 
   const startConversationStream = useCallback(
     async (
@@ -1434,6 +1607,8 @@ export function PulseChatScreen({
           : item.content;
 
       const linkedContext = extractLinkedContext(item);
+      const linkPreviews = isUser ? [] : extractLinkPreviews(item);
+      const proactiveActions = isUser ? null : extractProactiveActions(item);
       const isNewEntry = !seenMsgIdsRef.current.has(msgKey);
       if (isNewEntry) {
         seenMsgIdsRef.current.add(msgKey);
@@ -1447,24 +1622,38 @@ export function PulseChatScreen({
         <MemoMessageRow
           item={item}
           msgKey={msgKey}
+          pulseId={activePulse.pulse_id}
+          client={client}
+          accountScope={accountScope}
+          offline={offline}
           dividerLabel={dividerLabel}
           isLongAssistant={isLongAssistant}
           isExpanded={isExpanded}
           displayText={displayText}
           linkedContext={linkedContext}
+          linkPreviews={linkPreviews}
+          proactiveActions={proactiveActions}
           isStreamingMsg={isStreamingMsg}
           animateEntry={shouldAnimateEntry}
           showMoreLabel={showMoreLabel}
           showLessLabel={showLessLabel}
           onToggleExpand={toggleExpand}
           onOpenLinkedContext={onOpenLinkedContext}
+          onProactiveActionResolved={onProactiveActionResolved}
+          onReloadConversation={onReloadConversation}
         />
       );
     },
     [
+      accountScope,
+      activePulse.pulse_id,
+      client,
       expandedIds,
       locale,
+      offline,
       onOpenLinkedContext,
+      onProactiveActionResolved,
+      onReloadConversation,
       resolveMessageTimestamp,
       showLessLabel,
       showMoreLabel,
@@ -1475,99 +1664,94 @@ export function PulseChatScreen({
 
   return (
     <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={hideHeader ? insets.top + HEADER_CONTENT_HEIGHT : 0}
       style={[styles.screen, { backgroundColor: tokens.colors.background }]}
     >
-      {/* Floating Dot-Inspired Top Header */}
-      <View
-        style={[
-          styles.header,
-          {
-            paddingTop: Math.max(insets.top + 8, 16),
-          },
-        ]}
-      >
-        <Pressable
-          testID="chat-menu-button"
-          accessibilityRole="button"
-          accessibilityLabel={t('chat.openMenu')}
-          onPress={() => {
-            Keyboard.dismiss?.();
-            setDrawerOpen(true);
-          }}
+      {/* Floating Dot-Inspired Top Header (hidden when hosted under UnifiedPulseHeader) */}
+      {!hideHeader ? (
+        <View
           style={[
-            styles.circleButton,
+            styles.header,
             {
-              backgroundColor: tokens.colors.glassTint,
-              borderColor: tokens.colors.glassBorder,
+              paddingTop: Math.max(insets.top + 8, 16),
             },
           ]}
         >
-          <View style={styles.menuLines}>
-            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
-            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
-            <View style={[styles.menuLine, { backgroundColor: tokens.colors.textPrimary }]} />
-          </View>
-        </Pressable>
-
-        <View style={styles.headerCenter}>
-          <PulseAvatarSkia
-            family={activePulse.mascot_family}
-            preset={activePulse.mascot_preset}
-            mascotConfig={activePulse.mascot_config}
-            state={
-              isStreaming && Boolean(streamingReply?.trim())
-                ? 'speaking'
-                : isTyping || isStreaming
-                  ? 'reflecting'
-                  : activePulse.status === 'paused'
-                    ? 'paused'
-                    : 'idle'
-            }
-            size={54}
-            name={activePulse.display_name}
-          />
-          <LiquidGlassCard
-            testID="chat-pulse-name-pill"
-            radius={tokens.radii.pill}
-            style={styles.namePill}
-            contentStyle={styles.namePillContent}
+          <Pressable
+            testID="chat-menu-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.openMenu')}
+            onPress={() => {
+              Keyboard.dismiss?.();
+              setDrawerOpen(true);
+            }}
+            style={[
+              styles.circleButton,
+              {
+                backgroundColor: tokens.colors.glassTint,
+                borderColor: tokens.colors.glassBorder,
+              },
+            ]}
           >
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.namePillText,
-                {
-                  color: tokens.colors.textPrimary,
-                  fontSize: tokens.typography.size.xs,
-                },
-              ]}
-            >
-              {activePulse.display_name}
-            </Text>
-          </LiquidGlassCard>
-        </View>
+            <PulseIcon name="menu" size={18} color={tokens.colors.textPrimary} />
+          </Pressable>
 
-        <Pressable
-          testID="chat-voice-call-button"
-          accessibilityRole="button"
-          accessibilityLabel={t('chat.startVoice')}
-          onPress={onOpenVoice}
-          style={[
-            styles.circleButton,
-            {
-              backgroundColor: tokens.colors.glassTint,
-              borderColor: tokens.colors.glassBorder,
-            },
-          ]}
-        >
-          <View style={styles.voiceGlyph}>
-            <View style={[styles.voiceBarShort, { backgroundColor: tokens.colors.textPrimary }]} />
-            <View style={[styles.voiceBarTall, { backgroundColor: tokens.colors.textPrimary }]} />
-            <View style={[styles.voiceBarShort, { backgroundColor: tokens.colors.textPrimary }]} />
+          <View style={styles.headerCenter}>
+            <PulseAvatarSkia
+              family={activePulse.mascot_family}
+              preset={activePulse.mascot_preset}
+              mascotConfig={activePulse.mascot_config}
+              state={
+                isStreaming && Boolean(streamingReply?.trim())
+                  ? 'speaking'
+                  : isTyping || isStreaming
+                    ? 'reflecting'
+                    : activePulse.status === 'paused'
+                      ? 'paused'
+                      : 'idle'
+              }
+              size={54}
+              name={activePulse.display_name}
+            />
+            <LiquidGlassCard
+              testID="chat-pulse-name-pill"
+              radius={tokens.radii.pill}
+              style={styles.namePill}
+              contentStyle={styles.namePillContent}
+            >
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.namePillText,
+                  {
+                    color: tokens.colors.textPrimary,
+                    fontSize: tokens.typography.size.xs,
+                  },
+                ]}
+              >
+                {activePulse.display_name}
+              </Text>
+            </LiquidGlassCard>
           </View>
-        </Pressable>
-      </View>
+
+          <Pressable
+            testID="chat-voice-call-button"
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.startVoice')}
+            onPress={onOpenVoice}
+            style={[
+              styles.circleButton,
+              {
+                backgroundColor: tokens.colors.glassTint,
+                borderColor: tokens.colors.glassBorder,
+              },
+            ]}
+          >
+            <PulseIcon name="mic" size={18} color={tokens.colors.textPrimary} />
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* Message Thread */}
       <FlatList
@@ -1662,23 +1846,37 @@ export function PulseChatScreen({
       />
 
       {showJumpToBottom ? (
-        <Pressable
-          testID="chat-scroll-to-bottom"
-          accessibilityRole="button"
-          onPress={() => {
-            updateJumpToBottom(false);
-            scrollToBottomNow(true);
-          }}
+        <View
+          pointerEvents="box-none"
           style={[
-            styles.jumpToBottomBtn,
+            styles.jumpToBottomWrap,
             {
-              backgroundColor: tokens.colors.glassTint,
-              borderColor: tokens.colors.glassBorder,
+              bottom:
+                composerHeight +
+                (dockVisible ? DOCK_HEIGHT + Math.max(insets.bottom, 12) + 12 : 16),
             },
           ]}
         >
-          <Text style={[styles.jumpToBottomGlyph, { color: tokens.colors.textPrimary }]}>v</Text>
-        </Pressable>
+          <Pressable
+            testID="chat-scroll-to-bottom"
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.scrollToBottom')}
+            hitSlop={6}
+            onPress={() => {
+              updateJumpToBottom(false);
+              scrollToBottomNow(true);
+            }}
+            style={[
+              styles.jumpToBottomBtn,
+              {
+                backgroundColor: tokens.colors.accent,
+                borderColor: tokens.colors.glassBorder,
+              },
+            ]}
+          >
+            <PulseIcon name="arrowDown" size={18} color={tokens.colors.accentContrast} />
+          </Pressable>
+        </View>
       ) : null}
 
       {sendError ? (
@@ -1733,7 +1931,22 @@ export function PulseChatScreen({
       ) : null}
 
       {/* Floating Pill Composer */}
-      <View style={styles.composerOuter}>
+      <View
+        onLayout={(ev) => {
+          const h = ev.nativeEvent.layout.height;
+          if (h > 0 && Math.abs(h - composerHeight) > 2) {
+            setComposerHeight(h);
+          }
+        }}
+        style={[
+          styles.composerOuter,
+          {
+            paddingBottom: dockVisible
+              ? DOCK_HEIGHT + Math.max(insets.bottom, 12) + 8
+              : Math.max(insets.bottom, 10),
+          },
+        ]}
+      >
         <LiquidGlassCard
           testID="chat-composer-pill"
           radius={tokens.radii.pill}
@@ -1749,7 +1962,7 @@ export function PulseChatScreen({
             }}
             style={[styles.composerCircle, { backgroundColor: tokens.colors.surfaceSubtle }]}
           >
-            <Text style={[styles.plusSymbol, { color: tokens.colors.textPrimary }]}>+</Text>
+            <PulseIcon name="plus" size={18} color={tokens.colors.textPrimary} />
           </Pressable>
 
           <TextInput
@@ -1781,7 +1994,7 @@ export function PulseChatScreen({
               onPress={() => void handleSend()}
               style={[styles.composerCircle, { backgroundColor: tokens.colors.accent }]}
             >
-              <Text style={[styles.sendArrow, { color: tokens.colors.accentContrast }]}>^</Text>
+              <PulseIcon name="send" size={17} color={tokens.colors.accentContrast} />
             </Pressable>
           ) : (
             <Pressable
@@ -1791,10 +2004,7 @@ export function PulseChatScreen({
               onPress={onOpenVoice}
               style={[styles.composerCircle, { backgroundColor: tokens.colors.surfaceSubtle }]}
             >
-              <View style={styles.micGlyph}>
-                <View style={[styles.micHead, { backgroundColor: tokens.colors.textPrimary }]} />
-                <View style={[styles.micStem, { backgroundColor: tokens.colors.textPrimary }]} />
-              </View>
+              <PulseIcon name="mic" size={18} color={tokens.colors.textPrimary} />
             </Pressable>
           )}
         </LiquidGlassCard>
@@ -2085,20 +2295,20 @@ const styles = StyleSheet.create({
     height: 6,
     borderRadius: 3,
   },
-  jumpToBottomBtn: {
+  jumpToBottomWrap: {
     position: 'absolute',
-    right: 18,
-    bottom: 78,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    zIndex: 15,
+  },
+  jumpToBottomBtn: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  jumpToBottomGlyph: {
-    fontSize: 14,
-    fontWeight: '700',
   },
   dotBadgeOuter: {
     borderWidth: 1.2,

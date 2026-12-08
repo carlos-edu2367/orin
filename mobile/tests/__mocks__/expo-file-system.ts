@@ -23,6 +23,8 @@ export const getInfoAsync = jest.fn(async (fileUri: string) => ({
 
 export const deleteAsync = jest.fn(async () => undefined);
 
+export const makeDirectoryAsync = jest.fn(async () => undefined);
+
 export const getContentUriAsync = jest.fn(async (uri: string) =>
   uri.replace(/^file:\/\//, 'content://dev.orin.pulse.fileprovider/cache/'),
 );

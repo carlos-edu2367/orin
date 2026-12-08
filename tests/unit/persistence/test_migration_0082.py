@@ -120,11 +120,29 @@ def test_migration_0082_migrates_friend_personas_watches_and_enforces_constraint
         insp = inspect(engine)
         assert NEW_TABLES <= set(insp.get_table_names())
 
-        # Verify column parity with schema.metadata for all new tables and altered tables
+        # Columns added by later migrations (0086_pulse_muse_experience) are not present at 0084.
+        post_0084_columns: dict[str, set[str]] = {
+            "pulse_instances": {"feed_instructions", "feed_instructions_dismissed"},
+            "pulse_objectives": {
+                "category",
+                "cadence_minutes",
+                "last_checked_at",
+                "next_check_at",
+                "last_check_summary",
+                "last_check_status",
+                "last_check_evidence_json",
+                "tracking_config_json",
+            },
+            "pulse_initiatives": {"metadata_json"},
+        }
+
+        # Verify column parity with schema.metadata (minus post-0084 columns) for all 0084 tables
         for table_name in NEW_TABLES | {"friend_session_watches", "conversation_turns"}:
             assert table_name in metadata.tables
             actual_cols = {c["name"] for c in insp.get_columns(table_name)}
-            expected_cols = set(metadata.tables[table_name].c.keys())
+            expected_cols = set(metadata.tables[table_name].c.keys()) - post_0084_columns.get(
+                table_name, set()
+            )
             assert actual_cols == expected_cols, f"column mismatch in {table_name}: {actual_cols} vs {expected_cols}"
 
         # Verify migrated Pulse instances

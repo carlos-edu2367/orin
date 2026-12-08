@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import (
     DecisionScores,
+    IDEAS_TAB_KINDS,
     ProactivePacingConfig,
     PulseInstance,
     PulseObjective,
@@ -21,6 +22,9 @@ from .models import (
 from .store import PulseStore
 
 DEFAULT_DECISION_THRESHOLD = 0.55
+FEED_SCORE_THRESHOLD = 0.50
+MAX_FEED_ITEMS_PER_DAY = 6
+MAX_FEED_ITEMS_PER_CYCLE = 3
 MAX_TOPIC_MODULATION = 0.25
 
 _SCORE_WEIGHTS: dict[str, float] = {
@@ -176,6 +180,8 @@ class DecisionOutcome:
     skip_reason: str | None = None
     requires_approval_reason: str | None = None
     worktree_branch: str | None = None
+    update_existing_initiative_id: str | None = None
+    content_hash: str | None = None
 
 
 def _utcnow(now: datetime | None = None) -> datetime:
@@ -188,11 +194,63 @@ def _clamp01(value: float) -> float:
     return round(max(0.0, min(1.0, float(value))), 4)
 
 
+def normalize_canonical_slug(raw: str, *, max_len: int = 48) -> str:
+    """Deterministically normalize a topic/action slug (lowercase, ASCII, collapsed spaces/hyphens, <= max_len)."""
+    normalized = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    slug = _NON_SLUG_RE.sub("-", ascii_text).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)[: max(1, int(max_len))].strip("-")
+    return slug or "general"
+
+
+def compute_content_hash(summary: str, source_links: Sequence[Mapping[str, Any]] = ()) -> str:
+    """Compute a 16-char SHA-256 content hash over normalized summary and sorted source URLs."""
+    norm_summary = " ".join(str(summary or "").strip().lower().split())
+    urls = sorted(
+        {
+            str(item.get("url") or "").strip().lower()
+            for item in source_links
+            if isinstance(item, Mapping) and str(item.get("url") or "").strip()
+        }
+    )
+    raw = f"{norm_summary}|{'|'.join(urls)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def compute_dedupe_key(pulse_id: str, kind: str, title_or_key: str) -> str:
     """Compute a deterministic 64-char SHA-256 deduplication key scoped to ``(pulse_id, kind, normalized_key)``."""
     normalized = " ".join(str(title_or_key or "").strip().lower().split())
     payload = f"{pulse_id}:{str(kind or '').strip().lower()}:{normalized}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:64]
+
+
+def compute_canonical_dedupe_key(
+    pulse_id: str,
+    *,
+    kind: str,
+    source_kind: str | None = None,
+    topic_slug: str | None = None,
+    objective_id: str | None = None,
+    project_id: str | None = None,
+    action_slug: str | None = None,
+    title: str = "",
+    now: datetime | None = None,
+) -> str:
+    """Compute canonical SHA-256 dedupe keys for Feed (weekly bucket) and Ideas (scope + action slug)."""
+    clean_kind = str(kind or "").strip().lower()
+    if clean_kind == "feed_item":
+        utc_now = _utcnow(now)
+        iso_year, iso_week, _ = utc_now.isocalendar()
+        clean_source = normalize_canonical_slug(source_kind or "general", max_len=24)
+        clean_topic = normalize_canonical_slug(topic_slug or title, max_len=48)
+        canonical = f"feed:{clean_source}:{clean_topic}:{iso_year:04d}-{iso_week:02d}"
+        return hashlib.sha256(f"{pulse_id}:{canonical}".encode("utf-8")).hexdigest()[:64]
+    if clean_kind in IDEAS_TAB_KINDS:
+        scope = str(objective_id or project_id or "general").strip() or "general"
+        clean_action = normalize_canonical_slug(action_slug or title, max_len=48)
+        canonical = f"idea:{scope}:{clean_action}"
+        return hashlib.sha256(f"{pulse_id}:{canonical}".encode("utf-8")).hexdigest()[:64]
+    return compute_dedupe_key(pulse_id, clean_kind, title)
 
 
 def build_pulse_worktree_branch(title_or_slug: str) -> str:
@@ -379,8 +437,21 @@ def evaluate_proposal(
     scores = _compute_scores(proposal, weights)
     composite = scores.composite
     is_tainted = bool(proposal.tainted)
-    dedupe_source = proposal.dedupe_key.strip() or proposal.title
-    dedupe_key = compute_dedupe_key(pulse.pulse_id, proposal.kind, dedupe_source)
+    action_slug = proposal.action_slug or str(proposal.metadata.get("action_slug") or "").strip()
+    if proposal.dedupe_key.strip():
+        dedupe_key = compute_dedupe_key(pulse.pulse_id, proposal.kind, proposal.dedupe_key.strip())
+    elif proposal.kind in IDEAS_TAB_KINDS and action_slug:
+        dedupe_key = compute_canonical_dedupe_key(
+            pulse.pulse_id,
+            kind=proposal.kind,
+            objective_id=proposal.objective_id,
+            project_id=proposal.project_id,
+            action_slug=action_slug,
+            title=proposal.title,
+            now=utc_now,
+        )
+    else:
+        dedupe_key = compute_dedupe_key(pulse.pulse_id, proposal.kind, proposal.title)
 
     def _skip(reason: str) -> DecisionOutcome:
         store.emit_event(
@@ -619,13 +690,126 @@ def evaluate_proposal(
     )
 
 
+def evaluate_feed_item(
+    store: PulseStore,
+    pulse: PulseInstance,
+    proposal: ReflectionProposal,
+    *,
+    topic_weights: Mapping[str, float] | None = None,
+    now: datetime | None = None,
+    quota_constrained: bool = False,
+    cycle_feed_count: int = 0,
+    manual_trigger: bool = False,
+    threshold: float = FEED_SCORE_THRESHOLD,
+) -> DecisionOutcome:
+    """Dedicated Stage-3 editorial gate for Feed items (P1-2 & P1-3).
+
+    Explicitly NOT blocked by chat cooldown, active-chat grace, chat daily cap, or quiet hours.
+    """
+    utc_now = _utcnow(now)
+    scores = _compute_scores(proposal, topic_weights or {})
+    composite = scores.composite
+    is_tainted = bool(proposal.tainted)
+    source_kind = proposal.source_kind or str(proposal.metadata.get("source_kind") or "general")
+    topic_slug = proposal.topic_slug or str(proposal.metadata.get("topic_slug") or proposal.title)
+    dedupe_key = (
+        proposal.dedupe_key.strip()[:64]
+        if proposal.dedupe_key.strip()
+        else compute_canonical_dedupe_key(
+            pulse.pulse_id,
+            kind="feed_item",
+            source_kind=source_kind,
+            topic_slug=topic_slug,
+            title=proposal.title,
+            now=utc_now,
+        )
+    )
+    content_hash = compute_content_hash(
+        proposal.summary_markdown or proposal.title,
+        proposal.source_links or proposal.metadata.get("source_links", ()),
+    )
+
+    def _skip(reason: str) -> DecisionOutcome:
+        return DecisionOutcome(
+            accepted=False,
+            should_orchestrate=False,
+            target_state="skipped",
+            urgency="digest",
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=is_tainted,
+            skip_reason=reason,
+            content_hash=content_hash,
+        )
+
+    if int(pulse.autonomy_level) < 1 and not manual_trigger:
+        return _skip("autonomy_reactive")
+    if quota_constrained:
+        return _skip("quota_constrained")
+    if composite < float(threshold):
+        return _skip("below_threshold")
+    if int(cycle_feed_count) >= MAX_FEED_ITEMS_PER_CYCLE:
+        return _skip("cycle_feed_cap")
+
+    existing = store.find_recent_initiative_by_dedupe_key(
+        pulse.pulse_id,
+        dedupe_key,
+        within_hours=72,
+        now=utc_now,
+    )
+    if existing is not None:
+        existing_hash = str(existing.metadata.get("content_hash") or "")
+        if existing_hash and existing_hash == content_hash:
+            return _skip("duplicate_recent")
+        if not existing_hash and (
+            existing.summary_markdown.strip().lower() == (proposal.summary_markdown or "").strip().lower()
+        ):
+            return _skip("duplicate_recent")
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=False,
+            target_state="ready",
+            urgency="digest",
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=is_tainted,
+            update_existing_initiative_id=existing.initiative_id,
+            content_hash=content_hash,
+        )
+
+    feed_24h = store.count_feed_items_since(pulse.pulse_id, utc_now - timedelta(hours=24))
+    if feed_24h >= MAX_FEED_ITEMS_PER_DAY:
+        return _skip("daily_feed_cap")
+
+    return DecisionOutcome(
+        accepted=True,
+        should_orchestrate=False,
+        target_state="ready",
+        urgency="digest",
+        dedupe_key=dedupe_key,
+        scores=scores,
+        composite_score=composite,
+        tainted=is_tainted,
+        content_hash=content_hash,
+    )
+
+
 __all__ = [
     "DEFAULT_DECISION_THRESHOLD",
     "DecisionOutcome",
+    "FEED_SCORE_THRESHOLD",
+    "MAX_FEED_ITEMS_PER_CYCLE",
+    "MAX_FEED_ITEMS_PER_DAY",
     "MAX_TOPIC_MODULATION",
     "build_pulse_worktree_branch",
+    "compute_canonical_dedupe_key",
+    "compute_content_hash",
     "compute_dedupe_key",
+    "evaluate_feed_item",
     "evaluate_proposal",
     "is_in_quiet_hours",
+    "normalize_canonical_slug",
     "resolve_adaptive_pacing",
 ]
