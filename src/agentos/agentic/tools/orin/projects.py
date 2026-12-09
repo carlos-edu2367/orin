@@ -972,6 +972,7 @@ class ProjectTools:
         if not activities and getattr(self._chat_store, "_engine", None) is not None:
             try:
                 from sqlalchemy import select
+                from agentos.persistence.postgres.query_hints import owner_eq
                 from agentos.persistence.postgres.schema import conversation_activity_events
 
                 with self._chat_store._engine.connect() as conn:
@@ -980,7 +981,7 @@ class ProjectTools:
                             select(conversation_activity_events)
                             .where(
                                 conversation_activity_events.c.conversation_id == clean_cid,
-                                conversation_activity_events.c.user_id == self._project_user_id,
+                                owner_eq(conversation_activity_events.c.user_id, self._project_user_id),
                             )
                             .order_by(conversation_activity_events.c.id.desc())
                             .limit(400)

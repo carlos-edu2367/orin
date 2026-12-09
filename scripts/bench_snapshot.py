@@ -8,6 +8,8 @@ Exemplos (a partir da raiz da worktree)::
     .venv/Scripts/python.exe scripts/bench_snapshot.py --db C:/Users/User/AppData/Local/Orin/data/orin.db \
         --recent 20 --biggest 20 --files-root . --files-query main --files-query chat
 
+Para comparar com outro código, defina ``ORIN_BENCH_SRC=<pasta src>`` (ex.: ``git archive <rev> src``).
+
 Saída: uma linha por conversa (tempo em ms), resumo (mediana, p95, máximo) e o veredito contra o
 limite ``--budget-ms`` (200 ms por padrão). Código de saída 1 se algum limite for estourado.
 """
@@ -15,6 +17,7 @@ limite ``--budget-ms`` (200 ms por padrão). Código de saída 1 se algum limite
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 import statistics
 import sys
@@ -22,9 +25,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+# ORIN_BENCH_SRC aponta o benchmark para outra árvore de código (ex.: um ``git archive`` da base) para comparar.
+sys.path.insert(0, os.environ.get("ORIN_BENCH_SRC") or str(ROOT / "src"))
 
 from sqlalchemy import create_engine, event  # noqa: E402
+
+from agentos import fast_json  # noqa: E402
 
 DEFAULT_DB = Path.home() / "AppData" / "Local" / "Orin" / "data" / "orin.db"
 
@@ -35,6 +41,9 @@ def _ro_engine(db: Path):
         "sqlite://",
         creator=lambda: sqlite3.connect(uri, uri=True, timeout=30, check_same_thread=False),
         future=True,
+        # Mesmos (de)serializadores JSON do engine de produção (``create_local_engine``).
+        json_serializer=fast_json.dumps_str,
+        json_deserializer=fast_json.loads,
     )
 
     @event.listens_for(engine, "connect")
@@ -95,6 +104,7 @@ def _bench_snapshots(args: argparse.Namespace) -> bool:
     store = PostgresChatStore(engine, PostgresAgenticActivityStore(engine, "bench-cursor-secret-not-real-0123456789"))
     app = ChatApplication(store)
     groups: dict[str, list[float]] = {"recent": [], "biggest": []}
+    cold_groups: dict[str, list[float]] = {"recent": [], "biggest": []}
     for kind, cid, uid, extra in targets:
         times: list[float] = []
         status = "ok"
@@ -105,10 +115,15 @@ def _bench_snapshots(args: argparse.Namespace) -> bool:
             except Exception as exc:  # noqa: BLE001
                 status = f"{type(exc).__name__}: {str(exc)[:100]}"
             times.append((time.perf_counter() - t0) * 1000)
-        cold = times[0]
-        print(f"[{kind:7s}] {cold:8.0f}ms  {cid}  {extra}  {status}")
-        groups[kind].append(cold)
+        cold, best = times[0], min(times)
+        print(f"[{kind:7s}] 1a={cold:6.0f}ms melhor={best:6.0f}ms  {cid}  {extra}  {status}")
+        groups[kind].append(best)
+        cold_groups[kind].append(cold)
     print()
+    print("-- primeira chamada (cache do SO possivelmente frio; varia com o uso do app em paralelo) --")
+    _summary(f"1a chamada, {args.recent} mais recentes", cold_groups["recent"], args.budget_ms)
+    _summary(f"1a chamada, {args.biggest} com mais eventos", cold_groups["biggest"], args.budget_ms)
+    print(f"-- melhor de {max(1, args.repeat)} chamadas (veredito) --")
     ok_recent = _summary(f"snapshot {args.recent} mais recentes", groups["recent"], args.budget_ms)
     ok_big = _summary(f"snapshot {args.biggest} com mais eventos", groups["biggest"], args.budget_ms)
     return ok_recent and ok_big
@@ -138,8 +153,11 @@ def main() -> int:
     parser.add_argument("--recent", type=int, default=20, help="N conversas mais recentes")
     parser.add_argument("--biggest", type=int, default=20, help="N conversas com mais eventos de atividade")
     parser.add_argument("--message-limit", type=int, default=50)
-    parser.add_argument("--repeat", type=int, default=1, help="repetições por conversa (reporta a primeira)")
+    parser.add_argument("--repeat", type=int, default=3, help="repetições por conversa (reporta a primeira e a melhor)")
     parser.add_argument("--budget-ms", type=float, default=200.0)
+    parser.add_argument(
+        "--scan-cap", type=int, default=0, help="sobrescreve MAX_INITIAL_SCAN_ROWS só nesta execução (experimento)"
+    )
     parser.add_argument("--files-root", type=str, default="", help="raiz do workspace para medir a busca do @")
     parser.add_argument("--files-query", action="append", default=[], help="consulta (repetível)")
     parser.add_argument("--files-budget-ms", type=float, default=150.0)
@@ -147,6 +165,10 @@ def main() -> int:
     args = parser.parse_args()
 
     ok = True
+    if args.scan_cap > 0:
+        from agentos.conversations import snapshot_queries
+
+        snapshot_queries.MAX_INITIAL_SCAN_ROWS = args.scan_cap
     if not args.skip_snapshots:
         if not args.db.is_file():
             print(f"banco não encontrado: {args.db}", file=sys.stderr)

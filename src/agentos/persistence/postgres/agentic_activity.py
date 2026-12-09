@@ -28,6 +28,7 @@ from agentos.agentic.models import (
     _LARGE_BUDGET_KEYS,
 )
 
+from .query_hints import owner_eq
 from .schema import conversation_activity_events
 
 
@@ -302,7 +303,7 @@ class PostgresAgenticActivityStore:
             rows = connection.execute(
                 select(conversation_activity_events)
                 .where(
-                    conversation_activity_events.c.user_id == user_id,
+                    owner_eq(conversation_activity_events.c.user_id, user_id),
                     conversation_activity_events.c.conversation_id == conversation_id,
                     conversation_activity_events.c.id > position,
                 )
@@ -321,7 +322,7 @@ class PostgresAgenticActivityStore:
         with self._engine.connect() as connection:
             row = connection.execute(
                 select(conversation_activity_events.c.id).where(
-                    conversation_activity_events.c.user_id == user_id,
+                    owner_eq(conversation_activity_events.c.user_id, user_id),
                     conversation_activity_events.c.conversation_id == conversation_id,
                     conversation_activity_events.c.event_id == event_id,
                 )

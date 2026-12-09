@@ -22,6 +22,7 @@ from agentos.api.contracts import ApplicationNotFoundError
 from agentos.code_mode.models import public_permission_mode
 from agentos.code_mode.permissions import ToolPermissionBroker
 from agentos.installation import orin_paths
+from agentos.persistence.postgres.query_hints import owner_eq
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
     conversation_input_queue,
@@ -3992,7 +3993,7 @@ class DiscordBridgeService:
                             select(conversation_activity_events)
                             .where(
                                 conversation_activity_events.c.conversation_id == watch.target_conversation_id,
-                                conversation_activity_events.c.user_id == watch.user_id,
+                                owner_eq(conversation_activity_events.c.user_id, watch.user_id),
                             )
                             .order_by(conversation_activity_events.c.id.desc())
                             .limit(400)

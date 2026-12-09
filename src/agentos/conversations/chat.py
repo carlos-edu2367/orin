@@ -57,6 +57,7 @@ from agentos.conversations.resume import (
     recent_interrupted_paused_turns as _recent_interrupted_paused_turns,
     resume_paused_turn as _resume_paused_turn,
 )
+from agentos.persistence.postgres.query_hints import owner_eq
 from agentos.persistence.postgres.schema import (code_mode_runs, conversation_activity_events, conversation_agent_usage, conversation_agents, conversation_compact_boundaries, conversation_dispatches, conversation_events, conversation_hook_context, conversation_input_queue, conversation_message_attachments, conversation_message_commands, conversation_messages, conversation_prompt_snapshots, conversation_sessions, conversation_tool_records, conversation_turn_steps, conversation_turns, conversations, metadata, projects, provider_model_catalog, runtime_heartbeats, turn_quality_metrics, workspace_roots)
 from agentos.code_mode.models import CodeAutonomy, CodeStage, detect_code_request, known_permission_mode
 from agentos.provider_catalog.pricing import estimate_cost_usd
@@ -3283,7 +3284,7 @@ class PostgresChatStore:
             self._owned(c, conversation_id, user_id)
             rows = c.execute(select(conversation_activity_events.c.payload, conversation_activity_events.c.created_at).where(
                 conversation_activity_events.c.conversation_id == conversation_id,
-                conversation_activity_events.c.user_id == user_id,
+                owner_eq(conversation_activity_events.c.user_id, user_id),
                 conversation_activity_events.c.event_type == AgentActivityEventType.CONTEXT_UPDATED.value,
             ).order_by(conversation_activity_events.c.id.desc()).limit(50)).mappings().all()
         for row in rows:
@@ -3909,7 +3910,7 @@ class PostgresChatStore:
                     .select_from(conversation_activity_events)
                     .where(
                         conversation_activity_events.c.conversation_id == conversation_id,
-                        conversation_activity_events.c.user_id == user_id,
+                        owner_eq(conversation_activity_events.c.user_id, user_id),
                     )
                 ).scalar_one()
                 or 0
@@ -4922,7 +4923,7 @@ class ChatApplication:
             last = connection.execute(
                 select(conversation_activity_events.c.event_type, conversation_activity_events.c.payload).where(
                     conversation_activity_events.c.conversation_id == conversation_id,
-                    conversation_activity_events.c.user_id == user_id,
+                    owner_eq(conversation_activity_events.c.user_id, user_id),
                     conversation_activity_events.c.turn_id == str(turn["turn_id"]),
                     conversation_activity_events.c.parent_agent_id.is_(None),
                     conversation_activity_events.c.event_type.not_in(self._QUESTION_WAIT_NOISE),

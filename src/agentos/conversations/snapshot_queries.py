@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import json
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import JSON, case, func, or_, select, type_coerce
 from sqlalchemy.engine import Connection, Engine
 
 from agentos.agentic.events import AgentActivityEventType
@@ -15,6 +15,7 @@ from agentos.conversations.internal_messages import (
     is_internal_system_user_message,
     load_schedule_sources_by_id,
 )
+from agentos.persistence.postgres.query_hints import owner_eq
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
     conversation_message_attachments,
@@ -123,7 +124,46 @@ _PROTECTED_TOOL_NAMES = frozenset({
 
 _STRUCTURAL_RESUME_SUMMARY_PREFIX = "Conexão com o modelo caiu; retomando"
 
-MAX_INITIAL_SCAN_ROWS = 15_000
+# Upper bound of raw activity rows the *initial* snapshot window scans (~25 us per row once the
+# payload is slimmed, so ~100 ms at the cap on the 3 GB live database). Older history is reached
+# through ``query_older_activities`` (``has_older_activities`` / "load older activities" in the UI),
+# so a conversation with tens of thousands of events no longer makes the first paint pay for all of it.
+MAX_INITIAL_SCAN_ROWS = 3_000
+
+# Payload keys that carry bulky tool output (diffs, stdout tails, artifact lists). The compaction
+# in this module never reads them: it decides from ``segment_id``, ``path``, ``tool_name``,
+# ``invocation_id`` and the other small keys. On SQLite they are stripped inside the scan query
+# (``json_remove``) so the thousands of rows that compaction drops are not shipped to Python and
+# JSON-decoded, then put back for the few rows that survive in the window (see
+# ``_restore_heavy_payload_keys``). Never add a key that compaction reads (``_TOOL_ENRICH_KEYS``,
+# ``segment_id``, ``content``, ``delta``, ``stream_resuming``, ``origin``, ``from_model``,
+# ``to_model``, ``queue_id``, ``state``, ``tool_name``, ``approval_id``, ``question_id``,
+# ``requires_approval``, ``*_agent_id``).
+_HEAVY_PAYLOAD_KEYS = (
+    "output_tail",
+    "artifacts",
+    "structured_patch",
+    "stdout",
+    "stderr",
+    "matches",
+    "todos",
+)
+_DELTA_EVENT_TYPES = (
+    AgentActivityEventType.ASSISTANT_DELTA.value,
+    AgentActivityEventType.AGENT_THOUGHT_DELTA.value,
+)
+_ACTIVITY_SCAN_COLUMNS = (
+    "id",
+    "event_id",
+    "turn_id",
+    "execution_id",
+    "agent_id",
+    "parent_agent_id",
+    "event_type",
+    "sequence",
+    "summary",
+    "created_at",
+)
 _ACTIVE_TIER2_BUDGET_SHARE = 0.6
 
 _TOOL_ENRICH_KEYS = (
@@ -799,6 +839,52 @@ def compact_snapshot_activities(
     return survivors
 
 
+def _activity_scan_columns(*, slim: bool) -> list[Any]:
+    """Columns the activity scan reads; on SQLite the bulky payload keys are stripped in SQL."""
+    table = conversation_activity_events
+    columns: list[Any] = [table.c[name] for name in _ACTIVITY_SCAN_COLUMNS]
+    payload = table.c.payload
+    if slim:
+        stripped = func.json_remove(payload, *(f"$.{key}" for key in _HEAVY_PAYLOAD_KEYS))
+        picked = case(
+            (table.c.event_type.in_(_DELTA_EVENT_TYPES), payload),
+            (func.json_valid(payload) == 1, stripped),
+            else_=payload,
+        )
+        columns.append(type_coerce(picked, JSON).label("payload"))
+    else:
+        columns.append(payload)
+    return columns
+
+
+def _restore_heavy_payload_keys(c: Connection, window: Sequence[dict[str, object]]) -> None:
+    """Put back the payload keys stripped by ``_activity_scan_columns`` on the rows kept in the window."""
+    by_id: dict[int, dict[str, object]] = {}
+    for item in window:
+        db_id = item.get("_db_id")
+        payload = item.get("payload")
+        if isinstance(db_id, int) and isinstance(payload, dict) and item.get("event_type") not in _DELTA_EVENT_TYPES:
+            by_id[db_id] = payload
+    if not by_id:
+        return
+    ids = sorted(by_id)
+    chunk = 500
+    for start in range(0, len(ids), chunk):
+        part = ids[start : start + chunk]
+        rows = c.execute(
+            select(conversation_activity_events.c.id, conversation_activity_events.c.payload).where(
+                conversation_activity_events.c.id.in_(part)
+            )
+        ).all()
+        for row_id, full in rows:
+            if not isinstance(full, Mapping):
+                continue
+            slim = by_id[int(row_id)]
+            for key in _HEAVY_PAYLOAD_KEYS:
+                if key in full and key not in slim:
+                    slim[key] = full[key]
+
+
 def query_activity_window(
     c: Connection,
     *,
@@ -816,8 +902,9 @@ def query_activity_window(
         if str(t.get("state") or "") in _SETTLED_TURN_STATES
     }
     has_settled_turns = bool(settled_turns)
-    stmt = select(conversation_activity_events).where(
-        conversation_activity_events.c.user_id == user_id,
+    slim_payload = c.dialect.name == "sqlite"
+    stmt = select(*_activity_scan_columns(slim=slim_payload)).where(
+        owner_eq(conversation_activity_events.c.user_id, user_id),
         conversation_activity_events.c.conversation_id == conversation_id,
         conversation_activity_events.c.event_type.notin_(_ALWAYS_SKIP_EVENTS),
     )
@@ -966,6 +1053,8 @@ def query_activity_window(
         window = compacted[-limit:]
         has_older = (len(compacted) > limit) or stopped_at_turn_boundary or (not reached_start)
     oldest_id: int | None = _min_window_db_id(window) if has_older else None
+    if slim_payload:
+        _restore_heavy_payload_keys(c, window)
     for item in window:
         item.pop("_db_id", None)
         item.pop("_absorbed_started_db_id", None)
@@ -1079,7 +1168,7 @@ def query_pending_interactive_state(
 
         act_query = select(conversation_activity_events).where(
             conversation_activity_events.c.conversation_id == conversation_id,
-            conversation_activity_events.c.user_id == user_id,
+            owner_eq(conversation_activity_events.c.user_id, user_id),
         )
         if after_sequence > 0:
             act_query = act_query.where(conversation_activity_events.c.id > int(after_sequence))
@@ -1407,7 +1496,7 @@ def query_conversation_snapshot(
         if activity_store is not None and hasattr(activity_store, "_encode_cursor"):
             max_id = c.execute(
                 select(func.max(conversation_activity_events.c.id)).where(
-                    conversation_activity_events.c.user_id == user_id,
+                    owner_eq(conversation_activity_events.c.user_id, user_id),
                     conversation_activity_events.c.conversation_id == conversation_id,
                 )
             ).scalar()
@@ -1431,7 +1520,7 @@ def query_conversation_snapshot(
                 ctx_rows = c.execute(
                     select(conversation_activity_events.c.payload)
                     .where(
-                        conversation_activity_events.c.user_id == user_id,
+                        owner_eq(conversation_activity_events.c.user_id, user_id),
                         conversation_activity_events.c.conversation_id == conversation_id,
                         conversation_activity_events.c.event_type.in_((
                             AgentActivityEventType.CONTEXT_UPDATED.value,
@@ -1963,7 +2052,7 @@ def query_conversation_turns_page(
                 c.execute(
                     select(conversation_activity_events)
                     .where(
-                        conversation_activity_events.c.user_id == user_id,
+                        owner_eq(conversation_activity_events.c.user_id, user_id),
                         conversation_activity_events.c.conversation_id == conversation_id,
                     )
                     .order_by(conversation_activity_events.c.id.desc())
