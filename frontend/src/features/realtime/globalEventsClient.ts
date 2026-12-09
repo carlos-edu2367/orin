@@ -81,6 +81,8 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
   let pollTimer: ReturnType<typeof globalThis.setInterval> | null = null
   let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null
   let consecutiveErrors = 0
+  const doc: Document | undefined = typeof document === 'undefined' ? undefined : document
+  let visibilityListener: (() => void) | null = null
 
   const startPolling = () => {
     if (stopped) return
@@ -94,11 +96,18 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
       reconnectTimer = null
     }
     if (pollTimer !== null) return
+    // Fallback sem SSE: continua com a janela oculta. O desktop esconde a janela na bandeja e a
+    // notificação nativa de aprovação pendente depende deste tick; pausá-lo atrasaria o aviso até a
+    // janela voltar. Ao ficar visível roda um tick na hora, sem esperar o próximo intervalo.
     pollTimer = globalThis.setInterval(() => {
-      // Fallback sem SSE: com a aba oculta o tick é pulado; o próximo, já visível, atualiza.
-      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-      if (!stopped && !hidden) void options.onPollTick()
+      if (!stopped) void options.onPollTick()
     }, pollIntervalMs)
+    if (doc && visibilityListener === null) {
+      visibilityListener = () => {
+        if (!stopped && mode === 'polling' && doc.visibilityState === 'visible') void options.onPollTick()
+      }
+      doc.addEventListener('visibilitychange', visibilityListener)
+    }
   }
 
   const canUseSse =
@@ -182,6 +191,10 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
       if (pollTimer !== null) {
         globalThis.clearInterval(pollTimer)
         pollTimer = null
+      }
+      if (doc && visibilityListener !== null) {
+        doc.removeEventListener('visibilitychange', visibilityListener)
+        visibilityListener = null
       }
       if (reconnectTimer !== null) {
         globalThis.clearTimeout(reconnectTimer)
