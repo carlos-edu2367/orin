@@ -31,6 +31,34 @@ KIND_LABELS = {
 }
 
 
+# The only words a label may carry: program names, subcommands and fixed phrases this module writes. A word from the
+# command that is not here (a flag value such as ``--token X``, a project id, a function or script name) never reaches
+# a label, so neither the audit event, the approval card nor the message to the model can carry a secret through it.
+_DETAIL_VOCAB = frozenset("""
+supabase vercel vc netlify ntl firebase fly flyctl wrangler railway heroku gcloud az aws terraform tofu terragrunt pulumi
+cdk serverless sls sam eb copilot kamal sst amplify capistrano cap eas expo kubectl oc helm docker podman npm pnpm yarn bun
+cargo twine uv poetry flit hatch vsce ovsx gem dotnet nuget mvn gradle gh make just task mage invoke rake grunt gulp nx turbo
+psql pgcli mysql mariadb mycli sqlcmd mongosh mongo cockroach usql turso script
+functions deploy delete db push reset migration up repair secrets set unset projects api-keys promote rollback redeploy
+remove rm env add env:set env:unset sites:delete firestore:delete database:set database:update database:push
+database:remove functions:delete scale apps machine machines destroy publish pages versions secret put d1 execute
+migrations --remote --prod variables variable down releases:rollback config:set config:unset ps:scale pg:reset
+apps:destroy container:release container:push builds submit deployment create keyvault show access run app compute
+instances services sql container clusters storage buckets beta alpha webapp functionapp group containerapp staticwebapp
+cloudformation create-stack update-stack delete-stack lambda update-function-code update-function-configuration
+publish-version delete-function ecs update-service delete-service start-job start-deployment elasticbeanstalk
+update-environment terminate-environment cloudfront create-invalidation s3 sync cp mv para bucket rb secretsmanager
+get-secret-value ssm get-parameter get-parameters get-parameters-by-path apply import run-all state update stack
+terminate install upgrade uninstall replace patch edit rollout restart undo buildx compose unpublish deprecate yank owner upload
+release release:perform workflow shell em host remoto via management api chaves/segredos post put patch na rest do
+""".split())
+
+
+def safe_detail(detail: str) -> str:
+    """``detail`` keeping only the words of ``_DETAIL_VOCAB`` (case-insensitive): never text taken from the command."""
+    return " ".join(word for word in str(detail or "").split() if word.lower() in _DETAIL_VOCAB)
+
+
 @dataclass(frozen=True, slots=True)
 class ProductionAction:
     kind: str
@@ -39,7 +67,10 @@ class ProductionAction:
 
     @property
     def label(self) -> str:
-        return f"{KIND_LABELS.get(self.kind, self.kind)} ({self.detail})"
+        """The action type and a detail drawn only from a fixed vocabulary (safe for audit, card and model message)."""
+        detail = safe_detail(self.detail)
+        kind = KIND_LABELS.get(self.kind, "Ação de produção")
+        return f"{kind} ({detail})" if detail else kind
 
 
 _WRAPPERS = frozenset({
@@ -124,8 +155,31 @@ def _unwrap(words: list[str]) -> list[str]:
     return words[index:]
 
 
+# Global flags of the deploy/publish CLIs that take a value. Their value is not a subcommand: without skipping it,
+# ``fly --access-token X deploy`` read ``x`` as the subcommand, missed the deploy and put the token in the label.
+_VALUE_FLAGS = frozenset({
+    "-t", "--token", "--access-token", "--access-token-file", "--api-token", "--api-key", "--auth", "--auth-token",
+    "--scope", "--team", "--project", "--project-id", "--project-ref", "--subscription", "--profile", "--region",
+    "--otp", "-var", "--var", "-var-file", "--var-file", "--kube-token", "--kubeconfig", "--context", "--namespace", "-n",
+    "--password", "-p", "--username", "-u", "--app", "-a", "--site", "--account", "--org", "--organization",
+    "--registry", "--repo", "-r", "--config", "--cwd", "--env-file", "--impersonate-service-account", "--resource-group",
+    "-g", "--zone", "--cluster", "--host", "--hostname", "-f", "--file", "--filename", "--output", "-o", "--local-config",
+})
+
+
 def _positionals(args: list[str]) -> list[str]:
-    return [arg for arg in args if not arg.startswith("-")]
+    """The words that are not flags, skipping the value of a known value-taking flag (``--token X``)."""
+    words: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg.startswith("-"):
+            skip = "=" not in arg and arg.lower() in _VALUE_FLAGS
+            continue
+        words.append(arg)
+    return words
 
 
 def _flag_value(args: list[str], *names: str) -> list[str]:
