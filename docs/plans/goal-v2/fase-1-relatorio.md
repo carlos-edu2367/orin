@@ -140,3 +140,28 @@ Testes rodados na rodada 1:
 - Ataques do red team (`C:/tmp/redteam-fase1`): `test_attack_nudge`, `stop`, `stop2`, `delete`, `compact`, `api::test_replay_same_idempotency_key` e `tools` (3 casos de unicode e evidência) passam com o comportamento corrigido. `test_attack_quota.py` falha no próprio script, que importa `QuotaStore` (o nome errado) depois de imprimir `quota_reset`; o caminho real é coberto por `test_the_quota_reset_is_read_from_the_quota_module`.
 - E2E em processo (`e2e_goal.py`): goal de 3 turnos até `succeeded/done` com checklist; falha transitória com `retry_sent` pelo `heal` e depois `succeeded`; contagem com cache igual à de antes (formato OpenAI).
 - Ruff baseline OK (1556 <= 1569). `test_docs_in_sync.py`: 31 passed. Frontend: `npm run typecheck` OK, `npm run lint` OK, `npx vitest run src/features/pipelines` = 9 arquivos e 100 testes passados.
+
+## Red team, rodada 2 (correções)
+
+Testes do repo: `tests/unit/pipelines/test_goal_red_team_round2.py` (reproduções dos ataques `test_attack_r2_*`).
+
+**Bloqueante: qualquer cancelamento parava o goal.** `request_cancel` passa a chamar `GoalController.on_cancel(conversa, usuário, turnos_cancelados, keep_subagents=...)` (`pipelines/goal.py`), seguindo a decisão do dono (só `/goal clear` e o botão Parar encerram):
+- sem `keep_subagents`, para o goal na hora só se o cancelamento atingiu o turno do goal (`run.turn_id`) ou se não havia turno vivo;
+- com `keep_subagents` ("Enviar agora") e atingindo o turno do goal, grava o step `cedeu` e não para. `after_turn` do turno cancelado devolve `deferred`; `_deferred` trata o turno cancelado que cedeu como turno que deu a vez; o tique não o estaciona e continua o goal 60 s depois se a pessoa não mandar nada;
+- cancelar só turnos `compact`/`shell`/`pipeline`, ou o turno da própria pessoa enquanto o goal esperava, não para o goal; o `after_turn` desse turno cancelado continua o goal (`_resume_deferred`).
+- Prova: `test_attack_r2_sendnow.py` agora imprime `run after sendNow cancel: running`, `late hook: deferred`, `person turn hook: continued`; `test_cancel_of_compact_turn_kills_goal` imprime `running` e `compact hook: continued`. Testes do repo: compact, Enviar agora (hook antes e depois do turno da pessoa começar), Enviar agora sem mensagem (tique continua após 60 s, sem aviso), Parar normal, Parar sem turno vivo, Parar no turno da pessoa.
+- Ponto para o dono confirmar: pela regra literal, Parar no turno da pessoa enquanto o goal espera não encerra o goal (ele continua quando esse turno termina).
+
+**Não bloqueantes:**
+1. Tique concorrente: `threading.Lock` por processo em `heal()` e reserva otimista `PipelineStore.claim_turn` (compare-and-set do `turn_id` para `heal:<uuid>`, rechecagem de turno vivo e do estado do run, liberação no `finally` se nenhum turno foi ligado). Sem migração. Prova: o ataque de 3 threads deu `[['...:queue_promoted'], [], []]`; teste do repo com 4 threads e um turno vivo só.
+2. Hook perdido após `waiting_user` com texto na fila: a checagem de `cancelled`/`waiting_user` vem antes da promoção da fila. O goal fica `interrupted/waiting_user` e o texto fica `pending`.
+3. `_FATAL_TEXT`: 401 só com contexto (`HTTP 401`, `status 401`, `401 Unauthorized`, `error 401`), `/login` só em "run/please/claude /login", token expirado não casa com "refreshing", "model X not found" com janela de um token e sem "in registry". Os 9 falsos fatais do relatório viraram transitórios; os transitórios legítimos e os fatais reais seguem como estavam (testes parametrizados).
+4. `_same_blocker`: tokens com dígito e tokens de 1 caractere têm de ser iguais. Servidor A/B/C e PR #12/#13 são bloqueios diferentes; o ataque dá `recorded` 1 de 3 nas três declarações. "repo foo"/"repo bar" continua igual (palavra comum, fora do pedido).
+5. Evidência: aceita "#42", "v2", "42", "/a.b" (número ou referência com estrutura e 2+ alfanuméricos) e CJK de 2 caracteres (largura dupla conta 2). Continua recusando "ok", "Ok.", "Done", marcadores, "1", "ab" e invisíveis.
+6. `control_code_session(action="stop")` recusa a própria conversa, como `_require_owned_session` já fazia.
+7. `max_tokens` ficou como está (decisão do dono).
+
+Testes rodados na rodada 2:
+- `test_goal_red_team_round2.py` + `round1` + `test_goal_tools.py`: 133 passed.
+- Ataques do red team (`C:/tmp/redteam-fase1/test_attack_*.py`, rodadas 1 e 2): 133 passed. E2E `e2e_goal.py`: exit 0.
+- Ruff baseline OK (1556 <= 1569).
