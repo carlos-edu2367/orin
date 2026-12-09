@@ -4139,12 +4139,14 @@ class PostgresChatStore:
                 cancelled.append(str(turn["turn_id"]))
         for turn in rows:
             self.finish(dict(turn), failed=True, code="TURN_CANCELLED")
-        # The Stop button stops a running /goal at once: a worker still blocked on its provider call reaches the hook
-        # only later, and the goal's tick must not take the cancelled turn for a lost one in the meantime (D4).
+        # Only the Stop button (a cancel that hits the goal's turn, or that found nothing alive) stops a running /goal,
+        # at once: a worker still blocked on its provider call reaches the hook only later (D4). "Send now"
+        # (keep_subagents) makes the goal give way to the person instead, and cancelling a /compact, !shell or
+        # /pipeline turn leaves the goal alone.
         try:
             from agentos.pipelines.goal import GoalController
 
-            GoalController.from_store(self).stop_on_cancel(conversation_id, user_id)
+            GoalController.from_store(self).on_cancel(conversation_id, user_id, cancelled, keep_subagents=keep_subagents)
         except Exception:
             _LOGGER.exception("could not stop the goal of conversation %s", conversation_id)
         keep_set = getattr(self, "_keep_subagents_turns", None)

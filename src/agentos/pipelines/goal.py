@@ -46,7 +46,7 @@ import logging
 import re
 import threading
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -80,6 +80,8 @@ STEP_BLOCK: Final = "bloqueio"
 STEP_RETRY: Final = "retomada_agendada"
 STEP_RETRY_SENT: Final = "retomada_enviada"
 STEP_NUDGE: Final = "cutucada"
+STEP_YIELD: Final = "cedeu"  # "send now": the goal's turn was cancelled with keep_subagents to let the person's text go first
+_CLAIM_PREFIX: Final = "heal:"  # a run's turn_id while one tick owns it (optimistic claim, released or replaced by the new turn)
 HEAL_GRACE: Final = timedelta(seconds=60)  # a goal with no live turn, no retry and no queued text this long is picked up again
 MAX_NUDGES_IN_A_ROW: Final = 3  # after this many nudges with no action in between the watch only notifies
 _ACTIVITY_PREFIXES: Final = (
@@ -108,6 +110,7 @@ _RESUMABLE_STOPS: Final = frozenset({
 })
 SAFETY_ROUNDS_CODE: Final = "SAFETY_TOOL_ROUNDS"  # a waiting_user that is only the tool-round ceiling, not a question
 _START_LOCK = threading.Lock()
+_HEAL_LOCK = threading.Lock()  # one tick at a time per process; the claim on the run covers other processes
 
 
 class GoalError(Exception):
@@ -398,6 +401,11 @@ class _View:
     retries: tuple[StepRecord, ...] = ()
     retries_sent: tuple[StepRecord, ...] = ()
     nudges: tuple[StepRecord, ...] = ()
+    yields: tuple[StepRecord, ...] = ()
+
+    def yielded(self, turn_id: str | None) -> bool:
+        """The goal's turn ``turn_id`` was cancelled by "send now": it gave way to the person, it was not stopped."""
+        return bool(turn_id) and any(_out(row).get("turn_id") == turn_id for row in self.yields)
 
     @property
     def last_update(self) -> Mapping[str, Any] | None:
@@ -475,12 +483,25 @@ def _visible(text: Any) -> str:
     return " ".join(cleaned.split())
 
 
+_PATH_LIKE: Final = re.compile(r"\w[./\\:]\w")  # "a.b", "src/x", "a:1": short but structured, a real reference
+
+
 def _weak_evidence(evidence: str, requirement: str) -> bool:
-    """Evidence that proves nothing: too short, a placeholder, or the requirement copied back."""
-    if sum(1 for char in evidence if char.isalnum()) < MIN_EVIDENCE_ALNUM:
-        return True
+    """Evidence that proves nothing: a placeholder, the requirement copied back, or too little to point at anything.
+
+    Short is fine when it is specific: a number ("42", "#42", "v2"), a path ("/a.b") or two wide characters
+    (CJK, kana, hangul count double). "ok", "Done", "n/a", "-" and invisible characters stay refused.
+    """
     normalized = _normalize_blocker(evidence)
-    return normalized in _PLACEHOLDER_EVIDENCE or normalized == _normalize_blocker(requirement)
+    if not normalized or normalized in _PLACEHOLDER_EVIDENCE or normalized == _normalize_blocker(requirement):
+        return True
+    alnum = [char for char in evidence if char.isalnum()]
+    weight = sum(2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1 for char in alnum)
+    if weight >= MIN_EVIDENCE_ALNUM:
+        return False
+    if len(alnum) >= 2 and (any(char.isdigit() for char in alnum) or _PATH_LIKE.search(evidence)):
+        return False
+    return True
 
 
 def _clean_checklist(raw: Any) -> list[dict[str, str]]:
@@ -510,8 +531,16 @@ def _normalize_blocker(text: str) -> str:
     return re.sub(r"[\W_]+", " ", bare.casefold()).strip()[:500]
 
 
+def _discriminants(normalized: str) -> list[str]:
+    """The words that name *which* thing is blocked: numbers ("#12", "v2") and single letters ("servidor A")."""
+    return sorted(word for word in normalized.split() if len(word) == 1 or any(char.isdigit() for char in word))
+
+
 def _same_blocker(left: str, right: str) -> bool:
-    return left == right or difflib.SequenceMatcher(None, left, right).ratio() >= 0.85
+    """Two wordings of one blocker; "server A" and "server B", or "PR #12" and "PR #13", are two blockers."""
+    if left == right:
+        return True
+    return _discriminants(left) == _discriminants(right) and difflib.SequenceMatcher(None, left, right).ratio() >= 0.85
 
 
 def _blocker_streak(view: _View, turn_id: str, normalized: str) -> int:
@@ -583,7 +612,7 @@ class GoalController:
 
         return _View(
             fresh, of(_TURN_STEP_IDS), of(_RESUME_STEP_IDS), of((STEP_CONCLUDE,)), of((STEP_BLOCK,)), of((STEP_RETRY,)),
-            of((STEP_RETRY_SENT,)), of((STEP_NUDGE,)),
+            of((STEP_RETRY_SENT,)), of((STEP_NUDGE,)), of((STEP_YIELD,)),
         )
 
     def _user_language_prefs(self, user_id: str | None) -> UserLanguagePrefs:
@@ -907,6 +936,14 @@ class GoalController:
             return "no_goal"
         self._cancel_nudges(run)  # a nudge the ended turn never read is stale: it must not hold the goal back
         code = str(turn.get("error_code") or "").strip()
+        turn_id = str(turn.get("turn_id") or "")
+        if result_state == "cancelled":
+            if turn_id == str(run.turn_id or "") and self._view(run).yielded(turn_id):
+                # "Send now": the person's text goes first and the goal continues when that turn ends (or the tick does).
+                return "deferred"
+            if turn_id != str(run.turn_id or ""):
+                # Not the goal's turn (the person's own turn, stopped while the goal waited for it): the goal goes on.
+                return self._resume_deferred(run, turn)
         if result_state in COMPLETED_STATES:
             return self._after_completed(run, turn)
         if result_state == "waiting_user" and code == SAFETY_ROUNDS_CODE:
@@ -921,7 +958,13 @@ class GoalController:
         Without this the goal would wait for the tick and come back with a false "Orin restarted" notice.
         """
         run = self._active(str(turn["conversation_id"]))
-        if run is None or self.deps.evidence.has_pending_work(turn):
+        if run is None:
+            return "ignored"
+        return self._resume_deferred(run, turn)
+
+    def _resume_deferred(self, run: RunRecord, turn: Mapping[str, Any]) -> str:
+        """Another turn ended: if the goal's own turn had given way to it and nothing else waits, continue the goal now."""
+        if self.deps.evidence.has_pending_work(turn):
             return "ignored"
         view = self._view(run)
         bound = self.deps.load_turn(run.turn_id) if run.turn_id else None
@@ -931,16 +974,51 @@ class GoalController:
 
     @staticmethod
     def _deferred(view: _View, bound: Mapping[str, Any] | None) -> bool:
-        """The goal's last turn completed but was never counted: it gave way to the person (or a skipped turn)."""
-        if bound is None or str(bound.get("state") or "") not in COMPLETED_STATES:
+        """The goal's last turn gave way and was never counted: it completed with the person's text waiting (or a
+        skipped turn), or "send now" cancelled it so the person's text could go first."""
+        if bound is None:
             return False
-        return not any(_out(row).get("turn_id") == str(bound.get("turn_id")) for row in view.turns)
+        turn_id = str(bound.get("turn_id") or "")
+        state = str(bound.get("state") or "")
+        if state not in COMPLETED_STATES and not (state == "cancelled" and view.yielded(turn_id)):
+            return False
+        return not any(_out(row).get("turn_id") == turn_id for row in view.turns)
 
     def _cancel_nudges(self, run: RunRecord) -> None:
         try:
             self.deps.cancel_nudges(run.conversation_id, run.user_id)
         except Exception:  # noqa: BLE001 - a stale nudge is cleaned again by the next end of turn
             logger.debug("could not drop the goal nudges of %s", run.run_id, exc_info=True)
+
+    def on_cancel(
+        self, conversation_id: str, user_id: str, cancelled_turn_ids: Sequence[str], *, keep_subagents: bool = False
+    ) -> str:
+        """A cancel reached the conversation; only ``/goal clear`` and the Stop button end a goal (D4).
+
+        * Stop (no ``keep_subagents``) that hits the goal's turn, or that found no live turn at all: the goal stops now.
+        * "Send now" (``keep_subagents``) that hits the goal's turn: the goal gives way, the person's text goes first and
+          the goal continues when that turn ends (the tick continues it after ``HEAL_GRACE`` if the person sends nothing).
+        * A cancel of other turns only (``/compact``, ``!shell``, ``/pipeline``, the person's own turn): the goal goes on.
+        """
+        run = self._active(conversation_id, user_id)
+        if run is None:
+            return "no_goal"
+        bound = str(run.turn_id or "")
+        cancelled = {str(turn_id) for turn_id in cancelled_turn_ids}
+        hit = not bound or bound.startswith(_CLAIM_PREFIX) or bound in cancelled
+        if keep_subagents:
+            if not hit or not bound or bound.startswith(_CLAIM_PREFIX):
+                return "ignored"
+            self._cancel_nudges(run)
+            self._write_step(
+                run.run_id, STEP_YIELD, f"{run.run_id}:yield:{bound}", state="succeeded",
+                output={"turn_id": bound, "at": self.deps.now().isoformat()},
+            )
+            return "yielded"
+        if hit or not cancelled:
+            self.stop_on_cancel(conversation_id, user_id)
+            return "stopped"
+        return "ignored"
 
     def stop_on_cancel(self, conversation_id: str, user_id: str) -> GoalStatus | None:
         """The Stop button: the running goal stops now (``interrupted``/``turn_cancelled``, resumable with ``/goal resume``)."""
@@ -1145,6 +1223,10 @@ class GoalController:
           again (a lost turn, a restart of Orin, a hook that never ran);
         * a goal whose live turn has been silent for ``goal.idleNudgeMinutes`` is nudged and the person is told.
         """
+        with _HEAL_LOCK:
+            return self._heal_all()
+
+    def _heal_all(self) -> list[str]:
         actions: list[str] = []
         try:
             runs = self._runs.list_running(GOAL_PIPELINE_ID)
@@ -1169,19 +1251,53 @@ class GoalController:
             return self._watch_idle(run, live, now)
         if self.deps.live_turn(conversation_id):
             return None  # a turn is waiting its turn
+        if str(run.turn_id or "").startswith(_CLAIM_PREFIX):
+            return None  # another tick owns this goal right now
         ended = self.deps.last_turn_end(conversation_id) or run.started_at
+        view = self._view(run)
+        last_turn = self.deps.load_turn(run.turn_id) if run.turn_id else None
+        last_state = str((last_turn or {}).get("state") or "")
+        yielded = last_state == "cancelled" and view.yielded(str(run.turn_id or ""))
+        if (
+            last_state in {"cancelled", "waiting_user"}
+            and str((last_turn or {}).get("error_code") or "") != SAFETY_ROUNDS_CODE
+            and not yielded
+        ):
+            # The person pressed Stop, or the agent asked a question: a stop, never a lost turn (the hook may be late).
+            # Checked before the queue: text written before a question must not answer it on its own.
+            return self._park(run, last_turn, last_state)
         if self.deps.queued_input(conversation_id, run.user_id):
             # The person's text goes first. Nobody promotes it after a failed or cancelled turn, so once the conversation
             # has been quiet for the grace period it becomes the next turn; the goal continues when that turn ends.
             if now - ended < HEAL_GRACE:
                 return None
-            return "queue_promoted" if self.deps.promote_queue(conversation_id, run.user_id) else None
-        view = self._view(run)
-        last_turn = self.deps.load_turn(run.turn_id) if run.turn_id else None
-        last_state = str((last_turn or {}).get("state") or "")
-        if last_state in {"cancelled", "waiting_user"} and str((last_turn or {}).get("error_code") or "") != SAFETY_ROUNDS_CODE:
-            # The person pressed Stop, or the agent asked a question: a stop, never a lost turn (the hook may be late).
-            return self._park(run, last_turn, last_state)
+            return self._claimed(run, lambda: "queue_promoted" if self.deps.promote_queue(conversation_id, run.user_id) else None)
+        return self._claimed(run, lambda: self._heal_send(run, view, last_turn, now, ended))
+
+    def _claimed(self, run: RunRecord, act: Callable[[], str | None]) -> str | None:
+        """Run ``act`` only if this tick wins the run (compare-and-set on its turn_id) and no turn came alive meanwhile.
+
+        Two ticks (two workers, or a tick racing a hook) would otherwise both see "no live turn" and both send a turn.
+        The claim is replaced by the new turn's id when ``act`` sends one, and released otherwise.
+        """
+        previous = run.turn_id
+        token = f"{_CLAIM_PREFIX}{uuid4().hex}"
+        if not self._runs.claim_turn(run.run_id, previous, token):
+            return None
+        try:
+            if self.deps.live_turn(run.conversation_id):
+                return None
+            fresh = self._runs.get_run(run.run_id)
+            if fresh is None or fresh.state != "running":
+                return None
+            return act()
+        finally:
+            self._runs.claim_turn(run.run_id, token, previous)  # no-op when act() bound a new turn
+
+    def _heal_send(
+        self, run: RunRecord, view: _View, last_turn: Mapping[str, Any] | None, now: datetime, ended: datetime
+    ) -> str | None:
+        conversation_id = run.conversation_id
         retry = view.pending_retry
         if retry is not None:
             due = _parse_time(retry.get("next_attempt_at"))

@@ -305,6 +305,15 @@ class PipelineStore:
             if result.rowcount == 0:
                 raise PipelineStoreError(f"execucao desconhecida: {run_id!r}")
 
+    def claim_turn(self, run_id: str, expected: str | None, turn_id: str | None) -> bool:
+        """Compare-and-set of the run's turn_id: ``True`` only if it still was ``expected`` (an optimistic claim)."""
+        current = pipeline_runs.c.turn_id.is_(None) if expected is None else pipeline_runs.c.turn_id == expected
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(pipeline_runs).where(and_(pipeline_runs.c.run_id == run_id, current)).values(turn_id=turn_id)
+            )
+            return bool(result.rowcount)
+
     @staticmethod
     def _run_transition_allowed(current: str, target: str) -> bool:
         if current == "succeeded":

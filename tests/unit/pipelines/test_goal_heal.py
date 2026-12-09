@@ -149,7 +149,7 @@ def test_the_goal_is_not_picked_up_while_the_person_has_queued_text_or_a_turn_is
 
 
 def test_parked_cancelled_or_succeeded_goals_are_not_touched(rig) -> None:  # noqa: ANN001
-    rig.controller.after_turn({"turn_id": "t1", "conversation_id": CONV, "user_id": USER}, "cancelled")
+    rig.controller.after_turn({"turn_id": rig.run().turn_id, "conversation_id": CONV, "user_id": USER}, "cancelled")
     rig.advance(hours=3)
     assert rig.controller.heal() == [] and rig.fakes.sent == []
 

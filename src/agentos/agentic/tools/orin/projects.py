@@ -659,6 +659,10 @@ class ProjectTools:
 
         # effective_action == "stop"
         clean_cid, _conv = self._require_owned_code_conversation(code_conversation_id)
+        active_cid = str(getattr(self, "_conversation_id", "") or "").strip()
+        if active_cid and clean_cid == active_cid:
+            # Stopping its own conversation would end the turn running this tool (and its /goal): only the person may.
+            raise AgentToolError(f"Cannot stop the current active session '{clean_cid}' recursively.")
         try:
             cancel_result = self._chat_store.request_cancel(clean_cid, self._project_user_id)
         except Exception as error:

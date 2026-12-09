@@ -89,8 +89,11 @@ class Rig:
         self.counter += 1
         self.evidence.usage = (self.evidence.usage[0] + tokens, self.evidence.usage[1])
         self.evidence.evidence = TurnEvidence(tools, files)
+        # A cancelled turn is the goal's own one (the one the run is bound to), as the worker delivers it: cancelling
+        # another turn (a /compact, the person's own) no longer parks the goal.
+        bound = self.run().turn_id if state == "cancelled" else None
         turn = {
-            "turn_id": f"t{self.counter}", "conversation_id": CONV, "user_id": USER, "provider": "anthropic",
+            "turn_id": bound or f"t{self.counter}", "conversation_id": CONV, "user_id": USER, "provider": "anthropic",
             "model_id": "claude-sonnet-5-5", "turn_kind": kind, "effort": "high", "error_code": code, "error_message": message,
         }
         return self.controller.after_turn(turn, state)

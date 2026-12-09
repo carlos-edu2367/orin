@@ -53,11 +53,17 @@ _QUOTA_TEXT: Final = re.compile(
 )
 # Text that says retrying cannot help, whatever the code (a CLI reports most of these as a generic failure): the
 # credentials, the account's credit, or the model. The person is told at once instead of after hours of retries.
+# Every pattern needs its context: a bare "401" (a URL, "401 events", "401 seconds"), a bare "/login" (a web route) or a
+# "tool ... not found" says nothing about the credentials or the model.
 _FATAL_TEXT: Final = re.compile(
-    r"(\b401\b|\bunauthori[sz]ed\b|invalid[ _-]?(?:x-)?api[ _-]?key|\bapi[ _-]?key\b[^.\n]{0,40}\b(?:invalid|missing|revoked|expired)\b|"
-    r"authentication[ _]?(?:error|failed)|\b(?:oauth |access |auth )?token\b[^.\n]{0,30}\b(?:has )?expired\b|/login\b|"
+    r"(\bHTTP(?:/[\d.]+)?[ :]+401\b|\bstatus(?:[ _]code)?[ :=]+401\b|\b401[ :-]+unauthori[sz]ed\b|\berror[ :]+401\b|"
+    r"\bunauthori[sz]ed\b|invalid[ _-]?(?:x-)?api[ _-]?key|\bapi[ _-]?key\b[^.\n]{0,40}\b(?:invalid|missing|revoked|expired)\b|"
+    r"authentication[ _]?(?:error|failed)|"
+    r"\b(?:oauth |access |auth )?token\b[^.\n]{0,30}\b(?:has )?expired\b(?![^\n]{0,40}\brefresh)|"
+    r"\b(?:run|please|claude)\s+/login\b|"
     r"\bnot logged in\b|\blogin required\b|\bcredit balance\b[^.\n]{0,30}\btoo low\b|\binsufficient[ _](?:credits?|funds|balance|quota)\b|"
-    r"\bout of credits\b|\bmodel[ _](?:not[ _]found|does not exist|is not available)\b|\bmodel\b[^.\n]{0,60}\b(?:not found|does not exist)\b|"
+    r"\bout of credits\b|\bmodel[ _](?:not[ _]found|does not exist|is not available)\b(?![^\n]{0,12}\bregistry\b)|"
+    r"\bmodel\b\s*[:=]?\s*['\"`]?[\w.:/@-]{1,80}['\"`]?\s+(?:was |is )?(?:not found|does not exist)\b|"
     r"\b(?:unknown|invalid)[ _]model\b)",
     re.IGNORECASE,
 )
