@@ -76,7 +76,7 @@ def test_enqueue_input_persists_and_returns_origin_and_origin_conversation_id() 
     assert listed[0]["origin_conversation_id"] == "conv-friend-99"
 
     claimed = store.claim_queued_inputs(
-        {"conversation_id": cid, "user_id": "u1", "turn_id": turn_id}
+        {"conversation_id": cid, "user_id": "u1", "turn_id": turn_id, "permission_mode": "accept_edits"}
     )
     assert len(claimed) == 1
     assert claimed[0]["queue_id"] == item["queue_id"]
@@ -140,11 +140,12 @@ def test_defer_queued_input_to_next_turn_cancels_pending_and_creates_queued_turn
         ).scalar_one()
     assert state == "cancelled"
 
-    # A new turn was created with the deferred text
+    # A new turn was created with the deferred text. The Friend's row had no person's authority, so the turn is not the
+    # person's: framed as a forwarded message (rodada 3 do red team, R3-B1).
     conv = store.get(cid, "u1")
     assert len(conv["turns"]) == 2
     assert conv["turns"][-1]["turn_id"] == result["turn_id"]
-    assert any(m["content"] == "Faça também o changelog" for m in conv["messages"])
+    assert any(str(m["content"]).endswith("Faça também o changelog") for m in conv["messages"])
 
 
 def test_defer_queued_input_raises_conflict_when_already_injected() -> None:
@@ -160,7 +161,7 @@ def test_defer_queued_input_raises_conflict_when_already_injected() -> None:
         origin="friend",
         origin_conversation_id="conv-friend-42",
     )
-    store.claim_queued_inputs({"conversation_id": cid, "user_id": "u1", "turn_id": live_turn_id})
+    store.claim_queued_inputs({"conversation_id": cid, "user_id": "u1", "turn_id": live_turn_id, "permission_mode": "accept_edits"})
 
     with pytest.raises(ApplicationConflictError):
         app.defer_queued_input_to_next_turn("u1", cid, str(queued["queue_id"]))
@@ -210,7 +211,7 @@ def test_http_defer_route_returns_200_for_pending_and_409_for_injected() -> None
 
             # Now claim q_injected so it becomes injected -> defer must return 409
             store.claim_queued_inputs(
-                {"conversation_id": cid, "user_id": "user-1", "turn_id": live_turn_id}
+                {"conversation_id": cid, "user_id": "user-1", "turn_id": live_turn_id, "permission_mode": "accept_edits"}
             )
             resp_conflict = await client.post(
                 f"/v1/conversations/{cid}/queue/{q_injected['queue_id']}/defer",

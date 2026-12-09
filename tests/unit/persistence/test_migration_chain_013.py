@@ -49,6 +49,7 @@ EXPECTED_013_CHAIN = [
     "0084_pulse_core_and_friend_migration",
     "0085_discord_multi_pulse_and_mobile_push",
     "0086_pulse_muse_experience",
+    "0087_queue_person_authority",
 ]
 
 

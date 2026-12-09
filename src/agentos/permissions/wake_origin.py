@@ -99,7 +99,33 @@ def turn_acts_for_person(turn: Mapping[str, object]) -> bool:
     return True
 
 
+# Queued input (``conversation_input_queue``) and the person's authority (rodada 3 do red team, R3-B1). The person's
+# own text (origin ``user``) and text a sender with the person's authority queued (``person_authority``) may become the
+# person's; anything else (Pulse, a Friend turn without the authority) never runs with it.
+def queued_input_has_person_authority(row: Mapping[str, object]) -> bool:
+    origin = str(row.get("origin") or "user").strip().lower() or "user"
+    return origin == "user" or row.get("person_authority") is True
+
+
+def turn_may_run_full_autonomy(turn: Mapping[str, object], conversation_mode: object = None) -> bool:
+    """True when the consuming turn may run in full autonomy: its own mode (fixed when it was claimed, or set by the
+    hydration) or the conversation's mode now is ``full_autonomy``, or the turn's mode is unknown (fail closed)."""
+    own = str(turn.get("permission_mode") or "").strip()
+    if not own or own == CodePermissionMode.FULL_AUTONOMY.value:
+        return True
+    return str(conversation_mode or "").strip() == CodePermissionMode.FULL_AUTONOMY.value
+
+
+def untrusted_queue_initiator(origin: object) -> str:
+    """The ``initiator_kind`` of a turn made from queued text without the person's authority: Pulse's own kind, else
+    ``subagent`` (a Friend turn without the authority, an answer from another session)."""
+    return "pulse" if str(origin or "").strip().lower() == "pulse" else "subagent"
+
+
 __all__ = [
+    "queued_input_has_person_authority",
+    "turn_may_run_full_autonomy",
+    "untrusted_queue_initiator",
     "WAKE_KINDS",
     "WAKE_PERSON_MESSAGE",
     "WAKE_SUBAGENT_FINISHED",

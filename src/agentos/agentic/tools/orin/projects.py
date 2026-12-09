@@ -122,15 +122,31 @@ class ProjectTools:
             return False
         if str(conv.get("permission_mode") or "").strip() == "full_autonomy":
             return True
-        # The running turn may hold more than the conversation's mode says now (the person lowered it while a wake turn
-        # with their authority runs, or a schedule the person marked runs in full autonomy): its own mode counts, and a
-        # schedule-started live turn is never fed by a caller without the authority (rodada 2 do red team, B3).
+        # The running turn may hold more than the conversation's mode says now (the person lowered it while their turn in
+        # full autonomy runs, or a schedule the person marked runs in full autonomy): a schedule-started live turn is never
+        # fed by a caller without the authority (rodada 2 do red team, B3), and a started turn counts with the mode it was
+        # claimed with, read from the store. The turn rows carry no mode, so an unknown mode fails closed (rodada 3, R3-B1).
+        # A turn still queued takes the conversation's mode when claimed (checked above); claim_queued_inputs keeps
+        # unauthorised text out of it anyway if that mode turns out to be full autonomy.
+        lookup = getattr(getattr(self, "_chat_store", None), "turn_claimed_permission_mode", None)
         for turn in conv.get("turns") or ():
             if not isinstance(turn, Mapping):
                 continue
-            if str(turn.get("state") or "").strip().lower() not in {"queued", "starting", "running", "cancelling"}:
+            state = str(turn.get("state") or "").strip().lower()
+            if state not in {"queued", "starting", "running", "cancelling"}:
                 continue
-            if str(turn.get("permission_mode") or "").strip() == "full_autonomy" or turn.get("scheduled_by_schedule_id"):
+            if turn.get("scheduled_by_schedule_id"):
+                return True
+            if state == "queued":
+                continue
+            # A store without the lookup (a test double) may hand the mode on the turn itself.
+            mode = None if callable(lookup) else (str(turn.get("permission_mode") or "").strip() or None)
+            if callable(lookup) and turn.get("turn_id"):
+                try:
+                    mode = lookup(str(turn["turn_id"]))
+                except Exception:  # noqa: BLE001 - an unreadable mode fails closed below
+                    mode = None
+            if mode is None or str(mode).strip() == "full_autonomy":
                 return True
         return False
 
@@ -796,6 +812,7 @@ class ProjectTools:
                 workspace_root=ws_root,
                 initiator_kind=self._caller_initiator_kind(permission_mode),
                 allow_injection=not self._no_injection_into_full_autonomy(conv),
+                person_authority=bool(self.person_authority),
             )
         except Exception as error:
             raise AgentToolError(f"Failed to send message to session '{conversation_id}': {error}") from error
@@ -1818,12 +1835,19 @@ class ProjectTools:
                         pass
                     live_reply = f"{ans_header}\n\n{q_label}\nSelection: {reply_text}"
 
+                # An answer from a caller without the person's authority is not the person's text: it is queued as the
+                # Friend's, so it never joins or becomes a turn with the person's authority (rodada 3 do red team, R3-B1).
+                answer_origin: dict[str, Any] = {} if self.person_authority else {
+                    "origin": "friend",
+                    "origin_conversation_id": str(getattr(self, "_conversation_id", "") or "").strip() or None,
+                }
                 try:
                     queued_item = self._chat_store.enqueue_input(
                         user_id=self._project_user_id,
                         conversation_id=clean_cid,
                         content=live_reply,
                         idempotency_key=f"sess_ans_{uuid4().hex[:16]}",
+                        **answer_origin,
                     )
                 except Exception as error:
                     raise AgentToolError(f"Failed to enqueue answer to live session '{clean_cid}': {error}") from error

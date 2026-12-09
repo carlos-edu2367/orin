@@ -243,12 +243,15 @@ def deliver_to_session(
     idempotent: bool | None = None,
     initiator_kind: str | None = None,
     allow_injection: bool = True,
+    person_authority: bool = False,
 ) -> DeliveryResult:
     """Route a Friend follow-up message into the running turn or a queued/new turn with idempotency.
 
     ``initiator_kind`` is the caller's kind when it is not the person: every turn created here carries it.
     ``allow_injection=False`` (a caller without the person's authority writing to a session in full autonomy) never
     injects the text into the running turn; it becomes the next turn of its own.
+    ``person_authority`` (the caller held the person's authority) is recorded on the queued row; without it the row never
+    joins or becomes a turn with the person's authority (rodada 3 do red team, R3-B1).
     """
     clean_text = str(text or "").strip()
     create_turn = functools.partial(_create_turn, initiator_kind=initiator_kind)
@@ -388,6 +391,7 @@ def deliver_to_session(
                             idempotency_key=key,
                             origin=origin,
                             origin_conversation_id=origin_conversation_id,
+                            person_authority=bool(person_authority),
                         )
                     except TypeError:
                         queued_item = enqueue_fn(
@@ -426,13 +430,20 @@ def deliver_to_session(
                 if post_state not in _LIVE_INJECTABLE_STATES:
                     take_fn = getattr(chat_store, "take_queued_inputs", None)
                     if callable(take_fn):
-                        taken = take_fn(
-                            {
-                                "conversation_id": conversation_id,
-                                "user_id": user_id,
-                                "turn_id": live_turn_id,
-                            }
-                        )
+                        # Only the row just queued: the turn made here carries this caller's kind, so it must never take
+                        # the person's text or another sender's (rodada 3 do red team, R3-B1). Anything else pending is
+                        # promoted by its own rules when the new turn ends.
+                        try:
+                            taken = take_fn(
+                                {
+                                    "conversation_id": conversation_id,
+                                    "user_id": user_id,
+                                    "turn_id": live_turn_id,
+                                },
+                                queue_ids=[str(queued_item["queue_id"])],
+                            )
+                        except TypeError:
+                            taken = None  # a store that cannot take one row: leave it to the normal promotion
                         if taken is not None:
                             promoted_text, promoted_ids = taken
                             try:
