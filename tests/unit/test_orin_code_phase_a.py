@@ -11,7 +11,6 @@ from agentos.agentic.agent_tools import (
 )
 from agentos.agentic.models import sanitize_public_mapping
 from agentos.agentic.workspace import ConversationWorkspace
-from agentos.code_mode.prompt import code_mode_instructions
 
 
 def test_coerce_tool_arguments_maps_common_aliases(tmp_path: Path) -> None:
@@ -189,20 +188,6 @@ def test_truncated_tool_output_persists_full_output_to_disk(tmp_path: Path) -> N
     assert full_path in outcome.content
     saved_text = workspace.resolve(full_path).read_text(encoding="utf-8")
     assert "row-0299-" in saved_text
-
-
-def test_modular_code_mode_prompt_includes_claude_code_sections() -> None:
-    prompt = code_mode_instructions(
-        work_kind="implementation",
-        autonomy="code_autonomy",
-        plan_path=".orin/plans/test.md",
-    )
-    assert "Reversibilidade e Blast Radius" in prompt
-    assert "Ferramentas Dedicadas em vez de Shell" in prompt
-    assert "Execução Paralela de Ferramentas" in prompt
-    assert "Entrega Completa e Citações de Código" in prompt
-    assert "caminho/arquivo.ext:linha" in prompt
-    assert "produção" in prompt and "sempre exige" in prompt
 
 
 def test_code_verification_status_is_not_applicable_without_changes(tmp_path: Path) -> None:

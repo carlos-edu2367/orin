@@ -9,7 +9,7 @@ import {
 } from 'react'
 import { Link } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
-import type { CodePermissionMode } from '../../api/codeMode'
+import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES, type CodePermissionMode } from '../../api/codeMode'
 import type { ConversationMode } from '../../api/conversations'
 import type { FolderInspection, InspectionOutcome, WorkspaceRisk, WorkspaceState } from '../../api/workspace'
 import { useSession } from '../../app/useSession'
@@ -201,7 +201,7 @@ const PERMISSION_OPTIONS: ReadonlyArray<{ mode: CodePermissionMode; label: strin
   { mode: 'ask_permissions', label: 'Pedir permissão', detail: 'Confirma comandos e edições sensíveis' },
   { mode: 'accept_edits', label: 'Aceitar edições', detail: 'Aplica edições em arquivos automaticamente' },
   { mode: 'plan_mode', label: 'Modo Plano', detail: 'Apenas leitura e planejamento antes de agir' },
-  { mode: 'full_autonomy', label: 'Sem restrições', detail: 'Executa ferramentas sem confirmação e sem restrição ao workspace' },
+  { mode: 'full_autonomy', label: FULL_AUTONOMY_LABEL, detail: FULL_AUTONOMY_PROMISE },
 ]
 
 /**
@@ -209,9 +209,10 @@ const PERMISSION_OPTIONS: ReadonlyArray<{ mode: CodePermissionMode; label: strin
  * server it only skips the confirmations and never leaves the workspace.
  */
 export function fullAutonomyDetail(hostFolders: boolean): string {
-  return hostFolders
-    ? 'Executa ferramentas sem confirmação, inclusive fora da pasta da sessão'
-    : 'Executa ferramentas sem confirmação, sempre dentro do workspace'
+  const reach = hostFolders
+    ? 'Alcança também fora da pasta da sessão.'
+    : 'Fica sempre dentro do workspace (este servidor não dá acesso a outras pastas).'
+  return `${FULL_AUTONOMY_PROMISE} ${reach} ${FULL_AUTONOMY_STILL_APPLIES}`
 }
 
 const RISK_SENTENCE: Record<Exclude<WorkspaceRisk, 'none'>, string> = {

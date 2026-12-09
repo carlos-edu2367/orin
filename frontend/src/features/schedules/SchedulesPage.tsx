@@ -191,6 +191,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
   const [goalRunId, setGoalRunId] = useState('')
   const [goalLinkConsent, setGoalLinkConsent] = useState(false)
   const [autoPauseOnGoalComplete, setAutoPauseOnGoalComplete] = useState(true)
+  const [fullAutonomy, setFullAutonomy] = useState(false)
   const [scheduleHealth, setScheduleHealth] = useState<ScheduleHealthResponse | null>(null)
 
   // Interaction feedback states
@@ -327,6 +328,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
     setTimezone(DEFAULT_TIMEZONE)
     setMisfireGraceSeconds('')
     setMisfireGraceTouched(false)
+    setFullAutonomy(false)
     setError(null)
   }, [defaultModel])
 
@@ -348,6 +350,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
       typeof item.misfire_grace_seconds === 'number' ? String(item.misfire_grace_seconds) : '',
     )
     setMisfireGraceTouched(false)
+    setFullAutonomy(Boolean(item.full_autonomy))
     setError(null)
     setConfirmDeleteId(null)
     promptRef.current?.focus()
@@ -474,6 +477,9 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           ...(recurrenceChanged ? { recurrence } : {}),
           project_id: projectId || null,
           ...(parsedGrace !== undefined ? { misfire_grace_seconds: parsedGrace } : {}),
+          ...(editingItem && !editingItem.byAgent && fullAutonomy !== Boolean(editingItem.full_autonomy)
+            ? { full_autonomy: fullAutonomy }
+            : {}),
         })
         await reload()
         resetToCreateMode()
@@ -493,6 +499,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
           recurrence,
           project_id: projectId || null,
           ...(parsedGrace !== undefined ? { misfire_grace_seconds: parsedGrace } : {}),
+          ...(fullAutonomy ? { full_autonomy: true } : {}),
           ...(trimmedGoalId
             ? {
                 goal_run_id: trimmedGoalId,
@@ -508,6 +515,7 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
         setGoalRunId('')
         setGoalLinkConsent(false)
         setAutoPauseOnGoalComplete(true)
+        setFullAutonomy(false)
         await reload()
         showNotice('Nova ação agendada.')
       }
@@ -1052,6 +1060,25 @@ export function SchedulesPage({ embedded = false }: { embedded?: boolean }) {
               </label>
             )}
 
+            {(!editingId || (editingItem !== null && !editingItem.byAgent)) && (
+              <div className="schedules-drawer__field" data-testid="schedule-full-autonomy-section">
+                <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={fullAutonomy}
+                    onChange={(event) => setFullAutonomy(event.target.checked)}
+                    data-testid="schedule-full-autonomy-checkbox"
+                  />
+                  <span>Rodar com autonomia total</span>
+                </label>
+                <p className="text-xs text-[var(--text-secondary)]" data-testid="schedule-full-autonomy-hint">
+                  Cada execução usa o modo "Sem restrições": nada pede confirmação, nem deploy, publicação, push ou banco de
+                  produção, e ninguém acompanha a execução. Continuam valendo suas regras de negação e a política que
+                  desativa o bypass. Só vale para agendas criadas por você; as que o agente cria nunca recebem esta opção.
+                </p>
+              </div>
+            )}
+
             {!editingId && (
               <div className="schedules-drawer__field" data-testid="schedule-goal-link-section">
                 <label className="schedules-drawer__field" htmlFor="schedule-goal-run-id">
@@ -1278,6 +1305,9 @@ function ApiScheduleTableRow({
             {modelLabel}
           </span>
           {item.byAgent && <span className="schedules-badge schedules-badge--agent">pelo agente</span>}
+          {item.full_autonomy && !item.byAgent && (
+            <span className="schedules-badge" data-testid="schedule-full-autonomy-badge">autonomia total</span>
+          )}
           {item.is_running ? (
             <span className="schedules-badge" data-testid={`schedule-running-${item.schedule_id}`}>
               Executando

@@ -50,6 +50,7 @@ EXPECTED_013_CHAIN = [
     "0085_discord_multi_pulse_and_mobile_push",
     "0086_pulse_muse_experience",
     "0087_agent_usage_cached_tokens",
+    "0088_queue_person_authority",
 ]
 
 

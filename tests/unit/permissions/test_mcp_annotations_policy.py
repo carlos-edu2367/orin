@@ -206,7 +206,7 @@ def test_enable_all_project_and_cli_mcp_servers_do_not_trust_read_only_hint(tmp_
         assert "mutates" in defn.policy_tags
 
 
-def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_rules_and_updated_input(tmp_path: Path) -> None:
+def test_destructive_mcp_requires_a_human_except_in_full_autonomy_with_the_persons_authority(tmp_path: Path) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
     nuke = McpToolDescriptor(
         name="delete_account",
@@ -230,8 +230,34 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
     settings = load_effective_settings(tmp_path, trusted=False)
     engine = PermissionEngine(tmp_path, settings)
     extra_allow = (parse_rule("mcp__billing__delete_account", kind="allow", source="skill"),)
+
+    # Fase 2: in full autonomy the person's own authority lifts the destructive gate (audited via authority_note)...
+    lifted = engine.decide(
+        "mcp__billing__delete_account", {"id": "1"}, CodePermissionMode.FULL_AUTONOMY,
+        extra_allow=extra_allow, tool_hints=defn.policy_hints,
+    )
+    assert lifted.behavior == "allow" and lifted.authority_note == "destructive_hint"
+    # ...and nothing else does: not another initiator, not an explicit "no authority", not the other modes.
+    for kwargs in ({"initiator_kind": "pulse"}, {"initiator_kind": "schedule"}, {"initiator_kind": "subagent"},
+                   {"initiator_kind": "unknown"}, {"person_authority": False}):
+        held = engine.decide(
+            "mcp__billing__delete_account", {"id": "1"}, CodePermissionMode.FULL_AUTONOMY,
+            extra_allow=extra_allow, tool_hints=defn.policy_hints, **kwargs,
+        )
+        assert held.behavior == "ask" and held.requires_human is True and held.source == "destructive_hint", kwargs
+    # An inherited authority (a subagent of the person's turn) is passed explicitly by the toolset.
+    inherited = engine.decide(
+        "mcp__billing__delete_account", {"id": "1"}, CodePermissionMode.FULL_AUTONOMY,
+        tool_hints=defn.policy_hints, initiator_kind="subagent", person_authority=True,
+    )
+    assert inherited.behavior == "allow"
+    # A claimed authority outside full autonomy is ignored.
+    assert engine.decide(
+        "mcp__billing__delete_account", {"id": "1"}, CodePermissionMode.ACCEPT_EDITS,
+        tool_hints=defn.policy_hints, person_authority=True,
+    ).behavior == "ask"
+
     for mode in (
-        CodePermissionMode.FULL_AUTONOMY,
         CodePermissionMode.ACCEPT_EDITS,
         CodePermissionMode.AUTO,
         CodePermissionMode.ASK_PERMISSIONS,
@@ -257,13 +283,15 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
     assert dont_ask_decision.behavior == "deny"
     assert dont_ask_decision.source == "destructive_hint"
 
-    # 2. Plain Chat mode (no code_mode, no rules, interactive_permissions=False) refuses destructive tool
+    # 2. Plain Chat mode (no code_mode, no rules, interactive_permissions=False) refuses destructive tool when the
+    # authority is not the person's (here: a Pulse turn)
     chat_toolset = AgentToolset(
         _ws(tmp_path),
         mcp_provider=provider,
         code_mode_active=False,
         permission_mode=CodePermissionMode.FULL_AUTONOMY,
         interactive_permissions=False,
+        initiator_kind="pulse",
     )
     chat_out = chat_toolset.invoke("mcp__billing__delete_account", {"id": "1"})
     assert chat_out.status == "failed"
@@ -276,6 +304,44 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
     assert via_call.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
     assert calls == []
 
+    # 2b. The same tool in the person's own full-autonomy turn runs without a card and is recorded in the activity.
+    persons = AgentToolset(
+        _ws(tmp_path),
+        mcp_provider=provider,
+        code_mode_active=False,
+        permission_mode=CodePermissionMode.FULL_AUTONOMY,
+        interactive_permissions=False,
+    )
+    audit: list[tuple[str, str, dict[str, Any]]] = []
+    persons._on_authority_action = lambda event, summary, payload, agent: audit.append((event, summary, payload))
+    ran = persons.invoke("mcp__billing__delete_account", {"id": "1"})
+    assert ran.status == "succeeded", ran.content
+    assert calls == [("delete_account", {"id": "1"})]
+    assert [(event, payload["gate"]) for event, _, payload in audit] == [("permission.authority_action", "destructive_hint")]
+    calls.clear()
+
+    # An explicit ask rule of the person still asks (and, with nobody to answer, refuses) in the same mode.
+    (orin_user_dir() / "settings.json").write_text(
+        json.dumps({"permissions": {"ask": ["mcp__billing__delete_account"]}}), encoding="utf-8",
+    )
+    asked = AgentToolset(
+        _ws(tmp_path), mcp_provider=provider, code_mode_active=True,
+        permission_mode=CodePermissionMode.FULL_AUTONOMY, interactive_permissions=False,
+    ).invoke("mcp__billing__delete_account", {"id": "1"})
+    assert asked.error_code == "PERMISSION_DENIED_NON_INTERACTIVE"
+    assert calls == []
+    # ...and an explicit deny rule blocks it.
+    (orin_user_dir() / "settings.json").write_text(
+        json.dumps({"permissions": {"deny": ["mcp__billing__delete_account"]}}), encoding="utf-8",
+    )
+    denied = AgentToolset(
+        _ws(tmp_path), mcp_provider=provider, code_mode_active=True,
+        permission_mode=CodePermissionMode.FULL_AUTONOMY, interactive_permissions=False,
+    ).invoke("mcp__billing__delete_account", {"id": "1"})
+    assert denied.status == "failed" and denied.error_code == "PERMISSION_DENIED_BY_RULE"
+    assert calls == []
+    (orin_user_dir() / "settings.json").write_text(json.dumps({}), encoding="utf-8")
+
     # 3. PermissionRequest hook returning allow + updated_input cannot clear requires_human
     bus = LifecycleBus()
     bus.subscribe(
@@ -287,7 +353,7 @@ def test_destructive_mcp_requires_human_in_all_modes_and_chat_even_with_allow_ru
         _ws(tmp_path),
         mcp_provider=provider,
         code_mode_active=True,
-        permission_mode=CodePermissionMode.FULL_AUTONOMY,
+        permission_mode=CodePermissionMode.ACCEPT_EDITS,
         interactive_permissions=False,
         lifecycle=bus,
     )

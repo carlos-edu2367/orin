@@ -673,10 +673,10 @@ def test_message_after_a_stop_or_with_a_full_queue_goes_to_the_orin() -> None:
 
 def test_leftover_message_after_the_orins_turn_ended_starts_a_new_turn() -> None:
     """Review #2: with the leader's turn over, its reminder queue is dead; the message must open a new turn."""
-    woken: list[tuple[str, str]] = []
+    woken: list[tuple[str, str, str]] = []
     store, main, watcher = _memory_watcher(
         main_turn_active=lambda: False,
-        wake_main=lambda text, control_id: woken.append((text, control_id)),
+        wake_main=lambda text, control_id, sender_kind: woken.append((text, control_id, sender_kind)),
     )
     control_id = store.post_message("u1", "c1", "agent:c1:1", "Revise também o README")
 
@@ -686,6 +686,8 @@ def test_leftover_message_after_the_orins_turn_ended_starts_a_new_turn() -> None
     assert len(woken) == 1
     assert "Revise também o README" in woken[0][0]
     assert woken[0][1] == control_id
+    # The person wrote it (the API route's sender_kind), so the wake turn is theirs (permissions/wake_origin.py).
+    assert woken[0][2] == "user"
     assert _outcome(store, control_id) == "forwarded"
 
 

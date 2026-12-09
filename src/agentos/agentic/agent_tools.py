@@ -288,6 +288,8 @@ class AgentToolset(
         agent_id: str | None = None,
         correlation_id: str | None = None,
         initiator_kind: str = "person",
+        authority_inherited: bool = False,
+        schedule_full_autonomy: bool = False,
         on_permission_resolved: Callable[[dict[str, Any]], None] | None = None,
         conversation_grant_store: Any | None = None,
         browser_handoff_store: Any | None = None,
@@ -339,6 +341,8 @@ class AgentToolset(
         self._agent_id = str(agent_id).strip() or None if agent_id else None
         self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
         self._initiator_kind = str(initiator_kind or "person").strip() or "person"
+        # Where the authority comes from (permissions/authority.py): bound by the trusted session, never by a tool argument.
+        self._authority_inherited, self._schedule_full_autonomy = bool(authority_inherited), bool(schedule_full_autonomy)
         self._turn_tainted: bool = bool(initial_turn_tainted)
         self._taint_policy: str = str(taint_policy or "audit").strip().lower() or "audit"
         self._on_permission_resolved = on_permission_resolved
@@ -1263,6 +1267,7 @@ class AgentToolset(
                 decision_meta["layer"] = "hook"
                 decision_meta["reason"] = decision.reason
             perm_decision = decision.behavior
+            self._audit_lifted_gate(name, decision)
             if perm_decision == "allow":
                 decision_meta["decision"] = "allow"
                 decision_meta["channel"] = "auto_mode" if decision_meta["layer"] == "auto_mode" else "policy"

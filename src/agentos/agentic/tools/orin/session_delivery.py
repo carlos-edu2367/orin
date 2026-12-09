@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import functools
 import hashlib
 from pathlib import Path
 from typing import Any, Literal
@@ -197,7 +198,10 @@ def _create_turn(
     project_id: str | None,
     code_mode: str,
     permission_mode: str,
+    initiator_kind: str | None = None,
 ) -> Any:
+    # A caller that is not the person (Pulse, schedule, subagent) creates a turn of its own kind, never the person's.
+    extra = {"initiator_kind": initiator_kind} if initiator_kind else {}
     return chat_store.create(
         user_id=user_id,
         message=text,
@@ -208,6 +212,7 @@ def _create_turn(
         project_id=project_id,
         code_mode=code_mode,
         permission_mode=permission_mode,
+        **extra,
     )
 
 
@@ -236,9 +241,21 @@ def deliver_to_session(
     settings: EffectiveSettings | None = None,
     workspace_root: Path | None = None,
     idempotent: bool | None = None,
+    initiator_kind: str | None = None,
+    allow_injection: bool = True,
+    person_authority: bool = False,
 ) -> DeliveryResult:
-    """Route a Friend follow-up message into the running turn or a queued/new turn with idempotency."""
+    """Route a Friend follow-up message into the running turn or a queued/new turn with idempotency.
+
+    ``initiator_kind`` is the caller's kind when it is not the person: every turn created here carries it.
+    ``allow_injection=False`` (a caller without the person's authority writing to a session in full autonomy) never
+    injects the text into the running turn; it becomes the next turn of its own.
+    ``person_authority`` (the caller held the person's authority) is recorded on the queued row; without it the row never
+    joins or becomes a turn with the person's authority (rodada 3 do red team, R3-B1).
+    """
     clean_text = str(text or "").strip()
+    create_turn = functools.partial(_create_turn, initiator_kind=initiator_kind)
+
     if not clean_text:
         raise ValueError("text must be a non-blank string")
 
@@ -322,6 +339,8 @@ def deliver_to_session(
 
     has_injectable_turn = live_state in _LIVE_INJECTABLE_STATES
     is_cancelling = live_state == "cancelling"
+    if not allow_injection and has_injectable_turn and effective_delivery == "now":
+        effective_delivery = "queue"
 
     if requested_model_change is not None:
         model_change = bool(requested_model_change)
@@ -340,7 +359,7 @@ def deliver_to_session(
     if effective_delivery == "now":
         if has_injectable_turn:
             if model_change:
-                created = _create_turn(
+                created = create_turn(
                     chat_store=chat_store,
                     user_id=user_id,
                     conversation_id=conversation_id,
@@ -372,6 +391,7 @@ def deliver_to_session(
                             idempotency_key=key,
                             origin=origin,
                             origin_conversation_id=origin_conversation_id,
+                            person_authority=bool(person_authority),
                         )
                     except TypeError:
                         queued_item = enqueue_fn(
@@ -382,7 +402,7 @@ def deliver_to_session(
                         )
                 except ApplicationValidationError as error:
                     if "queue is full" in str(error).lower():
-                        created = _create_turn(
+                        created = create_turn(
                             chat_store=chat_store,
                             user_id=user_id,
                             conversation_id=conversation_id,
@@ -410,17 +430,24 @@ def deliver_to_session(
                 if post_state not in _LIVE_INJECTABLE_STATES:
                     take_fn = getattr(chat_store, "take_queued_inputs", None)
                     if callable(take_fn):
-                        taken = take_fn(
-                            {
-                                "conversation_id": conversation_id,
-                                "user_id": user_id,
-                                "turn_id": live_turn_id,
-                            }
-                        )
+                        # Only the row just queued: the turn made here carries this caller's kind, so it must never take
+                        # the person's text or another sender's (rodada 3 do red team, R3-B1). Anything else pending is
+                        # promoted by its own rules when the new turn ends.
+                        try:
+                            taken = take_fn(
+                                {
+                                    "conversation_id": conversation_id,
+                                    "user_id": user_id,
+                                    "turn_id": live_turn_id,
+                                },
+                                queue_ids=[str(queued_item["queue_id"])],
+                            )
+                        except TypeError:
+                            taken = None  # a store that cannot take one row: leave it to the normal promotion
                         if taken is not None:
                             promoted_text, promoted_ids = taken
                             try:
-                                created = _create_turn(
+                                created = create_turn(
                                     chat_store=chat_store,
                                     user_id=user_id,
                                     conversation_id=conversation_id,
@@ -458,7 +485,7 @@ def deliver_to_session(
                 )
 
         if is_cancelling:
-            created = _create_turn(
+            created = create_turn(
                 chat_store=chat_store,
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -479,7 +506,7 @@ def deliver_to_session(
                 state=created.state,
             )
 
-        created = _create_turn(
+        created = create_turn(
             chat_store=chat_store,
             user_id=user_id,
             conversation_id=conversation_id,
@@ -501,7 +528,7 @@ def deliver_to_session(
         )
 
     # effective_delivery == "queue"
-    created = _create_turn(
+    created = create_turn(
         chat_store=chat_store,
         user_id=user_id,
         conversation_id=conversation_id,

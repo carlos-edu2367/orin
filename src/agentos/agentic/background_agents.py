@@ -107,6 +107,9 @@ class BackgroundAgentEntry:
     callback_fired: bool = field(default=False, repr=False)
     run_id: str = field(default_factory=lambda: uuid4().hex[:12], repr=False)
     worktree_path: str | None = None
+    # Whether it started with the person's authority (its parent had it and it is no pipeline step): its wake turn
+    # inherits the authority only then (permissions/wake_origin.py).
+    person_authority: bool = field(default=False, repr=False)
 
 
 class BackgroundAgentRegistry:

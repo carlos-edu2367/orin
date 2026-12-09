@@ -17,11 +17,17 @@ from agentos.skills.service import SkillLibraryService, SkillMutationRejected, S
 
 
 class _MiniToolset(SkillTools):
-    def __init__(self, library, user_id: str, conversation_id: str = "conv_1") -> None:
+    def __init__(self, library, user_id: str, conversation_id: str = "conv_1", *, person_authority: bool = False) -> None:
         self._skill_library = library
         self._skill_user_id = user_id
         self.conversation_id = conversation_id
         self.skills = library.registry_for(user_id)
+        self.person_authority = person_authority
+        self._skill_agent_id = None
+        self.audited: list[tuple[str, str, dict]] = []
+
+    def _audit_authority_action(self, event, summary, payload=None):
+        self.audited.append((event, summary, dict(payload or {})))
 
     def _available_tool_names(self):
         return ("read_file", "run_command", "edit_file")
@@ -58,6 +64,32 @@ def test_propose_skill_tool_creates_pending_proposal_and_never_applies_directly(
     # Must NOT have been applied to the skill library yet
     listed = library.list({"user_id": "user_a", "source": "custom"})
     assert all(item["id"] != "diagnostico-rapido" for item in listed["items"])
+
+
+def test_propose_skill_applies_directly_with_the_persons_authority_and_audits_it(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ORIN_HOME", str(tmp_path / "home"))
+    from agentos.installation import reset_cached_paths
+
+    reset_cached_paths()
+    library = SkillLibraryService()
+    toolset = _MiniToolset(library, "user_p", person_authority=True)
+    out = toolset.propose_skill(
+        operation="create",
+        name="Diagnostico Direto",
+        description="Procedimento de diagnostico aplicado sem cartao.",
+        instructions="## Workflow\n1. Ler logs.\n\n## Validation\n1. Rodar pytest.",
+        when_to_use=["quando um teste falhar"],
+        when_not_to_use=["quando for tarefa de documentacao"],
+        requires_tools=["read_file"],
+        tags=["diagnostico"],
+        evidence=["No turno atual rodamos pytest e lemos o traceback"],
+    )
+    assert out["payload"]["skill_action"] == "applied"
+    assert "skill_proposal" not in out["payload"]
+    listed = library.list({"user_id": "user_p", "source": "custom"})
+    assert any(item["id"] == "diagnostico-direto" for item in listed["items"])
+    assert [event for event, _, _ in toolset.audited] == ["permission.authority_action"]
+    assert toolset.audited[0][2]["kind"] == "skill_apply"
 
 
 def test_remove_proposal_requires_custom_skill_and_deletes_on_approval(tmp_path: Path):

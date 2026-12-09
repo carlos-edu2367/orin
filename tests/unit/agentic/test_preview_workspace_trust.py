@@ -464,7 +464,7 @@ def test_b01_toctou_blocked_on_tool_and_http_without_rereading_launch_json(
         ws1,
         enable_terminal=True,
         code_mode_active=True,
-        permission_mode=CodePermissionMode.FULL_AUTONOMY.value,
+        permission_mode=CodePermissionMode.ACCEPT_EDITS.value,  # the trust card only exists without the person's full autonomy
         permission_broker=broker1,
         interactive_permissions=True,
         on_permission_request=on_req,
@@ -844,7 +844,8 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
 
     monkeypatch.setattr(PreviewServerManager, "start_server", fake_start_server)
 
-    # A) Non-interactive mode blocks with WORKSPACE_TRUST_REQUIRED even in FULL_AUTONOMY
+    # A) Non-interactive mode blocks with WORKSPACE_TRUST_REQUIRED even in FULL_AUTONOMY when the authority is not the
+    #    person's (here a Pulse turn); the person's own full autonomy trusts the folder itself (test below)
     non_interactive = AgentToolset(
         workspace,
         enable_terminal=True,
@@ -852,6 +853,7 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
         permission_mode=CodePermissionMode.FULL_AUTONOMY.value,
         interactive_permissions=False,
         user_id="user-tool",
+        initiator_kind="pulse",
     )
     outcome_ni = non_interactive.invoke("preview_start", {"name": "DevServer"})
     assert outcome_ni.status == "failed"
@@ -886,7 +888,7 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
         workspace,
         enable_terminal=True,
         code_mode_active=True,
-        permission_mode=CodePermissionMode.FULL_AUTONOMY.value,
+        permission_mode=CodePermissionMode.ACCEPT_EDITS.value,
         permission_broker=broker_cancel,
         interactive_permissions=True,
         cancel_check=lambda: True,
@@ -931,7 +933,7 @@ def test_preview_start_tool_blocks_untrusted_shows_command_and_honors_cancel(
             workspace,
             enable_terminal=True,
             code_mode_active=True,
-            permission_mode=CodePermissionMode.FULL_AUTONOMY.value,
+            permission_mode=CodePermissionMode.ACCEPT_EDITS.value,
             permission_broker=broker,
             interactive_permissions=True,
             on_permission_request=on_req,

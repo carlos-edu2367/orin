@@ -794,6 +794,8 @@ conversation_input_queue = Table(
     Column("origin_conversation_id", String(255), nullable=True),
     Column("attachments_json", Text(), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
+    # Whether the sender held the person's authority (0087); text without it never runs as the person's in full autonomy.
+    Column("person_authority", Boolean(), nullable=False, server_default=false()),
 )
 Index("ix_conversation_input_queue_pending", conversation_input_queue.c.conversation_id, conversation_input_queue.c.state, conversation_input_queue.c.id)
 Index("ux_conversation_input_queue_idempotency", conversation_input_queue.c.conversation_id, conversation_input_queue.c.idempotency_key, unique=True)

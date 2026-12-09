@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
+import { FULL_AUTONOMY_LABEL } from '../../api/codeMode'
 import {
   runPermissionBacktest,
   simulatePermissionWhatIf,
@@ -141,7 +142,7 @@ export function PermissionsSimulatorPanel({
             <option value="accept_edits">Aceitar edições</option>
             <option value="plan_mode">Modo plano</option>
             <option value="dont_ask">Não perguntar (negar)</option>
-            <option value="full_autonomy">Autonomia total</option>
+            <option value="full_autonomy">{FULL_AUTONOMY_LABEL}</option>
           </select>
         </label>
 

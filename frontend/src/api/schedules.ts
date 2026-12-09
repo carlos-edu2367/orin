@@ -43,6 +43,8 @@ export type ScheduledChat = {
   is_running?: boolean
   goal_run_id?: string | null
   auto_pause_on_goal_complete?: boolean
+  /** "Rodar com autonomia total": the run uses the "Sem restrições" mode. Only a schedule the person made can have it. */
+  full_autonomy?: boolean
   created_at?: string | null
   updated_at?: string | null
   paused?: boolean
@@ -94,6 +96,7 @@ export type UpdateScheduledChatInput = {
   project_id?: string | null
   state?: 'ACTIVE' | 'PAUSED'
   misfire_grace_seconds?: number | null
+  full_autonomy?: boolean
 }
 
 const WEEKDAY_CRON_LABELS: Record<string, string> = {
@@ -226,6 +229,7 @@ export function createScheduledChat(
     goal_run_id?: string | null
     auto_pause_on_goal_complete?: boolean
     goal_link_consent?: boolean
+    full_autonomy?: boolean
   },
   intent = client.createMutationIntent(),
 ): Promise<Pick<ScheduledChat, 'schedule_id' | 'state' | 'next_fire_at' | 'recurrence' | 'misfire_grace_seconds' | 'goal_run_id' | 'auto_pause_on_goal_complete'>> {
@@ -239,6 +243,7 @@ export function createScheduledChat(
   if (input.misfire_grace_seconds !== undefined) {
     body.misfire_grace_seconds = input.misfire_grace_seconds
   }
+  if (input.full_autonomy) body.full_autonomy = true
   if (input.goal_run_id) {
     body.goal_run_id = input.goal_run_id
     body.auto_pause_on_goal_complete = input.auto_pause_on_goal_complete ?? true
@@ -299,6 +304,7 @@ export function updateScheduledChat(
   if (input.project_id !== undefined) body.project_id = input.project_id
   if (input.state !== undefined) body.state = input.state
   if (input.misfire_grace_seconds !== undefined) body.misfire_grace_seconds = input.misfire_grace_seconds
+  if (input.full_autonomy !== undefined) body.full_autonomy = input.full_autonomy
 
   return client.request({
     path: `/v1/schedules/${encodeURIComponent(scheduleId)}`,
@@ -435,6 +441,7 @@ function schedule(value: unknown): ScheduledChat {
     goal_run_id: nullable(data.goal_run_id),
     auto_pause_on_goal_complete:
       typeof data.auto_pause_on_goal_complete === 'boolean' ? data.auto_pause_on_goal_complete : true,
+    full_autonomy: data.full_autonomy === true,
     created_at: nullable(data.created_at),
     updated_at: nullable(data.updated_at),
   }

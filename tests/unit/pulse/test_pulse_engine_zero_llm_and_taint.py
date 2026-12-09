@@ -10,9 +10,10 @@ from sqlalchemy import create_engine, insert, select
 
 from agentos.agentic.session import TurnSession, build_system_prompt
 from agentos.agentic.tools.shell.confirmation import (
-    _permits_full_autonomy,
+    _has_person_authority,
     parse_answer_blocks,
 )
+from agentos.permissions.authority import has_person_authority
 from agentos.conversations.chat import PostgresChatStore
 from agentos.i18n.store import UserLanguageStore
 from agentos.persistence.postgres.schema import (
@@ -386,11 +387,13 @@ def test_pulse_initiator_hardening_confirmation_and_turn_session(tmp_path: Path)
     assert bool(claimed["initial_turn_tainted"]) is True
     assert claimed["live_mode"] is False
 
-    # _permits_full_autonomy blocks non-person initiators even under full_autonomy
-    fake_pulse_toolset = SimpleNamespace(_initiator_kind="pulse", _permission_mode="full_autonomy")
-    fake_person_toolset = SimpleNamespace(_initiator_kind="person", _permission_mode="full_autonomy")
-    assert _permits_full_autonomy(fake_pulse_toolset) is False
-    assert _permits_full_autonomy(fake_person_toolset) is True
+    # The person's authority (Fase 2: permissions/authority.py) is never granted to a Pulse initiator, even under
+    # full_autonomy; the shell guard reads exactly what the session bound on the toolset.
+    assert has_person_authority("full_autonomy", "pulse") is False
+    assert has_person_authority("full_autonomy", "pulse", schedule_full_autonomy=True) is False
+    assert has_person_authority("full_autonomy", "person") is True
+    assert _has_person_authority(SimpleNamespace(_initiator_kind="pulse", _permission_mode="full_autonomy")) is False
+    assert _has_person_authority(SimpleNamespace(person_authority=True)) is True
 
     # parse_answer_blocks accepts both English and Portuguese headers/fields
     en_pairs = parse_answer_blocks("Answers to agent questions:\n\nDeploy now?\nSelection: Yes")
@@ -443,7 +446,8 @@ def test_pulse_initiator_hardening_confirmation_and_turn_session(tmp_path: Path)
     assert toolset._turn_tainted is True
     assert toolset._code_mode_permits_push is False
     assert toolset._code_mode_permits_pr is False
-    assert _permits_full_autonomy(toolset) is False
+    assert toolset.person_authority is False
+    assert _has_person_authority(toolset) is False
 
 
 @pytest.mark.parametrize("lang", ["en", "pt-BR", "es", "ja"])

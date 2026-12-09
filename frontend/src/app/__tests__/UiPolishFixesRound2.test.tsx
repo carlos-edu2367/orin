@@ -127,10 +127,12 @@ describe('UI Polish Fixes Round 2 (Dropdowns, Update Progress, Project Folder Pi
     const listbox = await screen.findByRole('listbox')
     expect(listbox).toBeInTheDocument()
 
-    const fullAutonomyOption = screen.getByRole('option', { name: /Autonomia total/i })
+    const fullAutonomyOption = screen.getByRole('option', { name: /Sem restrições/i })
+    expect(fullAutonomyOption).toHaveTextContent(/Nada pede confirmação/)
+    expect(fullAutonomyOption).toHaveTextContent(/Continuam valendo/)
     fireEvent.click(fullAutonomyOption)
 
-    expect(trigger).toHaveTextContent('Autonomia total')
+    expect(trigger).toHaveTextContent('Sem restrições')
   })
 
   it('renders styled progress card and progressbar in AboutSection during update download', async () => {

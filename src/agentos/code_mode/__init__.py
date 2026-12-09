@@ -33,7 +33,6 @@ from .preview_server import (
     PreviewServerManager,
     is_port_open,
 )
-from .prompt import code_mode_instructions
 from .worktree import (
     WorktreeError,
     WorktreeInfo,
@@ -55,7 +54,6 @@ __all__ = [
     "WorktreeError",
     "WorktreeInfo",
     "WorktreeManager",
-    "code_mode_instructions",
     "detect_code_request",
     "expand_file_mentions",
     "explicitly_authorizes_git_push",

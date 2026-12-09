@@ -830,6 +830,9 @@ def test_redteam_09_manage_session_does_not_overwrite_permission_mode_before_mod
         turn_id="friend-perm-1",
         default_provider="anthropic",
         default_model_id="claude-sonnet-4-5",
+        # Fase 2, rodada 1 do red team: raising a session to full autonomy needs the person's authority; without it the
+        # request is rebaixado and there is no permission change to fall back on (test_session_tools_no_escalation.py).
+        permission_mode="full_autonomy",
     )
     toolset._effective_settings = empty_settings()
 

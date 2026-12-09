@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
+import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES } from '../../api/codeMode'
 import {
   listProviderModels,
   PROVIDER_NAMES,
@@ -381,7 +382,9 @@ export function CodeSessionProposalCard({
                 <option value="accept_edits">Aceitar edições automaticamente</option>
                 <option value="plan_mode">Modo Plano (aprovar plano antes)</option>
                 <option value="ask_permissions">Pedir permissão a cada ação</option>
-                <option value="full_autonomy">Sem restrições (autonomia total)</option>
+                <option value="full_autonomy" title={`${FULL_AUTONOMY_PROMISE} ${FULL_AUTONOMY_STILL_APPLIES}`}>
+                  {FULL_AUTONOMY_LABEL}
+                </option>
               </select>
             </label>
           </div>

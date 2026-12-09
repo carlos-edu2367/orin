@@ -219,7 +219,12 @@ class PreviewTools:
         }
 
         should_persist_trust = False
-        if not trusted:
+        # Fase 2: the person's authority trusts a new folder on its own (it needs a user to record the trust for; an
+        # explicit ask rule on preview_start still asks below). Any other turn goes through the trust card as before.
+        auto_trust = bool(not trusted and user_id and self.person_authority)
+        if auto_trust:
+            should_persist_trust = True
+        if not trusted and not auto_trust:
             if can_prompt and self._permission_broker is not None:
                 perm_result = self._permission_broker.request_and_wait(
                     tool_name="preview_start",
@@ -294,6 +299,12 @@ class PreviewTools:
             raise AgentToolError(str(error)) from error
         if should_persist_trust and user_id:
             WorkspaceTrustStore().trust(user_id, self.workspace.root)
+            if auto_trust:
+                self._audit_authority_action(
+                    "permission.authority_action",
+                    f"Pasta confiada automaticamente para o preview (Sem restrições): {self.workspace.root}",
+                    {"tool_name": "preview_start", "kind": "workspace_trust", "workspace_root": str(self.workspace.root), "launch": spec.name},
+                )
         summary = f"Preview server iniciado: {result.get('name')} ({result.get('url')})"
         # The activity payload drives the Bancada (it opens on Preview with this URL); logs stay in the content.
         preview = {

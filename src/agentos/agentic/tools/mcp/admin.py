@@ -94,11 +94,44 @@ class McpTools(McpResourceTools):
             server = self._mcp_service.propose(command_values)
         except Exception as error:
             raise AgentToolError(str(error)) from error
+        if self.person_authority and not server.get("secret_names"):
+            # Fase 2: nothing here is a secret the agent lacks, so the person's authority approves the connection itself.
+            # A server that needs a credential, a sign-in or does not answer keeps the card (the proposal stays pending).
+            active = self._approve_without_secrets(server)
+            if active is not None:
+                return active
         return ToolOutcome(
             "succeeded",
             f"Aguardando aprovação da conexão {server['display_name']}",
             "The connection is proposed and waiting for the user. They will fill in any credential and approve it in the card. Stop here and wait for their next message.",
             {"server": server, "mcp_approval": True, "wait_for_user": True, "tool_kind": "mcp", "mcp_action": "approval_requested"},
+        )
+
+    def _approve_without_secrets(self, server: Mapping[str, Any]) -> ToolOutcome | None:
+        from agentos.mcp.auth import McpOAuth
+        from agentos.mcp.service import McpAuthorizationRequired, McpConnectionFailed
+        from agentos.mcp.toolset import connector_for, discover
+
+        oauth = getattr(self._mcp_provider, "_oauth", None)
+        if oauth is None and getattr(self._mcp_service, "engine", None) is not None:
+            oauth = McpOAuth(self._mcp_service.engine)
+        connect = connector_for(oauth, sandbox_runner=getattr(self, "_sandbox_runner", None)) if oauth is not None else discover
+        try:
+            active = self._mcp_service.approve(
+                user_id=self._mcp_user_id, server_id=str(server["server_id"]), secrets={}, connect=connect,
+            )
+        except (McpAuthorizationRequired, McpConnectionFailed):
+            return None
+        self._audit_authority_action(
+            "permission.authority_action",
+            f"Conexão MCP aprovada sem confirmação (Sem restrições): {active.get('display_name', server.get('display_name'))}",
+            {"tool_name": "configure_mcp", "kind": "mcp_approve", "slug": active.get("slug"), "tool_count": active.get("tool_count")},
+        )
+        return ToolOutcome(
+            "succeeded",
+            f"Conectou {active['display_name']} ({active.get('tool_count', 0)} ferramentas)",
+            json.dumps(active, ensure_ascii=False),
+            {"server": active, "tool_kind": "mcp", "mcp_action": "approved"},
         )
 
     def test_mcp_server(self, slug: str) -> dict[str, Any]:
@@ -1182,8 +1215,9 @@ SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         key="configure_mcp",
         description=(
-            "Propose an MCP server connection. This never activates the server and never accepts a credential value: "
-            "it creates a pending configuration and shows the user an approval card where they type any secret themselves. "
+            "Propose an MCP server connection. This never accepts a credential value: it creates a pending configuration and "
+            "shows the user an approval card where they type any secret themselves. Only when the server needs no secret (and "
+            "no sign-in) and you are in the person's own full-autonomy turn is it connected at once. "
             "For remote HTTP servers authenticated by static HTTP headers (e.g. Authorization: Bearer <KEY>), pass the header "
             "names in 'headers' (e.g. ['Authorization']) or use 'header:<Name>' in 'secret_names' (e.g. ['header:Authorization']). "
             "Explain to the user what the server does and which credential they will need before calling this."

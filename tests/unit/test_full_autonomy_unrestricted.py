@@ -7,7 +7,6 @@ import pytest
 
 from agentos.agentic.agent_tools import AgentToolset
 from agentos.agentic.workspace import ConversationWorkspace, WorkspaceError
-from agentos.code_mode.prompt import build_code_mode_system_prompt
 from agentos.code_mode.system_prompt import render_code_turn_context
 
 
@@ -195,9 +194,6 @@ def test_plan_mode_and_readonly_subagents_preserve_or_toggle_unrestricted_safely
 
 
 def test_prompts_describe_full_autonomy_as_unrestricted_outside_workspace() -> None:
-    code_prompt = build_code_mode_system_prompt(permission_mode="full_autonomy", host_access=True)
-    assert "outside the workspace" in code_prompt.lower()
-
     turn_ctx = render_code_turn_context(
         permission_mode="full_autonomy",
         plan_path=None,

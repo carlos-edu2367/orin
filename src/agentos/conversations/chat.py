@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import case, delete, func, insert, select, update
+from sqlalchemy import case, delete, func, insert, or_, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -634,6 +634,7 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
         ("conversation_input_queue", "origin", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_input_queue", "origin_conversation_id", "VARCHAR(255)"),
         ("conversation_input_queue", "attachments_json", "TEXT"),
+        ("conversation_input_queue", "person_authority", "BOOLEAN NOT NULL DEFAULT false"),
         ("conversation_agent_controls", "sender_kind", "VARCHAR(16) NOT NULL DEFAULT 'user'"),
         ("conversation_agent_controls", "sender_agent_id", "VARCHAR(64)"),
         ("conversation_agent_controls", "delivered_at", timestamp),
@@ -692,6 +693,25 @@ def _normalize_queue_attachments(attachments: Sequence[Mapping[str, object]] | N
 def _serialize_queue_attachments(attachments: Sequence[Mapping[str, object]] | None) -> str | None:
     normalized = _normalize_queue_attachments(attachments)
     return fast_json.dumps_str(normalized) if normalized else None
+
+
+# Rodada 3 do red team (R3-B1): queued text that may join a turn running in full autonomy is the person's own text or
+# text whose sender held the person's authority.
+_QUEUED_WITH_PERSON_AUTHORITY = or_(
+    func.coalesce(conversation_input_queue.c.origin, "user") == "user",
+    conversation_input_queue.c.person_authority.is_(True),
+)
+
+
+def _turn_may_run_full_autonomy(connection, turn: Mapping[str, object]) -> bool:  # noqa: ANN001
+    """The consuming turn's own mode (fixed at claim or by the hydration), else fail closed, or the conversation's
+    mode now: either in full autonomy means text without the person's authority must not join it."""
+    from agentos.permissions.wake_origin import turn_may_run_full_autonomy
+
+    current = connection.execute(select(conversations.c.permission_mode).where(
+        conversations.c.conversation_id == str(turn.get("conversation_id") or ""),
+    )).scalar_one_or_none()
+    return turn_may_run_full_autonomy(turn, current)
 
 
 def _parse_queue_attachments(raw: object) -> list[dict[str, object]]:
@@ -2965,7 +2985,7 @@ class PostgresChatStore:
                 c.execute(update(conversation_turns).where(conversation_turns.c.turn_id == turn_id).values(state="running", started_at=now, updated_at=now))
                 c.execute(update(conversation_messages).where(conversation_messages.c.message_id == turn["assistant_message_id"]).values(status="streaming", updated_at=now))
                 c.execute(update(conversations).where(conversations.c.conversation_id == turn["conversation_id"]).values(state="running", updated_at=now))
-                c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="turn.running", message_id=turn["assistant_message_id"], payload={"state": "running"}, created_at=now))
+                c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="turn.running", message_id=turn["assistant_message_id"], payload={"state": "running", "permission_mode": str(turn.get("permission_mode") or "")}, created_at=now))
         claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost}
         self._activity(claimed, AgentActivityEventType.TURN_STARTED, "Turn started")
         return claimed
@@ -3086,8 +3106,13 @@ class PostgresChatStore:
         origin: str = "user",
         origin_conversation_id: str | None = None,
         attachments: Sequence[Mapping[str, object]] = (),
+        person_authority: bool = False,
     ) -> dict[str, object]:
         """Keep text (and optional promoted attachments) typed while a turn runs; the turn reads it between tool rounds.
+
+        ``person_authority`` says the sender (a Friend turn, a subagent of the person) held the person's authority; only
+        the server's delivery paths set it. Text of another origin without it never joins or becomes a turn that runs
+        with the person's authority (rodada 3 do red team, R3-B1).
 
         A repeated ``idempotency_key`` in the conversation returns the row the first call made: a retried POST
         queues its text once. The unique index settles a race between two identical requests. The same key with
@@ -3117,6 +3142,7 @@ class PostgresChatStore:
                 origin=clean_origin,
                 origin_conversation_id=clean_origin_cid,
                 attachments=norm_attachments,
+                person_authority=person_authority is True,
             )
         except IntegrityError:
             earlier = self.queued_input_for_key(conversation_id, user_id, key) if key is not None else None
@@ -3148,6 +3174,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
+                conversation_input_queue.c.person_authority,
             ).where(
                 conversation_input_queue.c.conversation_id == conversation_id,
                 conversation_input_queue.c.idempotency_key == idempotency_key,
@@ -3162,6 +3189,7 @@ class PostgresChatStore:
             "origin": str(row.get("origin") or "user"),
             "origin_conversation_id": row.get("origin_conversation_id") or None,
             "attachments": _parse_queue_attachments(row.get("attachments_json")),
+            "person_authority": row.get("person_authority") is True,
         }
 
     def _insert_queued_input(
@@ -3174,6 +3202,7 @@ class PostgresChatStore:
         origin: str = "user",
         origin_conversation_id: str | None = None,
         attachments: Sequence[Mapping[str, object]] = (),
+        person_authority: bool = False,
     ) -> dict[str, object]:
         now = datetime.now(UTC)
         queue_id = _id("queue")
@@ -3191,6 +3220,7 @@ class PostgresChatStore:
                 state="pending", turn_id=None, idempotency_key=key,
                 origin=origin, origin_conversation_id=origin_conversation_id,
                 attachments_json=_serialize_queue_attachments(norm_attachments),
+                person_authority=bool(person_authority),
                 created_at=now, updated_at=now,
             ))
         return {
@@ -3200,16 +3230,27 @@ class PostgresChatStore:
             "origin": origin,
             "origin_conversation_id": origin_conversation_id,
             "attachments": norm_attachments,
+            "person_authority": bool(person_authority),
         }
 
     def has_queued_inputs(self, turn: Mapping[str, object]) -> bool:
+        """Pending input this turn may take: the person's text counts only for a turn that acts for them."""
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
         engine = getattr(self, "_engine", None) or self.store._engine
+        conditions = [
+            conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
+            conversation_input_queue.c.user_id == str(turn["user_id"]),
+            conversation_input_queue.c.state == "pending",
+        ]
+        if not turn_acts_for_person(turn):
+            conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
         with engine.connect() as c:
-            pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            )).scalar() or 0)
+            if _turn_may_run_full_autonomy(c, turn):
+                conditions.append(_QUEUED_WITH_PERSON_AUTHORITY)
+            pending = int(c.execute(
+                select(func.count()).select_from(conversation_input_queue).where(*conditions)
+            ).scalar() or 0)
         return pending > 0
 
     def queued_inputs(self, conversation_id: str, user_id: str) -> list[dict[str, object]]:
@@ -3221,6 +3262,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
+                conversation_input_queue.c.person_authority,
                 conversation_input_queue.c.created_at,
             ).where(
                 conversation_input_queue.c.conversation_id == conversation_id,
@@ -3234,6 +3276,7 @@ class PostgresChatStore:
                 "origin": str(row.get("origin") or "user"),
                 "origin_conversation_id": row.get("origin_conversation_id") or None,
                 "attachments": _parse_queue_attachments(row.get("attachments_json")),
+                "person_authority": row.get("person_authority") is True,
                 "created_at": row["created_at"].isoformat(),
             }
             for row in rows
@@ -3254,6 +3297,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
+                conversation_input_queue.c.person_authority,
             ).where(conversation_input_queue.c.queue_id.in_(ids)).order_by(conversation_input_queue.c.id)).mappings().all()
         return [
             {
@@ -3266,9 +3310,35 @@ class PostgresChatStore:
                 "origin": str(row.get("origin") or "user"),
                 "origin_conversation_id": row.get("origin_conversation_id") or None,
                 "attachments": _parse_queue_attachments(row.get("attachments_json")),
+                "person_authority": row.get("person_authority") is True,
             }
             for row in rows
         ]
+
+    def turn_claimed_permission_mode(self, turn_id: str) -> str | None:
+        """The conversation's mode a turn was claimed with (kept on its ``turn.running`` event), or None when unknown.
+
+        The live turn keeps that mode while it runs, whatever the conversation's mode becomes; the injection gate reads it
+        here (rodada 3 do red team, R3-B1: ``conversation_turns`` has no mode column)."""
+        with self._engine.connect() as c:
+            payload = c.execute(
+                select(conversation_events.c.payload)
+                .select_from(conversation_events.join(
+                    conversation_turns, conversation_turns.c.assistant_message_id == conversation_events.c.message_id,
+                ))
+                .where(conversation_turns.c.turn_id == str(turn_id), conversation_events.c.event_type == "turn.running")
+                .order_by(conversation_events.c.id.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                return None
+        if not isinstance(payload, Mapping):
+            return None
+        mode = str(payload.get("permission_mode") or "").strip()
+        return mode or None
 
     def cancel_queued_input(self, conversation_id: str, user_id: str, queue_id: str) -> bool:
         now = datetime.now(UTC)
@@ -3316,6 +3386,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
+                conversation_input_queue.c.person_authority,
             ).where(
                 conversation_input_queue.c.queue_id == str(queue_id),
                 conversation_input_queue.c.conversation_id == conversation_id,
@@ -3348,6 +3419,7 @@ class PostgresChatStore:
             "origin": str(row.get("origin") or "user"),
             "origin_conversation_id": row.get("origin_conversation_id") or None,
             "attachments": _parse_queue_attachments(row.get("attachments_json")),
+            "person_authority": row.get("person_authority") is True,
         }
 
     def restore_cancelled_queued_input(self, queue_id: str) -> None:
@@ -3381,22 +3453,43 @@ class PostgresChatStore:
         limit: int = MAX_QUEUED_INPUTS,
         state: str = "injected",
         notify_friend: bool = True,
+        queue_ids: Sequence[str] | None = None,
     ) -> list[dict[str, object]]:
-        """Take the pending input of the turn's conversation, oldest first. Each row is taken by one caller only."""
+        """Take the pending input of the turn's conversation, oldest first. Each row is taken by one caller only.
+
+        The person's own text (origin ``user``) joins a running turn only when that turn acts for the person
+        (permissions/wake_origin.py): a schedule, Pulse, subagent-wake or other automatic turn leaves it pending, and
+        it becomes the person's own turn when that one ends (``promote_queued_inputs``). Promotion (``state``
+        ``promoted``) always takes it, because it makes a new turn of the person.
+
+        Text of another origin (Pulse, a Friend turn) without the sender's ``person_authority`` never joins a turn that
+        may run in full autonomy (its own mode, the conversation's mode now, or an unknown mode): it stays pending and
+        becomes a turn of its own, restricted (rodada 3 do red team, R3-B1). ``queue_ids`` limits the claim to those rows.
+        """
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
         now = datetime.now(UTC)
         claimed: list[dict[str, object]] = []
+        conditions = [
+            conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
+            conversation_input_queue.c.user_id == str(turn["user_id"]),
+            conversation_input_queue.c.state == "pending",
+        ]
+        if state == "injected" and not turn_acts_for_person(turn):
+            conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
+        if queue_ids is not None:
+            conditions.append(conversation_input_queue.c.queue_id.in_([str(item) for item in queue_ids]))
         with self._engine.begin() as c:
+            if state == "injected" and _turn_may_run_full_autonomy(c, turn):
+                conditions.append(_QUEUED_WITH_PERSON_AUTHORITY)
             rows = c.execute(select(
                 conversation_input_queue.c.queue_id,
                 conversation_input_queue.c.content,
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
-            ).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            ).order_by(conversation_input_queue.c.id).limit(max(1, int(limit)))).mappings().all()
+                conversation_input_queue.c.person_authority,
+            ).where(*conditions).order_by(conversation_input_queue.c.id).limit(max(1, int(limit)))).mappings().all()
             for row in rows:
                 result = c.execute(update(conversation_input_queue).where(
                     conversation_input_queue.c.queue_id == row["queue_id"], conversation_input_queue.c.state == "pending",
@@ -3408,6 +3501,7 @@ class PostgresChatStore:
                         "origin": str(row.get("origin") or "user"),
                         "origin_conversation_id": row.get("origin_conversation_id") or None,
                         "attachments": _parse_queue_attachments(row.get("attachments_json")),
+                        "person_authority": row.get("person_authority") is True,
                     })
         if state == "injected" and notify_friend:
             for item in claimed:
@@ -3444,9 +3538,11 @@ class PostgresChatStore:
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("could not notify friend delivery watcher on block", exc_info=True)
 
-    def take_queued_inputs(self, turn: Mapping[str, object]) -> tuple[str, list[str]] | None:
-        """Pending input joined into one message for a follow-up turn, or None."""
-        items = self.claim_queued_inputs(turn, state="promoted")
+    def take_queued_inputs(
+        self, turn: Mapping[str, object], *, queue_ids: Sequence[str] | None = None,
+    ) -> tuple[str, list[str]] | None:
+        """Pending input joined into one message for a follow-up turn, or None (only ``queue_ids`` when given)."""
+        items = self.claim_queued_inputs(turn, state="promoted", queue_ids=queue_ids)
         if not items:
             return None
         parts = [str(item.get("content") or "").strip() for item in items if str(item.get("content") or "").strip()]
@@ -5252,14 +5348,7 @@ class ChatApplication:
         return {"queued": True, **item}
 
     def has_queued_inputs(self, turn: Mapping[str, object]) -> bool:
-        engine = getattr(self, "_engine", None) or self.store._engine
-        with engine.connect() as c:
-            pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            )).scalar() or 0)
-        return pending > 0
+        return bool(self.store.has_queued_inputs(turn))
 
     def queued_inputs(self, conversation_id: str, user_id: str) -> list[dict[str, object]]:
         return self.store.queued_inputs(conversation_id, user_id)
@@ -5268,24 +5357,58 @@ class ChatApplication:
         return self.store.cancel_queued_input(conversation_id, user_id, queue_id)
 
     def promote_queued_inputs(self, conversation_id: str, user_id: str, *, source_turn_id: str | None = None):
-        """Input still queued when a turn ends becomes the conversation's next turn."""
-        taken = self.store.take_queued_inputs({"conversation_id": conversation_id, "user_id": user_id, "turn_id": source_turn_id})
-        if taken is None:
+        """Input still queued when a turn ends becomes the conversation's next turn.
+
+        The person's text, and text a sender with the person's authority queued, becomes the person's turn as before.
+        Text of Pulse or of a Friend turn without the authority becomes a turn of its own, never the person's: it carries
+        the sender's kind (``pulse``/``subagent``), starts tainted and is framed as a forwarded message, so it never
+        runs with the person's authority however the conversation's mode changed meanwhile (rodada 3, R3-B1). Returns
+        the first turn made (the person's when there is one).
+        """
+        from agentos.agentic.tools.orin.session_delivery import format_friend_injected_text
+        from agentos.permissions.wake_origin import queued_input_has_person_authority, untrusted_queue_initiator
+
+        items = self.store.claim_queued_inputs(
+            {"conversation_id": conversation_id, "user_id": user_id, "turn_id": source_turn_id}, state="promoted",
+        )
+        if not items:
             return None
-        message, ids = taken
-        lookup_by_ids = getattr(self.store, "queued_inputs_by_ids", None)
-        promoted_items = list(lookup_by_ids(ids)) if callable(lookup_by_ids) else []
-        combined_attachments: list[dict[str, object]] = []
-        for item in promoted_items:
-            combined_attachments.extend(_normalize_queue_attachments(item.get("attachments")))
-        try:
-            receipt = self.send(
-                user_id, conversation_id, message, f"queue:{ids[0]}",
-                attachments=combined_attachments,
-            )
-        except Exception:
-            self.store.restore_queued_inputs(ids)
-            raise
+        groups: list[tuple[str | None, list[Mapping[str, object]]]] = []
+        own = [item for item in items if queued_input_has_person_authority(item)]
+        if own:
+            groups.append((None, own))
+        others: dict[str, list[Mapping[str, object]]] = {}
+        for item in items:
+            if not queued_input_has_person_authority(item):
+                others.setdefault(untrusted_queue_initiator(item.get("origin")), []).append(item)
+        groups.extend(others.items())
+        unsent = [str(item["queue_id"]) for item in items]
+        first_receipt = None
+        for initiator, group in groups:
+            ids = [str(item["queue_id"]) for item in group]
+            parts = [str(item.get("content") or "").strip() for item in group]
+            if initiator is not None:
+                parts = [format_friend_injected_text(part) for part in parts]
+            message = "\n\n".join(part for part in parts if part)[:16000]
+            combined_attachments: list[dict[str, object]] = []
+            for item in group:
+                combined_attachments.extend(_normalize_queue_attachments(item.get("attachments")))
+            try:
+                receipt = self.send(
+                    user_id, conversation_id, message, f"queue:{ids[0]}",
+                    attachments=combined_attachments,
+                    initiator_kind=initiator,
+                    initial_turn_tainted=initiator is not None,
+                )
+            except Exception:
+                self.store.restore_queued_inputs(unsent)
+                raise
+            unsent = [queue_id for queue_id in unsent if queue_id not in ids]
+            first_receipt = first_receipt or receipt
+            self._notify_promoted(user_id, conversation_id, group, source_turn_id, receipt)
+        return first_receipt
+
+    def _notify_promoted(self, user_id, conversation_id, promoted_items, source_turn_id, receipt) -> None:  # noqa: ANN001
         if promoted_items:
             try:
                 from agentos.agentic.tools.orin.friend_delivery_watch import notify_friend_delivery_promoted
@@ -5303,7 +5426,6 @@ class ChatApplication:
                         )
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("could not notify friend delivery watcher on promotion", exc_info=True)
-        return receipt
 
     def defer_queued_input_to_next_turn(
         self,
@@ -5312,12 +5434,21 @@ class ChatApplication:
         queue_id: str,
     ) -> dict[str, object]:
         """Atomically cancel a pending queued input and schedule it as the next queued turn."""
+        from agentos.agentic.tools.orin.session_delivery import format_friend_injected_text
+        from agentos.permissions.wake_origin import queued_input_has_person_authority, untrusted_queue_initiator
+
         cancelled = self.store.cancel_pending_queued_input_for_defer(conversation_id, user_id, queue_id)
         cancelled_attachments = _normalize_queue_attachments(cancelled.get("attachments"))
+        # Moving Pulse's or a Friend turn's text to the next turn does not make it the person's (R3-B1).
+        trusted = queued_input_has_person_authority(cancelled)
+        initiator = None if trusted else untrusted_queue_initiator(cancelled.get("origin"))
+        content = str(cancelled["content"]) if trusted else format_friend_injected_text(str(cancelled["content"]))
         try:
             receipt = self.send(
-                user_id, conversation_id, str(cancelled["content"]), f"defer:{queue_id}",
+                user_id, conversation_id, content, f"defer:{queue_id}",
                 attachments=cancelled_attachments,
+                initiator_kind=initiator,
+                initial_turn_tainted=not trusted,
             )
         except Exception:
             restore = getattr(self.store, "restore_cancelled_queued_input", None)
@@ -5610,7 +5741,7 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
                     user_id=turn["user_id"],
                     event_type="turn.running",
                     message_id=turn["assistant_message_id"],
-                    payload={"state": "running"},
+                    payload={"state": "running", "permission_mode": str(turn.get("permission_mode") or "")},
                     created_at=now,
                 )
             )

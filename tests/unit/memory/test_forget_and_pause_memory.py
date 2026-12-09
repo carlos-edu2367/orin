@@ -53,15 +53,25 @@ def test_forget_memory_tool_spec_deferral_and_requires_human_enforcement(tmp_pat
     assert spec.requires_human is True
 
     engine = _perm_engine(tmp_path, allow=["ForgetMemory"])
-    # Even in FULL_AUTONOMY and with an explicit allow rule, requires_human=True MUST ask!
-    dec_full = engine.decide(
+    # Fase 2: in FULL_AUTONOMY with the person's authority the gate is lifted (and audited)...
+    dec_person = engine.decide(
         "forget_memory",
         {"memory_id": "mem_1", "action": "forget"},
         CodePermissionMode.FULL_AUTONOMY,
         requires_human=True,
     )
-    assert dec_full.behavior == "ask"
-    assert dec_full.requires_human is True
+    assert dec_person.behavior == "allow" and dec_person.authority_note == "requires_human"
+    # ...but not for a turn that is not the person's, even with an explicit allow rule.
+    for initiator in ("pulse", "schedule", "subagent"):
+        dec_full = engine.decide(
+            "forget_memory",
+            {"memory_id": "mem_1", "action": "forget"},
+            CodePermissionMode.FULL_AUTONOMY,
+            requires_human=True,
+            initiator_kind=initiator,
+        )
+        assert dec_full.behavior == "ask", initiator
+        assert dec_full.requires_human is True
 
     # In ACCEPT_EDITS it must also ask
     dec_accept = engine.decide(

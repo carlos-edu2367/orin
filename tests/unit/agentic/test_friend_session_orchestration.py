@@ -318,6 +318,8 @@ def test_manage_session_full_lifecycle_chat_and_code_projects_and_watch_hook(tmp
             }
         ],
         on_session_watch=lambda **kw: watched_calls.append(kw),
+        # Fase 2, rodada 1 do red team: only a turn with the person's authority ("Sem restrições") opens a session in it.
+        permission_mode="full_autonomy",
     )
     toolset._milestone_registry = milestone_registry
 

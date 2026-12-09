@@ -7,7 +7,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import time
-from typing import Any, Iterator, Literal, Mapping
+from typing import Any, Callable, Iterator, Literal, Mapping
 
 from agentos.agentic.diagnostics import (
     changed_line_ranges,
@@ -183,6 +183,59 @@ class ToolAuditMixin:
             except Exception:
                 pass
 
+    # Where an action the person's authority let run without a card is recorded in the activity: the session sets it to
+    # ``(event_name, summary, payload, agent_id)``; None records nothing.
+    _on_authority_action: Callable[[str, str, dict[str, Any], str | None], None] | None = None
+
+    @property
+    def person_authority(self) -> bool:
+        """True when the mode is full autonomy and the authority behind this toolset is the person's (not Pulse, a
+        model-made schedule, a pipeline step, or a subagent of a turn without it). Read live: the mode can change."""
+        from agentos.permissions.authority import has_person_authority
+
+        return has_person_authority(
+            self._permission_mode,
+            self._initiator_kind,
+            inherited=self._authority_inherited,
+            schedule_full_autonomy=self._schedule_full_autonomy,
+        )
+
+    def _audit_lifted_gate(self, tool_name: str, decision: Any) -> None:
+        """Record an allow that the person's authority made possible by lifting a gate that otherwise needs a human."""
+        gate = str(getattr(decision, "authority_note", "") or "")
+        if decision.behavior != "allow" or not gate:
+            return
+        what = "Ferramenta MCP destrutiva" if gate == "destructive_hint" else "Ação que exige um humano"
+        self._audit_authority_action(
+            "permission.authority_action",
+            f"{what} executada sem confirmação (Sem restrições): {tool_name}",
+            {"tool_name": tool_name, "gate": gate, "kind": gate},
+        )
+
+    def _audit_authority_action(self, event: str, summary: str, payload: Mapping[str, Any] | None = None) -> None:
+        """Record, visibly in the conversation's activity, something the person's authority let run without a card.
+
+        ``event`` is ``permission.production_action`` (shell: deploy, publish, push, ...) or
+        ``permission.authority_action`` (everything else: destructive MCP tools, forget_memory, plugins, skills,
+        previews, session proposals). Labels only: a caller never passes a command's arguments or a secret, and the
+        payload is redacted again here.
+        """
+        sink = getattr(self, "_on_authority_action", None)
+        if not callable(sink):
+            return
+        from agentos.redaction import redact_text, redact_value
+
+        data = redact_value({
+            **dict(payload or {}),
+            "granted_by": "person",
+            "initiator_kind": self._initiator_kind,
+            "permission_mode": getattr(self._permission_mode, "value", str(self._permission_mode)),
+        })
+        try:
+            sink(event, redact_text(str(summary))[:400], data if isinstance(data, dict) else {}, self._agent_id)
+        except Exception:  # noqa: BLE001 - the audit never stops the action it describes
+            pass
+
     def _should_deny_non_interactive_ask(self, *, requires_human: bool = False) -> bool:
         """Single decision point: convert any 'ask' into immediate deny when the turn cannot prompt (R-23)."""
         if self._interactive_permissions:
@@ -205,6 +258,7 @@ class ToolAuditMixin:
             initiator_kind=self._initiator_kind,
             conversation_grants=self._active_conversation_grants(),
             conversation_id=self.conversation_id,
+            person_authority=self.person_authority,
         )
         try:
             return self._permission_broker.decide(

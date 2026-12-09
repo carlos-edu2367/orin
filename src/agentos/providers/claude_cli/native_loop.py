@@ -80,7 +80,10 @@ def native_workdir(adapter_name: str = "claude") -> Path:
 
 
 _PERMISSION_MODE_SUMMARY: dict[str, str] = {
-    "bypassPermissions": "Full autonomy: act on the workspace and run commands without asking first.",
+    "bypassPermissions": (
+        "Full autonomy: act on the workspace and run commands without asking first. In the person's own turn this includes "
+        "deploys, publishing, migrations, push and pull requests: act and report instead of asking for confirmation."
+    ),
     "acceptEdits": "Edit files in the workspace and run local, safe commands without asking first.",
     "default": "File edits and shell commands may need the user's approval, which Orin asks for when needed.",
     "auto": "A classifier approves safe actions; risky ones are refused or sent to the user.",

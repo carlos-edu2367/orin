@@ -13,8 +13,7 @@ import pytest
 from agentos.agentic.agent_tools import AgentToolset
 from agentos.agentic.session import TurnSession, full_autonomy_workspace_hint
 from agentos.agentic.workspace import ConversationWorkspace
-from agentos.code_mode.prompt import build_code_mode_system_prompt
-from agentos.code_mode.system_prompt import render_code_turn_context
+from agentos.code_mode.system_prompt import CodePromptOptions, render_code_system_prompt, render_code_turn_context
 
 TURN = {
     "turn_id": "turn-1", "conversation_id": "chat_lote0", "user_id": "local-user", "execution_id": "exe-1",
@@ -116,7 +115,9 @@ def test_no_prompt_promises_host_access_without_host_folders() -> None:
     assert "outside the workspace" in full_autonomy_workspace_hint("full_autonomy", host_folders=True)
     assert full_autonomy_workspace_hint("accept_edits", host_folders=True) == ""
 
-    server_prompt = build_code_mode_system_prompt(permission_mode="full_autonomy", host_access=False).lower()
+    server_prompt = render_code_system_prompt(
+        CodePromptOptions(tool_names=frozenset(), public_names=True, permission_mode="full_autonomy", person_authority=True),
+    ).lower()
     assert "outside the workspace" not in server_prompt
     assert "fora do workspace" not in server_prompt
     assert "qualquer caminho" not in server_prompt

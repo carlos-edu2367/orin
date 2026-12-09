@@ -20,6 +20,7 @@ import {
 import { McpApprovalCard } from './McpApprovalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MemoryLearnedCard } from './MemoryLearnedCard'
+import { AuthorityActionCard, isAuthorityActionEvent } from './AuthorityActionCard'
 import { MessageAttachments } from './MessageAttachments'
 import { PluginApprovalCard } from './PluginApprovalCard'
 import { ToolPermissionCard } from './ToolPermissionCard'
@@ -260,6 +261,9 @@ export function renderActivityGroup(
   }
   if (first.type === 'memory.learned') {
     return <>{group.events.map((event) => <MemoryLearnedCard key={event.eventId} event={event} />)}</>
+  }
+  if (isAuthorityActionEvent(first)) {
+    return <>{group.events.map((event) => <AuthorityActionCard key={event.eventId} event={event} />)}</>
   }
   if (isUserQueuedInputEvent(first)) {
     const content = typeof first.payload?.queued_text === 'string' ? first.payload.queued_text.trim() : ''

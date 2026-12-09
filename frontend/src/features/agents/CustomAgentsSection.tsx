@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
+import { FULL_AUTONOMY_LABEL } from '../../api/codeMode'
 import {
   createCustomAgent,
   deleteCustomAgent,
@@ -46,7 +47,9 @@ const PERMISSION_MODES: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'plan', label: 'Só planejar (não altera nada)' },
   { id: 'dontAsk', label: 'Recusar o que pediria permissão' },
   { id: 'auto', label: 'Automático' },
-  { id: 'bypassPermissions', label: 'Sem pedir permissão' },
+  // The same "Sem restrições" mode as everywhere else; an agent only gets the person's authority when the turn that
+  // starts it has it, never from this setting alone.
+  { id: 'bypassPermissions', label: FULL_AUTONOMY_LABEL },
 ]
 export function acceptedEffortsForAgentModels(
   models: readonly ProviderModel[],

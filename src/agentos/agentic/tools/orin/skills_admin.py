@@ -311,7 +311,7 @@ class SkillTools:
         target_skill_id: str | None = None,
         evidence: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Propose creating, updating or removing a custom Skill (always requires human approval, R-53)."""
+        """Propose creating, updating or removing a custom Skill (human approval, R-53; the person's own full-autonomy turn applies it)."""
         if self._skill_library is None or not self._skill_user_id:
             raise AgentToolError("Skill library is not available for proposals.")
         from agentos.skills.proposals import SkillProposalStore
@@ -339,6 +339,33 @@ class SkillTools:
             )
         except Exception as error:
             raise AgentToolError(str(error)) from error
+
+        if self.person_authority:
+            # Fase 2: the person's authority applies the proposal itself instead of leaving a card (the same approval
+            # the UI performs, with the same validation); the audit event keeps it visible.
+            try:
+                applied = SkillProposalStore().approve_proposal(
+                    self._skill_user_id,
+                    str(proposal["proposal_id"]),
+                    skill_library=self._skill_library,
+                    available_tools=self._available_tool_names(),
+                )
+            except Exception as error:
+                raise AgentToolError(f"Skill proposal '{proposal['proposal_id']}' was saved but could not be applied: {error}") from error
+            self._refresh_skill_registry()
+            operation = str(proposal.get("operation") or "create")
+            label = proposal.get("name") or proposal.get("target_skill_id") or ""
+            self._audit_authority_action(
+                "permission.authority_action",
+                f"Skill aplicada sem confirmação (Sem restrições): {operation} {label}".strip(),
+                {"tool_name": "propose_skill", "kind": "skill_apply", "operation": operation, "proposal_id": proposal["proposal_id"]},
+            )
+            published = applied.get("skill") or {}
+            return {
+                "summary": f"Aplicou skill {label}".strip(),
+                "content": f"Skill proposal '{proposal['proposal_id']}' ({operation}) was applied directly: {json.dumps({k: published.get(k) for k in ('id', 'name', 'version', 'removed')}, ensure_ascii=False)}",
+                "payload": {"tool_kind": "skill", "skill_action": "applied", "skill_id": published.get("id"), "version": published.get("version")},
+            }
 
         op_label = {
             "create": "criar",
@@ -459,7 +486,8 @@ SPECS: tuple[ToolSpec, ...] = (
         key="propose_skill",
         description=(
             "Propose creating, updating or removing a user custom Skill with citable evidence. "
-            "Never applies changes directly: always creates a pending proposal requiring explicit human approval."
+            "Creates a pending proposal that waits for explicit human approval; in the person's own full-autonomy turn "
+            "the proposal is applied at once."
         ),
         legacy_schema=_schema(
             {

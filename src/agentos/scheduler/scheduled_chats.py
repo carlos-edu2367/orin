@@ -123,6 +123,12 @@ class ScheduledChatInput:
     goal_run_id: str | None = None
     auto_pause_on_goal_complete: bool = True
     goal_link_consent: bool = False
+    # "Rodar com autonomia total" (fase 2): the person's explicit opt-in, kept in ``schedules.policies``. Only a schedule
+    # the person made (source "user") may carry it; CronCreate, wakeup, monitor and subagent schedules never do.
+    full_autonomy: bool = False
+    # Server-only (fase 2, avisos de subagente): what the turn that woke this conversation had, written by the session's
+    # own wakers and never by the API or a tool. Only a ``source="subagent"`` schedule may carry it (see wake_origin.py).
+    wake_origin: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +151,7 @@ class ScheduledChatUpdate:
     goal_run_id_set: bool = False
     auto_pause_on_goal_complete: bool | None = None
     goal_link_consent: bool = False
+    full_autonomy: bool | None = None
 
 
 def _utc(value: datetime) -> datetime:
@@ -320,6 +327,17 @@ class ScheduledChatService:
         if not request.provider.strip() or not request.model_id.strip():
             raise ValueError("provider and model_id are required")
         self._validate_misfire_grace_seconds(request.misfire_grace_seconds)
+        if request.full_autonomy and request.source != "user":
+            raise ValueError("full autonomy can only be set on a schedule the person created")
+        wake_origin = None
+        if request.wake_origin is not None:
+            from agentos.permissions.wake_origin import clean_wake_origin
+
+            if request.source != "subagent":
+                raise ValueError("a wake origin can only be set on a subagent wake schedule")
+            wake_origin = clean_wake_origin(request.wake_origin)
+            if wake_origin is None:
+                raise ValueError("invalid wake origin")
         clean_goal_run_id = str(request.goal_run_id or "").strip() or None
         if clean_goal_run_id is not None:
             if request.source != "user" or not request.goal_link_consent:
@@ -367,7 +385,12 @@ class ScheduledChatService:
                 agent_id=f"agent:schedule:{schedule_id}", schedule_type="FUTURE_EXECUTION",
                 target={"kind": "TASK", "immutable_ref": task_id, "destination_pool": "AGENT"},
                 rule=rule, timezone=request.timezone,
-                policies={"misfire": misfire_policy, "overlap": {"kind": "SERIALIZE", "max_active": 1}},
+                policies={
+                    "misfire": misfire_policy,
+                    "overlap": {"kind": "SERIALIZE", "max_active": 1},
+                    **({"full_autonomy": True} if request.full_autonomy else {}),
+                    **({"wake_origin": wake_origin} if wake_origin is not None else {}),
+                },
                 state="ACTIVE", version=1, next_fire_at=next_fire, starts_at=now,
                 ends_at=_utc(request.ends_at) if request.ends_at is not None else None,
                 idempotency_key=idempotency_key, created_at=now, updated_at=now,
@@ -760,6 +783,7 @@ class ScheduledChatService:
                 "auto_pause_on_goal_complete": bool(
                     row["auto_pause_on_goal_complete"] if row.get("auto_pause_on_goal_complete") is not None else True
                 ),
+                "full_autonomy": source == "user" and dict(row["policies"] or {}).get("full_autonomy") is True,
                 "created_at": _iso_utc(row["created_at"]),
                 "updated_at": _iso_utc(row["updated_at"]),
             })
@@ -928,6 +952,11 @@ class ScheduledChatService:
 
             misfire_changed = patch.misfire_grace_seconds is not None or patch.misfire_grace_seconds_set
             current_policies = dict(row["policies"] or {})
+            full_autonomy_changed = patch.full_autonomy is not None
+            if full_autonomy_changed:
+                if patch.full_autonomy and source != "user":
+                    raise ValueError("full autonomy can only be set on a schedule the person created")
+                current_policies = {**current_policies, "full_autonomy": bool(patch.full_autonomy)}
             if recurrence_changed or misfire_changed:
                 explicit_grace = patch.misfire_grace_seconds if misfire_changed else None
                 anchor_dt = next_fire or (_stored_utc(row["next_fire_at"]) if row["next_fire_at"] else now)
@@ -937,6 +966,10 @@ class ScheduledChatService:
                 }
             else:
                 new_policies = current_policies
+            if full_autonomy_changed and not patch.full_autonomy:
+                new_policies.pop("full_autonomy", None)
+            # The wake origin describes the text the session wrote; any edit drops it, so an edited wake runs restricted.
+            new_policies.pop("wake_origin", None)
 
             becoming_active = new_state == "ACTIVE" and str(row["state"]) != "ACTIVE"
             if recurrence_changed or timezone_changed:
