@@ -555,7 +555,8 @@ _INIT_SUBCOMMAND_CLIS = frozenset({
     "wrangler", "netlify", "amplify", "cdk", "sam", "copilot", "kamal", "sst", "jj", "hg", "svn", "dvc", "tsc", "eslint",
     "composer", "bundle", "mix", "stack", "cabal", "zig", "swift", "west", "repo", "lerna", "turbo", "pre-commit",
 })
-_KILL_COMMAND = re.compile(r"\bkill((?:[ \t]+[^\s;&|)]+)+)", re.IGNORECASE)
+_KILL_COMMAND = re.compile(r"\bkill((?:[ \t]+(?:\$\(\([^()]*\)\)|[^\s;&|)])+)+)", re.IGNORECASE)
+_KILL_ARG = re.compile(r"\$\(\([^()]*\)\)|\S+")
 _ENCODED_COMMAND = re.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+([A-Za-z0-9+/=]{8,})")
 
 
@@ -577,15 +578,19 @@ def _kill_hits(text: str) -> int:
     """``kill`` aimed at PID 1 or -1 (init / every process). ``kill -1 1234`` is SIGHUP to 1234, not a hit."""
     hits = 0
     for match in _KILL_COMMAND.finditer(text):
-        args = match.group(1).split()
+        args = _KILL_ARG.findall(match.group(1))
         index = 0
         if args and args[0] == "--":
             index = 1
         elif args and args[0].lower() in {"-s", "-n", "--signal"}:
+            if len(args) > 1 and _is_signal_zero(args[1]):
+                continue  # signal 0 only tests whether the process exists
             index = 2
         elif args and args[0].lower() in {"-l", "-L", "--list", "--table"}:
             continue
         elif args and args[0].startswith("-") and len(args[0]) > 1:
+            if _is_signal_zero(args[0][1:]):
+                continue  # kill -0 only tests whether the process exists
             index = 1  # the signal (-9, -KILL, -1 = SIGHUP)
         rest = args[index:]
         if rest[:1] == ["--"]:
@@ -595,12 +600,27 @@ def _kill_hits(text: str) -> int:
     return hits
 
 
+_KILL_ARITHMETIC = re.compile(r"^\$(?:\(\(\s*(-?\s*[0-9]+)\s*\)\)|\[\s*(-?\s*[0-9]+)\s*\])$")
+
+
+def _is_signal_zero(signal: str) -> bool:
+    """Signal 0 (``-0``, ``-s 0``, ``-SIG0``) sends nothing: it only tests whether the process exists."""
+    name = signal.strip("'\"").upper()
+    if name.startswith("SIG"):
+        name = name[3:]
+    return name.isdigit() and int(name) == 0
+
+
 def _kill_target_is_init(arg: str) -> bool:
-    """PID 1 or -1 however it is written (``01``, ``0x1``, ``'1'``); an arithmetic expansion (``$((1))``) cannot be read
-    here and counts as one. A variable (``$PID``) or a job (``%1``) does not."""
+    """PID 1 or -1 however it is written (``01``, ``0x1``, ``'1'``, ``$((1))``, ``$[01]``). An arithmetic expansion
+    counts only when it holds digits alone; one with a variable (``$((PID+1))``, ``$(($$))``) is not read as PID 1,
+    like a plain variable (``$PID``) or a job (``%1``)."""
     clean = arg.strip("'\"")
-    if clean.startswith("$((") or clean.startswith("$["):
-        return True
+    arithmetic = _KILL_ARITHMETIC.match(clean)
+    if arithmetic:
+        clean = (arithmetic.group(1) or arithmetic.group(2)).replace(" ", "")
+    elif clean.startswith("$"):
+        return False
     sign = -1 if clean.startswith("-") else 1
     digits = clean[1:] if sign < 0 else clean
     try:
