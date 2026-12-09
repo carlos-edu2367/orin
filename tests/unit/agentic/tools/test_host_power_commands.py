@@ -1,4 +1,5 @@
-"""Fase 2, etapa 6 (P7): power-off and restart words block only as a command, never as text inside an argument."""
+"""Fase 2, etapa 6 (P7) e rodada 1 do red team: the power words block on the word, as the original hard block did,
+and only an occurrence that is clearly data (a commit message, an echo/grep argument) is exempt."""
 from __future__ import annotations
 
 import subprocess
@@ -45,6 +46,43 @@ BLOCKED_MESSAGE = "would affect the host system"
     "if true; then reboot; fi",
     "time halt",
     "bash -c \"bash -c 'bash -c \\\"shutdown now\\\"'\"",
+    # Red team, round 1: every form the original word block stopped and the structural analysis let through.
+    "sudo -u root shutdown now",
+    "timeout 5 shutdown",
+    "su -c 'shutdown now'",
+    "find / -exec shutdown {} \\;",
+    "echo shutdown | sh",
+    "bash -lc shutdown",
+    "systemctl start poweroff.target",
+    "python -c \"import os; os.system('shutdown now')\"",
+    "X=shutdown; $X now",
+    'cmd /c"shutdown /s"',
+    "start shutdown /s",
+    "Invoke-Command -ScriptBlock {shutdown}",
+    "wmic os call reboot",
+    "setsid shutdown",
+    "pkexec reboot",
+    "cat <<EOF | sh\nshutdown\nEOF",
+    "sh <<EOF\nreboot\nEOF",
+    'git commit -m "$(reboot)"',
+    "echo `shutdown`",
+    'eval "shut""down"',
+    'sh"ut"down now',
+    "echo reboot > x.sh; sh x.sh",
+    "ssh build-box reboot",
+    "npm run shutdown-hooks",
+    "python -c \"print('shutdown')\"",
+    # Forms the original block missed too.
+    "init 0",
+    "init 6",
+    "telinit 0",
+    "telinit 6",
+    "rundll32 powrprof.dll,SetSuspendState 0,1,0",
+    "rundll32.exe user32.dll,ExitWindowsEx",
+    "(Get-WmiObject -Class Win32_OperatingSystem).Win32Shutdown(1)",
+    "echo b > /proc/sysrq-trigger",
+    "kill -9 1",
+    "powershell -enc cwBoAHUAdABkAG8AdwBuAA==",
 ])
 def test_a_power_off_or_restart_command_is_blocked(command: str) -> None:
     assert is_blocked_host_command(command) is True, command
@@ -62,12 +100,18 @@ def test_a_power_off_or_restart_command_is_blocked(command: str) -> None:
     "cat reboot.md",
     "git log --grep=reboot",
     "git commit -F - <<'EOF'\nreboot the machine\nEOF",
-    "npm run shutdown-hooks",
     "systemctl status reboot.target",
-    "ssh build-box reboot",
     "ls shutdown/ && cat halt.txt",
-    "python -c \"print('shutdown')\"",
     "bash -c 'git commit -m \"reboot\"'",
+    "git commit -am 'halt on error'",
+    "git add -A && git commit --message='fix reboot loop'",
+    "grep -r reboot",
+    "rg -n shutdown src/",
+    "man shutdown",
+    "which shutdown",
+    "printf '%s\\n' reboot",
+    "git commit -m 'fix(power): reboot' && git push",
+    "echo init 0",
     "echo $(git log --oneline -1)",
 ])
 def test_the_same_words_as_text_are_not_blocked(command: str) -> None:

@@ -463,61 +463,202 @@ def production_actions(command: str, tool: str, *, cwd: Path | None = None, _dep
     return actions
 
 
-_POWER_PROGRAMS = frozenset({"shutdown", "reboot", "halt", "poweroff"})
-_POWER_VERBS = frozenset({"reboot", "poweroff", "halt", "kexec", "suspend", "hibernate"})
-_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "time"})
-_POWER_WORD = re.compile(r"\b(?:shutdown|reboot|halt|poweroff)\b", re.IGNORECASE)
+# The words that power the host off or restart it. ``init 0``/``init 6``, ``telinit`` and the Windows DLL entry points
+# are listed too. Matching is on the word, like the original hard block: the exemptions below are the exception.
+POWER_WORD = re.compile(
+    r"\b(?:shutdown|reboot|halt|poweroff)\b"
+    r"|\b(?:tel)?init(?:\.exe)?\s+[06sS]\b"
+    r"|\bSetSuspendState\b|\bExitWindowsEx\b|\bInitiateSystemShutdown(?:Ex)?\b|\bWin32Shutdown(?:Tracker)?\b"
+    r"|sysrq-trigger\b|\bkill\s+(?:-\S+\s+)*-?1(?=\s|$|[;&|)])",
+    re.IGNORECASE,
+)
+_ENCODED_COMMAND = re.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+([A-Za-z0-9+/=]{8,})")
 
 
-def _is_power_command(words: list[str]) -> bool:
-    words = list(words)
-    while words:
-        # Drop what only opens a command: a keyword (then, do, !), or the brackets of a subshell or group.
-        opened = words[0].lstrip("({")
-        if opened == "" or words[0].lower() in _SHELL_KEYWORDS:
-            words.pop(0)
+def _power_hits(text: str) -> int:
+    """How many power words ``text`` holds, also when quotes or escapes split one (sh"ut"down, sh\\utdown, shut^down)."""
+    no_quotes = re.sub(r"[\"'^`]", "", text)
+    return max(
+        len(POWER_WORD.findall(re.sub(r"[\"'^`\\]", " ", text))),
+        len(POWER_WORD.findall(no_quotes.replace("\\", "/"))),
+        len(POWER_WORD.findall(no_quotes.replace("\\", ""))),
+    )
+
+
+def _decoded_power(command: str) -> bool:
+    """True when a ``powershell -EncodedCommand`` payload holds a power word."""
+    import base64
+
+    for payload in _ENCODED_COMMAND.findall(command):
+        try:
+            text = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-16-le", errors="ignore")
+        except ValueError:
+            return True  # unreadable payload next to powershell -e: fail closed only when it cannot be read
+        if _power_hits(text):
+            return True
+    return False
+# Programs whose arguments are only printed, searched or looked up: a power word there is data.
+_DATA_PROGRAMS = frozenset({
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "man", "which", "ls", "dir",
+    "write-output", "write-host", "select-string", "findstr", "get-help", "help", "get-content",
+})
+# Options that make one of those programs run another program (``rg --pre``, ``man -P``) or set a variable (``printf -v``).
+_DATA_PROGRAM_EXEC_FLAGS = {
+    "rg": ("--pre",), "man": ("-p", "--pager", "-h", "--html"), "printf": ("-v",),
+}
+_GIT_READ_ONLY = frozenset({"log", "show", "grep", "diff", "status", "blame", "shortlog"})
+_SYSTEMCTL_READ_ONLY = frozenset({"status", "show", "cat", "is-active", "is-enabled", "is-failed", "list-units", "list-dependencies", "help"})
+# Programs that run text that may come from elsewhere (stdin, a file, a variable): with any power word in the command,
+# nothing is exempt.
+_TEXT_EXECUTORS = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "ash", "busybox", "cmd", "powershell", "pwsh", "source", ".", "eval",
+    "iex", "invoke-expression", "invoke-command", "xargs", "python", "python3", "py", "node", "perl", "ruby", "php",
+    "deno", "bun", "tsx", "lua", "osascript", "cscript", "wscript", "mshta", "at", "batch", "crontab", "schtasks",
+    "start", "start-process", "saps", "call", "exec", "su", "sudo", "doas", "pkexec", "runas", "env", "nohup",
+    "setsid", "timeout", "watch", "nice", "ionice", "stdbuf", "time", "command", "builtin", "find", "wmic", "rundll32",
+})
+_NESTED_EXACT_FLAGS = frozenset({"-c", "/c", "-command"})
+_EXECUTING_SYNTAX = re.compile(r"\$\(|\$\{|`|<\(|>\(|@\(")
+
+
+def _strip_git_message(args: list[str]) -> list[str] | None:
+    """``git commit`` arguments without the ``-m``/``--message`` values; None when the form is not recognised."""
+    kept: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in {"-m", "--message"}:
+            index += 2
             continue
-        words[0] = opened
-        break
-    words = _unwrap(words)
-    if not words:
+        if arg.startswith("--message="):
+            index += 1
+            continue
+        if re.match(r"^-[A-Za-z]+$", arg) and "m" in arg[1:]:
+            # A cluster such as -am: the message is the next word when m is last, otherwise the rest of the cluster.
+            index += 2 if arg.endswith("m") else 1
+            continue
+        kept.append(arg)
+        index += 1
+    return kept
+
+
+def _power_word_is_data(segment: str, words: list[str], depth: int, dialect: str = "posix") -> bool:
+    """True when every power word in this simple command is an argument that is only printed, searched or recorded."""
+    if not words or _EXECUTING_SYNTAX.search(segment):
+        return False
+    if dialect == "powershell":
+        # An unquoted (...) or {...} argument runs as a command in PowerShell (Write-Output (shutdown)).
+        try:
+            raw = shlex.split(segment, posix=False)
+        except ValueError:
+            return False
+        if any(token.startswith(("(", "{")) for token in raw):
+            return False
+    if dialect != "posix":
+        # An operator the analysis left in the segment (cmd/PowerShell ``&``, ``|``, ``;``) may start another command.
+        try:
+            raw = shlex.split(segment, posix=False)
+        except ValueError:
+            return False
+        if any(not token.startswith(("'", '"')) and re.search(r"[&|;]", token) for token in raw):
+            return False
+    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         return False
     program = _program(words[0])
-    if program in _POWER_PROGRAMS:
-        return True
+    args = words[1:]
+    if program in _DATA_PROGRAMS:
+        if _power_hits(words[0]):
+            return False
+        flags = _DATA_PROGRAM_EXEC_FLAGS.get(program, ())
+        return not any(arg.lower() == flag or arg.lower().startswith(flag + "=") for arg in args for flag in flags)
+    if program == "git":
+        if not args or args[0].startswith("-"):
+            return False  # git -c / -C / --exec-path in front of the subcommand: not a recognised form
+        rest = args[1:]
+        if args[0] == "commit":
+            kept = _strip_git_message(rest)
+            return kept is not None and not any(_power_hits(arg) for arg in kept)
+        if args[0] in _GIT_READ_ONLY:
+            return not any(arg.startswith(("--ext-diff", "--textconv", "--output")) for arg in rest)
+        return False
     if program in {"systemctl", "loginctl"}:
-        return any(arg.lower() in _POWER_VERBS for arg in words[1:] if not arg.startswith("-"))
+        verbs = [arg.lower() for arg in args if not arg.startswith("-")]
+        return bool(verbs) and verbs[0] in _SYSTEMCTL_READ_ONLY
+    if program in {"bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh"}:
+        # Exactly ``shell -c "<command>"``: the inner command is judged on its own (git commit -m "reboot" inside passes).
+        if dialect != "posix":
+            # Outside POSIX the words lose their quotes greedily; take the raw words and drop one pair of outer quotes.
+            try:
+                raw = shlex.split(segment, posix=False)
+            except ValueError:
+                return False
+            args = [token[1:-1] if len(token) > 1 and token[0] == token[-1] and token[0] in "'\"" else token for token in raw[1:]]
+        for index, arg in enumerate(args):
+            if arg.lower() in _NESTED_EXACT_FLAGS and index + 1 < len(args):
+                if any(_power_hits(other) for other in args[:index] + args[index + 2:]):
+                    return False
+                return not host_power_command(args[index + 1], _depth=depth + 1)
+        return False
     return False
 
 
-def host_power_command(command: str, *, _depth: int = 0) -> bool:
-    """True when ``command`` runs a program that powers the host off or restarts it.
-
-    The program counts only as a command: the first word of a simple command (behind ``sudo``, ``env``, ``nohup`` and
-    the like, after ``;``, ``&&``, ``||``, ``|`` or ``then``), or the command a nested shell (``bash -c``), ``eval`` or a
-    substitution runs. The same word inside a string (``git commit -m "reboot"``, ``echo shutdown``, ``grep -r
-    reboot``) is data and never counts. A command the analysis cannot read, or nested deeper than it follows, is
-    judged by the word alone (fail closed), so an obscure form is never let through.
-    """
-    if not isinstance(command, str) or not command.strip():
+def _all_power_words_are_data(command: str, depth: int) -> bool:
+    if depth > _MAX_DEPTH:
         return False
-    if _depth > _MAX_DEPTH:
-        return bool(_POWER_WORD.search(command))
     dialect = default_shell()
     word_dialect = "posix" if dialect == "posix" else "other"
-    command = strip_heredocs(command)
-    analysis = analyze_for(command, dialect)
+    body = strip_heredocs(command)
+    analysis = analyze_for(body, dialect)
     if not analysis.subcommands:
-        return bool(_POWER_WORD.search(command))
-    nested: list[str] = []
+        return False
+    if _EXECUTING_SYNTAX.search(body) and _power_hits(body):
+        return False
+    if dialect != "posix" and re.search(r"[&|;]", re.sub(r"'[^']*'|\"[^\"]*\"", "", body)):
+        # The cmd/PowerShell analysis may drop an operator from a segment (``echo hi & <cmd>`` reads as one echo).
+        return False
+    found_in_segments = 0
     for segment in analysis.subcommands:
         words = _words(segment, word_dialect)
-        # A Windows path (C:\Windows\System32\shutdown.exe) loses its backslashes under POSIX word splitting: read it both ways.
-        if _is_power_command(words) or _is_power_command(_words(segment, "other")):
+        hits = _power_hits(segment)
+        if not hits:
+            if words and _program(words[0]) in _TEXT_EXECUTORS and not _is_plain_nested_shell(words):
+                return False
+            continue
+        found_in_segments += hits
+        if not _power_word_is_data(segment, words, depth, dialect):
+            return False
+    # Every occurrence must sit in a simple command the analysis returned; one it skipped is never exempt.
+    return found_in_segments >= _power_hits(body)
+
+
+def _is_plain_nested_shell(words: list[str]) -> bool:
+    """``bash -c "<text>"`` with nothing else: it runs only that text, which holds no power word here."""
+    program = _program(words[0])
+    if program not in {"bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh", "python", "python3", "py", "node"}:
+        return False
+    return len(words) >= 3 and words[1].lower() in _NESTED_EXACT_FLAGS | {"-e"}
+
+
+def host_power_command(command: str, *, _depth: int = 0) -> bool:
+    """True when ``command`` may power the host off or restart it.
+
+    Blocks on the word (``shutdown``, ``reboot``, ``halt``, ``poweroff``, ``init 0/6``, ``telinit``, ``SetSuspendState``),
+    as the original hard block did, and exempts only when every occurrence is clearly data: the message of ``git
+    commit -m``, an argument of ``echo``/``printf``/``grep``/``rg``/``cat``/``man``/``which``/``ls``, a read-only ``git`` or
+    ``systemctl`` query, a here-document body fed to a program that does not run it, or the same inside exactly ``bash -c
+    "..."``. Any program that runs text from elsewhere (a shell reading stdin, ``xargs``, ``find -exec``, an interpreter),
+    a substitution, a wrapper (``sudo -u``, ``timeout``) or a command the analysis cannot read keeps the block.
+    """
+    if not isinstance(command, str):
+        return False
+    try:
+        if _decoded_power(command) or "sysrq-trigger" in command.lower():
             return True
-        nested.extend(_inner_commands(words))
-    nested.extend(_substitutions(command))
-    return any(host_power_command(inner, _depth=_depth + 1) for inner in nested)
+        if not _power_hits(command):
+            return False
+        return not _all_power_words_are_data(command, _depth)
+    except Exception:  # noqa: BLE001 - an analysis that cannot run must not open a host-damaging command
+        return True
 
 
 __all__ = ["KIND_LABELS", "ProductionAction", "host_power_command", "production_actions", "sql_is_read_only", "strip_heredocs"]

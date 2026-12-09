@@ -178,8 +178,9 @@ _BLOCKED_COMMAND = re.compile(
 def is_blocked_host_command(command: str) -> bool:
     """True when ``command`` would damage or power off the host: ``_BLOCKED_COMMAND``, or a power-off/restart *command*.
 
-    ``shutdown``, ``reboot``, ``halt`` and ``poweroff`` only count as a command (see ``host_power_command``), never as a
-    word inside a string such as a commit message. If that analysis fails, the word alone blocks (fail closed).
+    ``shutdown``, ``reboot``, ``halt``, ``poweroff``, ``init 0/6``, ``telinit`` and ``SetSuspendState`` block on the word;
+    only an occurrence that is clearly data (a ``git commit -m`` message, an ``echo``/``grep`` argument) is exempt (see
+    ``host_power_command``). If that analysis fails, the word alone blocks (fail closed).
     """
     if _BLOCKED_COMMAND.search(command):
         return True
@@ -188,7 +189,7 @@ def is_blocked_host_command(command: str) -> bool:
 
         return host_power_command(command)
     except Exception:  # noqa: BLE001 - an analysis that cannot run must not open a host-damaging command
-        return bool(re.search(r"\b(?:shutdown|reboot|halt|poweroff)\b", command, re.IGNORECASE))
+        return bool(re.search(r"\b(?:shutdown|reboot|halt|poweroff|telinit|SetSuspendState)\b|\binit\s+[06]\b", command, re.IGNORECASE))
 
 
 _VERIFICATION_CMD_RE = re.compile(

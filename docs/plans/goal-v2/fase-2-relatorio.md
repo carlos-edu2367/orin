@@ -99,6 +99,7 @@ Todas leem `toolset.person_authority`, gravam `permission.authority_action` (ró
   como caminho (`/sbin/shutdown`, `C:\...\shutdown.exe`), dentro de `bash -c`/`cmd /c`/`pwsh -Command`/`eval`/`$(...)`/crases (3 níveis), e `systemctl|loginctl poweroff|reboot|halt`.
   Comando que a análise não lê, ou aninhado além de 3 níveis, é julgado pela palavra (falha fechada). Heredoc é dado.
 - Mudança consciente: `ssh host <power-word>` deixa de ser bloqueado (a palavra não é o comando local; reinicia outra máquina).
+  **Revertido na rodada 1 do red team** (critério invertido, ver abaixo): `ssh host reboot` volta a ser bloqueado.
 - Testes: `tests/unit/agentic/tools/test_host_power_commands.py` (60): 30 formas bloqueadas, 18 textos que passam (mensagem de commit, grep, echo, heredoc,
   `bash -c 'git commit -m "..."'`), os demais bloqueios duros inalterados, falha fechada e o caminho `run_command` (com `subprocess.Popen` trocado, nada roda).
 
@@ -139,3 +140,31 @@ Todas leem `toolset.person_authority`, gravam `permission.authority_action` (ró
   (rodada completa antes de um ajuste só de tipos no teste novo; depois do ajuste, typecheck OK, eslint do arquivo OK e o arquivo 5/5).
 - Desktop: não tocado, não rodado.
 - Alembic: nenhuma migração criada (a flag da agenda mora em `schedules.policies`, JSON existente).
+
+## Rodada 1 do red team (3 bloqueantes)
+
+Relatório do red team: `orin/.orin/agent-outputs/agent_chat_4891ca7d...eb771eb3b5c9aa8f41ef5dca.md`; scripts de ataque em `C:/tmp/redteam-fase2/`.
+
+### Bloqueante 3: regressão do bloqueio duro de desligar/reiniciar
+
+- Critério invertido em `shell/production.py::host_power_command`, como o red team sugeriu: bloqueia pela palavra, como a base
+  (`shutdown|reboot|halt|poweroff`, agora também `init 0/6`, `telinit 0/6`, `rundll32 ... SetSuspendState`/`ExitWindowsEx`,
+  `Win32Shutdown`, `/proc/sysrq-trigger`, `kill -9 1` e o payload decodificado de `powershell -EncodedCommand`). A palavra também é
+  achada quando aspas ou escapes a partem (`sh"ut"down`, `sh\utdown`, `shut^down`).
+- Isenta só quando TODAS as ocorrências estão em contexto de dado: valor de `git commit -m/--message` (inclusive `-am`, `--message=`),
+  argumentos de `echo/printf/grep/egrep/fgrep/rg/cat/man/which/ls` (e equivalentes PowerShell `Write-Output/Select-String/...`), consulta
+  só de leitura (`git log/show/grep/diff/status/blame`, `systemctl status/show/cat/is-*`), corpo de heredoc entregue a programa que não o
+  executa, e o mesmo dentro de exatamente `bash -c "..."` (julgado recursivamente).
+- Nunca isenta: substituição (`$(`, crase, `${`, `<(`, `>(`, `@(`), atribuição de variável, wrapper (`sudo -u`, `timeout`, `setsid`,
+  `pkexec`, `su -c`), programa que executa texto de outro lugar presente no comando (shell lendo stdin/arquivo, `xargs`, `find`,
+  interpretadores, `start`, `wmic`, `Invoke-Command`...), `rg --pre`, `man -P`, `printf -v`, operador que o analisador de cmd/PowerShell
+  deixou dentro do segmento, ocorrência fora dos segmentos analisados, e análise que falha (falha fechada).
+- Mudança de comportamento em relação à etapa 6: `ssh host reboot`, `npm run shutdown-hooks` e `python -c "print('shutdown')"` voltam a
+  ser bloqueados (a base também bloqueava). Atribuição dividida (`a=shu; b=tdown; $a$b`) não é pega, como na base.
+- Prova: `python -I C:/tmp/redteam-fase2/cmp_power.py src` dá BLOCK nas 15 formas da lista + `Stop-Computer`, `Restart-Computer`,
+  `init 0`. `attack_power.py` (posix, powershell, cmd): restam só `sudo -s` (shell de root, sem desligar), `rundll32 ... LockWorkStation`
+  (bloquear a tela) e a atribuição dividida; `git commit -m "reboot"`, `grep -r reboot`, `bash -c 'git commit -m "reboot"'`, `echo shutdown`,
+  `man/which shutdown` passam nos 3 dialetos (o único "falso positivo" é `npm run shutdown-server`, bloqueado de propósito).
+- Testes: `tests/unit/agentic/tools/test_host_power_commands.py` 101 passed (as 15 formas, heredoc para `sh`, `git commit -m "$(reboot)"`,
+  `init/telinit`, `rundll32`, `-EncodedCommand`; textos seguros com `-am`, `--message=`, `rg`, `man`, `which`, `printf`).
+  Regressão `tests/unit/agentic/tools tests/unit/agentic/test_subagents_and_permissions_v076.py tests/unit/permissions`: 1290 passed, 7 skipped.
