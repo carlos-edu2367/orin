@@ -205,6 +205,11 @@ Relatório do red team: `orin/.orin/agent-outputs/agent_chat_4891ca7d...eb771eb3
 - Injeção no turno em andamento: um chamador sem autoridade que escreve para uma sessão em `full_autonomy` nunca injeta o texto no turno
   vivo da pessoa (`enqueue_input`); vira o próximo turno, com o tipo do chamador (`deliver_to_session(allow_injection=False)` e o `respond`).
   O modo que a pessoa escolheu para a sessão não é alterado (só elevar exige autoridade).
+- Consequência consciente: o turno da própria pessoa fora de "Sem restrições" (por exemplo o Friend em outro modo) também não eleva uma
+  sessão para `full_autonomy` pelo agente (o modelo poderia fazer isso lendo conteúdo não confiável). Para isso a pessoa escolhe o modo na UI
+  ou clica no cartão de `propose_code_session` (não rebaixado). Testes que fixavam o comportamento antigo foram ajustados para rodar com a
+  autoridade da pessoa: `test_friend_session_orchestration.py`, `test_propose_code_session_project_and_autonomy.py` (+2 casos rebaixados) e
+  `tests/unit/redteam/test_013_messages_redteam.py::test_redteam_09_...` (prova o fallback `model_change`; sem autoridade não há troca de modo).
 - Prova: `pytest C:/tmp/redteam-fase2/test_attack_manage_session.py -s` 5 passed; os 3 casos (pulse, schedule, subagent) criam
   `permission_mode='accept_edits'` com `initiator_kind` do chamador, e `propose_code_session start` também.
 - Testes: `tests/unit/agentic/test_session_tools_no_escalation.py` (novo, 26): Pulse, agenda do modelo e subagente sem herança em start,
@@ -217,6 +222,31 @@ Relatório do red team: `orin/.orin/agent-outputs/agent_chat_4891ca7d...eb771eb3
   exceto em "Sem restrições" no turno da pessoa, onde roda direto e fica na atividade.
 - Prompt de autonomia total (`code_mode/system_prompt.py::safety_section`): linha nova com o que ainda espera a pessoa de propósito (cartão do
   `configure_mcp` quando falta segredo ou login; `manage_session respond` não aprova nem nega pedido de permissão de outra sessão).
+
+### Commits da rodada 1
+
+- `f2237099` bloqueio duro de desligar/reiniciar volta a bloquear pela palavra e isenta só contexto de dado (bloqueante 3).
+- `8f7cd106` rótulo de ação de produção só com tipo e subcomando conhecido; valor de flag não esconde mais a ação (bloqueante 2).
+- `e2a6d3df` sessão nova ou mensagem de turno sem autoridade da pessoa não abre `full_autonomy` e carrega o `initiator_kind` do chamador
+  (bloqueante 1, `forget_memory`, linha do prompt).
+- Commit seguinte: ajuste do `test_redteam_09` e verificação final abaixo.
+
+### Verificação final da rodada 1 (2026-12-09)
+
+- `env -u LOCALHOST_TRUST_ENABLED .venv/Scripts/python.exe -m pytest tests/unit -q -p no:cacheprovider` (após `e2a6d3df`):
+  **4 failed, 9875 passed, 88 skipped, 1 xfailed** (42min17s).
+  - `test_effort_levels_exposed.py::test_provider_catalog_exposes_supported_efforts_and_default_effort` e
+    `test_cli_registry.py::test_passo1_final_review_fixes`: `KeyError: 'gemini-4-argon-high'`, as 2 falhas de ambiente conhecidas.
+  - `tests/unit/redteam/test_013_messages_redteam.py::test_redteam_09_manage_session_does_not_overwrite_permission_mode_before_model_change_fallback`:
+    fixava o Friend sem autoridade elevando a sessão para `full_autonomy`; ajustado (ver bloqueante 1).
+  - `tests/unit/agentic/test_tool_call_abandon.py::test_normal_exit_with_a_leftover_grandchild_returns_quickly`: tempo (9,3s > 8s) sob a carga
+    da suíte inteira; não tocado pela rodada.
+  - Rodada isolada depois do ajuste: `test_013_messages_redteam.py` + `test_tool_call_abandon.py` 20 passed.
+- `tests/integration/api/test_profile_isolation.py`: 5 passed (nenhuma rota nova).
+- `scripts/check_ruff_baseline.py`: OK (1557 existentes <= 1569 baseline).
+- Scripts do red team: `cmp_power.py` BLOCK nas 15 formas + `init 0`; `attack_power.py` sem falso positivo além de `npm run shutdown-server`;
+  `leak2.py` sem `LEAK`; `test_attack_audit_leak.py` 17 passed; `test_attack_manage_session.py` 5 passed com `accept_edits` + iniciador do chamador.
+- Frontend e desktop: não tocados nesta rodada, não rodados.
 
 ### Riscos residuais registrados
 
