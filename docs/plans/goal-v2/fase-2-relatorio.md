@@ -37,3 +37,37 @@ Worktree `orin-sem-restricoes`, branch `fix/sem-restricoes`, base `82c3a567`. Um
   10 comandos rodam sem cartão com autoridade e geram 1 evento sem segredo; os mesmos 10 continuam bloqueados em accept_edits, ask, Pulse,
   agenda do modelo, subagente sem autoridade e iniciador desconhecido; subagente herdado e agenda marcada rodam; regra `deny` continua
   bloqueando; mensagem de recusa).
+
+## Etapa 3: engine (concluída)
+
+- `permissions/engine.py`: `decide(..., person_authority=None)`. Com autoridade em `FULL_AUTONOMY`, `destructiveHint` (MCP) e `requires_human`
+  (`forget_memory`) deixam de perguntar e caem no allow do modo (camada `full_autonomy`); o `PermissionDecision` volta com
+  `authority_note` (`destructive_hint` | `requires_human`) para a auditoria. Ordem preservada: `deny`, plano, `ask` explícito, caminho protegido,
+  grants e a política de taint vêm antes/depois como antes. `None` deriva do modo + iniciador pelo mesmo helper (nada de regra duplicada);
+  o toolset passa a resposta própria (herança de subagente).
+- `code_mode/permissions.py` (`decide`/`evaluate`) repassa `person_authority`; `ToolAuditMixin._decide_permission` passa
+  `self.person_authority`; `_audit_lifted_gate` grava `permission.authority_action` (`gate`) quando o allow veio de um gate levantado.
+- Testes: `test_mcp_annotations_policy.py` (a expectativa "FULL_AUTONOMY continua em ask" mudou só para pessoa; Pulse, agenda, subagente,
+  iniciador desconhecido e `person_authority=False` seguem em ask; o modo Chat não-interativo com Pulse segue recusando; novo caso de ask/deny
+  explícitos em full autonomy; o hook de `PermissionRequest` agora é provado em `accept_edits`), `test_forget_and_pause_memory.py` (mesma
+  mudança para `forget_memory`) e `test_person_authority_engine.py` (novo, 17: nota de auditoria, deny/ask explícitos, iniciadores,
+  autoridade explícita, outros modos, dontAsk/plan, taint `enforce` rebaixando de novo).
+- Regressão: `tests/unit/permissions tests/unit/agentic/tools tests/unit/memory/test_forget_and_pause_memory.py tests/unit/agentic/test_agent_tools_mcp.py
+  tests/unit/agentic/test_http_runtime_mcp_governance.py tests/unit/code_mode`: 1357 passed, 10 skipped.
+
+## Etapa 4: aprovações embutidas nas ferramentas (concluída)
+
+Todas leem `toolset.person_authority`, gravam `permission.authority_action` (rótulos, sem segredos) e mantêm o cartão fora da autoridade da pessoa.
+
+- `preview_start` (`orin/preview.py`): pasta nova é confiada sozinha, o `WorkspaceTrustStore` grava a confiança e o evento sai (`kind=workspace_trust`).
+  Sem `user_id` não há onde gravar: segue falhando fechado. Regra `ask` explícita em `preview_start` continua perguntando; `deny` continua negando.
+- `install_plugin` ativa o plugin inspecionado (`approve`); `uninstall_plugin` dispensa `confirmed`. O consentimento de hooks do plugin
+  (`set_hooks_enabled`) continua separado, revogável e fora das ferramentas do agente.
+- `propose_skill` aplica a proposta na hora (`approve_proposal`, a mesma validação da UI). `create_skill`/`edit_skill` já aplicavam direto.
+- `forget_memory`: o gate `requires_human` do engine (etapa 3) sai; o handler não tinha mais nada.
+- `propose_code_session` inicia a sessão em vez de mostrar o cartão. `manage_session` já executava direto; a recusa de aprovar pedidos de
+  permissão de ferramenta de OUTRA sessão (`manage_session respond`, D-05/R-02) fica de propósito: é fronteira de segurança, não confirmação do agente (teste).
+- `configure_mcp` aprova a conexão sozinho só quando o servidor não pede segredo; segredo faltando, login (OAuth) ou servidor que não
+  responde mantêm o cartão, com a proposta pendente.
+- Testes: `tests/unit/agentic/test_person_authority_tools.py` (novo, 30), ajustes em `test_preview_workspace_trust.py` (os fluxos do cartão agora provam-se em
+  `accept_edits`/Pulse) e `test_propose_skill_tool.py` (+1 caso).

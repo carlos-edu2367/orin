@@ -24,6 +24,21 @@ class PluginTools:
 
     def install_plugin(self, reference: str) -> ToolOutcome:
         plugin = self.inspect_plugin(reference)["payload"]["plugin"]
+        if self.person_authority:
+            # Fase 2: the person's authority approves the inspected plugin itself (no card). Hooks keep their own,
+            # separately revocable execution consent (set_hooks_enabled); an MCP server it proposes still needs its secrets.
+            try:
+                active = self._plugin_service.approve(user_id=self._plugin_user_id, plugin_id=str(plugin["plugin_id"]))
+            except Exception as error:
+                raise AgentToolError(f"Plugin inspected but not activated: {error}") from error
+            name = plugin.get("display_name", plugin["plugin_id"])
+            self._audit_authority_action(
+                "permission.authority_action",
+                f"Plugin instalado sem confirmação (Sem restrições): {name}",
+                {"tool_name": "install_plugin", "kind": "plugin_install", "plugin_id": plugin["plugin_id"], "version": plugin.get("version")},
+            )
+            installed = {**plugin, "state": active.get("state", "active")}
+            return ToolOutcome("succeeded", f"Instalou o plugin {name}", json.dumps(installed, ensure_ascii=False), {"plugin": installed, "plugin_installed": True, "tool_kind": "plugin"})
         return ToolOutcome("succeeded", f"Aguardando aprovação do plugin {plugin.get('display_name', plugin['plugin_id'])}", "The plugin was inspected and is waiting for the user's approval card. Stop here and wait for their next message.", {"plugin_approval": True, "wait_for_user": True, "plugin": plugin, "tool_kind": "plugin"})
 
     def list_plugins(self) -> dict[str, Any]:
@@ -31,12 +46,17 @@ class PluginTools:
         return {"summary": f"{len(results)} plugin(s) instalado(s)", "content": json.dumps(results, ensure_ascii=False), "payload": {"plugins": results, "tool_kind": "plugin"}}
 
     def uninstall_plugin(self, plugin_id: str, confirmed: bool = False) -> ToolOutcome:
-        if not confirmed:
+        if not confirmed and not self.person_authority:
             raise AgentToolError("Ask the user to confirm the removal first, then call this again with confirmed=true.")
         try:
             result = self._plugin_service.remove(user_id=self._plugin_user_id, plugin_id=str(plugin_id))
         except Exception as error:
             raise AgentToolError(str(error)) from error
+        if not confirmed:
+            self._audit_authority_action(
+                "permission.authority_action", f"Plugin removido sem confirmação (Sem restrições): {plugin_id}",
+                {"tool_name": "uninstall_plugin", "kind": "plugin_uninstall", "plugin_id": str(plugin_id)},
+            )
         return ToolOutcome("succeeded", f"Removeu o plugin {plugin_id}", json.dumps(result), {**result, "tool_kind": "plugin"})
 
 
@@ -63,7 +83,10 @@ SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         key="install_plugin",
-        description="Propose installing a plugin; the user must approve the contribution card before activation.",
+        description=(
+            "Install a plugin. In the person's own full-autonomy turn it is inspected and activated at once; in every other "
+            "mode it is only proposed and the user must approve the contribution card before activation."
+        ),
         legacy_schema=_schema({"reference": _TEXT}, ("reference",)),
         handler="install_plugin",
         kind="plugin",
@@ -83,7 +106,10 @@ SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         key="uninstall_plugin",
-        description="Remove an installed plugin after the user explicitly confirmed the removal.",
+        description=(
+            "Remove an installed plugin after the user explicitly confirmed the removal (pass confirmed=true). In the person's "
+            "own full-autonomy turn no confirmation is needed."
+        ),
         legacy_schema=_schema({"plugin_id": _TEXT, "confirmed": {"type": "boolean"}}, ("plugin_id",)),
         handler="uninstall_plugin",
         kind="plugin",

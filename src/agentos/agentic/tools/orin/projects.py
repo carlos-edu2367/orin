@@ -370,7 +370,12 @@ class ProjectTools:
                     permission_mode=permission_mode,
                 )
             )
-            if effective_action == "propose":
+            # Fase 2: the person's authority starts the session itself instead of showing the "Start in Orin Code" card.
+            direct_start = (
+                effective_action == "propose" and self.person_authority
+                and self._chat_store is not None and bool(self._project_user_id)
+            )
+            if effective_action == "propose" and not direct_start:
                 proposal = {
                     "proposal_id": f"codeprop_{uuid4().hex[:12]}",
                     "title": title.strip(),
@@ -427,6 +432,13 @@ class ProjectTools:
                 except Exception:
                     pass
 
+            if direct_start:
+                self._audit_authority_action(
+                    "permission.authority_action",
+                    f"Sessão Orin Code iniciada sem confirmação (Sem restrições): {clean_title}",
+                    {"tool_name": "propose_code_session", "kind": "code_session_start", "code_conversation_id": created.conversation_id,
+                     "permission_mode": clean_mode},
+                )
             registry = getattr(self, "_milestone_registry", None) or get_milestone_watcher_registry()
             registry.register(
                 friend_conversation_id=str(getattr(self, "_conversation_id", "") or ""),
