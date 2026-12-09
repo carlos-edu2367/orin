@@ -24,7 +24,7 @@ from agentos.persistence.postgres.instruction_lint_runtime import build_instruct
 from agentos.persistence.postgres.memory_lifecycle import MemoryLifecycle
 from agentos.persistence.postgres.quota import QuotaSnapshotStore
 from agentos.persistence.postgres.schema import projects, workspace_roots
-from agentos.persistence.sqlite import create_local_engine
+from agentos.persistence.sqlite import OPTIMIZE_INTERVAL_SECONDS, create_local_engine, optimize_database
 from agentos.pipelines.store import PIPELINE_RETENTION_DAYS, PipelineStore
 from agentos.scheduler.scheduled_chats import ScheduledChatService
 from agentos.settings.loader import load_effective_settings
@@ -242,6 +242,32 @@ def _maybe_run_pulse_cycles(
     return True
 
 
+def _maybe_optimize_database(
+    engine: Engine,
+    executor: ThreadPoolExecutor,
+    state: dict[str, object],
+    *,
+    now_mono: float,
+    interval_seconds: float = OPTIMIZE_INTERVAL_SECONDS,
+) -> bool:
+    """Non-blocking ``PRAGMA optimize`` (planner statistics) at scheduler start and every ``interval_seconds``."""
+    in_flight = state.get("future")
+    if isinstance(in_flight, Future):
+        if not in_flight.done():
+            return False
+        try:
+            in_flight.result()
+        except Exception:
+            logging.getLogger("agentos.workers.scheduler").exception("background database optimize failed")
+        state["future"] = None
+
+    if now_mono < float(state.get("next_run_mono") or 0.0):
+        return False
+    state["future"] = executor.submit(optimize_database, engine)
+    state["next_run_mono"] = now_mono + max(60.0, float(interval_seconds))
+    return True
+
+
 def _maybe_flush_notifications(
     router: object | None,
     executor: ThreadPoolExecutor,
@@ -455,8 +481,10 @@ def run_scheduler_loop(
     next_pulse_prune_mono = 0.0
     pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     notif_flush_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
+    optimize_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     _resolve_pulse_runtime_security(pulse_state)
     pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
+    maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-db-optimize")
     lint_state = InstructionLintState()
     next_prune_mono = 0.0
     last_heartbeat_mono: float | None = None
@@ -488,6 +516,12 @@ def run_scheduler_loop(
                     notif_flush_state,
                     now_mono=time.monotonic(),
                 )
+                _maybe_optimize_database(
+                    engine,
+                    maintenance_executor,
+                    optimize_state,
+                    now_mono=time.monotonic(),
+                )
                 next_prune_mono = _maybe_prune_activity_events(
                     chat_store,
                     now_mono=time.monotonic(),
@@ -515,6 +549,10 @@ def run_scheduler_loop(
     finally:
         try:
             pulse_executor.shutdown(wait=False)
+        except Exception:
+            pass
+        try:
+            maintenance_executor.shutdown(wait=False)
         except Exception:
             pass
         if owns_engine:

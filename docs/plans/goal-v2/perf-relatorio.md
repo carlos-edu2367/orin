@@ -65,3 +65,24 @@ Achado que contradiz a hipótese do briefing: o `ANALYZE` com `analysis_limit=40
 de 400 linhas só enxerga um usuário e declara 401 linhas por usuário, igual à conversa, e o desempate continua no índice de usuário
 (o código da base, com estatísticas na cópia, segue em cerca de 1 s por snapshot). Por isso a dica `owner_eq` é a correção; as
 estatísticas ficam como complemento (etapa 3).
+
+## Etapa 3 — estatísticas do planejador (`PRAGMA optimize`)
+
+- `persistence/sqlite.py`: `optimize_database(engine)` roda `PRAGMA analysis_limit=400` + `PRAGMA optimize=0x10002` (0x10000 = todas as
+  tabelas, 0x02 = rodar o ANALYZE), restaura `analysis_limit=0` e nunca levanta exceção (devolve `OptimizeResult`). Não é aplicado em
+  cada conexão do pool (até 96 conexões); roda em dois pontos:
+  1. depois das migrações no boot: `launcher/services.apply_migrations`;
+  2. no `workers/scheduler.run_scheduler_loop`, em thread própria (`orin-db-optimize`, não bloqueia o tick), na partida e a cada 6 h
+     (`OPTIMIZE_INTERVAL_SECONDS`).
+- Medido numa cópia (`VACUUM INTO` a partir de conexão `mode=ro`, 2,9 GB) com um escritor concorrente tentando `BEGIN IMMEDIATE`:
+  primeira execução 613 ms (62 tabelas analisadas, 612 mil linhas em `conversation_activity_events`), segunda execução 3 ms (nada a
+  fazer). O escritor concorrente esperou no máximo 673 ms uma única vez (a primeira execução), p95 3 ms, mediana 0,7 ms. O
+  `busy_timeout` é 30 s, então ninguém falha por isso.
+- Efeito no benchmark (cópia, código novo): com estatísticas, snapshot das 20 com mais eventos mediana 138 ms, máx 187 ms; sem
+  estatísticas mediana 156 ms, máx 225 ms; ou seja, não piora e não é o que resolve (ver a observação sobre amostragem na etapa 2).
+- `ix_persistence_audit_scope`: declarado em `schema.py:113` mas ausente no banco vivo (a migração 0002 recria a tabela com
+  `batch_alter_table` e não o recria). A tabela é só de escrita (6.288 linhas, nenhum `SELECT` no código: `adapter.py:183` só faz
+  `INSERT`), então o índice só custaria escrita. Decisão: não criar migração (o briefing pede migração só se indispensável).
+  Nenhuma `0088` foi criada, então não há reencadeamento a fazer na integração com a `0087` da fase 1.
+- Testes: `tests/unit/persistence/test_sqlite_optimize.py` (5 testes): cria `sqlite_stat1`, não deixa `analysis_limit` vazar,
+  nunca levanta com banco inacessível, no-op em outros dialetos, agendamento do scheduler (na partida e só depois do intervalo).
