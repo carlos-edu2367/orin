@@ -259,3 +259,73 @@ Relatório do red team: `orin/.orin/agent-outputs/agent_chat_4891ca7d...eb771eb3
 - Classificação de produção: uma flag global com valor fora de `_VALUE_FLAGS` ainda pode esconder o subcomando.
 - Turno de pessoa contaminado com política `audit` (padrão) roda deploy e destrutivo sem cartão (decorre da D1); a política `enforce`
   continua rebaixando para `ask`.
+
+## Avisos de subagente (bug visto em produção, 2026-12-09)
+
+### Bug A: o aviso de subagente concluído rodava restrito
+
+Causa raiz confirmada (linhas da base `61a81ca0`):
+- `agentic/session.py:7514-7547` (`_subagent_waker`) e `:7549-7573` (`_user_message_waker`) criavam a agenda `once` com
+  `source="subagent"` sem nada do turno de origem (nem modo, nem autoridade).
+- `workers/chat.py:2903-2913` (`_hydrate_scheduled_turn`) marcava todo turno agendado como `initiator_kind="schedule"`,
+  `interactive_permissions=False`, push/PR desligados; `:2946-2954` (`_hydrate_code_mode`) sem modo explícito caía em
+  `ask_permissions`. Resultado: conversa em "Sem restrições", aviso em `ask_permissions` não interativo, Bash/Agent negados com
+  `PERMISSION_DENIED_NON_INTERACTIVE`, e os subagentes desse turno herdavam o mesmo.
+
+Correção:
+- `permissions/wake_origin.py` (novo) define a origem do aviso, gravada só pelo servidor em `schedules.policies["wake_origin"]`:
+  - `subagent_finished`: só quando o turno que lançou tinha a autoridade da pessoa pelo helper da etapa 1 **e** o próprio subagente
+    a herdou (`BackgroundAgentEntry.person_authority`, falso em passo de pipeline; `session.py:7537` `_background_authority`).
+    O instantâneo é lido no servidor quando o waker é criado (`session.py:7544` `_wake_origin_snapshot`), nunca de texto do modelo.
+  - `person_message`: o texto da própria pessoa (`sender_kind="user"`, que só a rota da pessoa grava) enviado a um subagente já
+    terminado. Mensagem de agente pai não leva marcador. `full_autonomy` sem autoridade vira `accept_edits`.
+- `scheduler/scheduled_chats.py:332-340`: `create` recusa `wake_origin` fora de `source="subagent"` e recusa marcador inválido;
+  `:972` qualquer edição da agenda apaga o marcador.
+- `workers/chat.py:2835` remove sempre `wake_person_authority`/`wake_person_message` vindos de fora e só os põe depois de ler a agenda
+  (`_wake_origin_fields`, `:2938`):
+  - `subagent_finished`: `permission_mode=full_autonomy`, `interactive_permissions=True`, push/PR conforme o turno de origem,
+    `initiator_kind` continua `schedule` (auditoria honesta) e o toolset principal recebe `authority_inherited`
+    (`session.py:9057`), então subagentes lançados dele herdam pela regra da etapa 1.
+  - `person_message`: `initiator_kind="person"`, interativo, modo do turno de origem; push só se o texto da pessoa autorizar.
+- Taint: o relatório do subagente continua sendo dado. O turno de aviso com autoridade usa a política configurada (padrão `audit`),
+  igual ao turno da pessoa; `enforce` forçado continua só para Pulse e turno não-pessoa contaminado (`session.py`, `turn_acts_for_person`).
+- Sem marcador (Pulse, agenda do modelo, pipeline, turno sem autoridade, outros modos) o aviso fica exatamente como antes.
+
+### Bug B: a mensagem da pessoa entrava num turno automático
+
+Causa raiz confirmada: `conversations/chat.py:3109-3131` (`claim_queued_inputs`, base) pegava toda entrada pendente da conversa para o
+turno vivo, qualquer que fosse o iniciador. Os três leitores entre rodadas de ferramenta (`session.py:4214`
+`_claim_queued_user_inputs`, `runtime.py:732` `_inject_queued_inputs`, `native_turn.py:1593` `_claim_queued_texts`) injetavam o texto
+da pessoa no turno agendado restrito.
+
+Escolha: o texto da pessoa vira turno próprio dela; o turno automático nunca passa a ser dela. É a opção mais simples e não abre rota de
+escalada (nada promove um turno não-pessoa; só um turno novo é criado com o texto real da pessoa).
+- `conversations/chat.py:3117` `claim_queued_inputs` (estado `injected`) e `:2954` `has_queued_inputs` ignoram `origin="user"` quando o
+  turno não age pela pessoa (`turn_acts_for_person`). Entregas de outras origens (friend/pulse) seguem como antes.
+- `session.py:4195` `_has_queued_user_input` aplica o mesmo filtro, para o turno automático não acordar em laço por um texto que não
+  pode pegar.
+- `workers/chat.py:1027` `_promote_queued_inputs`: depois de um turno que não age pela pessoa, o texto pendente vira o próximo turno da
+  pessoa também quando o automático terminou `failed` ou `waiting_user` (não quando foi cancelado). Turno da pessoa não muda.
+
+### Commits
+
+- `fix(permissions): aviso de subagente herda a autoridade da pessoa so quando o turno de origem a tinha e texto da pessoa nunca entra em turno automatico (fase 2, avisos de subagente)`
+- `docs: relatorio dos avisos de subagente (fase 2, avisos de subagente)`
+
+### Testes
+
+- `tests/unit/permissions/test_subagent_wake_authority.py` (novo, 32 testes): aviso de subagente do turno da pessoa em `full_autonomy`
+  acorda em `full_autonomy` interativo com autoridade; Pulse, agenda do modelo, pipeline, subagente sem autoridade e `accept_edits`/
+  `ask_permissions` acordam como antes; agenda editada perde o marcador; flag forjada no turno é removida; `wake_origin` recusado em
+  `user`/`cron`/`wakeup`/`monitor`; rotas públicas (`CreateScheduledChatRequest`/`UpdateScheduledChatRequest`) recusam `source`,
+  `wake_origin` e `policies`; `CronCreate` com `source`/`wake_origin` falha e o normal grava `source="cron"` sem marcador; texto da
+  pessoa não entra em turno agendado e vira turno da pessoa mesmo após `failed`; turno da pessoa e aviso com autoridade continuam
+  pegando o texto.
+- `test_subagent_user_controls.py`: o `wake_main` agora recebe `sender_kind` e o teste prova que é `"user"`.
+- `tests/unit/agentic tests/unit/scheduler tests/unit/workers tests/unit/permissions tests/unit/conversations
+  tests/integration/api/test_profile_isolation.py` (`-n 6`), rodada final com todas as mudanças: **3946 passed, 11 skipped, 0 failed**.
+- Vizinhos (`pulse api redteam pipelines code_mode multi_agent discord` + arquivos de autonomia/Pulse da raiz): 1 failed, 1793 passed,
+  16 skipped, 1 xfailed; a falha (`test_process_group_adopt_captures_already_spawned_descendants`, `int('')` ao ler grupo de processo)
+  passou isolada e não toca o código mudado.
+- `scripts/check_ruff_baseline.py`: OK (1557 <= 1569).
+- Frontend não tocado; não rodado.
