@@ -165,3 +165,8 @@ Testes rodados na rodada 2:
 - `test_goal_red_team_round2.py` + `round1` + `test_goal_tools.py`: 133 passed.
 - Ataques do red team (`C:/tmp/redteam-fase1/test_attack_*.py`, rodadas 1 e 2): 133 passed. E2E `e2e_goal.py`: exit 0.
 - Ruff baseline OK (1556 <= 1569).
+- `tests/unit/pipelines tests/unit/workers tests/unit/api tests/unit/conversations tests/unit/agentic/tools/test_goal_tools.py tests/integration/api/test_profile_isolation.py`: primeira rodada 1741 passed e 5 failed, todos fakes de `test_goal_controller.py`/`test_goal_heal.py` que cancelavam um turno com id diferente do `run.turn_id` (pela regra nova, cancelar um turno que não é do goal não o estaciona). Os fakes passaram a cancelar o turno ligado ao run, como o worker real entrega. Segunda rodada: **1746 passed, 2 skipped, 1 xfailed, 0 failed** (8 min 20 s).
+- Ferramenta de projetos: `test_friend_session_orchestration.py`, `test_friend_send_message_delivery.py`, `test_code_milestone_watcher.py`, `test_text_sanitize_contract.py`: 37 passed.
+- Frontend não foi tocado nesta rodada; typecheck, lint e vitest não foram rodados de novo.
+
+Commits da rodada 2: `f852bdc1` (código e testes) e `0ac84d16` (docs).
