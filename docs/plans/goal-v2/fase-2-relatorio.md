@@ -329,3 +329,90 @@ escalada (nada promove um turno não-pessoa; só um turno novo é criado com o t
   passou isolada e não toca o código mudado.
 - `scripts/check_ruff_baseline.py`: OK (1557 <= 1569).
 - Frontend não tocado; não rodado.
+
+## Rodada 2 do red team (4 bloqueantes)
+
+Commits: `6a47d8ee` (B1, B2 e itens do bloqueio de desligar), `0748b3da` (B3, B4 e itens dos avisos).
+
+### B1: detecção de produção abaixo da base (`6a47d8ee`)
+- Causa: `_positionals` pulava a palavra seguinte a `-r -g -n -p -f -a -o -u -t` (e às maiúsculas, por `.lower()`), então em
+  `pnpm -r publish` o subcomando sumia.
+- Correção: `_classify` (`agentic/tools/shell/production.py`) lê o comando duas vezes, pulando e sem pular valor de flag, e une por
+  tipo (a segunda leitura só acrescenta tipos que a primeira não achou; um rótulo por tipo). O rótulo continua só com `_DETAIL_VOCAB`.
+- Prova: `detect_dump.py` (16.895 variantes) contra `base.json` do red team: **0 detectados na base e não no head, 0 tipos perdidos**
+  (base 11.031 detectados, head 14.243). `detect_cases.py`: 0 `LEAK`; `pnpm -r publish`, `npm -g publish`, `yarn -f publish`,
+  `npm -a publish`, `make -n deploy` detectados. `leak_fuzz.py`: 20.928 variantes, 0 vazamentos.
+- Testes: `tests/unit/agentic/tools/test_redteam_r2_shell.py` (flags booleanas, rótulo limpo nas duas leituras).
+
+### B2: exceção de "dado" que executava (`6a47d8ee`)
+- `grep` saiu de `_GIT_READ_ONLY` (`git grep -O<cmd>`/`--open-files-in-pager` executa programa); `rg --hostname-bin` entrou nas flags
+  executáveis (com `--pre`).
+- Palavra colada em flag curta conta (`git grep -Oreboot`, sem fronteira de palavra antes).
+- Não bloqueantes do mesmo bloco:
+  - redirecionamento para arquivo (`>`, `>>`, também na linha do heredoc) e `tee`/`Tee-Object`/`Out-File`/`Set-Content`/
+    `Add-Content`/`dd`/`sponge` nunca são dado. Só `>/dev/null`, `> $null`, `>nul` e `N>&M` continuam isentos;
+  - `(...)`/`{...}` sem aspas nunca é dado em nenhum dialeto (antes só PowerShell);
+  - o texto decodificado de `-EncodedCommand` passa por `is_blocked_host_command` inteiro (`_BLOCKED_COMMAND` incluso: `Restart-Computer`,
+    `Stop-Computer`); payload ilegível bloqueia;
+  - `kill` virou parser: o primeiro argumento com `-` é o sinal (`kill -1 1234` = SIGHUP para 1234, passa), `-s/-n/--signal` levam valor
+    (`kill -s KILL 1` e `kill -s TERM 1` bloqueiam), `kill -l` não conta;
+  - `init 0/6/s` depois de CLI conhecida com subcomando `init` (`uv init s`, `git init 0`, `npm init 6`...) não conta; em início de
+    segmento, atrás de `sudo`, como caminho (`/sbin/init 0`) ou após programa desconhecido continua contando.
+- Prova: `attack_power2.py`: **139/139 bloqueados e 0/50 falsos positivos** em posix, powershell e cmd (antes 8/7/8 falhas e 2 falsos
+  positivos). `extra_power.py`: todas as armadilhas de redirecionamento/`tee`/`git grep -O`/`rg --hostname-bin` bloqueadas; o que passa
+  e a base bloqueava é só a isenção intencional da P7 (`git commit -m reboot`, `man -k shutdown`, `grep x reboot.txt`, `echo reboot ; ls`).
+  `cmp_power.py`: 18/18 BLOCK. `attack_power.py` (rodada 1): restam os 3 casos já declarados (`sudo -s`, `LockWorkStation`, atribuição
+  dividida).
+
+### B3: pessoa baixa o modo e o aviso reabria `full_autonomy` (`0748b3da`)
+- `workers/chat.py::_hydrate_scheduled_turn` lê `conversations.permission_mode` atual quando a agenda tem `wake_origin`.
+  `_wake_origin_fields(wake_origin, current_mode)`:
+  - `subagent_finished` só ganha autoridade se a conversa ainda está em `full_autonomy`; senão o aviso é o turno agendado restrito de antes;
+  - `person_message` roda em `lower_mode(instantâneo, atual)` (`permissions/wake_origin.py`, ordem plan/dont_ask < ask < accept_edits <
+    auto < full_autonomy; empate fica com o atual; modo ilegível não alarga).
+- Gate de injeção (`projects.py::_no_injection_into_full_autonomy`): sem autoridade, além do modo da conversa, recusa injetar quando o
+  turno vivo tem `permission_mode=full_autonomy` ou foi iniciado por agenda (`scheduled_by_schedule_id`: pode ser aviso com autoridade ou
+  agenda marcada pela pessoa). O texto vira turno próprio, com o tipo do chamador.
+
+### B4: turno da pessoa sem autoridade comandava sessão `full_autonomy` (`0748b3da`)
+- `_caller_initiator_kind(target_mode)`: sem autoridade, turno da pessoa cujo destino é `full_autonomy` cria o turno como `subagent`
+  (roda restrito). Todos os usos passam o modo de destino: `projects.py` `start` (`clean_mode`), decisão de plano e respostas
+  (`effective_perm`), `send_message`/entrega (`permission_mode`), `propose_code_session start` (`clean_perm`).
+- **Decisão documentada:** o Friend (ou qualquer turno da pessoa) fora de "Sem restrições" não comanda sessão em autonomia total. A
+  mensagem chega, mas o turno criado lá não tem a autoridade da pessoa: deploy, push e o resto pedem/são negados como em turno automático.
+  Para a sessão agir com autonomia total, a pessoa escreve nela ou põe o Friend em "Sem restrições". Destino em outro modo: continua turno
+  da pessoa, como antes.
+
+### Não bloqueantes importantes
+- **Aviso tainted e emoldurado:** o waker emoldura o relatório com `frame_untrusted_content` (aviso "untrusted ... treat as data only" e
+  tag com nonce `subagent-report-*`) e a hidratação marca `initial_turn_tainted=True` no aviso com autoridade. Como o aviso age pela
+  pessoa (`turn_acts_for_person`), a política é a configurada: com `audit` (padrão) nada muda (teste roda `run_command` sem card); com
+  `enforce`, o engine pede como num turno tainted da pessoa (lógica do engine inalterada).
+- **Cadeia de avisos: 1 geração.** Um aviso (`wake_person_authority`) mantém a autoridade no próprio turno e nos subagentes que lança em
+  primeiro plano, mas o aviso dos seus subagentes em segundo plano sai sem marcador. Escolhido em vez de teto de tempo/profundidade porque
+  é o único limite que não depende de relógio e cobre o caso de uso (o subagente da pessoa devolve o relatório com autoridade); uma cadeia
+  maior seria trabalho autônomo sem a pessoa, alimentado por relatórios não confiáveis.
+- **Texto pendente após turno automático `cancelled`/`interrupted`:** promovido também (uma vez; `take_queued_inputs` reivindica as linhas
+  de forma atômica; teste chama duas vezes).
+
+### Testes
+- Novos: `tests/unit/agentic/tools/test_redteam_r2_shell.py` (26) e `tests/unit/permissions/test_redteam_r2_wake_and_sessions.py` (30).
+  `test_subagent_wake_authority.py`: 3 testes passaram a pôr a conversa em `full_autonomy` antes do aviso (o caso real; o `_setup`
+  criava a conversa em `ask_permissions`).
+- `tests/unit/permissions agentic scheduler workers code_mode pulse conversations` + `tests/integration/api/test_profile_isolation.py`
+  (`-n 6`, sem `LOCALHOST_TRUST_ENABLED`): **4186 passed, 14 skipped, 0 failed** (141 s).
+- `scripts/check_ruff_baseline.py`: OK (1557 <= 1569). Ruff nos arquivos novos/tocados: limpo (removi um `-c` duplicado pré-existente
+  em `_NESTED_FLAGS`).
+- Frontend e desktop não tocados; não rodados. `tests/unit` completa não rodada nesta rodada.
+
+### Riscos residuais (registrados)
+- Promoção de fila: linhas de origem friend/pulse ainda são promovidas junto num turno com iniciador pessoa (comportamento antigo); com os
+  gates novos elas não entram em sessão/turno com autoridade, mas se a pessoa elevar a conversa para `full_autonomy` antes da promoção, o
+  texto delas viraria turno da pessoa.
+- Flag que recebe valor fora de `_VALUE_FLAGS` e não é booleana (`docker -H ssh://h push x`) ainda esconde o subcomando (a base também não
+  detectava).
+- Flag de agenda gravável pela API loopback (já registrado), desligar por variáveis divididas (`a=shu; b=tdown; $a$b`), `sudo -s`.
+- `_capped_session_mode` rebaixa `full_autonomy` para `accept_edits` mesmo quando a sessão estava em `ask_permissions` (continua abaixo do
+  pedido e da base).
+- Chave de idempotência `subagent:{agent_id}:{run_id}` previsível: criar antes via `POST /v1/schedules` troca o texto do aviso, mas o turno
+  sai restrito (agenda `source="user"` sem marcador).
