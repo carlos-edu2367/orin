@@ -192,3 +192,17 @@ Testes rodados na rodada 3:
 - Ruff baseline OK (1556 <= 1569). Frontend não foi tocado.
 
 Commit da rodada 3: `5e3e1dc8` (código, testes e PIPELINES.md).
+
+
+## Red team, rodada 4 (aprovada) e ajustes finais
+
+A rodada 4 aprovou a fase 1. Dois ajustes baratos pedidos pelo dono:
+
+1. **Reserva do tique com horário no futuro** (`pipelines/goal.py`, `_take_back_stale_claim`): a reserva vence quando `abs(now - taken) >= CLAIM_TTL`, então um relógio que voltou depois de uma queda não prende mais o goal. Reserva até 5 min à frente continua com o dono.
+2. **Falsos fatais** (`pipelines/goal_errors.py`): o fatal de modelo passou a ser ancorado em `"message":"model:` (também com aspas escapadas), no lugar de `not_found_error ... model`; "issue with the selected model" continua fatal. Na exceção do token expirado, `refresh` e `refreshing` livram a mensagem, exceto quando vêm em "obtain a new token or refresh" (a mensagem OAuth real). Os 5 falsos fatais do relatório viraram transitórios; os 13 fatais reais e os transitórios da rodada 2 seguem iguais.
+
+Testes: `tests/unit/pipelines/test_goal_red_team_round4.py` (reserva 1 dia e TTL+5 s no futuro, reserva 1 min no futuro intocada, 5 falsos fatais x 3 códigos, 3 fatais reais).
+- `test_goal_red_team_round1..4.py`: 195 passed.
+- `C:/tmp/redteam-fase1/test_attack_r4.py`: 33 passed (inclui `test_future_epoch_claim_sticks`).
+- `tests/unit/pipelines`: 1166 passed, 2 skipped, 1 xfailed, 0 failed.
+- Ruff baseline OK (1556 <= 1569).

@@ -1362,7 +1362,8 @@ class GoalController:
         """
         token = str(run.turn_id or "")
         taken, previous = _parse_claim(token)
-        if taken is not None and now - taken < CLAIM_TTL:
+        # A claim dated more than CLAIM_TTL ahead (the clock went back after a crash) is stale too, or it never expires.
+        if taken is not None and abs(now - taken) < CLAIM_TTL:
             return None
         if not self._runs.claim_turn(run.run_id, token, previous):
             return None
