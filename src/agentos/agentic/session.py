@@ -5141,7 +5141,9 @@ class TurnSession:
                 history=lambda: [dict(item) for item in store_cell[0].history_for_turn(store_cell[0].load(""))],
                 slot=slot,
             )
-            grants = self._inherited_code_grants(caller, sub_permission_mode, read_only=read_only_subagent)
+            grants = self._inherited_code_grants(
+                caller, sub_permission_mode, read_only=read_only_subagent, pipeline_step=pipeline_run_id is not None,
+            )
             from agentos.settings.registry import resolve as resolve_setting
             parent_tainted = bool(self.turn.get("initial_turn_tainted")) or any(
                 bool(getattr(ts, "_turn_tainted", False))
@@ -6768,17 +6770,24 @@ class TurnSession:
             lines.append("- `git push` is authorized for this turn. Production deploys still need confirmation.")
         return "\n".join(lines)
 
-    def _inherited_code_grants(self, caller: SubagentCaller, sub_permission_mode: str, *, read_only: bool) -> dict[str, Any]:
+    def _inherited_code_grants(
+        self, caller: SubagentCaller, sub_permission_mode: str, *, read_only: bool, pipeline_step: bool = False,
+    ) -> dict[str, Any]:
         """What the subagent inherits from the toolset of whoever started it: the same freedom, never more.
 
         Push and pull requests follow only when the subagent runs in its parent's mode (a definition that narrows the
         mode narrows them too); a push the user authorized for this turn holds for every agent of the turn.
+
+        The person's authority (permissions/authority.py) is an explicit flag: the subagent has it only when its parent's
+        toolset has it, and never when it is a pipeline step. Its own mode must still be full autonomy, which the helper
+        checks, so a definition that narrows the mode narrows this too.
         """
         parent = getattr(caller, "toolset", None) or getattr(self, "toolset", None)
         if read_only or parent is None:
             return {}
         same_mode = str(sub_permission_mode) == str(caller.permission_mode)
         return {
+            "authority_inherited": bool(getattr(parent, "person_authority", False)) and not pipeline_step,
             "code_mode_permits_push": bool(getattr(parent, "_code_mode_permits_push", False))
             and (same_mode or bool(self.turn.get("code_mode_push_authorized"))),
             "code_mode_permits_pr": bool(getattr(parent, "_code_mode_permits_pr", False)) and same_mode,
@@ -7201,6 +7210,8 @@ class TurnSession:
         workspace_override: Any | None = None,
         initial_turn_tainted: bool = False,
         taint_policy: str | None = None,
+        authority_inherited: bool = False,
+        main_agent: bool = False,
     ) -> AgentToolset:
         browser = None if read_only_mode else self.browser
         actor_id = browser_agent_key or self.main_agent_id
@@ -7219,6 +7230,9 @@ class TurnSession:
             else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
         )
         is_main_toolset = subagents and caller is None
+        # The turn's own agent acts for the turn's initiator even when it cannot delegate (``enable_subagents`` off);
+        # every other toolset is a subagent's.
+        acts_for_initiator = is_main_toolset or main_agent
         task_board = self._shared_task_board()
         toolset = AgentToolset(
             workspace_override if workspace_override is not None else self.workspace,
@@ -7318,7 +7332,11 @@ class TurnSession:
             execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
-            initiator_kind=("subagent" if not is_main_toolset else str(self.turn.get("initiator_kind") or "person")),
+            initiator_kind=("subagent" if not acts_for_initiator else str(self.turn.get("initiator_kind") or "person")),
+            authority_inherited=bool(authority_inherited),
+            # A schedule the person made with "Rodar com autonomia total" (the worker sets the flag from its policies);
+            # a contaminated turn never counts, and a subagent only inherits through ``authority_inherited``.
+            schedule_full_autonomy=bool(acts_for_initiator and self.turn.get("schedule_full_autonomy") and not initial_turn_tainted),
             browser_handoff_store=getattr(self, "browser_handoff_store", None),
             initial_turn_tainted=bool(initial_turn_tainted),
             taint_policy=eff_taint_policy,
@@ -8961,6 +8979,7 @@ class TurnSession:
         )
         toolset = self._toolset(
             subagents=self.enable_subagents,
+            main_agent=True,
             initial_turn_tainted=initial_tainted,
             taint_policy=effective_taint_policy,
             share_read_state=True,

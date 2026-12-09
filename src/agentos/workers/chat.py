@@ -70,6 +70,7 @@ from agentos.agentic.workspace import resolve_workspace
 from pathlib import Path
 from agentos.installation import orin_paths
 from agentos.code_mode.workspace_lock import enter_turn, exit_turn
+from agentos.permissions.authority import schedule_grants_full_autonomy
 from agentos.local_workspace import PostgresLocalWorkspaceStore
 from agentos.mcp.auth import McpOAuth
 from agentos.projects.store import PostgresProjectStore
@@ -2867,16 +2868,25 @@ class ChatWorker:
 
         schedule_source = "user"
         is_goal_turn = False
+        schedule_full_autonomy = False
         try:
             with self.store._engine.connect() as connection:
-                rule = connection.execute(
-                    select(schedules.c.rule).where(
+                schedule_row = connection.execute(
+                    select(schedules.c.rule, schedules.c.policies).where(
                         schedules.c.schedule_id == str(schedule_id),
                         schedules.c.user_id == turn["user_id"],
                     )
-                ).scalar_one_or_none()
+                ).first()
+                rule = schedule_row[0] if schedule_row is not None else None
                 if isinstance(rule, dict):
                     schedule_source = str(rule.get("source") or "user")
+                # "Rodar com autonomia total": only a schedule the person made (source "user") with the policy flag; one
+                # a model made (CronCreate, wakeup, monitor, subagent) never inherits it, and neither does a tainted run.
+                schedule_full_autonomy = (
+                    schedule_row is not None
+                    and schedule_grants_full_autonomy(rule, schedule_row[1])
+                    and not tainted
+                )
                 turn_id = str(turn.get("turn_id") or "")
                 if turn_id:
                     goal_row = connection.execute(
@@ -2890,7 +2900,7 @@ class ChatWorker:
                     is_goal_turn = goal_row is not None
         except Exception:
             _LOGGER.debug("could not hydrate scheduled turn metadata for %s", turn.get("turn_id"), exc_info=True)
-        return {
+        hydrated = {
             **turn,
             "initiator_kind": "schedule",
             "initial_turn_tainted": tainted,
@@ -2899,7 +2909,11 @@ class ChatWorker:
             "code_mode_permits_pr": False,
             "scheduled_source": schedule_source,
             "is_goal_turn": is_goal_turn,
+            "schedule_full_autonomy": schedule_full_autonomy,
         }
+        if schedule_full_autonomy:
+            hydrated["permission_mode"] = CodePermissionMode.FULL_AUTONOMY.value
+        return hydrated
 
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach durable Code run policy to the otherwise generic chat turn."""
@@ -2933,7 +2947,8 @@ class ChatWorker:
                     sched_rule = schedule_row.get("rule") if schedule_row is not None else None
                     sched_policies = schedule_row.get("policies") if schedule_row is not None else None
                     explicit_mode = (
-                        (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
+                        (CodePermissionMode.FULL_AUTONOMY.value if turn.get("schedule_full_autonomy") else None)
+                        or (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
                         or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
                     )
                     raw_perm = explicit_mode or CodePermissionMode.ASK_PERMISSIONS.value

@@ -40,6 +40,8 @@ class CreateScheduledChatRequest(_RequestModel):
     goal_run_id: str | None = Field(default=None, min_length=1, max_length=64)
     auto_pause_on_goal_complete: bool = True
     goal_link_consent: bool = False
+    # "Rodar com autonomia total": the person's explicit opt-in; the run then uses the "Sem restrições" mode.
+    full_autonomy: bool = False
 
 
 class UpdateScheduledChatRequest(_RequestModel):
@@ -53,6 +55,7 @@ class UpdateScheduledChatRequest(_RequestModel):
     goal_run_id: str | None = Field(default=None, max_length=64)
     auto_pause_on_goal_complete: bool | None = None
     goal_link_consent: bool = False
+    full_autonomy: bool | None = None
 
 
 def register_schedule_routes(
@@ -91,6 +94,7 @@ def register_schedule_routes(
                     goal_run_id=payload.goal_run_id,
                     auto_pause_on_goal_complete=payload.auto_pause_on_goal_complete,
                     goal_link_consent=payload.goal_link_consent,
+                    full_autonomy=payload.full_autonomy,
                 ),
                 idempotency_key=idempotency(request),
             )
@@ -170,6 +174,7 @@ def register_schedule_routes(
                     goal_run_id_set="goal_run_id" in payload.model_fields_set,
                     auto_pause_on_goal_complete=payload.auto_pause_on_goal_complete,
                     goal_link_consent=payload.goal_link_consent,
+                    full_autonomy=payload.full_autonomy,
                 ),
             )
         except LookupError as error:
