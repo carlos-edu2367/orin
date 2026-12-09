@@ -1266,6 +1266,7 @@ class AgentToolset(
                 decision_meta["layer"] = "hook"
                 decision_meta["reason"] = decision.reason
             perm_decision = decision.behavior
+            self._audit_lifted_gate(name, decision)
             if perm_decision == "allow":
                 decision_meta["decision"] = "allow"
                 decision_meta["channel"] = "auto_mode" if decision_meta["layer"] == "auto_mode" else "policy"

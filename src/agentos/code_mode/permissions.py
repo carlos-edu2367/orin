@@ -435,6 +435,7 @@ class ToolPermissionBroker:
         taint_policy: str = "audit",
         policy_tags: tuple[str, ...] = (),
         requires_human: bool = False,
+        person_authority: bool | None = None,
     ) -> PermissionDecision:
         effective = mode if mode is not None else permission_mode
         return self.engine().decide(
@@ -451,6 +452,7 @@ class ToolPermissionBroker:
             taint_policy=taint_policy,
             policy_tags=tuple(policy_tags or ()),
             requires_human=requires_human,
+            person_authority=person_authority,
         )
 
     def evaluate(
@@ -469,6 +471,7 @@ class ToolPermissionBroker:
         taint_policy: str = "audit",
         policy_tags: tuple[str, ...] = (),
         requires_human: bool = False,
+        person_authority: bool | None = None,
     ) -> PermissionEvaluation:
         """Evaluate ``(tool_name, arguments, permission_mode)`` -> ``'allow' | 'ask' | 'deny'``."""
         return self.decide(
@@ -485,6 +488,7 @@ class ToolPermissionBroker:
             taint_policy=taint_policy,
             policy_tags=policy_tags,
             requires_human=requires_human,
+            person_authority=person_authority,
         ).behavior  # type: ignore[return-value]
 
     def request_path(self, request_id: str) -> Path:

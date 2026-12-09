@@ -200,6 +200,18 @@ class ToolAuditMixin:
             schedule_full_autonomy=self._schedule_full_autonomy,
         )
 
+    def _audit_lifted_gate(self, tool_name: str, decision: Any) -> None:
+        """Record an allow that the person's authority made possible by lifting a gate that otherwise needs a human."""
+        gate = str(getattr(decision, "authority_note", "") or "")
+        if decision.behavior != "allow" or not gate:
+            return
+        what = "Ferramenta MCP destrutiva" if gate == "destructive_hint" else "Ação que exige um humano"
+        self._audit_authority_action(
+            "permission.authority_action",
+            f"{what} executada sem confirmação (Sem restrições): {tool_name}",
+            {"tool_name": tool_name, "gate": gate, "kind": gate},
+        )
+
     def _audit_authority_action(self, event: str, summary: str, payload: Mapping[str, Any] | None = None) -> None:
         """Record, visibly in the conversation's activity, something the person's authority let run without a card.
 
@@ -246,6 +258,7 @@ class ToolAuditMixin:
             initiator_kind=self._initiator_kind,
             conversation_grants=self._active_conversation_grants(),
             conversation_id=self.conversation_id,
+            person_authority=self.person_authority,
         )
         try:
             return self._permission_broker.decide(

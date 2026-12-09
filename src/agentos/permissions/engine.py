@@ -28,6 +28,7 @@ from .rules import (
     rule_applies_to_tool,
     rule_matches,
 )
+from .authority import has_person_authority
 from .shell import default_shell, is_standing_eligible_shell_command
 from .taint import TAINT_SENSITIVE_TAGS
 
@@ -103,6 +104,9 @@ class PermissionDecision:
     layer: str = ""
     taint_hardened: bool = False
     taint_audit_note: str | None = None
+    # Set on an ``allow`` that the person's authority (permissions/authority.py) made possible by lifting a gate that
+    # otherwise needs a human: ``destructive_hint`` or ``requires_human``. The toolset records it in the activity.
+    authority_note: str | None = None
 
 
 def _rules(settings: EffectiveSettings, kind: str) -> list[PermissionRule]:
@@ -473,10 +477,28 @@ class PermissionEngine:
         taint_policy: str = "audit",
         policy_tags: tuple[str, ...] = (),
         requires_human: bool = False,
+        person_authority: bool | None = None,
     ) -> PermissionDecision:
         """``extra_allow``: allow rules for this decision only (a loaded skill's ``allowed-tools``, W5). They join the
-        allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow."""
+        allow step, so deny rules, ask rules, plan mode and protected paths are decided before them, as for any allow.
+
+        ``person_authority``: whether the authority behind this call is the person's (permissions/authority.py). The
+        toolset passes its own answer (it knows about inheritance); None derives it from the mode and the initiator.
+        With it, in ``full_autonomy``, an MCP tool's ``destructiveHint`` and a tool's ``requires_human`` no longer ask:
+        they fall through to the mode's allow, and the allow carries ``authority_note`` for the audit. Explicit
+        ``deny``/``ask`` rules, plan mode, ``dontAsk`` and the taint policy are decided as before."""
         resolved = normalize_permission_mode(mode)
+        authority = (
+            bool(person_authority)
+            if person_authority is not None
+            else has_person_authority(resolved, initiator_kind)
+        ) and resolved is CodePermissionMode.FULL_AUTONOMY
+        lifted_gate: str | None = None
+        if authority:
+            if tool_hints is not None and tool_hints.destructive:
+                lifted_gate = "destructive_hint"
+            elif requires_human:
+                lifted_gate = "requires_human"
         decision = self._decide_core(
             internal,
             arguments,
@@ -488,7 +510,10 @@ class PermissionEngine:
             conversation_grants=conversation_grants,
             conversation_id=conversation_id,
             requires_human=requires_human,
+            lift_human_gates=authority,
         )
+        if lifted_gate is not None and decision.behavior == "allow" and decision.authority_note is None:
+            decision = replace(decision, authority_note=lifted_gate)
         return self._apply_taint_policy(
             decision,
             internal=internal,
@@ -511,6 +536,7 @@ class PermissionEngine:
         conversation_grants: Sequence[Any] = (),
         conversation_id: str | None = None,
         requires_human: bool = False,
+        lift_human_gates: bool = False,
     ) -> PermissionDecision:
         args = dict(arguments or {})
         raw_initiator = str(initiator_kind).strip().lower() if initiator_kind is not None else ""
@@ -546,7 +572,7 @@ class PermissionEngine:
                 return PermissionDecision("allow", "plan file", layer="plan")
             return PermissionDecision("deny", "plan mode is read-only", layer="plan")
 
-        if tool_hints is not None and tool_hints.destructive:
+        if tool_hints is not None and tool_hints.destructive and not lift_human_gates:
             if resolved is CodePermissionMode.DONT_ASK:
                 return PermissionDecision(
                     "deny",
@@ -562,7 +588,7 @@ class PermissionEngine:
                 layer="destructive_hint",
             )
 
-        if requires_human:
+        if requires_human and not lift_human_gates:
             if resolved is CodePermissionMode.DONT_ASK:
                 return PermissionDecision(
                     "deny",
@@ -637,6 +663,8 @@ class PermissionEngine:
             return PermissionDecision("allow", "plan file", layer="plan")
 
         if resolved is CodePermissionMode.FULL_AUTONOMY:
+            if lift_human_gates:
+                return PermissionDecision("allow", "bypass mode (the person's authority)", layer="full_autonomy")
             return PermissionDecision("allow", "bypass mode", layer="full_autonomy")
         if resolved is CodePermissionMode.ACCEPT_EDITS:
             if internal in EDIT_FAMILY:
