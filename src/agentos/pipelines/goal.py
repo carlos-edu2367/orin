@@ -48,7 +48,7 @@ import threading
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
@@ -60,7 +60,7 @@ from agentos.i18n.store import UserLanguagePrefs, UserLanguageStore
 
 from . import events as pipeline_events
 from .events import PipelineEvent
-from .goal_directive import continuation_message, language_line, locale_for, start_directive
+from .goal_directive import continuation_message, language_line, locale_for, nudge_message, start_directive
 from .goal_errors import MAX_CONSECUTIVE_FAILURES, Failure, backoff, classify, quota_wait_until
 from .hashing import hash_text
 from .store import PipelineStore, PipelineStoreError, RunRecord, StepRecord
@@ -80,6 +80,15 @@ STEP_BLOCK: Final = "bloqueio"
 STEP_RETRY: Final = "retomada_agendada"
 STEP_RETRY_SENT: Final = "retomada_enviada"
 STEP_NUDGE: Final = "cutucada"
+HEAL_GRACE: Final = timedelta(seconds=60)  # a goal with no live turn, no retry and no queued text this long is picked up again
+MAX_NUDGES_IN_A_ROW: Final = 3  # after this many nudges with no action in between the watch only notifies
+_ACTIVITY_PREFIXES: Final = (
+    "assistant.", "agent.", "tool.", "filesystem.", "terminal.", "process.", "browser.", "delegation.", "code_mode.",
+    "artifact.", "context.compacted", "message.", "speak.", "verifier.", "host.",
+)
+_PENDING_INPUT_EVENTS: Final = frozenset({
+    "workspace.trust_required", "code_mode.plan_ready", "code_mode.decision_required", "browser.handoff.requested", "host.request",
+})
 BLOCK_TURNS_TO_ACCEPT: Final = 3
 MAX_CHECKLIST_ITEMS: Final = 60
 MAX_CHECKLIST_TEXT_CHARS: Final = 1_500
@@ -195,6 +204,68 @@ class StoreGoalEvidence:
             row = connection.execute(select(conversation_turns).where(conversation_turns.c.turn_id == turn_id)).mappings().first()
         return dict(row) if row is not None else None
 
+    def live_turn_row(self, conversation_id: str) -> Mapping[str, Any] | None:
+        """The turn of the conversation that is running now (not one merely queued), newest first."""
+        from agentos.persistence.postgres.schema import conversation_turns
+
+        with self._engine.connect() as connection:
+            row = connection.execute(
+                select(conversation_turns)
+                .where(conversation_turns.c.conversation_id == conversation_id, conversation_turns.c.state.in_(("starting", "running")))
+                .order_by(conversation_turns.c.id.desc())
+            ).mappings().first()
+        return dict(row) if row is not None else None
+
+    def idleness(self, turn: Mapping[str, Any]) -> Idleness:
+        """What the live turn has been doing: its last sign of life and the reasons it may be quiet on purpose."""
+        from agentos.persistence.postgres.schema import agent_runs, conversation_activity_events as events
+
+        turn_id = str(turn["turn_id"])
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(events.c.event_type, func.count(), func.max(events.c.created_at))
+                .where(events.c.turn_id == turn_id).group_by(events.c.event_type)
+            ).all()
+            subagents = connection.execute(
+                select(func.count()).select_from(agent_runs).where(
+                    agent_runs.c.conversation_id == str(turn["conversation_id"]), agent_runs.c.state.in_(("running", "queued"))
+                )
+            ).scalar()
+        counts = {str(kind): int(total or 0) for kind, total, _ in rows}
+        latest: dict[str, datetime] = {str(kind): _aware(moment) for kind, _, moment in rows if moment is not None}
+        active = {kind: moment for kind, moment in latest.items() if kind.startswith(_ACTIVITY_PREFIXES)}
+        floor = _aware(turn.get("started_at") or turn.get("created_at") or turn.get("updated_at")) or datetime.now(UTC)
+        last = max([*active.values(), floor])
+        newest_kind = max(active, key=lambda kind: active[kind]) if active else ""
+        started = max(counts.get("tool.requested", 0), counts.get("tool.started", 0))
+        return Idleness(
+            last_activity=last,
+            tool_in_flight=started > counts.get("tool.finished", 0),
+            input_pending=counts.get("tool.permission_required", 0) > counts.get("tool.permission_resolved", 0) or newest_kind in _PENDING_INPUT_EVENTS,
+            subagent_running=int(subagents or 0) > 0,
+        )
+
+    def queued_input(self, conversation_id: str, user_id: str) -> bool:
+        from agentos.persistence.postgres.schema import conversation_input_queue as queue
+
+        with self._engine.connect() as connection:
+            pending = connection.execute(
+                select(func.count()).select_from(queue).where(
+                    queue.c.conversation_id == conversation_id, queue.c.user_id == user_id, queue.c.state == "pending"
+                )
+            ).scalar()
+        return int(pending or 0) > 0
+
+    def last_turn_end(self, conversation_id: str) -> datetime | None:
+        from agentos.persistence.postgres.schema import conversation_turns
+
+        with self._engine.connect() as connection:
+            moment = connection.execute(
+                select(func.max(func.coalesce(conversation_turns.c.finished_at, conversation_turns.c.updated_at)))
+                .where(conversation_turns.c.conversation_id == conversation_id)
+            ).scalar()
+        return _aware(moment)
+
     def live_turn(self, conversation_id: str) -> bool:
         from agentos.persistence.postgres.schema import conversation_turns
 
@@ -213,6 +284,22 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def _aware(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class Idleness:
+    """What the idle watch needs to know about a live turn."""
+
+    last_activity: datetime
+    tool_in_flight: bool
+    input_pending: bool
+    subagent_running: bool
+
+
 @dataclass(slots=True)
 class GoalDeps:
     runs: PipelineStore
@@ -224,6 +311,14 @@ class GoalDeps:
     load_turn: Callable[[str], Mapping[str, Any] | None] = lambda turn_id: None
     now: Callable[[], datetime] = _utcnow
     quota_reset: Callable[[Mapping[str, Any]], datetime | None] = lambda turn: None  # the quota module's reset for the turn's provider
+    # The worker's tick (``heal``) and the idle watch:
+    queued_input: Callable[[str, str], bool] = lambda conversation_id, user_id: False  # the person has text waiting
+    last_turn_end: Callable[[str], datetime | None] = lambda conversation_id: None
+    live_turn_row: Callable[[str], Mapping[str, Any] | None] = lambda conversation_id: None
+    idleness: Callable[[Mapping[str, Any]], Idleness | None] = lambda turn: None
+    nudge: Callable[[str, str, str, str], None] = lambda user_id, conversation_id, text, key: None  # into the live turn's queue
+    idle_minutes: Callable[[], int] = lambda: 10
+    discord: Callable[[str, str], None] = lambda user_id, text: None  # a copy of the notice for Discord, when the person wants it
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,6 +490,15 @@ def _effort_of(turn: Mapping[str, Any] | None) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _parse_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return _aware(value)
+    try:
+        return _aware(datetime.fromisoformat(str(value))) if value else None
+    except ValueError:
+        return None
+
+
 def _clock(moment: datetime) -> str:
     """A local ``dd/mm HH:MM`` for a notice (the person's machine is where Orin runs)."""
     return moment.astimezone().strftime("%d/%m %H:%M")
@@ -457,11 +561,16 @@ class GoalController:
         except Exception:  # noqa: BLE001 - an event is advice, never a reason to lose the goal's state
             logger.exception("could not record %s", getattr(event.type, "value", event.type))
 
-    def _notify(self, turn: Mapping[str, Any] | None, user_id: str, key: str, **params: Any) -> None:
-        """Tell the person (activity center and push) that the goal needs their eyes; never raises."""
+    def _notify(self, turn: Mapping[str, Any] | None, user_id: str, key: str, *, discord: bool = False, **params: Any) -> None:
+        """Tell the person (activity center and push, and Discord when asked) that the goal needs their eyes; never raises."""
         prefs = self._user_language_prefs(user_id)
         text = translate(key, locale=prefs.ui_locale, **{name: str(value)[:160] for name, value in params.items()})
         self._emit(turn, pipeline_events.goal_notification(message=text))
+        if discord:
+            try:
+                self.deps.discord(user_id, text)
+            except Exception:  # noqa: BLE001 - Discord is a copy of the notice, never a reason to lose the goal's state
+                logger.debug("could not send the goal notice to Discord", exc_info=True)
 
     def _write_step(
         self, run_id: str, step_id: str, key: str, *, state: str, output: Mapping[str, Any], input_tokens: int = 0,
@@ -788,7 +897,7 @@ class GoalController:
             at=_clock(due), locale=self._user_language_prefs(run.user_id).ui_locale,
         ))
         if first_quota:
-            self._notify(turn, run.user_id, "goal.notify.quota_wait", at=_clock(due), objective=view.objective)
+            self._notify(turn, run.user_id, "goal.notify.quota_wait", discord=True, at=_clock(due), objective=view.objective)
         return "quota_wait" if kind == "quota" else "retry_scheduled"
 
     def _quota_reset(self, turn: Mapping[str, Any] | None) -> datetime | None:
@@ -866,7 +975,7 @@ class GoalController:
         view = self._view(run)
         self._runs.set_run_state(run.run_id, "interrupted", stop_reason=reason)
         self._emit(turn, self._finished_event(self._view(run)))
-        self._notify(turn, run.user_id, notify_key, objective=view.objective, **params)
+        self._notify(turn, run.user_id, notify_key, discord=True, objective=view.objective, **params)
         return reason
 
     def _stop(self, view: _View, turn: Mapping[str, Any] | None, state: str, reason: str) -> str:
@@ -882,7 +991,7 @@ class GoalController:
                     logger.warning("could not pause schedules linked to goal %s", view.run.run_id, exc_info=True)
         self._emit(turn, self._finished_event(self._view(view.run)))
         if reason in {"done", "blocked", "budget"}:
-            self._notify(turn, view.run.user_id, f"goal.notify.{reason}", objective=view.objective)
+            self._notify(turn, view.run.user_id, f"goal.notify.{reason}", discord=reason != "done", objective=view.objective)
         return reason
 
     def _finished_event(self, view: _View) -> PipelineEvent:
@@ -907,6 +1016,104 @@ class GoalController:
             idle_nudges=len(view.nudges),
         )
 
+    # ------------------------------------------------------------------ the tick: self-heal and the idle watch
+    def heal(self) -> list[str]:
+        """One pass of the worker's recovery tick over every running goal; never raises (a bad goal does not stop the others).
+
+        * a scheduled retry that is due is sent;
+        * a goal with no live turn, no scheduled retry and no text of the person waiting for ``HEAL_GRACE`` is picked up
+          again (a lost turn, a restart of Orin, a hook that never ran);
+        * a goal whose live turn has been silent for ``goal.idleNudgeMinutes`` is nudged and the person is told.
+        """
+        actions: list[str] = []
+        try:
+            runs = self._runs.list_running(GOAL_PIPELINE_ID)
+        except Exception:  # noqa: BLE001 - the tick must never break the worker's loop
+            logger.exception("could not list the running goals")
+            return actions
+        for run in runs:
+            try:
+                action = self._heal_one(run)
+            except Exception:  # noqa: BLE001
+                logger.exception("goal %s: the tick failed", run.run_id)
+                continue
+            if action:
+                actions.append(f"{run.run_id}:{action}")
+        return actions
+
+    def _heal_one(self, run: RunRecord) -> str | None:
+        now = self.deps.now()
+        conversation_id = run.conversation_id
+        live = self.deps.live_turn_row(conversation_id)
+        if live is not None:
+            return self._watch_idle(run, live, now)
+        if self.deps.live_turn(conversation_id) or self.deps.queued_input(conversation_id, run.user_id):
+            return None  # a turn is waiting its turn, or the person has text waiting: they go first
+        view = self._view(run)
+        last_turn = self.deps.load_turn(run.turn_id) if run.turn_id else None
+        retry = view.pending_retry
+        if retry is not None:
+            due = _parse_time(retry.get("next_attempt_at"))
+            if due is not None and now < due:
+                return None
+            note = "retry" if retry.get("kind") != "quota" else None
+            key = f"goal:{run.run_id}:h{int(now.timestamp())}"
+            sent = self._send_continuation(
+                run, view, last_turn, note=note, key=key, effort=_effort_of(last_turn), user_id=run.user_id,
+                conversation_id=conversation_id, error_code=str(retry.get("error_code") or ""),
+            )
+            return "retry_sent" if sent == "continued" else sent
+        ended = self.deps.last_turn_end(conversation_id) or view.run.started_at
+        if now - ended < HEAL_GRACE or now - view.run.started_at < HEAL_GRACE:
+            return None
+        key = f"goal:{run.run_id}:h{int(now.timestamp())}"
+        sent = self._send_continuation(
+            run, view, last_turn, note="recovered", key=key, effort=_effort_of(last_turn), user_id=run.user_id,
+            conversation_id=conversation_id,
+        )
+        if sent == "continued":
+            self._notify(last_turn, run.user_id, "goal.notify.recovered", discord=True, objective=view.objective)
+            return "recovered"
+        return sent
+
+    def _watch_idle(self, run: RunRecord, live: Mapping[str, Any], now: datetime) -> str | None:
+        """A live turn of a running goal that has done nothing for N minutes gets a nudge, and the person is told."""
+        if live.get("turn_kind") in SKIPPED_TURN_KINDS:
+            return None
+        idle = self.deps.idleness(live)
+        if idle is None or idle.tool_in_flight or idle.input_pending or idle.subagent_running:
+            return None
+        minutes = max(2, int(self.deps.idle_minutes()))
+        window = timedelta(minutes=minutes)
+        if now - idle.last_activity < window:
+            return None
+        view = self._view(run)
+        last = _out(view.nudges[-1]) if view.nudges else {}
+        last_at = _parse_time(last.get("at"))
+        if last_at is not None and now - last_at < window:
+            return None  # at most one nudge per window
+        streak = int(last.get("streak") or 0) if last_at is not None and idle.last_activity <= last_at else 0
+        user_id = str(live.get("user_id") or run.user_id)
+        quiet = int((now - idle.last_activity).total_seconds() // 60)
+        prefs = self._user_language_prefs(user_id)
+        if streak >= MAX_NUDGES_IN_A_ROW:
+            self._write_step(
+                run.run_id, STEP_NUDGE, f"{run.run_id}:nudge:{len(view.nudges) + 1}", state="succeeded",
+                output={"turn_id": str(live["turn_id"]), "at": now.isoformat(), "streak": streak, "minutes": quiet, "injected": False},
+            )
+            self._notify(live, user_id, "goal.notify.idle_stuck", discord=True, nudges=streak, minutes=quiet, objective=view.objective)
+            return "idle_notified"
+        locale, language = self._voice(user_id, live)
+        text = nudge_message(locale=locale, minutes=quiet, language=language)
+        self.deps.nudge(user_id, run.conversation_id, text, f"goal-nudge:{run.run_id}:{len(view.nudges) + 1}")
+        self._write_step(
+            run.run_id, STEP_NUDGE, f"{run.run_id}:nudge:{len(view.nudges) + 1}", state="succeeded",
+            output={"turn_id": str(live["turn_id"]), "at": now.isoformat(), "streak": streak + 1, "minutes": quiet, "injected": True},
+        )
+        self._emit(live, pipeline_events.goal_idle_nudged(run_id=run.run_id, minutes=quiet, nudges=streak + 1, locale=prefs.ui_locale))
+        self._notify(live, user_id, "goal.notify.idle_nudge", discord=True, minutes=quiet, objective=view.objective)
+        return "nudged"
+
     # ------------------------------------------------------------------------------------------ factory
     @classmethod
     def from_store(
@@ -916,7 +1123,7 @@ class GoalController:
 
         ``context`` and ``user_id`` are accepted for the callers that still pass them: no model call is made here anymore.
         """
-        from agentos.settings.keys_pipelines import DEFAULT_GOAL_MAX_TOKENS
+        from agentos.settings.keys_pipelines import DEFAULT_GOAL_IDLE_NUDGE_MINUTES, DEFAULT_GOAL_MAX_TOKENS
 
         evidence = StoreGoalEvidence(store)
 
@@ -937,10 +1144,30 @@ class GoalController:
             )
             return status.resets_at
 
+        def nudge(uid: str, conversation_id: str, text: str, key: str) -> None:
+            store.enqueue_input(user_id=uid, conversation_id=conversation_id, content=text, idempotency_key=key, origin="goal")
+
+        def idle_minutes() -> int:
+            try:
+                from agentos.settings.loader import load_effective_settings
+                from agentos.settings.registry import resolve
+
+                value = resolve(load_effective_settings(None), "goal.idleNudgeMinutes").value
+                return max(2, int(value))
+            except Exception:  # noqa: BLE001 - the default is 10 minutes
+                return DEFAULT_GOAL_IDLE_NUDGE_MINUTES
+
+        def discord(uid: str, text: str) -> None:
+            from agentos.discord.notify_user import send_discord_notice
+
+            send_discord_notice(store._engine, uid, text)
+
         return cls(GoalDeps(
             runs=PipelineStore(store._engine), evidence=evidence, send=send, emit=emit,
             default_max_tokens=DEFAULT_GOAL_MAX_TOKENS, live_turn=evidence.live_turn, load_turn=evidence.turn_row,
-            quota_reset=quota_reset,
+            quota_reset=quota_reset, queued_input=evidence.queued_input, last_turn_end=evidence.last_turn_end,
+            live_turn_row=evidence.live_turn_row, idleness=evidence.idleness, nudge=nudge, idle_minutes=idle_minutes,
+            discord=discord,
         ))
 
 
@@ -978,6 +1205,7 @@ __all__ = [
     "GoalEvidence",
     "GoalStart",
     "GoalStatus",
+    "Idleness",
     "StoreGoalEvidence",
     "TurnEvidence",
     "after_turn_handler",

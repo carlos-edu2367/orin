@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from agentos.agentic.usage_budget import BudgetLimits, default_subagent_budget
-from agentos.settings.keys_pipelines import DEFAULT_GOAL_MAX_TOKENS
+from agentos.settings.keys_pipelines import DEFAULT_GOAL_IDLE_NUDGE_MINUTES, DEFAULT_GOAL_MAX_TOKENS
 
 from . import schema_v1 as sv
 from .model import Budget, PipelineDefinition
@@ -62,6 +62,7 @@ class PipelineSettings:
     subagent_max_tokens: int | None = None
     subagent_max_cost_usd: float | None = None
     goal_default_max_tokens: int | None = DEFAULT_GOAL_MAX_TOKENS
+    goal_idle_nudge_minutes: int = DEFAULT_GOAL_IDLE_NUDGE_MINUTES
 
     @classmethod
     def from_effective(cls, effective: object | None) -> PipelineSettings:
@@ -72,6 +73,7 @@ class PipelineSettings:
             subagent_max_tokens=_positive_int(_read(effective, "orchestration.budget.subagent.maxTokens", None)),
             subagent_max_cost_usd=_positive_float(_read(effective, "orchestration.budget.subagent.maxCostUsd", None)),
             goal_default_max_tokens=goal,
+            goal_idle_nudge_minutes=max(2, _positive_int(_read(effective, "goal.idleNudgeMinutes", None)) or DEFAULT_GOAL_IDLE_NUDGE_MINUTES),
         )
 
 

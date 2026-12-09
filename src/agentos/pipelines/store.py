@@ -250,6 +250,17 @@ class PipelineStore:
         with self._engine.connect() as connection:
             return [_run_from_row(row) for row in connection.execute(statement).mappings()]
 
+    def list_running(self, pipeline_id: str, *, limit: int = 500) -> list[RunRecord]:
+        """Every ``running`` run of ``pipeline_id`` (all conversations), oldest first: what the worker's tick looks after."""
+        statement = (
+            select(pipeline_runs)
+            .where(and_(pipeline_runs.c.pipeline_id == pipeline_id, pipeline_runs.c.state == "running"))
+            .order_by(pipeline_runs.c.started_at.asc(), pipeline_runs.c.run_id.asc())
+            .limit(max(1, int(limit)))
+        )
+        with self._engine.connect() as connection:
+            return [_run_from_row(row) for row in connection.execute(statement).mappings()]
+
     def set_run_state(
         self,
         run_id: str,

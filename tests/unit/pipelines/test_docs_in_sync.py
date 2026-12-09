@@ -57,7 +57,7 @@ def test_every_error_and_warning_code_is_documented_and_nothing_else() -> None:
 def test_every_pipeline_setting_is_documented() -> None:
     rows = _rows(_section("settings"))
     assert set(rows) == {key.path for key in PIPELINE_KEYS}
-    assert len(rows) == 5
+    assert len(rows) == 6
 
 
 def test_builtin_pipelines_are_documented() -> None:

@@ -696,60 +696,12 @@ class ChatWorker:
         notify_kind: str,
     ) -> bool:
         """Optionally push schedule failure/auto-pause notifications to Discord via REST (cross-process, non-blocking)."""
-        try:
-            from agentos.settings.loader import load_effective_settings
+        from agentos.discord.notify_user import send_discord_notice
 
-            effective = load_effective_settings(None)
-            data = getattr(effective, "data", effective)
-            sched_cfg = data.get("schedules") if isinstance(data, Mapping) else None
-            enabled = bool(sched_cfg.get("notifyDiscordOnFailure", False)) if isinstance(sched_cfg, Mapping) else False
-        except Exception:
-            enabled = False
-        if not enabled:
-            return False
-
-        engine = getattr(self.store, "_engine", None)
-        if engine is None:
-            return False
-
-        try:
-            import asyncio
-            from agentos.discord.rest_client import DiscordRestClient
-            from agentos.discord.store import PostgresDiscordStore
-            from agentos.persistence.provider_secrets import ProviderSecretCipher
-
-            cipher = ProviderSecretCipher.from_environment(required=True)
-            discord_store = PostgresDiscordStore(engine, cipher)
-            config = discord_store.get_config(user_id)
-            token = discord_store.get_decrypted_bot_token(user_id)
-            if not config or not config.enabled or not token:
-                return False
-
-            message = f"**{title}**\n{summary}"
-
-            async def _dispatch() -> bool:
-                async with DiscordRestClient(token) as rest:
-                    channel_id = str(getattr(config, "default_notify_channel_id", "") or "").strip()
-                    if not channel_id:
-                        allowed = tuple(getattr(config, "allowed_discord_user_ids", ()) or ())
-                        if not allowed:
-                            return False
-                        dm = await rest.open_dm(str(allowed[0]))
-                        channel_id = str(dm.get("id") or "").strip() if isinstance(dm, Mapping) else ""
-                        if not channel_id:
-                            return False
-                    await rest.send_message(channel_id, content=message)
-                    return True
-
-            return bool(asyncio.run(asyncio.wait_for(_dispatch(), timeout=5.0)))
-        except Exception as exc:  # noqa: BLE001 - never block or fail the chat worker on network errors
-            _LOGGER.warning(
-                "discord failure notification skipped for schedule %s (%s): %s",
-                schedule_id,
-                notify_kind,
-                exc,
-            )
-            return False
+        sent = send_discord_notice(getattr(self.store, "_engine", None), user_id, f"**{title}**\n{summary}")
+        if not sent:
+            _LOGGER.debug("discord failure notification not sent for schedule %s (%s)", schedule_id, notify_kind)
+        return sent
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()

@@ -268,6 +268,22 @@ def auto_resume_interrupted_agents(
     return resumed
 
 
+def heal_goals(store: Any) -> list[str]:
+    """The /goal tick of every recovery pass (it does not wait for the boot sweep): due retries, lost turns, idle agents. Never raises."""
+    if getattr(store, "_engine", None) is None:
+        return []
+    try:
+        from agentos.pipelines.goal import GoalController
+
+        actions = GoalController.from_store(store).heal()
+        if actions:
+            _LOGGER.info("goal tick: %s", ", ".join(actions))
+        return actions
+    except Exception:
+        _LOGGER.warning("the goal tick failed", exc_info=True)
+        return []
+
+
 def recover_once(store, *, has_in_flight: bool = False, worker: Any = None) -> tuple[str, ...]:
     """Requeue turns after a worker crash and fail turns no worker can claim."""
     global _ORPHANS_SWEPT
@@ -306,6 +322,7 @@ def recover_once(store, *, has_in_flight: bool = False, worker: Any = None) -> t
                 interrupt_orphaned_pipeline_runs(engine)
             except Exception:
                 _LOGGER.warning("could not interrupt orphaned pipeline runs", exc_info=True)
+    heal_goals(store)
     recovered = () if has_in_flight else ChatWorker(store).watchdog(maximum_age=UNCLAIMED_AFTER)
     stale = ChatWorker(store).recover_stale(maximum_age=STALE_AFTER)
     if recovered or stale:

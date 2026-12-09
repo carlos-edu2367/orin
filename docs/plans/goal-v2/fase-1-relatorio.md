@@ -39,3 +39,15 @@ Worktree `orin-goal-fase1`, branch `fix/goal-fase1`, base `82c3a567`. Atualizado
 - API: `GoalStatus` perde `max_turns`/`last_evaluation`/`evaluator_model` e ganha `next_attempt`, `last_update`, `idle_nudges`. Eventos novos `goal.retry_scheduled`, `goal.idle_nudged`; `goal.evaluated` saiu dos construtores (o valor do enum fica para linhas antigas).
 - Também: `open_run`/`bind_first_turn`/`discard` no controlador (usados na etapa 6 para criar o goal junto da conversa).
 - Testes: `test_goal_controller.py` reescrito (51), `test_goal_errors_and_directive.py`, ajustes em `test_runtime_no_hardcoded_ptbr.py`, `test_pipeline_events.py`, `test_schedule_guardrails_and_goal_bridge.py`.
+
+## Etapa 5: tique de autocura e vigia de ociosidade (G8, D4, 5.10)
+
+- `GoalController.heal()` roda em toda passada de `workers/publisher.py:recover_once` via `heal_goals(store)` (fora do bloco `_ORPHANS_SWEPT`; nunca levanta). Para cada goal `running` (`PipelineStore.list_running`):
+  - retomada agendada vencida -> envia a continuação (step `retomada_enviada`);
+  - sem turno vivo, sem retomada agendada e sem fila da pessoa há mais de 60 s (`HEAL_GRACE`) -> envia continuação (`recovered`), o que cobre o G8 e o reinício do Orin;
+  - vigia: turno vivo do goal sem evento de atividade há `goal.idleNudgeMinutes` (nova chave USER_ONLY, padrão 10, mínimo 2), sem ferramenta em voo (`tool.requested/started` > `tool.finished`), sem aprovação/pergunta pendente e sem subagente `running/queued` -> injeta direcionamento pela fila de mensagens (`enqueue_input`, origem `goal`, idempotente por run+número), grava step `cutucada`, emite `goal.idle_nudged` e notifica (Central de Atividade, push; Discord). No máximo uma por janela; depois de 3 seguidas sem atividade só notifica.
+- Atividade = eventos `assistant.*`, `agent.*`, `tool.*`, `filesystem.*`, `terminal.*` etc. (os do próprio goal e `notification.pushed` não contam). O piso é o `started_at` do turno.
+- Discord: `discord/notify_user.py` (`send_discord_notice`) extraído de `workers/chat.py`; só envia com `schedules.notifyDiscordOnFailure` ligado (não há chave própria do goal).
+- Correção no teste de ociosidade: ele reivindicava o turno agora e inseria eventos de 30 min atrás; o piso `started_at` (correto) escondia esses eventos. O teste passou a iniciar o turno 40 min antes.
+- Docs: tabela de settings de `docs/PIPELINES.md` com `goal.idleNudgeMinutes` e `goal.defaultMaxTokens` sem teto (`test_docs_in_sync` agora espera 6 chaves).
+- Testes: `tests/unit/pipelines/test_goal_heal.py` (17). Rodados: `tests/unit/pipelines tests/unit/settings tests/unit/workers tests/unit/discord tests/unit/agentic/test_text_sanitize_contract.py` = 1252 passed, 5 skipped, 1 xfailed; `test_packaging_hidden_imports.py`, `test_text_sanitize_contract.py`, `test_internal_messages.py` = 20 passed; ruff baseline OK (1556 <= 1569).

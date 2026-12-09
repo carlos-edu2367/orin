@@ -436,7 +436,7 @@ Chama a API local com o token da instalação (o mesmo caminho do `orin code`). 
 
 ## Configurações
 
-As cinco chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e aparecem em Configurações. A interface grava na camada do usuário.
+As seis chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e aparecem em Configurações. A interface grava na camada do usuário.
 
 <!-- settings -->
 | Chave | Padrão | Camada | Efeito |
@@ -445,7 +445,8 @@ As cinco chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e
 | `pipelines.agentMayStart` | `false` | só usuário | Publica a ferramenta `RunPipeline`. |
 | `orchestration.budget.subagent.maxTokens` | sem teto | usuário; o projeto só reduz | Teto de tokens por subagente, também sobre o orçamento pedido pelo agente. |
 | `orchestration.budget.subagent.maxCostUsd` | sem teto | usuário; o projeto só reduz | Teto de custo (US$) por subagente; só conta custo conhecido. |
-| `goal.defaultMaxTokens` | `300000` | só usuário | Teto de tokens do `/goal` quando não há `--max-tokens`. |
+| `goal.defaultMaxTokens` | sem teto | só usuário | Teto de tokens do `/goal` quando não há `--max-tokens`; vazio = sem teto, mínimo 1.000, sem máximo. |
+| `goal.idleNudgeMinutes` | `10` | só usuário | Minutos sem atividade num turno de `/goal` até o vigia cutucar o agente e avisar você (mínimo 2). |
 <!-- /settings -->
 
 ## Eventos

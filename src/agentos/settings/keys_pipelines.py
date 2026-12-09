@@ -7,6 +7,7 @@ from .registry import Scope, SettingKey, register
 # ``None`` = no ceiling: a /goal runs until the agent proves the objective or the person stops it. A budget only
 # exists when the person asks for one (``goal.defaultMaxTokens`` or ``--max-tokens`` on the command).
 DEFAULT_GOAL_MAX_TOKENS: int | None = None
+DEFAULT_GOAL_IDLE_NUDGE_MINUTES = 10
 
 PIPELINE_KEYS: tuple[SettingKey, ...] = (
     SettingKey(
@@ -60,9 +61,22 @@ PIPELINE_KEYS: tuple[SettingKey, ...] = (
         ),
         minimum=1,
     ),
+    SettingKey(
+        path="goal.idleNudgeMinutes",
+        type="number",
+        default=DEFAULT_GOAL_IDLE_NUDGE_MINUTES,
+        scope=Scope.USER_ONLY,
+        group="goal",
+        label="Cutucada de ociosidade do /goal (min)",
+        description=(
+            "Se o agente de um /goal ficar tanto tempo sem nenhuma ação (sem ferramenta em andamento, aprovação, pergunta ou "
+            "subagente), o Orin o cutuca para voltar ao trabalho e avisa você. Mínimo 2."
+        ),
+        minimum=2,
+    ),
 )
 
 for _key in PIPELINE_KEYS:
     register(_key)
 
-__all__ = ["DEFAULT_GOAL_MAX_TOKENS", "PIPELINE_KEYS"]
+__all__ = ["DEFAULT_GOAL_IDLE_NUDGE_MINUTES", "DEFAULT_GOAL_MAX_TOKENS", "PIPELINE_KEYS"]
