@@ -463,4 +463,61 @@ def production_actions(command: str, tool: str, *, cwd: Path | None = None, _dep
     return actions
 
 
-__all__ = ["KIND_LABELS", "ProductionAction", "production_actions", "sql_is_read_only", "strip_heredocs"]
+_POWER_PROGRAMS = frozenset({"shutdown", "reboot", "halt", "poweroff"})
+_POWER_VERBS = frozenset({"reboot", "poweroff", "halt", "kexec", "suspend", "hibernate"})
+_SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "time"})
+_POWER_WORD = re.compile(r"\b(?:shutdown|reboot|halt|poweroff)\b", re.IGNORECASE)
+
+
+def _is_power_command(words: list[str]) -> bool:
+    words = list(words)
+    while words:
+        # Drop what only opens a command: a keyword (then, do, !), or the brackets of a subshell or group.
+        opened = words[0].lstrip("({")
+        if opened == "" or words[0].lower() in _SHELL_KEYWORDS:
+            words.pop(0)
+            continue
+        words[0] = opened
+        break
+    words = _unwrap(words)
+    if not words:
+        return False
+    program = _program(words[0])
+    if program in _POWER_PROGRAMS:
+        return True
+    if program in {"systemctl", "loginctl"}:
+        return any(arg.lower() in _POWER_VERBS for arg in words[1:] if not arg.startswith("-"))
+    return False
+
+
+def host_power_command(command: str, *, _depth: int = 0) -> bool:
+    """True when ``command`` runs a program that powers the host off or restarts it.
+
+    The program counts only as a command: the first word of a simple command (behind ``sudo``, ``env``, ``nohup`` and
+    the like, after ``;``, ``&&``, ``||``, ``|`` or ``then``), or the command a nested shell (``bash -c``), ``eval`` or a
+    substitution runs. The same word inside a string (``git commit -m "reboot"``, ``echo shutdown``, ``grep -r
+    reboot``) is data and never counts. A command the analysis cannot read, or nested deeper than it follows, is
+    judged by the word alone (fail closed), so an obscure form is never let through.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if _depth > _MAX_DEPTH:
+        return bool(_POWER_WORD.search(command))
+    dialect = default_shell()
+    word_dialect = "posix" if dialect == "posix" else "other"
+    command = strip_heredocs(command)
+    analysis = analyze_for(command, dialect)
+    if not analysis.subcommands:
+        return bool(_POWER_WORD.search(command))
+    nested: list[str] = []
+    for segment in analysis.subcommands:
+        words = _words(segment, word_dialect)
+        # A Windows path (C:\Windows\System32\shutdown.exe) loses its backslashes under POSIX word splitting: read it both ways.
+        if _is_power_command(words) or _is_power_command(_words(segment, "other")):
+            return True
+        nested.extend(_inner_commands(words))
+    nested.extend(_substitutions(command))
+    return any(host_power_command(inner, _depth=_depth + 1) for inner in nested)
+
+
+__all__ = ["KIND_LABELS", "ProductionAction", "host_power_command", "production_actions", "sql_is_read_only", "strip_heredocs"]

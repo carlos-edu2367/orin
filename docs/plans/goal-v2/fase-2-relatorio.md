@@ -89,3 +89,15 @@ Todas leem `toolset.person_authority`, gravam `permission.authority_action` (ró
   (`test_full_autonomy_host_folders`, `test_claude_code_plan_and_permissions`).
 - Testes: `test_code_prompt.py` +8 (prompt estável só muda em autonomia total, texto da seção, mode+autoridade juntos, contexto do turno, sessão pessoa x Pulse,
   chave do snapshot, subagente, módulo legado ausente).
+
+## Etapa 6: falso positivo do bloqueio duro (P7) (concluída)
+
+- `agentic/tools/_shared.py`: a palavra solta saiu do `_BLOCKED_COMMAND`; `is_blocked_host_command(command)` = o regex (todo o resto, intacto) + `host_power_command`.
+  `bash.py` passa a chamar essa função.
+- `shell/production.py::host_power_command`: lê cada comando simples (mesmo analisador do guarda de produção) e só bloqueia o programa
+  `shutdown|reboot|halt|poweroff` quando ele é o COMANDO: início de segmento, depois de `;`, `&&`, `||`, `|`, quebra de linha, `then`/`do`, atrás de `sudo`/`env`/`nohup`/`time`/`xargs`,
+  como caminho (`/sbin/shutdown`, `C:\...\shutdown.exe`), dentro de `bash -c`/`cmd /c`/`pwsh -Command`/`eval`/`$(...)`/crases (3 níveis), e `systemctl|loginctl poweroff|reboot|halt`.
+  Comando que a análise não lê, ou aninhado além de 3 níveis, é julgado pela palavra (falha fechada). Heredoc é dado.
+- Mudança consciente: `ssh host <power-word>` deixa de ser bloqueado (a palavra não é o comando local; reinicia outra máquina).
+- Testes: `tests/unit/agentic/tools/test_host_power_commands.py` (60): 30 formas bloqueadas, 18 textos que passam (mensagem de commit, grep, echo, heredoc,
+  `bash -c 'git commit -m "..."'`), os demais bloqueios duros inalterados, falha fechada e o caminho `run_command` (com `subprocess.Popen` trocado, nada roda).

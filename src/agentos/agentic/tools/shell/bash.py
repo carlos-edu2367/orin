@@ -30,7 +30,7 @@ from agentos.agentic.tools._shared import (
     MAX_COMMAND_OUTPUT_CHARS,
     MAX_COMMAND_TIMEOUT_SECONDS,
     MAX_TRACKED_PROCESSES,
-    _BLOCKED_COMMAND,
+    is_blocked_host_command,
     _DEV_SERVER_CMD_RE,
     _PROCESS_LOG_DIR,
     _PROCESS_MANIFEST_PATH,
@@ -406,7 +406,7 @@ class BashTools:
             raise AgentToolError(
                 command_too_long_message(len(command), public_names=getattr(self, "name_translator", None) is not None)
             )
-        if _BLOCKED_COMMAND.search(command):
+        if is_blocked_host_command(command):
             raise AgentToolError("This command is blocked because it would affect the host system.")
         clean_description = str(description or "").strip()[:240]
         timeout = DEFAULT_COMMAND_TIMEOUT_SECONDS if timeout_seconds is None else int(timeout_seconds)

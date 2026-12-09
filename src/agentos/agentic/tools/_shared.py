@@ -165,7 +165,6 @@ _BLOCKED_COMMAND = re.compile(
     r"(?ix)"
     r"(\brm\s+(-[a-z]*\s+)*-[a-z]*[rf][a-z]*\s+/(\s|$))"        # rm -rf /
     r"|(\b(mkfs|fdisk|diskpart)\b|(?<!-)\bformat(?:\.com|\.exe)?\s+[a-zA-Z]:)"
-    r"|(\b(shutdown|reboot|halt|poweroff)\b)"
     r"|(\bdel\b.*\s/[sq]\b.*[a-z]:\\)"                            # del /s /q C:\
     r"|(\brd\b\s+/s\b)"
     r"|(:\(\)\s*\{.*\};\s*:)"                                     # fork bomb
@@ -175,6 +174,22 @@ _BLOCKED_COMMAND = re.compile(
     r"|(\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]{0,10000}\|\s*(iex|invoke-expression)\b)"  # download and run
     r"|(\b(iex|invoke-expression)\s*\(\s*(iwr|irm|invoke-webrequest|invoke-restmethod)\b)"
 )
+
+def is_blocked_host_command(command: str) -> bool:
+    """True when ``command`` would damage or power off the host: ``_BLOCKED_COMMAND``, or a power-off/restart *command*.
+
+    ``shutdown``, ``reboot``, ``halt`` and ``poweroff`` only count as a command (see ``host_power_command``), never as a
+    word inside a string such as a commit message. If that analysis fails, the word alone blocks (fail closed).
+    """
+    if _BLOCKED_COMMAND.search(command):
+        return True
+    try:
+        from agentos.agentic.tools.shell.production import host_power_command
+
+        return host_power_command(command)
+    except Exception:  # noqa: BLE001 - an analysis that cannot run must not open a host-damaging command
+        return bool(re.search(r"\b(?:shutdown|reboot|halt|poweroff)\b", command, re.IGNORECASE))
+
 
 _VERIFICATION_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:(?:uv|poetry|pipenv|pdm)\s+run\s+)?(?:pytest|py\.test|(?:[\"']?[^\s;&|]*[/\\])?python(?:\d*(?:\.\d+)?)?(?:\.exe)?[\"']?\s+-m\s+(?:pytest|unittest|ruff|mypy|flake8|py_compile)|"
