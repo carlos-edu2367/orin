@@ -127,7 +127,9 @@ O que mudou (`code_mode/workspace_files.py`, novo; `mentions.list_workspace_file
   `os.scandir` podado (`DENIED_SEGMENTS` e `.gitignore` da raiz cortam diretórios inteiros; links nunca são seguidos).
 - O índice só guarda caminhos candidatos (até 20.000, antes 2.000). O que decide o que aparece continua sendo aplicado por consulta, só
   nos candidatos ranqueados: `PathIgnorePolicy`, `.git/` e `.orin/`, existência em disco (arquivo rastreado apagado não aparece) e
-  confinamento (um link cujo destino sai da raiz é descartado por `resolve_contained`).
+  confinamento (um link cujo destino sai da raiz é descartado por `resolve_contained`). **Corrigido na rodada 1 do red team:**
+  na versão desta etapa só o último componente era checado com `is_symlink()`, o que deixava passar junction do Windows e
+  link em diretório intermediário; agora todo candidato é resolvido (ver "Rodada 1 do red team").
 - Ordem e ranking preservados: consulta vazia segue a ordem do `os.walk` (arquivos do diretório antes dos subdiretórios);
   com consulta vale exato, prefixo do nome, prefixo do caminho, resto, por tamanho e depois alfabético. Limite de resultados (1 a 100)
   igual.
@@ -200,14 +202,18 @@ na primeira chamada, mas porque esperam a CLI responder, sem nenhuma consulta ao
        por `(user_id, conversation_id)`, no máximo 64 conversas.
      - A cada chamada ele é validado por `count(*)` e `max(id)` pelo índice, em cerca de 2 ms. As linhas novas entram a
        partir de `id > max` anterior. Qualquer outra mudança (linha apagada, conversa apagada) força recálculo completo.
+       **Corrigido na rodada 1 do red team:** `count`/`max` não pegavam rowid reaproveitado; a assinatura agora inclui
+       `sum(id)` e o `event_id` da linha do `max(id)`.
      - O filtro de dono (`owner_eq`) vale em toda agregação.
    - **Resultado.** No polling, a conversa maior caiu de cerca de 700 ms para 24–37 ms. A primeira abertura do painel em cada
      processo ainda paga o parse uma vez (cerca de 400 ms nessa conversa; mediana de 66 ms).
 2. **`/providers/{claude-cli,google-antigravity}/status`** (`src/agentos/api/gateway.py`):
    - **Causa.** O custo não estava no banco. A cada render das telas de configuração ou onboarding, as rotas abriam
      `claude auth status` e `agy --version`, cerca de 350 ms e 225 ms de criação de processo no Windows.
-   - **Versão.** A versão agora fica em cache pela identidade do binário (caminho, `mtime` e tamanho), então atualizar a CLI
-     invalida o cache. Falha de sondagem não entra no cache.
+   - **Versão.** Na entrega da etapa 6 isso só valia para o Antigravity: a versão do Claude continuava no `_VERSION_CACHE`
+     de `claude_cli/command.py`, por caminho, e uma CLI atualizada no lugar mostrava a versão velha até reiniciar (já era
+     assim na base). **Corrigido na rodada 1 do red team:** o `_VERSION_CACHE` do Claude agora usa a identidade do binário
+     (caminho, `mtime` e tamanho), o que vale também para adapter, provider e worker. Falha de sondagem não entra no cache.
    - **Autenticação.** Um resultado positivo de `claude auth status` vale por 15 s. Um resultado negativo nunca fica em cache,
      então o `claude auth login` aparece na hora.
    - **Primeira chamada.** Continua pagando o processo.
@@ -222,8 +228,11 @@ na primeira chamada, mas porque esperam a CLI responder, sem nenhuma consulta ao
      `document.visibilityState === 'hidden'`. Ao voltar a ficar visível, roda uma vez na hora, para não mostrar dado velho.
      - Aplicado em `OverviewPanel.tsx`, `TasksPanel.tsx`, `WorkspaceNavigation.tsx`, `GoalBanner.tsx` e
        `usePipelineRun.ts`.
-     - O fallback de polling do SSE global (`globalEventsClient.ts`) ganhou a mesma guarda.
-     - Uma aba oculta passa de cerca de 120 para 0 requisições por minuto de polling.
+     - O fallback de polling do SSE global (`globalEventsClient.ts`) ganhou a mesma guarda. **Revertido na rodada 1 do
+       red team:** com o app na bandeja a notificação de aprovação pendente depende desse tick; ele volta a rodar oculto e
+       ganhou um tick imediato ao ficar visível.
+     - Uma aba oculta passa de cerca de 120 para 5 requisições por minuto de polling (só o fallback do SSE global, e só
+       quando o SSE não está ativo).
 
 ### Testes da etapa 6
 
@@ -409,3 +418,123 @@ A montagem do índice, um `git ls-files` a cada 5 s de TTL, passou de 150 ms nas
 | Final, melhor de 2 | 3: snapshot 289, `/turns` 217 e `/directories` 208 ms, todas de disco ou serialização |
 | Final, melhor de 3 | **0 de 60**. Pior: `/file-history` 155 ms, `/turns` 149 ms, snapshot 140 ms e `/overview` 36 ms |
 | Antes da etapa 6 | 3: `/overview` 818 ms e status das CLIs 348 e 225 ms |
+
+## Rodada 1 do red team (09/12/2026)
+
+O red team apontou 1 bloqueante e 5 não bloqueantes. Todos foram corrigidos com teste. Scripts de prova em
+`C:/tmp/orin-perf/rt1/`; os de ataque do red team em `C:/tmp/redteam-perf/`. O banco vivo não foi aberto para escrita: as
+medições de paginação usam a cópia `C:/tmp/redteam-perf/copy.db` em `mode=ro` e as de rota a `C:/tmp/orin-perf/orin-copy.db`.
+Nenhuma migração nova; `alembic heads` continua `0086_pulse_muse_experience`.
+
+### 1. Bloqueante: junction do Windows na busca do `@` (`f5143a3b`)
+
+- **Causa.** `_visible` só chamava `resolve_contained` quando o último componente era symlink. `Path.is_symlink()` é `False`
+  para junction e para link em diretório intermediário, e o `git ls-files -o` do Git for Windows atravessa junction.
+- **Correção.** `code_mode/workspace_files.py`, `_visible`: todo candidato passa por `resolve_contained(root / rel, root)` e
+  precisa dar `resolved is not None and resolved.is_file()`. `list_files` resolve a raiz uma vez antes.
+- **Prova** (`rt1/wf_attack_run.py`, cópia do `wf_attack.py` com diretório novo, junction real com `mklink /J`):
+  - antes: `['a.txt', 'new.txt', 'jn/secret.txt', 'jn/sub/deep.txt']`, vazamento de 2 nomes;
+  - depois: `['a.txt', 'new.txt']`, sem vazamento. O walk fora de git devolve só `['b.txt']` nos dois casos.
+- **Testes novos:** junction real pelo git e pelo walk, junction em diretório intermediário com o índice contendo
+  `jn/sub/deep-chat.txt`, e symlink de diretório intermediário (pulado aqui: o Windows não cria symlink sem privilégio).
+- **Custo:** A/B intercalado da montagem do índice no repo do Orin, 10 rodadas (`rt1/ab_index.py`): antes 93 ms de mediana
+  (81–111), depois 104 ms (90–159). A diferença vem do item 2; a resolução por candidato custa no máximo 100 chamadas por
+  consulta.
+
+### 2. Workspace dentro de pasta ignorada por repositório pai (`f5143a3b`)
+
+- **Correção.** `_paths_from_git` roda `git rev-parse --show-toplevel` em paralelo com os dois `ls-files` e só aceita a
+  listagem quando o topo do repositório é a própria raiz (comparação com `resolve()` e `os.path.normcase`). Caso contrário,
+  usa o walk.
+- **Prova:** `parent/.gitignore` com `data/` e workspace `parent/data/ws`. Antes: `[]` (fonte `git`). Depois: `['hello.py']`
+  (fonte `walk`).
+- **Testes novos:** workspace em pasta ignorada pelo pai usa o walk; subdiretório comum de repositório usa o walk e a raiz do
+  repositório continua usando git.
+- **Custo:** um processo git a mais, em paralelo: +11 ms de mediana na montagem (ver item 1).
+
+### 3. Buraco de paginação das atividades antigas (`b9a25ed6`)
+
+- **Causa.** No caminho não inicial, `window = compacted[-limit:]` e o cursor seguinte é o mínimo dos ids da janela,
+  incluindo os `tool.started` absorvidos. Quando as ferramentas rodam em paralelo, os `started` ficam bem antes do primeiro item
+  da janela, e os sobreviventes entre esse `started` e a janela não caíam em nenhuma página.
+- **Por que não usei a correção sugerida.** Fazer o cursor ser o menor `_db_id` próprio da janela faria a página seguinte reler
+  os `tool.started` já absorvidos e mostrá-los como ferramentas ainda rodando.
+- **Correção.** `snapshot_queries._older_page_window` estende a janela para trás até que todo sobrevivente com id maior ou igual
+  ao cursor esteja nela. Isso é um ponto fixo, porque um item novo pode absorver um `started` ainda mais antigo. O cursor
+  continua sendo o mínimo com os absorvidos, então nada é relido. A página pode passar de `limit`: na cópia a maior página
+  foi de 396 itens para `limit=150`.
+- **Prova com `hole4.py`** (conversa `chat_37e4…`, `before=1151588`):
+  - antes: 50 `tool.finished` do intervalo ficavam fora da página;
+  - depois: **0** de 185, numa página de 200 itens.
+- **Prova nas 81 conversas do `base.json` do red team** (`rt1/pages_tally.py` e `rt1/stray_where.py`):
+
+  | Medida | Antes | Depois |
+  |---|---|---|
+  | `tool.finished` inalcançáveis, total (de 88.741) | 11.805 | 7.378 |
+  | … na faixa das páginas antigas | 4.427 | **0** |
+  | … na faixa do snapshot inicial | 7.378 | 7.378 |
+  | `event_id` duplicado entre páginas | 0 | 0 |
+  | `tool.started` devolvido para invocação também devolvida como finished | 98 | 131 |
+
+- **O resto.** Os 7.378 que sobram ficam todos na faixa do snapshot inicial, idênticos antes e depois. Eles vêm da seleção em
+  dois níveis da janela inicial (`_select_two_tier_window`): eventos de subagentes (nível 2) são amostrados por rodízio e os
+  não escolhidos acima do cursor não são devolvidos. Isso é desenho da janela inicial, fora deste item, e precisa de decisão de
+  produto antes de mudar.
+- **Os `tool.started` soltos (98 → 131).** Todos são do mesmo turno e de página diferente do `finished`: a página mais nova
+  trouxe o `finished` mas não alcançou o `started`, que reaparece na página seguinte como ferramenta em andamento. Isso já
+  existia na base. A subida vem do realinhamento das páginas maiores, sem duplicata de `event_id`. Corrigir exigiria buscar o
+  `invocation_id` dentro do JSON fora da faixa da página, e não fiz.
+- **Teste novo:** 30 ferramentas paralelas (todos os `started` antes dos `finished`) paginadas com `limit=10`. Todos os
+  `finished` são alcançáveis, sem duplicata e sem `started` solto. Antes da correção só os 10 últimos apareciam.
+
+### 4. Cache do tally do overview (`864eb8f4`)
+
+- **Por que `sum(id)` sozinho não basta.** O reaproveitamento de rowid devolve o mesmo id, então `count`, `max` e `sum` ficam
+  iguais no cenário do ataque.
+- **Correção.** A assinatura passa a ser `count(*)`, `max(id)` e `sum(id)` pelo índice de cobertura, mais o `event_id` da linha
+  do `max(id)` (uma busca por chave primária). Um id reaproveitado fica sempre acima de toda linha sobrevivente, então cai no
+  `max(id)` da conversa e o `event_id` muda. No caminho incremental, as linhas até o `max` antigo precisam bater com a
+  assinatura guardada antes de somar as novas.
+- **Prova:** `test_attack_tally.py` do red team: `test_rowid_reuse_stale_tally` agora devolve `[('Read', 1), ('Edit', 1)]`
+  (antes `Bash`).
+- **Testes novos:** reaproveitamento exato (o teste confere que o id é o mesmo) e reaproveitamento com linha nova acima.
+- **Limite que continua.** Um `UPDATE` de payload no lugar não é detectado: `test_inplace_update_stale_tally` ainda mostra
+  `failures 0`. Detectar exigiria ler todos os payloads, que é justamente o custo que o cache remove. Nenhum código atualiza
+  `conversation_activity_events`; o `grep` em `src/` não acha `update` nessa tabela, só inserção e remoção.
+- **Custo:** `/overview` na cópia, melhor de 3: pior caso 49 ms, mediana 33 ms, 0 rotas acima de 200 ms. Antes desta rodada:
+  36–53 ms.
+
+### 5. Fallback de polling do SSE global (`a077545e`, ajuste de lint no commit de documentação)
+
+- **Correção.** `globalEventsClient.ts`: o tick do fallback volta a rodar com a janela oculta, porque a notificação nativa de
+  aprovação pendente com o app na bandeja depende dele. Um listener de `visibilitychange` roda `onPollTick` na hora ao ficar
+  visível, só no modo polling. O listener é removido no `stop()`. Com SSE ativo nada muda.
+- **Testes novos** (`frontend/src/features/realtime/__tests__/globalEventsClient.test.ts`, 4 testes): polling continua oculto,
+  tick imediato ao voltar, `stop` remove intervalo e listener, e com SSE ativo voltar a ficar visível não dispara polling.
+
+### 6. Versão do Claude CLI em cache (`d81775e9`)
+
+- **Correção.** `providers/claude_cli/command.py`: o `_VERSION_CACHE` usa a chave (caminho, `mtime_ns`, tamanho). Um caminho
+  sem `stat` mantém a chave por caminho. Vale para todos os chamadores de `claude_cli_version` (status, adapter, provider e
+  worker).
+- **Teste novo:** trocar o binário no lugar (conteúdo e `mtime`) faz a próxima chamada sondar de novo e devolver a versão nova.
+- **Relatório:** corrigido na etapa 6, onde afirmava que a versão do Claude já usava a identidade do binário.
+- **Custo:** `/providers/claude-cli/status` na cópia, melhor de 3: 9 ms; `google-antigravity`: 13 ms.
+
+### Testes da rodada
+
+- `pytest tests/unit/code_mode tests/unit/conversations tests/unit/providers/claude_cli tests/unit/api/test_cli_status_cache.py
+  tests/unit/api/test_codex_cli_status.py tests/unit/api/test_antigravity_cli_status.py
+  tests/integration/api/test_profile_isolation.py -n 6`: **613 passaram, 6 pulados, 0 falhas.**
+- Os pulados aqui incluem os 2 de symlink real, que o Windows sem privilégio não cria. Junction real foi testado.
+- `test_attack_tally.py` do red team: 2 passaram. O segundo só imprime; o `UPDATE` no lugar continua não detectado.
+- Frontend: `typecheck` OK, `eslint src/features/realtime` OK, e vitest de `src/features/realtime`, `src/lib` e
+  `src/components/__tests__`: **121 testes passaram em 13 arquivos.**
+- `check_ruff_baseline.py`: OK, 1557 de no máximo 1569.
+
+### Busca do `@` depois da rodada (repo do Orin, `bench_snapshot.py --skip-snapshots`)
+
+- **Montagem do índice (consulta `main`), 3 execuções:** 253, 190 e 156 ms, com a máquina sob carga das outras frentes.
+- **Consultas seguintes:** 3 a 16 ms.
+- **A/B intercalado:** isola o custo do código em +11 ms de mediana (ver item 1).
+- **Limite:** a montagem do índice continua passando de 150 ms sob carga, como já constava na verificação final.

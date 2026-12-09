@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../../../api/client'
 import { createGlobalEventsClient } from '../globalEventsClient'
 
-let visibility: DocumentVisibilityState = 'visible'
+type Visibility = 'visible' | 'hidden'
 
-function setVisibility(next: DocumentVisibilityState) {
+let visibility: Visibility = 'visible'
+
+function setVisibility(next: Visibility) {
   visibility = next
   document.dispatchEvent(new Event('visibilitychange'))
 }
