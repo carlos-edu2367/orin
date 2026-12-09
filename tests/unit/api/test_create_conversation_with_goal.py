@@ -105,3 +105,30 @@ def test_when_the_conversation_cannot_be_created_the_goal_is_discarded(world, mo
     assert failed.status_code >= 500
     runs = _rows(world.engine, pipeline_runs)
     assert len(runs) == 1 and runs[0]["state"] == "cancelled" and runs[0]["stop_reason"] == "send_failed"
+
+
+def test_a_replayed_request_returns_the_first_goal_and_leaves_no_ghost(world) -> None:  # noqa: ANN001
+    """Red team, round 1: the client retries the POST with the same Idempotency-Key after a network error."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from agentos.pipelines.goal import GoalController
+
+    body = {"selection": SELECTION, "goal": {"objective": "terminar tudo"}}
+    first = world.client.post("/v1/conversations", headers=_headers("same-key"), json=body)
+    again = world.client.post("/v1/conversations", headers=_headers("same-key"), json=body)
+    assert first.status_code == again.status_code == 201
+    assert again.json()["conversation_id"] == first.json()["conversation_id"]
+    assert again.json()["goal"] == first.json()["goal"]
+
+    runs = _rows(world.engine, pipeline_runs)
+    running = [run for run in runs if run["state"] == "running"]
+    assert [run["run_id"] for run in running] == [first.json()["goal"]["run_id"]]
+    assert running[0]["conversation_id"] == first.json()["conversation_id"]
+    assert {(run["state"], run["stop_reason"]) for run in runs if run["state"] != "running"} == {("cancelled", "superseded")}
+
+    with world.engine.begin() as connection:
+        connection.execute(update(pipeline_runs).values(started_at=datetime.now(UTC) - timedelta(minutes=10)))
+    assert GoalController.from_store(world.store).heal() == []  # the first turn is still queued: nothing to heal
+    assert len(_rows(world.engine, conversation_turns)) == 1

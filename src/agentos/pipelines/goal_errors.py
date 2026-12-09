@@ -47,8 +47,18 @@ _FATAL_MARKERS: Final = (
 )
 _QUOTA_MARKERS: Final = ("QUOTA", "RATE_LIMIT", "USAGE_LIMIT", "LIMIT_REACHED", "SUBSCRIPTION_LIMIT", "INSUFFICIENT_CREDITS", "CREDITS_EXHAUSTED")
 _QUOTA_TEXT: Final = re.compile(
-    r"(usage limit|rate limit|rate_limit|limit reached|quota|too many requests|\b429\b|hit your limit|out of credits|"
-    r"limite de uso|limite atingido|cota)",
+    r"(\busage limits?\b|\brate limit|\brate_limit|\blimit reached\b|\bquotas?\b|\btoo many requests\b|\b429\b|\bhit your limit\b|"
+    r"\blimite de uso\b|\blimite atingido\b|\bcotas?\b)",
+    re.IGNORECASE,
+)
+# Text that says retrying cannot help, whatever the code (a CLI reports most of these as a generic failure): the
+# credentials, the account's credit, or the model. The person is told at once instead of after hours of retries.
+_FATAL_TEXT: Final = re.compile(
+    r"(\b401\b|\bunauthori[sz]ed\b|invalid[ _-]?(?:x-)?api[ _-]?key|\bapi[ _-]?key\b[^.\n]{0,40}\b(?:invalid|missing|revoked|expired)\b|"
+    r"authentication[ _]?(?:error|failed)|\b(?:oauth |access |auth )?token\b[^.\n]{0,30}\b(?:has )?expired\b|/login\b|"
+    r"\bnot logged in\b|\blogin required\b|\bcredit balance\b[^.\n]{0,30}\btoo low\b|\binsufficient[ _](?:credits?|funds|balance|quota)\b|"
+    r"\bout of credits\b|\bmodel[ _](?:not[ _]found|does not exist|is not available)\b|\bmodel\b[^.\n]{0,60}\b(?:not found|does not exist)\b|"
+    r"\b(?:unknown|invalid)[ _]model\b)",
     re.IGNORECASE,
 )
 
@@ -67,6 +77,8 @@ def classify(code: str | None, message: str | None = None, *, now: datetime | No
     text = str(message or "")
     moment = now or datetime.now(UTC)
     if clean in FATAL_CODES:
+        return Failure("fatal", clean)
+    if (clean in _GENERIC_CODES or clean not in TRANSIENT_CODES) and _FATAL_TEXT.search(text):
         return Failure("fatal", clean)
     # A generic failure can carry a limit in its message ("usage limit reached, resets at ..."): read it before calling it transient.
     generic = clean in _GENERIC_CODES

@@ -53,7 +53,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from agentos.i18n.messages import translate
 from agentos.i18n.store import UserLanguagePrefs, UserLanguageStore
@@ -183,8 +183,7 @@ class StoreGoalEvidence:
     def has_pending_work(self, turn: Mapping[str, Any]) -> bool:
         from agentos.persistence.postgres.schema import conversation_turns
 
-        queued = getattr(self._store, "has_queued_inputs", None)
-        if callable(queued) and queued(turn):
+        if self.queued_input(str(turn["conversation_id"]), str(turn["user_id"])):
             return True
         with self._engine.connect() as connection:
             live = connection.execute(
@@ -246,15 +245,30 @@ class StoreGoalEvidence:
         )
 
     def queued_input(self, conversation_id: str, user_id: str) -> bool:
+        """Text of the person (or the Friend) waiting in the queue; the goal's own idle nudges do not count."""
         from agentos.persistence.postgres.schema import conversation_input_queue as queue
 
         with self._engine.connect() as connection:
             pending = connection.execute(
                 select(func.count()).select_from(queue).where(
-                    queue.c.conversation_id == conversation_id, queue.c.user_id == user_id, queue.c.state == "pending"
+                    queue.c.conversation_id == conversation_id, queue.c.user_id == user_id, queue.c.state == "pending",
+                    or_(queue.c.origin.is_(None), queue.c.origin != "goal"),
                 )
             ).scalar()
         return int(pending or 0) > 0
+
+    def cancel_nudges(self, conversation_id: str, user_id: str) -> None:
+        cancel = getattr(self._store, "cancel_goal_nudges", None)
+        if callable(cancel):
+            cancel(conversation_id, user_id)
+
+    def promote_queue(self, conversation_id: str, user_id: str) -> bool:
+        """Turn the person's waiting text into the next turn (what the worker does after a completed turn)."""
+        from agentos.conversations.chat import ChatApplication
+
+        if not callable(getattr(self._store, "take_queued_inputs", None)):
+            return False
+        return ChatApplication(self._store).promote_queued_inputs(conversation_id, user_id) is not None
 
     def last_turn_end(self, conversation_id: str) -> datetime | None:
         from agentos.persistence.postgres.schema import conversation_turns
@@ -319,6 +333,8 @@ class GoalDeps:
     nudge: Callable[[str, str, str, str], None] = lambda user_id, conversation_id, text, key: None  # into the live turn's queue
     idle_minutes: Callable[[], int] = lambda: 10
     discord: Callable[[str, str], None] = lambda user_id, text: None  # a copy of the notice for Discord, when the person wants it
+    cancel_nudges: Callable[[str, str], None] = lambda conversation_id, user_id: None  # drop the nudges still queued
+    promote_queue: Callable[[str, str], bool] = lambda conversation_id, user_id: False  # the person's waiting text becomes a turn
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,25 +461,53 @@ def _valid_cap(requested: int | None, *, default: int | None, locale: str) -> in
     return requested
 
 
+MIN_EVIDENCE_ALNUM: Final = 3  # letters or digits (any script) an evidence needs, after the invisible characters are gone
+# What a model writes when it has no evidence (compared after ``_normalize_blocker``).
+_PLACEHOLDER_EVIDENCE: Final = frozenset({
+    "n a", "na", "none", "null", "nil", "todo", "tbd", "tba", "fixme", "wip", "pending", "xxx", "yes", "ok", "done", "sim",
+    "feito", "pendente", "nenhum", "nenhuma", "nao", "no", "true", "false", "same", "idem", "see above", "ver acima",
+})
+
+
+def _visible(text: Any) -> str:
+    """The text without format characters (U+200B, U+FEFF, U+2060, bidi marks...) and with its blanks collapsed."""
+    cleaned = "".join(char for char in str(text or "") if unicodedata.category(char) not in {"Cf", "Cc", "Co", "Cs"} or char in "\n\t")
+    return " ".join(cleaned.split())
+
+
+def _weak_evidence(evidence: str, requirement: str) -> bool:
+    """Evidence that proves nothing: too short, a placeholder, or the requirement copied back."""
+    if sum(1 for char in evidence if char.isalnum()) < MIN_EVIDENCE_ALNUM:
+        return True
+    normalized = _normalize_blocker(evidence)
+    return normalized in _PLACEHOLDER_EVIDENCE or normalized == _normalize_blocker(requirement)
+
+
 def _clean_checklist(raw: Any) -> list[dict[str, str]]:
-    """The checklist as ``[{requirement, evidence}]`` with trimmed, bounded text; anything that is not a list of objects is dropped."""
+    """The checklist as ``[{requirement, evidence}]`` with visible, bounded text; an entry that is not an object becomes empty.
+
+    Nothing is dropped or truncated away: ``declare_complete`` refuses a list longer than ``MAX_CHECKLIST_ITEMS``.
+    """
     if not isinstance(raw, (list, tuple)):
         return []
     items: list[dict[str, str]] = []
-    for entry in raw[:MAX_CHECKLIST_ITEMS]:
-        if not isinstance(entry, Mapping):
-            continue
-        requirement = " ".join(str(entry.get("requirement") or "").split())[:MAX_CHECKLIST_TEXT_CHARS]
-        evidence = str(entry.get("evidence") or "").strip()[:MAX_CHECKLIST_TEXT_CHARS]
-        if requirement or evidence:
-            items.append({"requirement": requirement, "evidence": evidence})
+    for entry in raw:
+        body = entry if isinstance(entry, Mapping) else {}
+        items.append({
+            "requirement": _visible(body.get("requirement"))[:MAX_CHECKLIST_TEXT_CHARS],
+            "evidence": _visible(body.get("evidence"))[:MAX_CHECKLIST_TEXT_CHARS],
+        })
     return items
 
 
 def _normalize_blocker(text: str) -> str:
-    """Lower-case, accent-free words only: two wordings of the same blocker compare as one."""
-    folded = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii").lower()
-    return re.sub(r"[^a-z0-9]+", " ", folded).strip()[:500]
+    """Case-folded words without accents, in any script: two wordings of the same blocker compare as one.
+
+    Only the combining marks are dropped (``é`` -> ``e``); letters of Cyrillic, CJK, Arabic... stay as they are.
+    """
+    decomposed = unicodedata.normalize("NFKD", _visible(text))
+    bare = unicodedata.normalize("NFKC", "".join(char for char in decomposed if unicodedata.category(char) != "Mn"))
+    return re.sub(r"[\W_]+", " ", bare.casefold()).strip()[:500]
 
 
 def _same_blocker(left: str, right: str) -> bool:
@@ -483,6 +527,13 @@ def _blocker_streak(view: _View, turn_id: str, normalized: str) -> int:
             break
         streak += 1
     return streak
+
+
+def _conversation_missing(error: BaseException) -> bool:
+    """The send failed because the conversation does not exist (deleted, or never created)."""
+    from agentos.api.contracts import ApplicationNotFoundError
+
+    return isinstance(error, ApplicationNotFoundError)
 
 
 def _effort_of(turn: Mapping[str, Any] | None) -> str | None:
@@ -780,13 +831,27 @@ class GoalController:
                 "Refused: `checklist` is empty. List every requirement of the objective as {requirement, evidence} and call "
                 "UpdateGoal again once each one has real evidence. The goal keeps running.",
             )
-        missing = [item["requirement"] or f"item {index}" for index, item in enumerate(items, start=1) if not item["evidence"]]
+        if len(items) > MAX_CHECKLIST_ITEMS:
+            return Declaration(
+                False, "complete", "checklist_too_long",
+                f"Refused: the checklist has {len(items)} items; the limit is {MAX_CHECKLIST_ITEMS}. Group related requirements "
+                "into fewer items, each with its evidence, and call UpdateGoal again. The goal keeps running.",
+            )
+        unnamed = [str(index) for index, item in enumerate(items, start=1) if not _normalize_blocker(item["requirement"])]
+        if unnamed:
+            return Declaration(
+                False, "complete", "requirement_required",
+                f"Refused: checklist items {', '.join(unnamed[:8])} have no requirement. Each item names one requirement of the "
+                "objective and the evidence that it is met. The goal keeps running.",
+            )
+        missing = [item["requirement"] for item in items if _weak_evidence(item["evidence"], item["requirement"])]
         if missing:
             listed = "; ".join(text[:120] for text in missing[:8])
             return Declaration(
                 False, "complete", "evidence_required",
-                f"Refused: these checklist items have no evidence: {listed}. Evidence is a concrete fact you verified now "
-                "(a file path, a command and its result, a test output). Verify them, then call UpdateGoal again. The goal keeps running.",
+                f"Refused: these checklist items have no real evidence: {listed}. Evidence is a concrete fact you verified now "
+                "(a file path, a command and its result, a test output), not a placeholder or the requirement repeated. Verify "
+                "them, then call UpdateGoal again. The goal keeps running.",
             )
         self._write_step(
             run.run_id, STEP_CONCLUDE, f"{run.run_id}:conclude:{turn_id}", state="succeeded",
@@ -802,7 +867,7 @@ class GoalController:
         run = self._active(conversation_id, user_id)
         if run is None:
             return Declaration(False, "blocked", "no_goal", "This conversation has no running goal.")
-        text = " ".join(str(blocker or "").split())[:MAX_CHECKLIST_TEXT_CHARS]
+        text = _visible(blocker)[:MAX_CHECKLIST_TEXT_CHARS]
         normalized = _normalize_blocker(text)
         if not normalized:
             return Declaration(
@@ -823,9 +888,10 @@ class GoalController:
         if streak < BLOCK_TURNS_TO_ACCEPT:
             return Declaration(
                 False, "blocked", "recorded",
-                "Blocker recorded; the goal is NOT stopped. Keep working around it with a different approach and do the "
-                "part of the objective that does not depend on it. If it still blocks you after that, declare the same blocker "
-                "again in your next turn.",
+                f"Blocker recorded ({streak} of {BLOCK_TURNS_TO_ACCEPT}); the goal is NOT stopped. Keep working around it with a "
+                "different approach and do the part of the objective that does not depend on it. If it still blocks you after "
+                "that, call UpdateGoal(status=\"blocked\") again in your next turn with exactly the same `blocker` text, word for "
+                "word: a reworded blocker counts as a new one and starts over.",
                 streak,
             )
         self._stop(self._view(run), self.deps.load_turn(turn_id) if turn_id else None, "failed", "blocked")
@@ -835,10 +901,11 @@ class GoalController:
     def after_turn(self, turn: Mapping[str, Any], result_state: str) -> str:
         """Called once per ended turn by the worker; returns a short label of what it did (for logs and tests)."""
         if turn.get("turn_kind") in SKIPPED_TURN_KINDS:
-            return "ignored"
+            return self._after_skipped(turn)
         run = self._active(str(turn["conversation_id"]))
         if run is None:
             return "no_goal"
+        self._cancel_nudges(run)  # a nudge the ended turn never read is stale: it must not hold the goal back
         code = str(turn.get("error_code") or "").strip()
         if result_state in COMPLETED_STATES:
             return self._after_completed(run, turn)
@@ -847,6 +914,53 @@ class GoalController:
         if result_state == "failed":
             return self._after_failed(run, turn, code)
         return self._park(run, turn, result_state)
+
+    def _after_skipped(self, turn: Mapping[str, Any]) -> str:
+        """A ``/compact``, ``!shell`` or ``/pipeline`` turn ended. If the goal's own turn had deferred to it, continue now.
+
+        Without this the goal would wait for the tick and come back with a false "Orin restarted" notice.
+        """
+        run = self._active(str(turn["conversation_id"]))
+        if run is None or self.deps.evidence.has_pending_work(turn):
+            return "ignored"
+        view = self._view(run)
+        bound = self.deps.load_turn(run.turn_id) if run.turn_id else None
+        if view.pending_retry is not None or not self._deferred(view, bound):
+            return "ignored"
+        return self._after_completed(run, bound)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _deferred(view: _View, bound: Mapping[str, Any] | None) -> bool:
+        """The goal's last turn completed but was never counted: it gave way to the person (or a skipped turn)."""
+        if bound is None or str(bound.get("state") or "") not in COMPLETED_STATES:
+            return False
+        return not any(_out(row).get("turn_id") == str(bound.get("turn_id")) for row in view.turns)
+
+    def _cancel_nudges(self, run: RunRecord) -> None:
+        try:
+            self.deps.cancel_nudges(run.conversation_id, run.user_id)
+        except Exception:  # noqa: BLE001 - a stale nudge is cleaned again by the next end of turn
+            logger.debug("could not drop the goal nudges of %s", run.run_id, exc_info=True)
+
+    def stop_on_cancel(self, conversation_id: str, user_id: str) -> GoalStatus | None:
+        """The Stop button: the running goal stops now (``interrupted``/``turn_cancelled``, resumable with ``/goal resume``)."""
+        run = self._active(conversation_id, user_id)
+        if run is None:
+            return None
+        self._cancel_nudges(run)
+        self._runs.set_run_state(run.run_id, "interrupted", stop_reason="turn_cancelled")
+        view = self._view(run)
+        self._emit(self.deps.load_turn(run.turn_id) if run.turn_id else None, self._finished_event(view))
+        return self._status(view)
+
+    def end_for_deleted_conversation(self, conversation_id: str, user_id: str) -> int:
+        """The conversation was deleted: its goals (running or parked) end for good, with nobody to notify."""
+        ended = 0
+        for run in self._goal_runs(conversation_id, user_id):
+            if run.state in {"running", "interrupted"}:
+                self._runs.set_run_state(run.run_id, "cancelled", stop_reason="conversation_deleted")
+                ended += 1
+        return ended
 
     def _after_completed(self, run: RunRecord, turn: Mapping[str, Any]) -> str:
         if self.deps.evidence.has_pending_work(turn):
@@ -941,7 +1055,11 @@ class GoalController:
         )
         try:
             receipt = self.deps.send(user_id, conversation_id, message[:16000], key, effort=effort)
-        except Exception:  # noqa: BLE001 - never lose the goal because a send failed: retry it like any transient failure
+        except Exception as error:  # noqa: BLE001 - never lose the goal because a send failed: retry it like any transient failure
+            if _conversation_missing(error):
+                # Nothing can ever continue a goal whose conversation is gone: end it instead of retrying for hours.
+                self._runs.set_run_state(run.run_id, "cancelled", stop_reason="conversation_deleted")
+                return "conversation_missing"
             logger.exception("goal %s: could not send the continuation", run.run_id)
             try:
                 self._schedule_retry(run, self._view(run), turn, Failure("transient", "send_failed"))
@@ -966,6 +1084,7 @@ class GoalController:
 
     def _park(self, run: RunRecord, turn: Mapping[str, Any] | None, result_state: str) -> str:
         reason = _PARKED_REASONS.get(result_state, "turn_failed")
+        self._cancel_nudges(run)
         self._runs.set_run_state(run.run_id, "interrupted", stop_reason=reason)
         self._emit(turn, self._finished_event(self._view(run)))
         return "parked"
@@ -973,6 +1092,7 @@ class GoalController:
     def _park_with(self, run: RunRecord, turn: Mapping[str, Any] | None, reason: str, notify_key: str, **params: Any) -> str:
         """Stop with a notice the person must read: the goal is ``interrupted`` and resumable."""
         view = self._view(run)
+        self._cancel_nudges(run)
         self._runs.set_run_state(run.run_id, "interrupted", stop_reason=reason)
         self._emit(turn, self._finished_event(self._view(run)))
         self._notify(turn, run.user_id, notify_key, discord=True, objective=view.objective, **params)
@@ -1047,10 +1167,21 @@ class GoalController:
         live = self.deps.live_turn_row(conversation_id)
         if live is not None:
             return self._watch_idle(run, live, now)
-        if self.deps.live_turn(conversation_id) or self.deps.queued_input(conversation_id, run.user_id):
-            return None  # a turn is waiting its turn, or the person has text waiting: they go first
+        if self.deps.live_turn(conversation_id):
+            return None  # a turn is waiting its turn
+        ended = self.deps.last_turn_end(conversation_id) or run.started_at
+        if self.deps.queued_input(conversation_id, run.user_id):
+            # The person's text goes first. Nobody promotes it after a failed or cancelled turn, so once the conversation
+            # has been quiet for the grace period it becomes the next turn; the goal continues when that turn ends.
+            if now - ended < HEAL_GRACE:
+                return None
+            return "queue_promoted" if self.deps.promote_queue(conversation_id, run.user_id) else None
         view = self._view(run)
         last_turn = self.deps.load_turn(run.turn_id) if run.turn_id else None
+        last_state = str((last_turn or {}).get("state") or "")
+        if last_state in {"cancelled", "waiting_user"} and str((last_turn or {}).get("error_code") or "") != SAFETY_ROUNDS_CODE:
+            # The person pressed Stop, or the agent asked a question: a stop, never a lost turn (the hook may be late).
+            return self._park(run, last_turn, last_state)
         retry = view.pending_retry
         if retry is not None:
             due = _parse_time(retry.get("next_attempt_at"))
@@ -1063,9 +1194,11 @@ class GoalController:
                 conversation_id=conversation_id, error_code=str(retry.get("error_code") or ""),
             )
             return "retry_sent" if sent == "continued" else sent
-        ended = self.deps.last_turn_end(conversation_id) or view.run.started_at
         if now - ended < HEAL_GRACE or now - view.run.started_at < HEAL_GRACE:
             return None
+        if self._deferred(view, last_turn):
+            # The goal's turn ended well but gave way to other work that has finished since: continue, nothing was lost.
+            return self._after_completed(run, last_turn)  # type: ignore[arg-type]
         key = f"goal:{run.run_id}:h{int(now.timestamp())}"
         sent = self._send_continuation(
             run, view, last_turn, note="recovered", key=key, effort=_effort_of(last_turn), user_id=run.user_id,
@@ -1097,6 +1230,8 @@ class GoalController:
         quiet = int((now - idle.last_activity).total_seconds() // 60)
         prefs = self._user_language_prefs(user_id)
         if streak >= MAX_NUDGES_IN_A_ROW:
+            if last.get("injected") is False:
+                return None  # the person was already told once; nothing more until the turn shows signs of life
             self._write_step(
                 run.run_id, STEP_NUDGE, f"{run.run_id}:nudge:{len(view.nudges) + 1}", state="succeeded",
                 output={"turn_id": str(live["turn_id"]), "at": now.isoformat(), "streak": streak, "minutes": quiet, "injected": False},
@@ -1136,10 +1271,10 @@ class GoalController:
             store._activity(dict(turn), event.type, event.summary, dict(event.payload))
 
         def quota_reset(turn: Mapping[str, Any]) -> datetime | None:
-            from agentos.persistence.postgres.quota import QuotaStore
+            from agentos.persistence.postgres.quota import QuotaSnapshotStore
             from agentos.quota.service import QuotaService
 
-            status = QuotaService(QuotaStore(store._engine)).status_for(
+            status = QuotaService(QuotaSnapshotStore(store._engine)).status_for(
                 str(turn.get("user_id") or ""), str(turn.get("provider") or ""), str(turn.get("model_id") or "") or None
             )
             return status.resets_at
@@ -1167,7 +1302,7 @@ class GoalController:
             default_max_tokens=DEFAULT_GOAL_MAX_TOKENS, live_turn=evidence.live_turn, load_turn=evidence.turn_row,
             quota_reset=quota_reset, queued_input=evidence.queued_input, last_turn_end=evidence.last_turn_end,
             live_turn_row=evidence.live_turn_row, idleness=evidence.idleness, nudge=nudge, idle_minutes=idle_minutes,
-            discord=discord,
+            discord=discord, cancel_nudges=evidence.cancel_nudges, promote_queue=evidence.promote_queue,
         ))
 
 

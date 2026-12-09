@@ -313,13 +313,15 @@ def _usage(value: object) -> ProviderUsage:
     # this None, which means "not measured" -- never zero, which would claim
     # we measured and found no cache.
     cached_input_tokens = integer("cache_read_input_tokens")
+    # The Anthropic shape (``input_tokens`` next to ``cache_read_input_tokens``) counts the cache reads apart from the input.
+    cache_in_input = not (cached_input_tokens is not None and integer("prompt_tokens") is None)
     if cached_input_tokens is None:
         details = value.get("prompt_tokens_details")
         if isinstance(details, Mapping):
             raw = details.get("cached_tokens")
             if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
                 cached_input_tokens = raw
-    return ProviderUsage(input_tokens, output_tokens, total_tokens, cached_input_tokens, measurement="CONFIRMED")
+    return ProviderUsage(input_tokens, output_tokens, total_tokens, cached_input_tokens, measurement="CONFIRMED", cache_in_input=cache_in_input)
 
 
 def _cost(value: object) -> Decimal | None:

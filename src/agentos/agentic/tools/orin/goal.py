@@ -125,7 +125,10 @@ class UpdateGoalInput(ToolInput):
         None, description="Required for complete: one item per requirement of the objective, each with concrete evidence."
     )
     summary: str = Field(description="Two or three sentences: what was delivered, or what is missing and why.")
-    blocker: str | None = Field(None, description="Required for blocked: exactly what stops you and what you need from the person.")
+    blocker: str | None = Field(
+        None,
+        description="Required for blocked: exactly what stops you and what you need from the person. Repeat the same text, word for word, in each turn you declare it.",
+    )
 
 
 class GetGoalInput(ToolInput):
@@ -137,8 +140,10 @@ _UPDATE_GOAL_DESCRIPTION = (
     "re-read the original objective, list every deliverable as a checklist item and check each one against real evidence in the "
     "current state (file read back, command run and its output, test result). Treat the conclusion as unproven until you have that "
     "evidence; do not redefine success around a smaller task. A call with an empty checklist or an item without evidence is refused and "
-    "the goal keeps running. status=\"blocked\" is for something only the person can provide; it is accepted only after you declare the "
-    "same blocker in 3 consecutive turns, before that keep working around it. You cannot pause or start goals."
+    "the goal keeps running. Evidence must be concrete: a placeholder (n/a, TODO, -) or the requirement repeated is refused, and so is a "
+    "checklist of more than 60 items. status=\"blocked\" is for something only the person can provide; it is accepted only after you "
+    "declare the same blocker in 3 consecutive turns, with the same `blocker` text word for word each time (a reworded blocker starts "
+    "over); before that keep working around it. You cannot pause or start goals."
 )
 
 SPECS: tuple[ToolSpec, ...] = (

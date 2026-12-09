@@ -986,7 +986,14 @@ class ChatWorker:
 
         A turn that ends ``waiting_user`` (a question, or a safety pause) leaves the queue to the person: queued
         text written before the question existed would otherwise answer it. A cancelled or failed turn leaves it too.
+        A ``/goal`` idle nudge the turn never read is dropped whatever the end: it was meant for this turn only.
         """
+        cancel_nudges = getattr(self.store, "cancel_goal_nudges", None)
+        if callable(cancel_nudges):
+            try:
+                cancel_nudges(str(turn["conversation_id"]), str(turn["user_id"]))
+            except Exception:
+                _LOGGER.exception("could not drop the goal nudges of turn %s", turn.get("turn_id"))
         if result_state not in {"completed", "completed_with_caveats"}:
             return
         if not callable(getattr(self.store, "take_queued_inputs", None)):

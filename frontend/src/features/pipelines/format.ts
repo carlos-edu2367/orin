@@ -83,6 +83,7 @@ export const STOP_REASON_LABEL: Record<string, string> = {
   send_failed: 'não foi possível enviar o turno',
   cleared: 'limpo pela pessoa',
   superseded: 'substituído por um novo objetivo',
+  conversation_deleted: 'a conversa foi apagada',
 }
 
 /**

@@ -302,7 +302,10 @@ def test_the_workers_recovery_pass_runs_the_goal_tick_and_a_lost_goal_gets_its_n
         ))
         connection.execute(update(pipeline_runs).where(pipeline_runs.c.run_id == started.run_id).values(started_at=old))
     actions = heal_goals(store)
-    assert actions == [f"{started.run_id}:recovered"]
+    # The goal's turn completed and only its hook was lost: the tick does what the hook would have done (counts the
+    # turn and continues), without the "a turn was lost" notice (red team, round 1).
+    assert actions == [f"{started.run_id}:continued"]
+    assert controller.status(first.conversation_id, USER).turns == 1
     rows = eng.connect().execute(conversation_turns.select().order_by(conversation_turns.c.id)).mappings().all()
     assert len(rows) == 3 and rows[-1]["initiator_kind"] == "person"
     assert heal_goals(store) == []  # the new turn is live: nothing to do

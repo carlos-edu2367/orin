@@ -1190,7 +1190,7 @@ def create_app(services: ApiServices) -> FastAPI:
             if "permission_mode" in data:
                 response_payload["permission_mode"] = data["permission_mode"]
             if goal is not None:
-                response_payload["goal"] = goal.bind(str(data.get("turn_id") or ""))
+                response_payload["goal"] = goal.settle(data)  # a replayed request gets the first attempt's goal back
             return JSONResponse(response_payload, status_code=201)
 
         return await run_in_threadpool(_sync)

@@ -59,9 +59,24 @@ class ConversationGoal:
             return JSONResponse({"error": error}, status_code=refused.status)
         return None
 
-    def discard(self) -> None:
+    def discard(self, reason: str = "send_failed") -> None:
         if self.run_id is not None:
-            self.controller.discard(self.run_id)
+            self.controller.discard(self.run_id, reason)
+            self.run_id = None
+
+    def settle(self, data: dict[str, Any]) -> dict[str, Any]:
+        """The ``goal`` of the response once the conversation was created (or found again).
+
+        A retry of the same request (same ``Idempotency-Key``) returns the conversation created the first time, not the
+        id allocated now: the run opened for this attempt is then a duplicate on a conversation that will never exist.
+        It is discarded and the response carries the goal the first attempt opened.
+        """
+        created = str(data.get("conversation_id") or "")
+        if created and created != self.conversation_id:
+            self.discard("superseded")
+            existing = self.controller.status(created, self.user_id)
+            return {"run_id": existing.run_id, "max_tokens": existing.max_tokens} if existing is not None else {}
+        return self.bind(str(data.get("turn_id") or ""))
 
     def bind(self, turn_id: str) -> dict[str, Any]:
         """Link the run to the first turn and announce the start; never raises (the conversation already exists)."""

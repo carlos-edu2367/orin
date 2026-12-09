@@ -3030,6 +3030,23 @@ class PostgresChatStore:
             ).values(state="cancelled", updated_at=now))
         return result.rowcount == 1
 
+    def cancel_goal_nudges(self, conversation_id: str, user_id: str | None = None) -> int:
+        """Drop the ``/goal`` idle nudges still waiting in the queue: they were written for a turn that has ended.
+
+        A nudge (``origin="goal"``) only makes sense inside the live turn it was meant for; left pending it would be
+        promoted as a turn of its own, or hold the goal's tick back.
+        """
+        conditions = [
+            conversation_input_queue.c.conversation_id == conversation_id,
+            conversation_input_queue.c.origin == "goal",
+            conversation_input_queue.c.state == "pending",
+        ]
+        if user_id is not None:
+            conditions.append(conversation_input_queue.c.user_id == user_id)
+        with self._engine.begin() as c:
+            result = c.execute(update(conversation_input_queue).where(*conditions).values(state="cancelled", updated_at=datetime.now(UTC)))
+        return int(result.rowcount or 0)
+
     def cancel_pending_queued_input_for_defer(
         self,
         conversation_id: str,
@@ -4122,6 +4139,14 @@ class PostgresChatStore:
                 cancelled.append(str(turn["turn_id"]))
         for turn in rows:
             self.finish(dict(turn), failed=True, code="TURN_CANCELLED")
+        # The Stop button stops a running /goal at once: a worker still blocked on its provider call reaches the hook
+        # only later, and the goal's tick must not take the cancelled turn for a lost one in the meantime (D4).
+        try:
+            from agentos.pipelines.goal import GoalController
+
+            GoalController.from_store(self).stop_on_cancel(conversation_id, user_id)
+        except Exception:
+            _LOGGER.exception("could not stop the goal of conversation %s", conversation_id)
         keep_set = getattr(self, "_keep_subagents_turns", None)
         if keep_set is None:
             keep_set = self._keep_subagents_turns = set()
@@ -4746,6 +4771,14 @@ class ChatApplication:
     def delete(self, conversation_id: str, user_id: str):
         result = self.store.delete(conversation_id, user_id)
         _forget_runtime_state(conversation_id)
+        if getattr(self.store, "_engine", None) is not None:
+            # A /goal of a deleted conversation has nowhere to continue: end it, or the tick would retry it for hours.
+            try:
+                from agentos.pipelines.goal import GoalController
+
+                GoalController.from_store(self.store).end_for_deleted_conversation(conversation_id, user_id)
+            except Exception:
+                _LOGGER.exception("could not end the goals of deleted conversation %s", conversation_id)
         return result
     def shell(self, user_id: str, conversation_id: str, command: str, idempotency_key: str):
         """`!command` (W7): a turn that runs the person's command in the Code session's folder, without the model."""

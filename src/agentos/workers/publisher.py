@@ -159,10 +159,10 @@ def auto_resume_interrupted_agents(
         if quota_policy is not None:
             return quota_policy
         try:
-            from agentos.persistence.postgres.quota import QuotaStore
+            from agentos.persistence.postgres.quota import QuotaSnapshotStore
             from agentos.quota.service import QuotaService
 
-            return QuotaPolicy(QuotaService(QuotaStore(engine)))
+            return QuotaPolicy(QuotaService(QuotaSnapshotStore(engine)))
         except Exception:  # noqa: BLE001
             return None
 

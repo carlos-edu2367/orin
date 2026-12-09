@@ -1394,6 +1394,7 @@ class AgenticTurnRuntime:
             output_tokens: int | None = None
             reported_total_tokens: int | None = None
             call_cached_input_tokens = 0
+            call_cache_in_input = True  # the Anthropic API reports the cache reads outside ``input_tokens``
             finish = None
             retryable_error = False
             rate_limited = False
@@ -1583,6 +1584,7 @@ class AgenticTurnRuntime:
                             reported_total_tokens = event.usage.total_tokens if event.usage.total_tokens is not None else reported_total_tokens
                             if isinstance(event.usage.cached_input_tokens, int) and not isinstance(event.usage.cached_input_tokens, bool):
                                 call_cached_input_tokens = max(0, event.usage.cached_input_tokens)
+                                call_cache_in_input = bool(getattr(event.usage, "cache_in_input", True))
                             self.counters.note_usage(
                                 input_tokens=event.usage.input_tokens,
                                 output_tokens=event.usage.output_tokens,
@@ -1751,7 +1753,11 @@ class AgenticTurnRuntime:
                 total_tokens += provider_total_tokens or 0
                 reporter = getattr(self.store, "record_usage", None)
                 if callable(reporter) and any(value is not None for value in (input_tokens, output_tokens, provider_total_tokens)):
-                    cache_kwargs = {"cached_input_tokens": call_cached_input_tokens} if call_cached_input_tokens else {}
+                    # ``cached_input_tokens`` of the usage row is the part of ``input_tokens`` served from the cache (what
+                    # /goal subtracts): recorded only when the provider counted it inside the input.
+                    cache_kwargs = (
+                        {"cached_input_tokens": call_cached_input_tokens} if call_cached_input_tokens and call_cache_in_input else {}
+                    )
                     reporter(
                         turn, input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=provider_total_tokens,
                         **cache_kwargs,
