@@ -101,3 +101,41 @@ Todas leem `toolset.person_authority`, gravam `permission.authority_action` (ró
 - Mudança consciente: `ssh host <power-word>` deixa de ser bloqueado (a palavra não é o comando local; reinicia outra máquina).
 - Testes: `tests/unit/agentic/tools/test_host_power_commands.py` (60): 30 formas bloqueadas, 18 textos que passam (mensagem de commit, grep, echo, heredoc,
   `bash -c 'git commit -m "..."'`), os demais bloqueios duros inalterados, falha fechada e o caminho `run_command` (com `subprocess.Popen` trocado, nada roda).
+
+## Etapa 7: UI (concluída, commit `9b4c8296`)
+
+- `frontend/src/api/codeMode.ts`: `FULL_AUTONOMY_LABEL = "Sem restrições"` (um rótulo só), `FULL_AUTONOMY_PROMISE` (nada pede confirmação; o que roda fica
+  na atividade) e `FULL_AUTONOMY_STILL_APPLIES` (regras de negar/perguntar, política que desativa o bypass, bloqueio de desligar/reiniciar,
+  sigilo de segredos; agenda do agente, Pulse e pipelines não herdam). `CODE_PERMISSION_MODES` usa o rótulo.
+- Telas: `SessionContextPopover.tsx` (opção e detalhe local/servidor), `RuntimeSettingsPage.tsx` (antes dizia "deploy em produção sempre pede
+  confirmação"), `PermissionsSimulatorPanel.tsx`, `CodeSessionProposalCard.tsx` (com `title` explicando) e `features/agents/CustomAgentsSection.tsx`
+  (`bypassPermissions` era "Sem pedir permissão"). `pulse.json` mantém "Autonomia total" porque é o nível de autonomia do Pulse, outro conceito (Pulse não herda).
+- Atividade: `AuthorityActionCard.tsx` mostra `permission.production_action` ("Ação de produção executada · Sem restrições · rótulos") e
+  `permission.authority_action`; os dois tipos entraram em `activityTypes.ts` (estado `completed`) e no `ActivityStream.tsx`. Só rótulos.
+- Agendas: `api/schedules.ts` lê `full_autonomy` (só `true` literal) e envia só quando marcado (criar) ou alterado (editar). `SchedulesPage.tsx`:
+  caixa "Rodar com autonomia total" com explicação, só em agenda nova ou da pessoa (nunca nas do agente), e selo "autonomia total" na lista só
+  para agendas da pessoa. O backend (etapa 1) recusa a flag fora de `source="user"`.
+- Testes: `features/conversations/__tests__/SemRestricoesUi.test.tsx` (novo, 5) e `UiPolishFixesRound2.test.tsx` (o rótulo virou "Sem restrições"
+  e a descrição honesta é verificada).
+
+## Etapa 8: testes que fixavam o comportamento antigo
+
+- Os da lista do briefing foram atualizados nas etapas 2 a 5 (ver acima). Nesta etapa: `tests/unit/pulse/test_pulse_engine_zero_llm_and_taint.py`
+  importava `_permits_full_autonomy`, removido na etapa 2, e quebrava na coleta. Passou a provar a mesma coisa pela regra única:
+  `has_person_authority("full_autonomy", "pulse")` é falso (também com `schedule_full_autonomy=True`), pessoa é verdadeiro, e o toolset real
+  do turno Pulse em `full_autonomy` tem `person_authority is False` e `_has_person_authority(toolset) is False`. `tests/unit/pulse`: 57 passed.
+
+## Verificação final (rodada em 2026-12-09, após a etapa 7, com a correção da etapa 8)
+
+- `.venv/Scripts/python.exe -m pytest tests/unit -q -p no:cacheprovider`: **3 failed, 9750 passed, 88 skipped, 1 xfailed** (35min31s).
+  - `tests/unit/provider_catalog/test_effort_levels_exposed.py::test_provider_catalog_exposes_supported_efforts_and_default_effort` e
+    `tests/unit/providers/test_cli_registry.py::test_passo1_final_review_fixes`: `KeyError: 'gemini-4-argon-high'`, as 2 falhas de ambiente conhecidas.
+  - `tests/unit/launcher/test_server_cli_commands.py::test_server_init_status_doctor_and_backup_roundtrip`: ambiente. O shell que rodou a suíte
+    herdou `LOCALHOST_TRUST_ENABLED=true` do Orin em execução e o `server doctor` reprova `env_config`. Com
+    `env -u LOCALHOST_TRUST_ENABLED`, o arquivo passa (4 passed). A fase 2 não toca no launcher.
+- `tests/integration/api/test_profile_isolation.py`: 5 passed (nenhuma rota nova; só campos em `/v1/schedules`).
+- `scripts/check_ruff_baseline.py`: OK (1557 existentes <= 1569 baseline).
+- Frontend: `npm run typecheck` OK; `npm run lint` OK (0 avisos); `npx vitest run`: 305 arquivos, 1870 testes, todos passando
+  (rodada completa antes de um ajuste só de tipos no teste novo; depois do ajuste, typecheck OK, eslint do arquivo OK e o arquivo 5/5).
+- Desktop: não tocado, não rodado.
+- Alembic: nenhuma migração criada (a flag da agenda mora em `schedules.policies`, JSON existente).
