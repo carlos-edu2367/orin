@@ -60,6 +60,8 @@ def _project_with_folder(project_store, local_workspaces, folder: Path, name: st
 @pytest.mark.parametrize("mode", ["full_autonomy", "bypassPermissions"])
 def test_start_with_full_autonomy_is_accepted_and_persisted(world, mode: str) -> None:
     toolset, chat_store, _, _ = world
+    toolset._permission_mode = type(toolset._permission_mode)("full_autonomy")  # the person's own turn in "Sem restrições" (rodada 1 do red team)
+    assert toolset.person_authority is True
 
     outcome = toolset.invoke(
         "propose_code_session",
@@ -70,6 +72,23 @@ def test_start_with_full_autonomy_is_accepted_and_persisted(world, mode: str) ->
     assert outcome.payload["permission_mode"] == "full_autonomy"
     persisted = chat_store.get(outcome.payload["code_conversation_id"], USER)
     assert persisted["permission_mode"] == "full_autonomy"
+
+
+@pytest.mark.parametrize("mode", ["full_autonomy", "bypassPermissions"])
+def test_start_with_full_autonomy_without_the_persons_authority_is_downgraded(world, mode: str) -> None:
+    toolset, chat_store, _, _ = world
+    assert toolset.person_authority is False  # Friend turn outside "Sem restrições"
+
+    outcome = toolset.invoke(
+        "propose_code_session",
+        {"action": "start", "title": "Autônomo", "prompt": "Rodar a suíte e corrigir.", "permission_mode": mode},
+    )
+
+    assert outcome.status == "succeeded", outcome
+    assert outcome.payload["permission_mode"] == "accept_edits"
+    assert outcome.payload["permission_mode_downgraded_from"] == "full_autonomy"
+    persisted = chat_store.get(outcome.payload["code_conversation_id"], USER)
+    assert persisted["permission_mode"] == "accept_edits"
 
 
 def test_propose_with_full_autonomy_returns_card(world) -> None:

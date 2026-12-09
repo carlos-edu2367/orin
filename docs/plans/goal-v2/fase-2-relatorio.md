@@ -168,3 +168,64 @@ Relatório do red team: `orin/.orin/agent-outputs/agent_chat_4891ca7d...eb771eb3
 - Testes: `tests/unit/agentic/tools/test_host_power_commands.py` 101 passed (as 15 formas, heredoc para `sh`, `git commit -m "$(reboot)"`,
   `init/telinit`, `rundll32`, `-EncodedCommand`; textos seguros com `-am`, `--message=`, `rg`, `man`, `which`, `printf`).
   Regressão `tests/unit/agentic/tools tests/unit/agentic/test_subagents_and_permissions_v076.py tests/unit/permissions`: 1290 passed, 7 skipped.
+
+### Bloqueante 2: segredo no rótulo da auditoria `permission.production_action`
+
+- Caminho mais seguro, na origem: `ProductionAction.label` (`shell/production.py`) passa a ser só o tipo (`KIND_LABELS`) e um detalhe
+  filtrado por `safe_detail`, que mantém apenas palavras de um vocabulário fixo (`_DETAIL_VOCAB`: nomes de programa, subcomandos e frases
+  que o próprio módulo escreve), comparadas em caixa baixa. Nenhuma palavra do comando fora dessa lista chega ao rótulo: valor de flag,
+  id de projeto, nome de função ou de script.
+- O mesmo rótulo aparecia em outros três lugares: o cartão de aprovação dos outros modos (`sensitive.labels`), o `payload.sensitive_actions`
+  e a mensagem ao modelo (linhas `- rótulo — trecho: ...`). Como a correção é na origem, os três ficam limpos. O `trecho` da mensagem ao
+  modelo e do cartão continua sendo o próprio comando, de propósito: é o comando que o modelo escreveu e que a pessoa aprova, e ele já está
+  nos argumentos da chamada; não vai para o evento de auditoria.
+- Achado durante o teste, mais grave que o vazamento: o mesmo defeito escondia a ação. Em `fly --access-token X deploy`, `vercel -t X deploy`,
+  `wrangler --api-token X deploy`, `kubectl --token X apply`, `npm --otp X publish` e outros, o valor da flag virava o "subcomando" e o deploy
+  nem era detectado (nos outros modos passava sem cartão). `_positionals` agora pula o valor das flags globais conhecidas que recebem valor
+  (`_VALUE_FLAGS`: `--token`, `-t`, `--project`, `--subscription`, `--profile`, `--access-token*`, `--api-token`, `--otp`, `-var`...).
+  Uma flag com valor fora dessa lista ainda pode esconder o subcomando (risco residual).
+- Prova: `python -I C:/tmp/redteam-fase2/leak2.py` sem nenhuma linha `LEAK` (35 comandos, todos agora reconhecidos com rótulo limpo,
+  por exemplo `vercel --token X --prod` vira "Deploy em produção (vercel)" e `gcloud --project X functions deploy x` vira
+  "Deploy em produção (gcloud functions deploy)"). `test_attack_audit_leak.py` do red team: 17 passed.
+- Testes: `tests/unit/agentic/tools/test_production_audit_no_secret.py` (novo, 57): 23 comandos x maiúscula/minúscula sem segredo no rótulo,
+  subcomandos conhecidos preservados, 5 casos em que a flag escondia a ação, evento de auditoria com autoridade (vercel, gcloud, az) e
+  cartão/payload/mensagem nos outros modos. Regressão `tests/unit/agentic/tools`: 819 passed, 5 skipped.
+
+### Bloqueante 1: escalada por sessão nova
+
+- Decisão: **rebaixar**, não recusar. Sem a autoridade da pessoa, pedir `full_autonomy` em `manage_session start`, em `manage_session
+  send_message` com `permission_mode` e em `propose_code_session action=start` inicia (ou mantém) a sessão em `accept_edits`; o resultado da
+  ferramenta traz `permission_mode_downgraded_from: "full_autonomy"` e uma nota dizendo que deploy, push e o resto continuam pedindo. Rebaixar
+  mantém o trabalho de Pulse e agendas fluindo sem dar a elas a autoridade. A proposta (`action=propose`, cartão) não é rebaixada: quem clica
+  em iniciar é a pessoa.
+- `ProjectTools._caller_initiator_kind()`: com autoridade da pessoa (ou turno da própria pessoa) o turno criado é da pessoa; senão carrega o
+  `initiator_kind` do chamador (`pulse`, `schedule`, `subagent`; desconhecido vira `subagent`). Ligado em todos os `chat_store.create` da lista do
+  red team: `propose_code_session` start (`projects.py` antigo :406) e `approve_or_answer` (:626), `manage_session` start (:1440), decisão de
+  plano (:1648), resposta (:1790), e `session_delivery._create_turn` (:201) para todo turno que `deliver_to_session` cria.
+- Injeção no turno em andamento: um chamador sem autoridade que escreve para uma sessão em `full_autonomy` nunca injeta o texto no turno
+  vivo da pessoa (`enqueue_input`); vira o próximo turno, com o tipo do chamador (`deliver_to_session(allow_injection=False)` e o `respond`).
+  O modo que a pessoa escolheu para a sessão não é alterado (só elevar exige autoridade).
+- Prova: `pytest C:/tmp/redteam-fase2/test_attack_manage_session.py -s` 5 passed; os 3 casos (pulse, schedule, subagent) criam
+  `permission_mode='accept_edits'` com `initiator_kind` do chamador, e `propose_code_session start` também.
+- Testes: `tests/unit/agentic/test_session_tools_no_escalation.py` (novo, 26): Pulse, agenda do modelo e subagente sem herança em start,
+  propose start, send_message elevando, mensagem e resposta para sessão viva em full autonomy, decisão de plano; pessoa, subagente herdado e
+  agenda marcada pela pessoa continuam livres; turno da pessoa em outro modo não eleva; mensagem da pessoa continua sendo injetada.
+
+### Itens baratos
+
+- `forget_memory` (`tools/orin/memory.py`): a descrição deixou de dizer "Always requires explicit human confirmation"; diz que pede confirmação,
+  exceto em "Sem restrições" no turno da pessoa, onde roda direto e fica na atividade.
+- Prompt de autonomia total (`code_mode/system_prompt.py::safety_section`): linha nova com o que ainda espera a pessoa de propósito (cartão do
+  `configure_mcp` quando falta segredo ou login; `manage_session respond` não aprova nem nega pedido de permissão de outra sessão).
+
+### Riscos residuais registrados
+
+- Flag de agenda gravável pela API loopback: `POST/PATCH /v1/schedules` aceita `full_autonomy` de qualquer principal `loopback`, sem CSRF
+  (`api/security.py:96-99`, `accounts/session_security.py:446-448`). Um turno com shell e sem autoridade (por exemplo um Pulse não
+  contaminado) poderia chamar `curl 127.0.0.1` e criar uma agenda `source="user"` com a flag, que fica persistente. Não provado ponta a
+  ponta (só pelo código), e é a mesma classe de `goal_link_consent` e do próprio banco, que o shell já alcança. Mitigação futura: exigir um
+  sinal de UI que o shell não tenha (token de sessão com CSRF) para gravar a flag.
+- Bloqueio duro: atribuição dividida (`a=shu; b=tdown; $a$b now`) não é pega, como na base.
+- Classificação de produção: uma flag global com valor fora de `_VALUE_FLAGS` ainda pode esconder o subcomando.
+- Turno de pessoa contaminado com política `audit` (padrão) roda deploy e destrutivo sem cartão (decorre da D1); a política `enforce`
+  continua rebaixando para `ask`.

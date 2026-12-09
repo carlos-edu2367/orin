@@ -53,6 +53,9 @@ def safety_section(*, total_autonomy: bool) -> str:
             "- Never print, commit or log secrets: read them from the environment and keep them out of commands you echo and of files you write.",
             "- What is still blocked (an explicit deny rule, a hook, a policy that disables bypass, commands that would take the machine down) stays blocked: "
             "report what stopped you with evidence instead of looking for a way around it.",
+            "- Two things still wait for the person on purpose: connecting an MCP server that needs a secret or a login you do not have "
+            "shows the person a card (`configure_mcp`), and `manage_session respond` never approves or denies a tool permission request "
+            "of another session. Tell the person what is pending there instead of retrying.",
         ))
     return "\n".join((
         "# Safety and reversibility",

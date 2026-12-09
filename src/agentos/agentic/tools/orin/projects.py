@@ -60,6 +60,15 @@ _ALLOWED_MANAGE_SESSION_ACTIONS = {
 _ALLOWED_DECISIONS = {"approve", "reject", "revise"}
 _ALLOWED_PERMISSION_DECISIONS = {"allow_once", "allow_always", "deny"}
 _PLACEHOLDER_MODELS = {"default", "auto", "current", "none", "null"}
+_DOWNGRADE_NOTE = (
+    "full_autonomy needs the person's own turn; this turn does not hold it, so the session runs in accept_edits "
+    "(deploy, publish, push, destructive tools and confirmations still ask the person)."
+)
+
+
+def _initiator_kwargs(initiator_kind: str | None) -> dict[str, str]:
+    """``initiator_kind`` for ``chat_store.create`` only when the caller is not the person (the store's default)."""
+    return {"initiator_kind": initiator_kind} if initiator_kind else {}
 
 
 class ProjectTools:
@@ -81,6 +90,31 @@ class ProjectTools:
         if not has_explicit_source:
             return []
         return [item for item in items if isinstance(item, dict)]
+
+    def _caller_initiator_kind(self) -> str | None:
+        """The ``initiator_kind`` a turn this tool creates or delivers must carry: None (the person) when the caller holds
+        the person's authority or is the person's own turn; otherwise the caller's kind (Pulse, schedule, subagent), so the
+        turn in the other session never starts as the person's (rodada 1 do red team, bloqueante 1)."""
+        if self.person_authority:
+            return None
+        kind = str(getattr(self, "_initiator_kind", "person") or "person").strip().lower()
+        if kind == "person":
+            return None
+        return kind if kind in {"schedule", "pulse", "subagent"} else "subagent"
+
+    def _capped_session_mode(self, mode: str) -> tuple[str, bool]:
+        """``full_autonomy`` only with the person's authority; without it the session is started in ``accept_edits``.
+
+        Rebaixar (not refuse): the session still starts and does the work, but every production action, destructive
+        tool and confirmation keeps asking. The tool result says so (``permission_mode_downgraded_from``)."""
+        if mode == "full_autonomy" and not self.person_authority:
+            return "accept_edits", True
+        return mode, False
+
+    def _no_injection_into_full_autonomy(self, conv: Mapping[str, Any]) -> bool:
+        """True when a caller without the person's authority targets a session in full autonomy: its text must become a
+        turn of its own (carrying the caller's kind), never an input injected into the person's running turn."""
+        return not self.person_authority and str(conv.get("permission_mode") or "").strip() == "full_autonomy"
 
     def _resolve_session_defaults(
         self,
@@ -402,6 +436,7 @@ class ProjectTools:
                 raise AgentToolError("Chat store is not available to start an Orin Code session.")
             clean_title = title.strip()
             clean_prompt = prompt.strip()
+            clean_mode, mode_capped = self._capped_session_mode(clean_mode)
             try:
                 created = self._chat_store.create(
                     user_id=self._project_user_id,
@@ -412,6 +447,7 @@ class ProjectTools:
                     project_id=effective_project_id,
                     code_mode="code",
                     permission_mode=clean_mode,
+                    **_initiator_kwargs(self._caller_initiator_kind()),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to start Orin Code session: {error}") from error
@@ -474,6 +510,8 @@ class ProjectTools:
                 "wait_for_user": False,
                 "tool_kind": "code_handoff",
             }
+            if mode_capped:
+                payload["permission_mode_downgraded_from"] = "full_autonomy"
             compact_content = json.dumps(
                 {
                     "code_conversation_id": created.conversation_id,
@@ -481,6 +519,7 @@ class ProjectTools:
                     "state": created.state,
                     "title": clean_title,
                     "permission_mode": clean_mode,
+                    **({"permission_mode_downgraded_from": "full_autonomy", "note": _DOWNGRADE_NOTE} if mode_capped else {}),
                 },
                 ensure_ascii=False,
             )
@@ -633,6 +672,7 @@ class ProjectTools:
                     project_id=conv.get("project_id") or self._project_id,
                     code_mode="code",
                     permission_mode=effective_perm,
+                    **_initiator_kwargs(self._caller_initiator_kind()),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to submit decision to Orin Code session: {error}") from error
@@ -736,6 +776,8 @@ class ProjectTools:
                 conv=conv,
                 settings=getattr(self, "_effective_settings", None),
                 workspace_root=ws_root,
+                initiator_kind=self._caller_initiator_kind(),
+                allow_injection=not self._no_injection_into_full_autonomy(conv),
             )
         except Exception as error:
             raise AgentToolError(f"Failed to send message to session '{conversation_id}': {error}") from error
@@ -1435,6 +1477,7 @@ class ProjectTools:
                 allow_full_autonomy=True,
                 default_permission_mode=default_perm,
             )
+            clean_perm, perm_capped = self._capped_session_mode(clean_perm)
 
             try:
                 created = self._chat_store.create(
@@ -1446,6 +1489,7 @@ class ProjectTools:
                     project_id=resolved_pid,
                     code_mode=clean_target_mode,
                     permission_mode=clean_perm,
+                    **_initiator_kwargs(self._caller_initiator_kind()),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to start {clean_target_mode} session: {error}") from error
@@ -1510,6 +1554,9 @@ class ProjectTools:
                 "wait_for_user": False,
                 "tool_kind": "session_management",
             }
+            if perm_capped:
+                payload["permission_mode_downgraded_from"] = "full_autonomy"
+                payload["note"] = _DOWNGRADE_NOTE
             return ToolOutcome(
                 "succeeded",
                 f"Sessão {clean_target_mode} iniciada: {clean_title}",
@@ -1543,6 +1590,10 @@ class ProjectTools:
                 effective_provider = conv.get("provider") or self._default_provider
                 effective_model = conv.get("model_id") or self._default_model_id
                 effective_perm = default_perm
+            perm_capped = False
+            if effective_perm != default_perm:
+                # Raising a session to full autonomy needs the person's authority; keeping the mode the person set does not.
+                effective_perm, perm_capped = self._capped_session_mode(effective_perm)
 
             result = self._deliver_session_message(
                 conversation_id=clean_cid,
@@ -1556,7 +1607,7 @@ class ProjectTools:
                 code_mode=conv_mode,
                 requested_provider=provider,
                 requested_model_id=model_id,
-                requested_permission_mode=permission_mode,
+                requested_permission_mode=None if perm_capped else permission_mode,
             )
             if (
                 result.delivery == "new_turn"
@@ -1585,6 +1636,9 @@ class ProjectTools:
                 "wait_for_user": False,
                 "tool_kind": "session_management",
             }
+            if perm_capped:
+                payload["permission_mode_downgraded_from"] = "full_autonomy"
+                payload["note"] = _DOWNGRADE_NOTE
             return ToolOutcome(
                 "succeeded",
                 f"Mensagem enviada para a sessão {clean_cid}",
@@ -1655,6 +1709,7 @@ class ProjectTools:
                         project_id=conv.get("project_id") or self._project_id,
                         code_mode=conv_mode,
                         permission_mode=effective_perm,
+                        **_initiator_kwargs(self._caller_initiator_kind()),
                     )
                 except Exception as error:
                     raise AgentToolError(f"Failed to submit plan decision to session '{clean_cid}': {error}") from error
@@ -1727,7 +1782,7 @@ class ProjectTools:
             ).strip().lower()
             is_live = active_turn_state in {"running", "starting", "queued"}
 
-            if is_live and hasattr(self._chat_store, "enqueue_input"):
+            if is_live and hasattr(self._chat_store, "enqueue_input") and not self._no_injection_into_full_autonomy(conv):
                 ans_headers = ("Answers to agent questions:", "Respostas às perguntas do agente:")
                 if any(reply_text.lstrip().startswith(hdr) for hdr in ans_headers):
                     live_reply = reply_text
@@ -1797,6 +1852,7 @@ class ProjectTools:
                     project_id=conv.get("project_id") or self._project_id,
                     code_mode=conv_mode,
                     permission_mode=effective_perm,
+                    **_initiator_kwargs(self._caller_initiator_kind()),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to send answer to session '{clean_cid}': {error}") from error

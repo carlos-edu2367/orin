@@ -469,7 +469,8 @@ SPECS: tuple[ToolSpec, ...] = (
         key="forget_memory",
         description=(
             "Forget (delete) or pause a previously stored memory by memory_id. "
-            "Always requires explicit human confirmation showing which memory will be removed or paused."
+            "Asks the person for confirmation, showing which memory will be removed or paused, except in full autonomy "
+            "(\"Sem restrições\") on the person's own turn, where it runs directly and is recorded in the activity."
         ),
         legacy_schema=_schema(
             {
