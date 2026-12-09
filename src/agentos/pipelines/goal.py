@@ -82,6 +82,9 @@ STEP_RETRY_SENT: Final = "retomada_enviada"
 STEP_NUDGE: Final = "cutucada"
 STEP_YIELD: Final = "cedeu"  # "send now": the goal's turn was cancelled with keep_subagents to let the person's text go first
 _CLAIM_PREFIX: Final = "heal:"  # a run's turn_id while one tick owns it (optimistic claim, released or replaced by the new turn)
+# A claim older than this was left by a tick that died (crash, restart) or could not release it: the next tick takes it
+# back (the previous turn_id is restored from the token) instead of leaving the goal ``running`` with nobody to continue it.
+CLAIM_TTL: Final = timedelta(minutes=5)
 HEAL_GRACE: Final = timedelta(seconds=60)  # a goal with no live turn, no retry and no queued text this long is picked up again
 MAX_NUDGES_IN_A_ROW: Final = 3  # after this many nudges with no action in between the watch only notifies
 _ACTIVITY_PREFIXES: Final = (
@@ -111,6 +114,28 @@ _RESUMABLE_STOPS: Final = frozenset({
 SAFETY_ROUNDS_CODE: Final = "SAFETY_TOOL_ROUNDS"  # a waiting_user that is only the tool-round ceiling, not a question
 _START_LOCK = threading.Lock()
 _HEAL_LOCK = threading.Lock()  # one tick at a time per process; the claim on the run covers other processes
+# Claims this process took but could not release (e.g. "database is locked"): token -> (run_id, previous turn_id).
+# Every tick retries them first; a claim lost with the process is taken back by ``CLAIM_TTL``. Guarded by _HEAL_LOCK.
+_UNRELEASED_CLAIMS: dict[str, tuple[str, str | None]] = {}
+
+
+def _claim_token(previous: str | None, now: datetime) -> str:
+    """``heal:<epoch>:<hex>:<previous turn_id>``: when it was taken and what to restore if its owner never releases it."""
+    head = f"{_CLAIM_PREFIX}{int(now.timestamp())}:{uuid4().hex[:12]}:"
+    tail = str(previous or "")
+    return head + tail if len(head) + len(tail) <= 255 else head  # turn_id is String(255); too long: recover without it
+
+
+def _parse_claim(token: str) -> tuple[datetime | None, str | None]:
+    """When a claim was taken and the turn_id it replaced; ``(None, None)`` for a token this format cannot read."""
+    parts = token[len(_CLAIM_PREFIX):].split(":", 2)
+    if len(parts) < 3:
+        return None, None
+    try:
+        taken = datetime.fromtimestamp(int(parts[0]), UTC)
+    except (ValueError, OverflowError, OSError):
+        return None, None
+    return taken, parts[2] or None
 
 
 class GoalError(Exception):
@@ -998,7 +1023,9 @@ class GoalController:
         * Stop (no ``keep_subagents``) that hits the goal's turn, or that found no live turn at all: the goal stops now.
         * "Send now" (``keep_subagents``) that hits the goal's turn: the goal gives way, the person's text goes first and
           the goal continues when that turn ends (the tick continues it after ``HEAL_GRACE`` if the person sends nothing).
-        * A cancel of other turns only (``/compact``, ``!shell``, ``/pipeline``, the person's own turn): the goal goes on.
+        * Stop that reached only ``/compact``, ``!shell`` or ``/pipeline`` turns: the goal goes on. Any other Stop, the
+          person's own turn included (the goal was waiting for it), ends the goal (D4).
+        * "Send now" that does not hit the goal's turn: nothing to record.
         """
         run = self._active(conversation_id, user_id)
         if run is None:
@@ -1015,10 +1042,18 @@ class GoalController:
                 output={"turn_id": bound, "at": self.deps.now().isoformat()},
             )
             return "yielded"
-        if hit or not cancelled:
-            self.stop_on_cancel(conversation_id, user_id)
-            return "stopped"
-        return "ignored"
+        if cancelled and all(self._skipped_turn(turn_id) for turn_id in cancelled):
+            return "ignored"
+        self.stop_on_cancel(conversation_id, user_id)
+        return "stopped"
+
+    def _skipped_turn(self, turn_id: str) -> bool:
+        """A ``/compact``, ``!shell`` or ``/pipeline`` turn; an unknown turn counts as a real one (Stop wins when in doubt)."""
+        try:
+            turn = self.deps.load_turn(turn_id)
+        except Exception:  # noqa: BLE001 - unreadable: treat it as a real turn, the Stop button must stop
+            return False
+        return turn is not None and str(turn.get("turn_kind") or "") in SKIPPED_TURN_KINDS
 
     def stop_on_cancel(self, conversation_id: str, user_id: str) -> GoalStatus | None:
         """The Stop button: the running goal stops now (``interrupted``/``turn_cancelled``, resumable with ``/goal resume``)."""
@@ -1228,6 +1263,7 @@ class GoalController:
 
     def _heal_all(self) -> list[str]:
         actions: list[str] = []
+        self._release_leftover_claims()
         try:
             runs = self._runs.list_running(GOAL_PIPELINE_ID)
         except Exception:  # noqa: BLE001 - the tick must never break the worker's loop
@@ -1252,7 +1288,12 @@ class GoalController:
         if self.deps.live_turn(conversation_id):
             return None  # a turn is waiting its turn
         if str(run.turn_id or "").startswith(_CLAIM_PREFIX):
-            return None  # another tick owns this goal right now
+            reclaimed = self._take_back_stale_claim(run, now)
+            if reclaimed is None:
+                return None  # another tick owns this goal right now
+            run = reclaimed
+            if run.state != "running":
+                return None
         ended = self.deps.last_turn_end(conversation_id) or run.started_at
         view = self._view(run)
         last_turn = self.deps.load_turn(run.turn_id) if run.turn_id else None
@@ -1281,7 +1322,7 @@ class GoalController:
         The claim is replaced by the new turn's id when ``act`` sends one, and released otherwise.
         """
         previous = run.turn_id
-        token = f"{_CLAIM_PREFIX}{uuid4().hex}"
+        token = _claim_token(previous, self.deps.now())
         if not self._runs.claim_turn(run.run_id, previous, token):
             return None
         try:
@@ -1292,7 +1333,42 @@ class GoalController:
                 return None
             return act()
         finally:
-            self._runs.claim_turn(run.run_id, token, previous)  # no-op when act() bound a new turn
+            self._release_claim(run.run_id, token, previous)  # no-op when act() bound a new turn
+
+    def _release_claim(self, run_id: str, token: str, previous: str | None) -> None:
+        """Give the run its turn_id back; tried twice now, then at every tick until it works (or the claim goes stale)."""
+        for attempt in (1, 2):
+            try:
+                self._runs.claim_turn(run_id, token, previous)
+                return
+            except Exception:  # noqa: BLE001 - a busy database must not leave the goal claimed for good
+                logger.warning("goal %s: could not release the tick's claim (attempt %s)", run_id, attempt, exc_info=True)
+        _UNRELEASED_CLAIMS[token] = (run_id, previous)
+
+    def _release_leftover_claims(self) -> None:
+        for token, (run_id, previous) in list(_UNRELEASED_CLAIMS.items()):
+            try:
+                self._runs.claim_turn(run_id, token, previous)
+            except Exception:  # noqa: BLE001 - still busy: the next tick tries again
+                logger.debug("goal %s: the claim is still not released", run_id, exc_info=True)
+                continue
+            _UNRELEASED_CLAIMS.pop(token, None)
+
+    def _take_back_stale_claim(self, run: RunRecord, now: datetime) -> RunRecord | None:
+        """A claim whose tick died (or that is older than ``CLAIM_TTL``): restore the turn_id it replaced and go on.
+
+        Returns the run as it is after the take-back, or ``None`` while the claim is fresh (its owner is working) or when
+        another tick took it back first.
+        """
+        token = str(run.turn_id or "")
+        taken, previous = _parse_claim(token)
+        if taken is not None and now - taken < CLAIM_TTL:
+            return None
+        if not self._runs.claim_turn(run.run_id, token, previous):
+            return None
+        logger.warning("goal %s: took back a stale claim of the tick (%s)", run.run_id, token)
+        _UNRELEASED_CLAIMS.pop(token, None)
+        return self._runs.get_run(run.run_id)
 
     def _heal_send(
         self, run: RunRecord, view: _View, last_turn: Mapping[str, Any] | None, now: datetime, ended: datetime

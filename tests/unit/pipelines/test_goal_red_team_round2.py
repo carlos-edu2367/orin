@@ -28,7 +28,7 @@ from agentos.persistence.postgres.schema import (
     pipeline_step_runs,
 )
 from agentos.persistence.sqlite import create_local_engine, sqlite_url
-from agentos.pipelines.goal import GoalController, _normalize_blocker, _same_blocker, _visible, _weak_evidence
+from agentos.pipelines.goal import GoalController, _claim_token, _normalize_blocker, _same_blocker, _visible, _weak_evidence
 from agentos.pipelines.goal_errors import classify
 from agentos.pipelines.store import PipelineStore
 
@@ -194,7 +194,8 @@ def test_stop_with_nothing_alive_stops_the_goal(world) -> None:  # noqa: ANN001
     assert world.controller.heal() == []
 
 
-def test_stopping_the_persons_own_turn_while_the_goal_waits_for_it_keeps_the_goal(world) -> None:  # noqa: ANN001
+def test_stopping_the_persons_own_turn_while_the_goal_waits_for_it_stops_the_goal(world) -> None:  # noqa: ANN001
+    """D4 (round 3): the Stop button ends the goal, also when it hits the person's turn the goal was waiting for."""
     started = _start(world)
     first = f"goal:{started.run_id}:0"
     world.store.enqueue_input(user_id=USER, conversation_id=world.conversation_id, content="PERSON text", idempotency_key="u-1")
@@ -202,17 +203,16 @@ def test_stopping_the_persons_own_turn_while_the_goal_waits_for_it_keeps_the_goa
     assert world.controller.deps.promote_queue(world.conversation_id, USER)
     person = _live(world)[0][1]
 
-    world.app.cancel(world.conversation_id, USER)  # hits the person's turn only, not the goal's
-    assert _state(world) == ("running", None)
-    assert world.controller.after_turn(_turn(world, person), "cancelled") == "continued"
-    assert len(_live(world)) == 1
+    world.app.cancel(world.conversation_id, USER)
+    assert _state(world) == ("interrupted", "turn_cancelled")
+    assert world.controller.after_turn(_turn(world, person), "cancelled") == "no_goal"
+    assert _live(world) == []
 
 
 def test_a_send_now_that_does_not_hit_the_goals_turn_records_nothing(world) -> None:  # noqa: ANN001
     started = _start(world)
     _end(world, f"goal:{started.run_id}:0")
     assert world.controller.on_cancel(world.conversation_id, USER, ["other-turn"], keep_subagents=True) == "ignored"
-    assert world.controller.on_cancel(world.conversation_id, USER, ["other-turn"]) == "ignored"
     assert _state(world) == ("running", None)
 
 
@@ -238,13 +238,14 @@ def test_the_claim_on_the_run_is_a_compare_and_set(world) -> None:  # noqa: ANN0
     started = _start(world)
     runs = PipelineStore(world.engine)
     bound = runs.get_run(started.run_id).turn_id
-    assert runs.claim_turn(started.run_id, "someone-else", "heal:x") is False
-    assert runs.claim_turn(started.run_id, bound, "heal:x") is True
+    token = _claim_token(bound, datetime.now(UTC))
+    assert runs.claim_turn(started.run_id, "someone-else", token) is False
+    assert runs.claim_turn(started.run_id, bound, token) is True
     assert runs.claim_turn(started.run_id, bound, "heal:y") is False  # another tick already holds it
     _end(world, f"goal:{started.run_id}:0", "failed")
     _age_everything(world)
-    assert world.controller.heal() == []  # a claimed run is left to its owner
-    assert runs.claim_turn(started.run_id, "heal:x", bound) is True
+    assert world.controller.heal() == []  # a fresh claim is left to its owner
+    assert runs.claim_turn(started.run_id, token, bound) is True
 
 
 # ------------------------------------------------------------------- 2. lost hook after waiting_user, text queued
