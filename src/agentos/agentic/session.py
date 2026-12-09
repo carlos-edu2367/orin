@@ -957,7 +957,7 @@ class _AgentControlWatcher:
         clock: Callable[[], float] | None = None,
         min_interval: float = POLL_INTERVAL_SECONDS,
         main_turn_active: Callable[[], bool] | None = None,
-        wake_main: Callable[[str, str], None] | None = None,
+        wake_main: Callable[..., None] | None = None,
         sender_name_resolver: Callable[[str], str] | None = None,
         on_unread_teammate_message: Callable[[str, str], bool] | None = None,
         on_delivered_teammate_message: Callable[[str], None] | None = None,
@@ -1259,7 +1259,9 @@ class _AgentControlWatcher:
             delivered = self.main_reminders.add("user_message", text, key=f"user-msg-fwd:{control_id}")
         if not delivered and self._wake_main is not None:
             try:
-                self._wake_main(text, control_id)
+                # Who wrote it decides the wake turn's standing (permissions/wake_origin.py): the person's own text
+                # becomes their turn; a parent agent's stays an automatic one.
+                self._wake_main(text, control_id, sender_kind)
                 delivered = True
             except Exception:  # noqa: BLE001
                 logger.warning("could not hand the user's message for %s to the Orin", self.agent_id, exc_info=True)
@@ -4074,6 +4076,7 @@ class TurnSession:
                     summary="",
                     cancel=cancel,
                     future=None,
+                    person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
                 )
                 BACKGROUND_AGENTS.register(reg_entry)
                 # A background agent holds a worker while it waits for a concurrency slot, and may wait for
@@ -4190,6 +4193,22 @@ class TurnSession:
         return False
 
     def _has_queued_user_input(self) -> bool:
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
+        # The person's text is input only for a turn that acts for them (claim_queued_inputs leaves it out of any
+        # other); counting it here would wake an automatic turn again and again for text it can never take.
+        for_person = turn_acts_for_person(self.turn)
+
+        def takeable(items: object) -> bool:
+            rows = list(items or ()) if isinstance(items, (list, tuple)) else []
+            if for_person:
+                return bool(rows)
+            return any(
+                str((row or {}).get("origin") or "user").strip().lower() != "user"
+                for row in rows
+                if isinstance(row, Mapping)
+            )
+
         for candidate in (getattr(self, "store", None), getattr(self, "chat_store", None)):
             if candidate is None:
                 continue
@@ -4200,14 +4219,15 @@ class TurnSession:
                         return True
                 except Exception:  # noqa: BLE001
                     pass
+                continue
             queued = getattr(candidate, "queued_inputs", None)
             if callable(queued):
                 try:
-                    if queued(str(self.turn.get("conversation_id") or ""), str(self.turn.get("user_id") or "")):
+                    if takeable(queued(str(self.turn.get("conversation_id") or ""), str(self.turn.get("user_id") or ""))):
                         return True
                 except Exception:  # noqa: BLE001
                     pass
-            elif isinstance(queued, (list, tuple)) and queued:
+            elif takeable(queued):
                 return True
         return False
 
@@ -4427,6 +4447,7 @@ class TurnSession:
                 summary="",
                 cancel=cancel,
                 future=future,
+                person_authority=self._background_authority(caller, routing.get("pipeline_run_id")),
             )
             BACKGROUND_AGENTS.register(reg_entry)
             with self._subagent_lock:
@@ -5150,7 +5171,9 @@ class TurnSession:
                 for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
             )
             _sub_initiator = str(self.turn.get("initiator_kind") or "person").strip().lower()
-            _sub_non_person = bool(self.turn.get("scheduled_by_schedule_id")) or _sub_initiator != "person"
+            from agentos.permissions.wake_origin import turn_acts_for_person
+
+            _sub_non_person = not turn_acts_for_person(self.turn)
             _sub_taint_policy = (
                 "enforce"
                 if (_sub_initiator == "pulse" or (_sub_non_person and parent_tainted))
@@ -7511,9 +7534,26 @@ class TurnSession:
         self._scheduler_service = ScheduledChatService(engine)
         return self._scheduler_service
 
+    def _background_authority(self, caller: SubagentCaller | None, pipeline_run_id: object) -> bool:
+        """Whether a background subagent starts with the person's authority: its parent has it, and it is no pipeline step."""
+        if pipeline_run_id:
+            return False
+        parent = getattr(caller, "toolset", None) or getattr(self, "toolset", None)
+        return bool(getattr(parent, "person_authority", False))
+
+    def _wake_origin_snapshot(self) -> dict[str, object]:
+        """What this turn has, read server-side when a waker is made; never from text the model wrote."""
+        toolset = getattr(self, "_main_toolset_ref", None) or getattr(self, "toolset", None)
+        return {
+            "permission_mode": str(getattr(self, "permission_mode", "") or self.turn.get("permission_mode") or ""),
+            "person_authority": bool(getattr(toolset, "person_authority", False)),
+            "push_authorized": bool(self.turn.get("code_mode_push_authorized")),
+        }
+
     def _subagent_waker(self, conversation_id: str) -> Callable[[BackgroundAgentEntry], None]:
         scheduler = self._turn_scheduler()
         context = self._schedule_context()
+        origin = self._wake_origin_snapshot()
 
         def wake(entry: BackgroundAgentEntry) -> None:
             if scheduler is None:
@@ -7536,6 +7576,13 @@ class TurnSession:
                 fire_at=datetime.now(UTC) + timedelta(seconds=2),
                 conversation_id=conversation_id,
                 source="subagent",
+                # The person's authority comes back with the report only when this turn had it and so did the subagent
+                # (permissions/wake_origin.py); Pulse, a model-made schedule or a pipeline step wake restricted.
+                wake_origin=(
+                    {"kind": "subagent_finished", **origin}
+                    if origin["person_authority"] and getattr(entry, "person_authority", False) is True
+                    else None
+                ),
             )
             run_id = getattr(entry, "run_id", None) or entry.agent_id
             scheduler.create(
@@ -7546,12 +7593,17 @@ class TurnSession:
 
         return wake
 
-    def _user_message_waker(self, conversation_id: str) -> Callable[[str, str], None] | None:
-        """Start a new Orin turn with a message the user sent to a subagent that ended after the Orin's turn."""
+    def _user_message_waker(self, conversation_id: str) -> Callable[..., None] | None:
+        """Start a new Orin turn with a message the user sent to a subagent that ended after the Orin's turn.
+
+        The person's own text (``sender_kind`` ``user``, which only the person's API route writes) becomes their turn in
+        this turn's mode; a parent agent's message stays an automatic, restricted turn (permissions/wake_origin.py).
+        """
         if not conversation_id:
             return None
+        origin = self._wake_origin_snapshot()
 
-        def wake(message: str, control_id: str) -> None:
+        def wake(message: str, control_id: str, sender_kind: str = "parent") -> None:
             scheduler = self._turn_scheduler()
             if scheduler is None:
                 raise RuntimeError("no scheduler for this session")
@@ -7567,6 +7619,9 @@ class TurnSession:
                 fire_at=datetime.now(UTC) + timedelta(seconds=2),
                 conversation_id=conversation_id,
                 source="subagent",
+                wake_origin=(
+                    {"kind": "person_message", **origin} if str(sender_kind or "").strip().lower() == "user" else None
+                ),
             )
             scheduler.create(context["user_id"], request, idempotency_key=f"agent-msg:{control_id}")
 
@@ -8975,7 +9030,10 @@ class TurnSession:
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)
         self._announce_defined_agents()
         turn_initiator_kind = str(self.turn.get("initiator_kind") or "person").strip().lower()
-        is_non_person = bool(self.turn.get("scheduled_by_schedule_id")) or turn_initiator_kind != "person"
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
+        # A wake the worker verified (permissions/wake_origin.py) acts for the person; every other schedule does not.
+        is_non_person = not turn_acts_for_person(self.turn)
         is_live_or_friend = bool(self.turn.get("live_mode")) or (
             self.conversation_mode in {"friend", "pulse"} and turn_initiator_kind != "pulse"
         )
@@ -8995,6 +9053,8 @@ class TurnSession:
         toolset = self._toolset(
             subagents=self.enable_subagents,
             main_agent=True,
+            # A subagent of the person's turn finished: its wake turn inherits the authority (wake_origin.py).
+            authority_inherited=self.turn.get("wake_person_authority") is True,
             initial_turn_tainted=initial_tainted,
             taint_policy=effective_taint_policy,
             share_read_state=True,

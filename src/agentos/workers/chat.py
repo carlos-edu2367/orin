@@ -1030,7 +1030,16 @@ class ChatWorker:
         A turn that ends ``waiting_user`` (a question, or a safety pause) leaves the queue to the person: queued
         text written before the question existed would otherwise answer it. A cancelled or failed turn leaves it too.
         """
-        if result_state not in {"completed", "completed_with_caveats"}:
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
+        promotable = {"completed", "completed_with_caveats"}
+        # ``turn`` is the claimed row; only the hydration can say a schedule-started wake acts for the person.
+        subject = self._hydrate_scheduled_turn(turn) if turn.get("scheduled_by_schedule_id") else turn
+        if not turn_acts_for_person(subject):
+            # An automatic turn never read the person's text (claim_queued_inputs keeps it out); it was not a question
+            # to them either, so their text becomes their own turn however this one ended, unless they cancelled it.
+            promotable = promotable | {"failed", "waiting_user"}
+        if result_state not in promotable:
             return
         if not callable(getattr(self.store, "take_queued_inputs", None)):
             return
@@ -2827,6 +2836,11 @@ class ChatWorker:
 
     def _hydrate_scheduled_turn(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach schedule/pulse initiator security policy, taint defense-in-depth, and goal marker."""
+        from agentos.permissions.wake_origin import WAKE_TURN_KEYS
+
+        # Only this hydration may say a turn carries a wake origin (permissions/wake_origin.py).
+        if any(key in turn for key in WAKE_TURN_KEYS):
+            turn = {key: value for key, value in turn.items() if key not in WAKE_TURN_KEYS}
         schedule_id = turn.get("scheduled_by_schedule_id")
         raw_initiator = str(turn.get("initiator_kind") or "").strip().lower()
         effective_initiator = raw_initiator or ("schedule" if schedule_id else "person")
@@ -2869,6 +2883,7 @@ class ChatWorker:
         schedule_source = "user"
         is_goal_turn = False
         schedule_full_autonomy = False
+        wake_origin: dict[str, object] | None = None
         try:
             with self.store._engine.connect() as connection:
                 schedule_row = connection.execute(
@@ -2887,6 +2902,10 @@ class ChatWorker:
                     and schedule_grants_full_autonomy(rule, schedule_row[1])
                     and not tainted
                 )
+                if schedule_row is not None and schedule_source == "subagent" and isinstance(schedule_row[1], dict):
+                    from agentos.permissions.wake_origin import clean_wake_origin
+
+                    wake_origin = clean_wake_origin(schedule_row[1].get("wake_origin"))
                 turn_id = str(turn.get("turn_id") or "")
                 if turn_id:
                     goal_row = connection.execute(
@@ -2913,7 +2932,32 @@ class ChatWorker:
         }
         if schedule_full_autonomy:
             hydrated["permission_mode"] = CodePermissionMode.FULL_AUTONOMY.value
+        if wake_origin is not None:
+            hydrated.update(self._wake_origin_fields(wake_origin))
         return hydrated
+
+    @staticmethod
+    def _wake_origin_fields(wake_origin: Mapping[str, object]) -> dict[str, object]:
+        """What a verified wake origin gives the turn the session's own waker scheduled (permissions/wake_origin.py)."""
+        from agentos.permissions.wake_origin import WAKE_PERSON_MESSAGE
+
+        mode = str(wake_origin["permission_mode"])
+        if wake_origin["kind"] == WAKE_PERSON_MESSAGE:
+            # The person's own text: their turn, in the mode the turn that started the subagent had.
+            return {
+                "initiator_kind": "person",
+                "wake_person_message": True,
+                "interactive_permissions": True,
+                "permission_mode": mode,
+            }
+        # A subagent of the person's turn finished: the authority it inherited comes back with its report.
+        return {
+            "wake_person_authority": True,
+            "interactive_permissions": True,
+            "permission_mode": mode,
+            "code_mode_push_authorized": bool(wake_origin.get("push_authorized")),
+            "code_mode_permits_pr": True,
+        }
 
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach durable Code run policy to the otherwise generic chat turn."""
@@ -2925,9 +2969,12 @@ class ChatWorker:
                     code_mode_runs.c.execution_id == turn["execution_id"],
                     code_mode_runs.c.user_id == turn["user_id"],
                 )).mappings().first()
+                from agentos.permissions.wake_origin import turn_acts_for_person
+
                 raw_initiator = str(turn.get("initiator_kind") or "person").strip().lower()
                 is_scheduled = bool(turn.get("scheduled_by_schedule_id"))
-                is_non_person = is_scheduled or (raw_initiator != "person")
+                is_non_person = not turn_acts_for_person(turn)
+                is_wake = is_scheduled and not is_non_person
                 if run is None:
                     return {
                         **turn,
@@ -2947,7 +2994,8 @@ class ChatWorker:
                     sched_rule = schedule_row.get("rule") if schedule_row is not None else None
                     sched_policies = schedule_row.get("policies") if schedule_row is not None else None
                     explicit_mode = (
-                        (CodePermissionMode.FULL_AUTONOMY.value if turn.get("schedule_full_autonomy") else None)
+                        (str(turn.get("permission_mode") or "") or None if is_wake else None)
+                        or (CodePermissionMode.FULL_AUTONOMY.value if turn.get("schedule_full_autonomy") else None)
                         or (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
                         or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
                     )
@@ -2969,7 +3017,11 @@ class ChatWorker:
                 resolved_autonomy = normalize_code_autonomy(resolved_perm)
                 history = self.store.history_for_turn(turn)
                 request_text = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
-                if is_scheduled:
+                if turn.get("wake_person_authority") is True:
+                    push_authorized = bool(turn.get("code_mode_push_authorized"))
+                elif turn.get("wake_person_message") is True and is_wake:
+                    push_authorized = explicitly_authorizes_git_push(request_text)
+                elif is_scheduled:
                     rule = schedule_row.get("rule") if schedule_row is not None else None
                     is_user_schedule = (
                         raw_initiator in {"", "person", "schedule"}
@@ -3003,7 +3055,7 @@ class ChatWorker:
                     if resolved_perm is CodePermissionMode.PLAN_MODE or plan_path is not None
                     else CodeStage.IMPLEMENTING
                 )
-                if not is_non_person:
+                if not is_non_person and not is_scheduled:
                     connection.execute(update(code_mode_runs).where(code_mode_runs.c.run_id == run["run_id"]).values(
                         autonomy=resolved_autonomy.value,
                         stage=stage.value,

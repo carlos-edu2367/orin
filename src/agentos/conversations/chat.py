@@ -2952,13 +2952,21 @@ class PostgresChatStore:
         }
 
     def has_queued_inputs(self, turn: Mapping[str, object]) -> bool:
+        """Pending input this turn may take: the person's text counts only for a turn that acts for them."""
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
         engine = getattr(self, "_engine", None) or self.store._engine
+        conditions = [
+            conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
+            conversation_input_queue.c.user_id == str(turn["user_id"]),
+            conversation_input_queue.c.state == "pending",
+        ]
+        if not turn_acts_for_person(turn):
+            conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
         with engine.connect() as c:
-            pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            )).scalar() or 0)
+            pending = int(c.execute(
+                select(func.count()).select_from(conversation_input_queue).where(*conditions)
+            ).scalar() or 0)
         return pending > 0
 
     def queued_inputs(self, conversation_id: str, user_id: str) -> list[dict[str, object]]:
@@ -3114,9 +3122,24 @@ class PostgresChatStore:
         state: str = "injected",
         notify_friend: bool = True,
     ) -> list[dict[str, object]]:
-        """Take the pending input of the turn's conversation, oldest first. Each row is taken by one caller only."""
+        """Take the pending input of the turn's conversation, oldest first. Each row is taken by one caller only.
+
+        The person's own text (origin ``user``) joins a running turn only when that turn acts for the person
+        (permissions/wake_origin.py): a schedule, Pulse, subagent-wake or other automatic turn leaves it pending, and
+        it becomes the person's own turn when that one ends (``promote_queued_inputs``). Promotion (``state``
+        ``promoted``) always takes it, because it makes a new turn of the person.
+        """
+        from agentos.permissions.wake_origin import turn_acts_for_person
+
         now = datetime.now(UTC)
         claimed: list[dict[str, object]] = []
+        conditions = [
+            conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
+            conversation_input_queue.c.user_id == str(turn["user_id"]),
+            conversation_input_queue.c.state == "pending",
+        ]
+        if state == "injected" and not turn_acts_for_person(turn):
+            conditions.append(func.coalesce(conversation_input_queue.c.origin, "user") != "user")
         with self._engine.begin() as c:
             rows = c.execute(select(
                 conversation_input_queue.c.queue_id,
@@ -3124,11 +3147,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin,
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
-            ).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            ).order_by(conversation_input_queue.c.id).limit(max(1, int(limit)))).mappings().all()
+            ).where(*conditions).order_by(conversation_input_queue.c.id).limit(max(1, int(limit)))).mappings().all()
             for row in rows:
                 result = c.execute(update(conversation_input_queue).where(
                     conversation_input_queue.c.queue_id == row["queue_id"], conversation_input_queue.c.state == "pending",
@@ -4999,14 +5018,7 @@ class ChatApplication:
         return {"queued": True, **item}
 
     def has_queued_inputs(self, turn: Mapping[str, object]) -> bool:
-        engine = getattr(self, "_engine", None) or self.store._engine
-        with engine.connect() as c:
-            pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
-                conversation_input_queue.c.conversation_id == str(turn["conversation_id"]),
-                conversation_input_queue.c.user_id == str(turn["user_id"]),
-                conversation_input_queue.c.state == "pending",
-            )).scalar() or 0)
-        return pending > 0
+        return bool(self.store.has_queued_inputs(turn))
 
     def queued_inputs(self, conversation_id: str, user_id: str) -> list[dict[str, object]]:
         return self.store.queued_inputs(conversation_id, user_id)
