@@ -197,3 +197,63 @@ def test_initial_scan_is_bounded_and_older_activities_stay_reachable(monkeypatch
 
     with pytest.raises(ApplicationNotFoundError):
         store.list_older_activities(cid, "user-2", before_id=before, limit=100)
+
+
+def test_older_pages_reach_every_finished_tool_when_starts_are_absorbed_far_back() -> None:
+    """Parallel tools: all ``tool.started`` rows come before the ``tool.finished`` ones.
+
+    A page cut at ``limit`` used to move the cursor below the absorbed ``tool.started`` of its first
+    item, so the finished tools between that start and the page were never returned by any page.
+    """
+    store, _activity_store, _engine = _store()
+    receipt = store.create(
+        conversation_id=None,
+        user_id="user-1",
+        message="parallel",
+        provider="openrouter",
+        model_id="anthropic/claude-sonnet-4.5",
+        idempotency_key="parallel",
+    )
+    turn = store.claim(receipt.turn_id)
+    assert turn is not None
+    total = 30
+    for index in range(total):
+        store.record(
+            turn,
+            AgentActivityEventType.TOOL_STARTED,
+            f"start {index}",
+            {"tool_name": "shell", "invocation_id": f"inv-{index}", "command": f"echo {index}"},
+            agent_id="agent:parallel:main",
+        )
+    for index in range(total):
+        store.record(
+            turn,
+            AgentActivityEventType.TOOL_FINISHED,
+            f"done {index}",
+            {"tool_name": "shell", "invocation_id": f"inv-{index}", "status": "succeeded"},
+            agent_id="agent:parallel:main",
+        )
+    store.finish(turn)
+    cid = str(turn["conversation_id"])
+
+    returned: list[dict[str, object]] = []
+    before = 10**9
+    for _ in range(50):
+        page = store.list_older_activities(cid, "user-1", before_id=before, limit=10)
+        returned.extend(page["activities"])
+        if not page["has_older_activities"]:
+            break
+        before = int(page["oldest_activity_id"])
+    else:  # pragma: no cover - the walk must terminate
+        pytest.fail("older activities never reached the start")
+
+    event_ids = [str(item["event_id"]) for item in returned]
+    assert len(event_ids) == len(set(event_ids)), "an activity was returned by two pages"
+    finished = {
+        str(item["payload"]["invocation_id"]) for item in returned if item["event_type"] == "tool.finished"
+    }
+    assert finished == {f"inv-{index}" for index in range(total)}
+    stray_started = [
+        item for item in returned if item["event_type"] == "tool.started" and item["payload"]["invocation_id"] in finished
+    ]
+    assert stray_started == [], "a tool already shown as finished came back as running"

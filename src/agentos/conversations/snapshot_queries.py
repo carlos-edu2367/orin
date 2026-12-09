@@ -467,6 +467,35 @@ def _min_window_db_id(window: Sequence[Mapping[str, object]]) -> int:
     return min(boundary_ids)
 
 
+def _older_page_window(
+    compacted: Sequence[dict[str, object]], *, limit: int
+) -> list[dict[str, object]]:
+    """Tail of ``compacted`` for an older-activities page, widened so the next cursor leaves no gap.
+
+    The next page reads ``id < _min_window_db_id(window)``, and that minimum includes the
+    ``tool.started``/``tool.progressed`` rows absorbed by window items, which can sit far before the
+    first item of a plain ``compacted[-limit:]`` (parallel tools start together and finish later).
+    Survivors whose own id falls between that cursor and the window would then belong to no page.
+    Lowering the cursor to the items' own ids is not an option either: the next page would re-read
+    the absorbed starts and show tools that already finished as still running. So the window grows
+    backwards until every survivor at or above the cursor is in it (a fixpoint, since an added item
+    can absorb an even older start). The page may exceed ``limit`` by those items.
+    """
+    start = max(0, len(compacted) - limit)
+    while start > 0:
+        cutoff = _min_window_db_id(compacted[start:])
+        widened = start
+        while widened > 0:
+            raw_db_id = compacted[widened - 1].get("_db_id")
+            if not isinstance(raw_db_id, int) or raw_db_id < cutoff:
+                break
+            widened -= 1
+        if widened == start:
+            break
+        start = widened
+    return list(compacted[start:])
+
+
 def _select_two_tier_window(
     compacted: Sequence[dict[str, object]],
     *,
@@ -1050,8 +1079,8 @@ def query_activity_window(
         )
         has_older = dropped_before_min or stopped_at_turn_boundary or (not reached_start)
     else:
-        window = compacted[-limit:]
-        has_older = (len(compacted) > limit) or stopped_at_turn_boundary or (not reached_start)
+        window = _older_page_window(compacted, limit=limit)
+        has_older = (len(compacted) > len(window)) or stopped_at_turn_boundary or (not reached_start)
     oldest_id: int | None = _min_window_db_id(window) if has_older else None
     if slim_payload:
         _restore_heavy_payload_keys(c, window)
