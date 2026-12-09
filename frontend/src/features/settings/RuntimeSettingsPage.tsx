@@ -2,7 +2,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { ApiClient, createBrowserApiClient } from '../../api/client'
 import { getInstallationStatus, removeInstalledVersion, type InstallationStatus } from '../../api/installation'
 import { DEFAULT_CLI_MAX_PROCESSES, getAgentRuntimeSettings, setAgentRuntimeSettings } from '../../api/runtime'
-import { getCodeModeSettings, setCodeModeSettings, type CodeAutonomy, type CodeModeSettings } from '../../api/codeMode'
+import {
+  FULL_AUTONOMY_LABEL,
+  FULL_AUTONOMY_PROMISE,
+  FULL_AUTONOMY_STILL_APPLIES,
+  getCodeModeSettings,
+  setCodeModeSettings,
+  type CodeAutonomy,
+  type CodeModeSettings,
+} from '../../api/codeMode'
 import { useTheme } from '../../app/ThemeContext'
 import { CustomSelect } from '../../components/CustomSelect'
 import { SettingsPage } from './SettingsPage'
@@ -23,8 +31,8 @@ const CODE_AUTONOMY_OPTIONS = [
   },
   {
     value: 'full_autonomy',
-    label: 'Autonomia total',
-    description: 'Executa todo o ciclo autonomamente (deploy em produção sempre pede confirmação).',
+    label: FULL_AUTONOMY_LABEL,
+    description: `${FULL_AUTONOMY_PROMISE} ${FULL_AUTONOMY_STILL_APPLIES}`,
   },
 ] as const
 

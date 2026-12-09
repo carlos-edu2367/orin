@@ -22,6 +22,15 @@ export type CodeModeSettings = {
   notification_sound?: boolean
 }
 
+/** The one name of the `full_autonomy` mode, on every screen. */
+export const FULL_AUTONOMY_LABEL = 'Sem restrições'
+/** What the mode does, honestly: with the person's authority nothing asks first. */
+export const FULL_AUTONOMY_PROMISE =
+  'Nada pede confirmação: deploy, banco de produção, publicação, push, PR, plugins, skills e ferramentas destrutivas rodam direto e ficam registrados na atividade.'
+/** The short list of what still holds in that mode. */
+export const FULL_AUTONOMY_STILL_APPLIES =
+  'Continuam valendo: suas regras de negar e perguntar, a política que desativa o bypass, o bloqueio de desligar ou reiniciar a máquina e o sigilo de segredos. Agendas criadas pelo agente, Pulse e pipelines não herdam este modo.'
+
 export const CODE_PERMISSION_MODES: ReadonlyArray<{
   mode: CodePermissionMode
   autonomy: CodeAutonomy
@@ -31,7 +40,7 @@ export const CODE_PERMISSION_MODES: ReadonlyArray<{
   { mode: 'accept_edits', autonomy: 'code_autonomy', label: 'Aceitar edições automaticamente', shortLabel: 'Aceitar edições' },
   { mode: 'plan_mode', autonomy: 'plan_mode', label: 'Modo Plano', shortLabel: 'Plano' },
   { mode: 'ask_permissions', autonomy: 'approval_required', label: 'Perguntar permissões', shortLabel: 'Perguntar' },
-  { mode: 'full_autonomy', autonomy: 'full_autonomy', label: 'Autonomia total', shortLabel: 'Autonomia total' },
+  { mode: 'full_autonomy', autonomy: 'full_autonomy', label: FULL_AUTONOMY_LABEL, shortLabel: FULL_AUTONOMY_LABEL },
   { mode: 'auto', autonomy: 'auto', label: 'Automático (classificador decide)', shortLabel: 'Automático' },
   { mode: 'dont_ask', autonomy: 'dont_ask', label: 'Não perguntar (nega o que pediria confirmação)', shortLabel: 'Não perguntar' },
 ]
