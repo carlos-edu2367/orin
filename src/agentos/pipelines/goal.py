@@ -33,10 +33,14 @@ turn failed or cancelled   ``interrupted``    ``turn_failed`` / ``turn_cancelled
 
 from __future__ import annotations
 
+import difflib
 import logging
+import re
 import threading
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
@@ -74,6 +78,11 @@ MAX_OBJECTIVE_CHARS: Final = 4_000
 STEP_TURN: Final = "turno"
 STEP_EVALUATE: Final = "avaliar"
 STEP_RESUME: Final = "retomar"
+STEP_CONCLUDE: Final = "concluir"  # an accepted ``UpdateGoal(complete)``: the checklist with its evidence
+STEP_BLOCK: Final = "bloqueio"  # every ``UpdateGoal(blocked)`` the agent declared, with the normalized blocker text
+BLOCK_TURNS_TO_ACCEPT: Final = 3  # the same blocker declared in this many consecutive goal turns is accepted
+MAX_CHECKLIST_ITEMS: Final = 60
+MAX_CHECKLIST_TEXT_CHARS: Final = 1_500
 _TURN_STEP_IDS: Final = ("turno", "turn")
 _EVALUATE_STEP_IDS: Final = ("avaliar", "evaluate")
 _RESUME_STEP_IDS: Final = ("retomar", "resume")
@@ -86,7 +95,7 @@ _PARKED_REASONS: Final = {
     "waiting_user": "waiting_user",
     "reconciliation_required": "reconciliation",
 }
-_RESUMABLE_STOPS: Final = frozenset({"budget", "max_turns", "no_progress", "evaluator_failed", "send_failed"})
+_RESUMABLE_STOPS: Final = frozenset({"budget", "max_turns", "no_progress", "evaluator_failed", "send_failed", "blocked"})
 _START_LOCK = threading.Lock()
 
 
@@ -232,6 +241,17 @@ class GoalDeps:
 
 
 @dataclass(frozen=True, slots=True)
+class Declaration:
+    """What the controller answered to ``UpdateGoal``: ``accepted`` ends the goal; a refusal or a record keeps it going."""
+
+    accepted: bool
+    status: str  # "complete" | "blocked"
+    code: str  # "accepted", "no_goal", "checklist_required", "evidence_required", "blocker_required", "recorded"
+    message: str  # addressed to the model (English)
+    streak: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class GoalStart:
     run_id: str
     turn_id: str
@@ -255,6 +275,7 @@ class GoalStatus:
     resumable: bool
     started_at: str
     finished_at: str | None
+    last_update: Mapping[str, Any] | None = None  # the last ``UpdateGoal`` the agent made (status, summary, checklist, blocker)
 
     @property
     def remaining_tokens(self) -> int | None:
@@ -267,7 +288,7 @@ class GoalStatus:
             "remaining_tokens": self.remaining_tokens, "turns": self.turns, "window_turns": self.window_turns,
             "max_turns": self.max_turns, "last_evaluation": dict(self.last_evaluation) if self.last_evaluation else None,
             "evaluator_model": self.evaluator_model, "resumable": self.resumable, "started_at": self.started_at,
-            "finished_at": self.finished_at,
+            "finished_at": self.finished_at, "last_update": dict(self.last_update) if self.last_update else None,
         }
 
 
@@ -277,6 +298,14 @@ class _View:
     turns: tuple[StepRecord, ...]
     evals: tuple[StepRecord, ...]
     resumes: tuple[StepRecord, ...]
+    concludes: tuple[StepRecord, ...] = ()
+    blocks: tuple[StepRecord, ...] = ()
+
+    @property
+    def last_update(self) -> Mapping[str, Any] | None:
+        """The agent's last ``UpdateGoal`` (accepted conclusion or recorded blocker), most recent first by step time."""
+        rows = sorted((*self.concludes, *self.blocks), key=lambda s: (s.finished_at or s.started_at or datetime.min.replace(tzinfo=UTC), s.attempt))
+        return _out(rows[-1]) if rows else None
 
     @property
     def objective(self) -> str:
@@ -309,6 +338,46 @@ class _View:
 
 def _out(step: StepRecord) -> Mapping[str, Any]:
     return step.output if isinstance(step.output, Mapping) else {}
+
+
+def _clean_checklist(raw: Any) -> list[dict[str, str]]:
+    """The checklist as ``[{requirement, evidence}]`` with trimmed, bounded text; anything that is not a list of objects is dropped."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    items: list[dict[str, str]] = []
+    for entry in raw[:MAX_CHECKLIST_ITEMS]:
+        if not isinstance(entry, Mapping):
+            continue
+        requirement = " ".join(str(entry.get("requirement") or "").split())[:MAX_CHECKLIST_TEXT_CHARS]
+        evidence = str(entry.get("evidence") or "").strip()[:MAX_CHECKLIST_TEXT_CHARS]
+        if requirement or evidence:
+            items.append({"requirement": requirement, "evidence": evidence})
+    return items
+
+
+def _normalize_blocker(text: str) -> str:
+    """Lower-case, accent-free words only: two wordings of the same blocker compare as one."""
+    folded = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9]+", " ", folded).strip()[:500]
+
+
+def _same_blocker(left: str, right: str) -> bool:
+    return left == right or difflib.SequenceMatcher(None, left, right).ratio() >= 0.85
+
+
+def _blocker_streak(view: _View, turn_id: str, normalized: str) -> int:
+    """How many consecutive goal turns, ending at ``turn_id``, declared this blocker (1 = only this one)."""
+    declared: dict[str, list[str]] = {}
+    for row in view.blocks:
+        body = _out(row)
+        declared.setdefault(str(body.get("turn_id") or ""), []).append(str(body.get("normalized") or ""))
+    earlier = [str(_out(row).get("turn_id") or "") for row in view.window_turns if _out(row).get("turn_id") != turn_id]
+    streak = 1
+    for previous in reversed(earlier[-(BLOCK_TURNS_TO_ACCEPT - 1):]):
+        if not any(_same_blocker(seen, normalized) for seen in declared.get(previous, ())):
+            break
+        streak += 1
+    return streak
 
 
 def _valid_cap(requested: int | None, *, default: int | None, locale: str) -> int | None:
@@ -354,7 +423,9 @@ class GoalController:
         def of(step_ids: tuple[str, ...]) -> tuple[StepRecord, ...]:
             return tuple(sorted((s for s in steps if s.step_id in step_ids), key=lambda s: s.attempt))
 
-        return _View(fresh, of(_TURN_STEP_IDS), of(_EVALUATE_STEP_IDS), of(_RESUME_STEP_IDS))
+        return _View(
+            fresh, of(_TURN_STEP_IDS), of(_EVALUATE_STEP_IDS), of(_RESUME_STEP_IDS), of((STEP_CONCLUDE,)), of((STEP_BLOCK,))
+        )
 
     def _user_language_prefs(self, user_id: str | None) -> UserLanguagePrefs:
         uid = str(user_id or "").strip()
@@ -531,6 +602,91 @@ class GoalController:
         fresh = self._runs.get_run(run.run_id)
         return self._status(self._view(fresh or run))
 
+    # ------------------------------------------------------------------- what the agent declares (UpdateGoal)
+    def has_active_goal(self, conversation_id: str, user_id: str | None = None) -> bool:
+        return self._active(conversation_id, user_id) is not None
+
+    def goal_info(self, conversation_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+        """``GetGoal``: what the agent needs to know about its own goal; ``None`` when the conversation has no goal."""
+        runs = self._goal_runs(conversation_id, user_id)
+        if not runs:
+            return None
+        view = self._view(runs[0])
+        status = self._status(view)
+        started = view.run.started_at
+        elapsed = max(0, int((datetime.now(UTC) - started).total_seconds()))
+        return {
+            "objective": status.objective, "state": status.state, "stop_reason": status.stop_reason,
+            "elapsed_seconds": elapsed, "turns": status.turns, "used_tokens": status.used_tokens,
+            "max_tokens": status.max_tokens, "remaining_tokens": status.remaining_tokens,
+            "last_update": dict(status.last_update) if status.last_update else None,
+        }
+
+    def declare_complete(
+        self, *, user_id: str, conversation_id: str, turn_id: str, checklist: Any, summary: str = ""
+    ) -> Declaration:
+        """``UpdateGoal(status="complete")``: accepted only with a checklist whose every item carries concrete evidence."""
+        run = self._active(conversation_id, user_id)
+        if run is None:
+            return Declaration(False, "complete", "no_goal", "This conversation has no running goal; there is nothing to complete.")
+        items = _clean_checklist(checklist)
+        if not items:
+            return Declaration(
+                False, "complete", "checklist_required",
+                "Refused: `checklist` is empty. List every requirement of the objective as {requirement, evidence} and call "
+                "UpdateGoal again once each one has real evidence. The goal keeps running.",
+            )
+        missing = [item["requirement"] or f"item {index}" for index, item in enumerate(items, start=1) if not item["evidence"]]
+        if missing:
+            listed = "; ".join(text[:120] for text in missing[:8])
+            return Declaration(
+                False, "complete", "evidence_required",
+                f"Refused: these checklist items have no evidence: {listed}. Evidence is a concrete fact you verified now "
+                "(a file path, a command and its result, a test output). Verify them, then call UpdateGoal again. The goal keeps running.",
+            )
+        self._write_step(
+            run.run_id, STEP_CONCLUDE, f"{run.run_id}:conclude:{turn_id}", state="succeeded",
+            output={"status": "complete", "turn_id": turn_id, "summary": str(summary or "").strip()[:MAX_CHECKLIST_TEXT_CHARS], "checklist": items},
+        )
+        self._stop(self._view(run), self.deps.load_turn(turn_id) if turn_id else None, "succeeded", "done")
+        return Declaration(True, "complete", "accepted", "Goal marked as complete. Give the person a short closing summary.")
+
+    def declare_blocked(
+        self, *, user_id: str, conversation_id: str, turn_id: str, blocker: str, summary: str = ""
+    ) -> Declaration:
+        """``UpdateGoal(status="blocked")``: accepted only when the same blocker was declared in 3 consecutive goal turns."""
+        run = self._active(conversation_id, user_id)
+        if run is None:
+            return Declaration(False, "blocked", "no_goal", "This conversation has no running goal.")
+        text = " ".join(str(blocker or "").split())[:MAX_CHECKLIST_TEXT_CHARS]
+        normalized = _normalize_blocker(text)
+        if not normalized:
+            return Declaration(
+                False, "blocked", "blocker_required",
+                "Refused: `blocker` is required: say precisely what stops you and what only the person can provide. The goal keeps running.",
+            )
+        view = self._view(run)
+        if not any(_out(row).get("turn_id") == turn_id and _out(row).get("normalized") == normalized for row in view.blocks):
+            self._write_step(
+                run.run_id, STEP_BLOCK, f"{run.run_id}:block:{turn_id}:{hash_text(normalized)[:12]}", state="succeeded",
+                output={
+                    "status": "blocked", "turn_id": turn_id, "blocker": text, "normalized": normalized,
+                    "summary": str(summary or "").strip()[:MAX_CHECKLIST_TEXT_CHARS],
+                },
+            )
+            view = self._view(run)
+        streak = _blocker_streak(view, turn_id, normalized)
+        if streak < BLOCK_TURNS_TO_ACCEPT:
+            return Declaration(
+                False, "blocked", "recorded",
+                "Blocker recorded; the goal is NOT stopped. Keep working around it with a different approach and do the "
+                "part of the objective that does not depend on it. If it still blocks you after that, declare the same blocker "
+                "again in your next turn.",
+                streak,
+            )
+        self._stop(self._view(run), self.deps.load_turn(turn_id) if turn_id else None, "failed", "blocked")
+        return Declaration(True, "blocked", "accepted", "Blocker accepted: the goal is stopped and the person was notified. Explain it in your answer.", streak)
+
     # ------------------------------------------------------------------------------------------ the hook
     def after_turn(self, turn: Mapping[str, Any], result_state: str) -> str:
         """Called once per ended turn by the worker; returns a short label of what it did (for logs and tests)."""
@@ -685,7 +841,15 @@ class GoalController:
                 except Exception:  # noqa: BLE001 - pausing linked schedules must never fail goal completion
                     logger.warning("could not pause schedules linked to goal %s", view.run.run_id, exc_info=True)
         self._emit(turn, self._finished_event(self._view(view.run)))
+        if reason in {"done", "blocked"}:
+            self._notify(turn, view.run.user_id, f"goal.notify.{reason}", objective=view.objective)
         return reason
+
+    def _notify(self, turn: Mapping[str, Any] | None, user_id: str, key: str, **params: Any) -> None:
+        """Tell the person (activity center and push) that the goal needs their eyes; never raises."""
+        prefs = self._user_language_prefs(user_id)
+        text = translate(key, locale=prefs.ui_locale, **{name: str(value)[:120] for name, value in params.items()})
+        self._emit(turn, pipeline_events.goal_notification(message=text))
 
     def _finished_event(self, view: _View) -> PipelineEvent:
         prefs = self._user_language_prefs(view.run.user_id)
@@ -709,7 +873,7 @@ class GoalController:
             ),
             evaluator_model=str(body.get("model") or "") or None,
             resumable=run.state == "interrupted" or (run.state in {"failed", "budget_exceeded"} and run.stop_reason in _RESUMABLE_STOPS),
-            started_at=run.started_at.isoformat(), finished_at=_iso(run.finished_at),
+            started_at=run.started_at.isoformat(), finished_at=_iso(run.finished_at), last_update=view.last_update,
         )
 
     # ------------------------------------------------------------------------------------------ factory

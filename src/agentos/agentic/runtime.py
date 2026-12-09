@@ -156,6 +156,7 @@ PLAN_MODE_REMINDER = (
 BROWSER_TOOL_NAMES: frozenset[str] = frozenset()
 from .tool_deferral import (
     ALWAYS_LOADED_CODE_TOOLS,
+    GOAL_TOOL_NAMES,
     CODE_MODE_CORE_TOOLS,
     resolve_provider_tool_cap,
     select_tools_for_request,
@@ -2139,6 +2140,7 @@ class AgenticTurnRuntime:
                     allowed = set(CODE_MODE_CORE_TOOLS)
                 if getattr(self.toolset, "_open_verification_findings", None):
                     allowed.add("resolve_findings")
+                allowed |= GOAL_TOOL_NAMES  # published by the toolset only while the conversation has a running goal
                 if not self._browser_handoff_active():
                     allowed.discard("browser_request_help")
                     allowed.discard("browser_request_secret")
@@ -2173,6 +2175,8 @@ class AgenticTurnRuntime:
             )
         ):
             allowed = allowed | frozenset({"recall_earlier_results"})
+        if self.phases.current is not phases.Phase.RESPOND:
+            allowed = allowed | GOAL_TOOL_NAMES  # like the browser handoff: dynamic, so the static phase tables stay small
         if (
             self.phases.current in (phases.Phase.ORIENT, phases.Phase.EXECUTE)
             and self._browser_handoff_active()
@@ -2227,7 +2231,7 @@ class AgenticTurnRuntime:
         kept, pruned = select_tools_for_request(
             schemas,
             cap=cap,
-            core_tools=ALWAYS_LOADED_CODE_TOOLS,
+            core_tools=ALWAYS_LOADED_CODE_TOOLS | GOAL_TOOL_NAMES,
             active_tools=discovered | active_mcp,
             recent_tools=recent,
         )

@@ -89,6 +89,7 @@ from agentos.agentic.tools.orin.working_state import WorkingStateTools, purge_ex
 from agentos.agentic.tools.orin.verify import VerifyTools
 from agentos.agentic.tools.orin.resolve_findings import ResolveFindingsTools
 from agentos.agentic.tools.orin.pipelines import PipelineTools
+from agentos.agentic.tools.orin.goal import GoalTools
 from agentos.agentic.tools.web.fetch import FetchTools
 from agentos.agentic.tools.web.search import WebSearchTools
 from agentos.agentic.tools.orin.audit import ToolAuditMixin
@@ -187,7 +188,7 @@ def _tool_response(outcome: ToolOutcome) -> dict[str, Any]:
 
 class AgentToolset(
     ActiveInvocation, ToolAuditMixin, ReadTools, WriteTools, EditTools, NotebookTools, FilesDeliveryTools, GlobTools, GrepTools, CodeSearchTools,
-    BashTools, PowerShellTools, ShellTaskTools, WorkingStateTools, VerifyTools, ResolveFindingsTools, PipelineTools, FetchTools, WebSearchTools,
+    BashTools, PowerShellTools, ShellTaskTools, WorkingStateTools, VerifyTools, ResolveFindingsTools, PipelineTools, GoalTools, FetchTools, WebSearchTools,
     MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
     TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,

@@ -223,8 +223,8 @@ def test_done_ends_the_goal_as_succeeded_and_sends_nothing(engine) -> None:
     run = rig.run()
     assert (run.state, run.stop_reason) == ("succeeded", "done")
     assert len(rig.chat.sent) == 1
-    assert [e[1] for e in rig.events][-2:] == ["goal.evaluated", "goal.finished"]
-    assert rig.events[-1][2]["state"] == "succeeded"
+    assert [e[1] for e in rig.events][-3:] == ["goal.evaluated", "goal.finished", "notification.pushed"]
+    assert rig.events[-2][2]["state"] == "succeeded"
     assert rig.end_turn() == "no_goal"  # a finished goal is not evaluated again
 
 
@@ -467,11 +467,12 @@ def test_status_reports_the_window_the_last_verdict_and_the_evaluator(engine) ->
 
 # ----------------------------------------------------------------------------------- no model entry point
 def test_no_tool_can_start_or_touch_a_goal() -> None:
-    """P4: a goal exists only because the person typed ``/goal``. The tool registry has nothing that names it."""
+    """P4: a goal exists only because the person typed ``/goal``. The only goal tools read it and close it."""
     from agentos.agentic.tools.registry import default_registry
 
-    for spec in default_registry().specs():
-        assert "goal" not in " ".join(spec.names()).lower(), spec.key
+    goal_tools = {spec.key: spec for spec in default_registry().specs() if "goal" in " ".join(spec.names()).lower()}
+    assert set(goal_tools) == {"get_goal", "update_goal"}
+    assert goal_tools["update_goal"].input_model.model_json_schema()["properties"]["status"]["enum"] == ["complete", "blocked"]
 
 
 # ------------------------------------------------------------- through the real store and the worker

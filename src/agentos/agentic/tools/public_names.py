@@ -100,6 +100,8 @@ PUBLIC_NAMES: dict[str, str] = {
     "report_verification": "ReportVerification",
     "resolve_findings": "ResolveFindings",
     "run_pipeline": "RunPipeline",
+    "get_goal": "GetGoal",
+    "update_goal": "UpdateGoal",
     "propose_code_session": "ProposeCodeSession",
     "manage_session": "ManageSession",
     "list_models": "ListModels",

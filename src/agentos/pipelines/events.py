@@ -381,6 +381,11 @@ def goal_finished(
     )
 
 
+def goal_notification(*, message: str, title: str = "Goal") -> PipelineEvent:
+    """A ``notification.pushed`` the Activity Center, the toast and the phone push show for a goal that needs the person."""
+    return _event(T.NOTIFICATION_PUSHED, f"{title}: {message}"[:240], title=title, message=message[:200], label=message[:120], source="goal")
+
+
 def subagent_budget_exceeded(
     *,
     agent_id: str,
@@ -441,6 +446,7 @@ __all__ = [
     "goal_continued",
     "goal_evaluated",
     "goal_finished",
+    "goal_notification",
     "goal_started",
     "loop_iteration",
     "pipeline_finished",

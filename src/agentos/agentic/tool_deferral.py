@@ -47,6 +47,10 @@ ALWAYS_LOADED_CODE_TOOLS: frozenset[str] = frozenset({
     "search_skills",
 })
 
+# ``GetGoal``/``UpdateGoal`` exist only on the lead's toolset while a /goal runs (``tools/orin/goal.py``). They are never
+# deferred behind ToolSearch and sit outside the static phase tables: the runtime adds them to what it publishes.
+GOAL_TOOL_NAMES: frozenset[str] = frozenset({"get_goal", "update_goal"})
+
 FOLLOW_UP_TOOLS: Mapping[str, tuple[str, ...]] = {
     "run_command": ("read_process_output", "stop_process", "preview_open"),
     "powershell": ("read_process_output", "stop_process", "preview_open"),

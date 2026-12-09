@@ -74,7 +74,7 @@ from .context_overflow import (
     strip_synthetic_error_from_messages,
     strip_synthetic_error_from_parts,
 )
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS
+from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, GOAL_TOOL_NAMES
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
 from .reminders import VOLATILE_REMINDER_CHARS, render_reminders, system_reminder
@@ -1081,6 +1081,7 @@ class RuntimeToolExecutor(ToolExecutor):
                     always_load=(
                         not self.tool_search_dispatcher
                         or int_name in ALWAYS_LOADED_CODE_TOOLS
+                        or int_name in GOAL_TOOL_NAMES
                         or int_name == "call_mcp_tool"
                     ),
                 )

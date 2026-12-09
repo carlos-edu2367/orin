@@ -31,6 +31,8 @@ CATALOG: dict[str, dict[str, str]] = {
         "goal.stop.no_progress": "Stopped after consecutive turns without measurable progress.",
         "goal.stop.evaluator_failed": "Stopped because the evaluator failed twice.",
         "goal.stop.cleared": "Goal cleared by user.",
+        "goal.notify.done": "Goal achieved: {objective}",
+        "goal.notify.blocked": "Goal blocked, it needs you: {objective}",
         # Pipeline service/events chrome
         "pipeline.step.turn": "Turn",
         "pipeline.step.evaluate": "Evaluate",
@@ -167,6 +169,8 @@ CATALOG: dict[str, dict[str, str]] = {
         "goal.stop.no_progress": "Interrompido após turnos consecutivos sem progresso mensurável.",
         "goal.stop.evaluator_failed": "Interrompido porque o avaliador falhou duas vezes.",
         "goal.stop.cleared": "Objetivo encerrado pelo usuário.",
+        "goal.notify.done": "Objetivo cumprido: {objective}",
+        "goal.notify.blocked": "Objetivo bloqueado, precisa de você: {objective}",
         # Pipeline service/events chrome
         "pipeline.step.turn": "Turno",
         "pipeline.step.evaluate": "Avaliar",
