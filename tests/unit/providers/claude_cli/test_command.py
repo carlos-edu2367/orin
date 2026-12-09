@@ -265,6 +265,40 @@ def test_env_strips_claude_code_prefixed_and_config_vars() -> None:
     assert "MCP_TIMEOUT" not in env
 
 
+def test_claude_cli_version_is_reprobed_when_the_binary_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Atualizar o ``claude`` no lugar muda mtime/tamanho: a versão nova aparece sem reiniciar."""
+    import os
+
+    clear_version_cache()
+    binary = tmp_path / "claude.exe"
+    binary.write_bytes(b"old")
+    versions = iter(["2.1.309 (Claude Code)\n", "2.1.400 (Claude Code)\n"])
+    calls: list[list[str]] = []
+
+    class _Completed:
+        returncode = 0
+        stderr = ""
+
+        def __init__(self, stdout: str) -> None:
+            self.stdout = stdout
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> _Completed:
+        calls.append(cmd)
+        return _Completed(next(versions))
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    assert claude_cli_version(str(binary)) == (2, 1, 309)
+    assert claude_cli_version(str(binary)) == (2, 1, 309)
+    assert len(calls) == 1
+    binary.write_bytes(b"new binary")
+    stat = binary.stat()
+    os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    assert claude_cli_version(str(binary)) == (2, 1, 400)
+    assert len(calls) == 2
+
+
 def test_claude_cli_version_does_not_cache_transient_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

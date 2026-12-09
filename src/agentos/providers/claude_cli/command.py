@@ -27,7 +27,18 @@ VALID_EFFORT_LEVELS: frozenset[str] = frozenset(
 SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,128}$")
 _SAFE_MCP_SERVER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-_VERSION_CACHE: dict[str, tuple[int, int, int] | None] = {}
+# Keyed by the binary's identity (path, mtime, size): updating ``claude`` in place changes mtime/size, so
+# the next call probes the new version instead of serving the old one until a restart. A path that cannot
+# be stat'ed keeps the previous per-path key.
+_VERSION_CACHE: dict[tuple[str, int, int], tuple[int, int, int] | None] = {}
+
+
+def _version_cache_key(binary: str) -> tuple[str, int, int]:
+    try:
+        stat = os.stat(binary)
+    except OSError:
+        return (str(binary), -1, -1)
+    return (str(binary), int(stat.st_mtime_ns), int(stat.st_size))
 
 STRIPPED_ENV_EXACT: frozenset[str] = frozenset(
     {
@@ -255,8 +266,9 @@ def claude_cli_version(
     resolved = binary or resolve_claude_binary(env)
     if not resolved:
         return None
-    if resolved in _VERSION_CACHE:
-        return _VERSION_CACHE[resolved]
+    cache_key = _version_cache_key(resolved)
+    if cache_key in _VERSION_CACHE:
+        return _VERSION_CACHE[cache_key]
 
     isolated_env = build_isolated_claude_env(merge_with_system_env(env))
     creationflags = (
@@ -291,7 +303,7 @@ def claude_cli_version(
     if not match:
         return None
     parsed = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    _VERSION_CACHE[resolved] = parsed
+    _VERSION_CACHE[cache_key] = parsed
     return parsed
 
 
