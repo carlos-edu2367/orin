@@ -333,3 +333,79 @@ sempre restrito a turnos encerrados (`completed`, `failed` ou `cancelled`).
    e mexe em três caminhos de escrita. Fica para uma frente própria.
 
 Ganho estimado com os itens 1 a 4: de 1,0 a 1,1 GiB, cerca de 35% do arquivo atual. Nenhum desses itens precisa de migração.
+
+## Verificação final (09/12/2026, HEAD `246e9e8f` + este relatório)
+
+| Verificação | Resultado |
+|---|---|
+| `pytest tests/unit -q -p no:cacheprovider` | **9527 passaram, 8 falharam, 89 pulados, 1 xfail** (841 s). Rodado com `-n 6` (xdist) para caber no tempo da ferramenta. Análise das falhas abaixo. |
+| `pytest tests/integration/api/test_profile_isolation.py` | **5 passaram** |
+| `scripts/check_ruff_baseline.py` | **OK**: 1557 existentes, dentro do baseline de 1569 |
+| `alembic heads` | **`0086_pulse_muse_experience (head)`**, um único head. **Nenhuma migração criada**: não há `0088` nem `down_revision` a reencadear com a `0087` da fase 1. |
+| frontend `npm run typecheck` | OK |
+| frontend `npm run lint` (`--max-warnings=0`) | OK |
+| frontend `npx vitest run` | **305 arquivos, 1869 testes, todos passaram** |
+
+**Correção de número da sessão anterior.** O "1899 testes em 306 arquivos" citado antes não era desta worktree.
+- Esta árvore versiona 335 arquivos de teste no frontend: os 334 da base mais o `visibleInterval.test.ts`.
+- Uma árvore irmã versiona 336, o que bate com aquela contagem.
+- O vitest daqui roda 305 desses arquivos.
+
+**As 8 falhas da suíte unitária.** Os tempos de "base" vêm de `git archive 82c3a567`, rodado com o mesmo Python.
+
+| # | Teste | Situação |
+|---|---|---|
+| 1 | `provider_catalog/test_effort_levels_exposed.py::test_provider_catalog_exposes_supported_efforts_and_default_effort` | `KeyError: 'gemini-4-argon-high'`. É a falha de ambiente conhecida e também falha na base. |
+| 2–5 | `agentic/test_native_turn.py::test_parallel_calls_of_one_message_run_as_one_batch`, `mcp/test_w5_review_fixes.py::test_stdio_polite_server_still_gets_its_answer_after_several_pings`, `providers/claude_cli/test_native_loop.py::test_cancel_during_slow_tool_kills_tree_and_closes_server` (5,5 s contra o limite de 3,5 s), `test_redaction_linear.py::...adversarial_inputs` (0,082 s contra o limite de 0,08 s) | Falharam só sob `-n 6`. Em série **passam**. São limites de tempo apertados sob carga. |
+| 6–8 | `mcp/test_w5_review_fixes.py::test_stdio_server_pinging_forever_is_cut_at_the_call_ceiling`, `providers/claude_cli/test_native_loop.py::{test_idle_timeout_paused_while_tool_in_flight, test_end_reason_for_idle_timeout_stdout_eof_and_error_result}` | Testes com timeout de subprocesso real (0,3 a 2 s) que **oscilam**. Na worktree, 3 de 4 rodadas em série passaram inteiras. Na base, 8 rodadas desses três: 7 passaram e 1 falhou em `test_end_reason_for_idle_timeout...`, o mesmo teste. Nenhum módulo alterado por esta frente está no caminho: carregando `native_loop` e `transport_stdio`, os únicos módulos tocados que entram são `query_hints`, `tool_activity` e `projects`, nenhum ligado a timeout. |
+
+O `LOCALHOST_TRUST_ENABLED` do shell foi removido antes de rodar. Ele quebrava
+`test_server_init_status_doctor_and_backup_roundtrip`, como registrado na etapa 5.
+
+### Benchmark final
+
+As rodadas finais saíram durante uso pesado do Orin vivo: dois backends `orin` e o Orin Desktop entre os processos de maior
+CPU, por causa das frentes paralelas, com WAL do banco vivo de 50 MB. Por isso repeti e incluí uma comparação intercalada na
+cópia estática.
+
+**Snapshot, banco real (`mode=ro`, `scripts/bench_snapshot.py`, 20 mais recentes e 20 com mais eventos):**
+
+| Medida | Base (antes de tudo) | Etapa 5 | Final, rodada 1 | Final, rodada 2 |
+|---|---|---|---|---|
+| 20 mais recentes, melhor de 3 (mediana / máx) | 1592 / 5368 ms (1ª chamada) | 36 / 96 ms | 54 / 116 ms | 71 / 191 ms |
+| 20 com mais eventos, melhor de 3 (mediana / máx) | 2585 / 4878 ms (1ª chamada) | 91 / 114 ms | 114 / 167 ms | 157 / **350 ms** |
+| 20 mais recentes, 1ª chamada (mediana / máx) | 1592 / 5368 ms | 45 / 124 ms | 73 / 192 ms | 86 / **249 ms** |
+| 20 com mais eventos, 1ª chamada (mediana / máx) | 2585 / 4878 ms | 103 / 208 ms | **210 / 559 ms** | **223 / 456 ms** |
+
+**A/B intercalado na cópia estática** (`orin-copy.db`, sem escritor concorrente, melhor de 3, mediana / máx):
+- código da etapa 5 (`afa8710c`): mais recentes 42/110 e 48/146; mais eventos 139/181 e 109/142;
+- HEAD: mais recentes 66/163 e 64/131; mais eventos 169/199 e 111/148.
+
+A etapa 6 não toca no caminho do snapshot, e as rodadas alternadas empatam. A variação entre as rodadas finais vem da carga
+da máquina e do escritor concorrente no banco vivo, não do código.
+
+**Veredito honesto do aceite do snapshot.**
+- Na melhor de 3 passa na rodada 1 (máximo de 167 ms) e na cópia estática (máximo de 199 ms ou menos).
+- Na rodada 2 do banco vivo sob carga, o grupo "mais eventos" chegou a 350 ms.
+- A primeira chamada, com cache frio e o app vivo escrevendo, passa de 200 ms nas conversas com mais de 10 mil eventos (até
+  559 ms).
+- Contra a base, a queda é de 10 a 30 vezes, mas o limite de 200 ms **não é garantido na primeira chamada sob carga**.
+
+**Busca do `@`** (repo do Orin, 4 consultas):
+
+| Rodada | Montagem do índice (consulta `main`) | Consultas seguintes |
+|---|---|---|
+| Final, rodada 1 | 187 ms | 3 a 15 ms |
+| Final, rodada 2 | 161 ms | 3 a 10 ms |
+| Etapa 5 (máquina livre) | 94 a 108 ms | — |
+| Base | 1313 a 1795 ms | 1313 a 1795 ms |
+
+A montagem do índice, um `git ls-files` a cada 5 s de TTL, passou de 150 ms nas rodadas sob carga.
+
+**Rotas** (`scripts/bench_routes.py` na cópia):
+
+| Rodada | Rotas acima de 200 ms |
+|---|---|
+| Final, melhor de 2 | 3: snapshot 289, `/turns` 217 e `/directories` 208 ms, todas de disco ou serialização |
+| Final, melhor de 3 | **0 de 60**. Pior: `/file-history` 155 ms, `/turns` 149 ms, snapshot 140 ms e `/overview` 36 ms |
+| Antes da etapa 6 | 3: `/overview` 818 ms e status das CLIs 348 e 225 ms |
