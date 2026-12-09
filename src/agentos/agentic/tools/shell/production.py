@@ -590,9 +590,24 @@ def _kill_hits(text: str) -> int:
         rest = args[index:]
         if rest[:1] == ["--"]:
             rest = rest[1:]
-        if any(arg in {"1", "-1"} for arg in rest):
+        if any(_kill_target_is_init(arg) for arg in rest):
             hits += 1
     return hits
+
+
+def _kill_target_is_init(arg: str) -> bool:
+    """PID 1 or -1 however it is written (``01``, ``0x1``, ``'1'``); an arithmetic expansion (``$((1))``) cannot be read
+    here and counts as one. A variable (``$PID``) or a job (``%1``) does not."""
+    clean = arg.strip("'\"")
+    if clean.startswith("$((") or clean.startswith("$["):
+        return True
+    sign = -1 if clean.startswith("-") else 1
+    digits = clean[1:] if sign < 0 else clean
+    try:
+        value = int(digits, 16) if digits.lower().startswith("0x") else int(digits, 10)
+    except ValueError:
+        return False
+    return sign * value in {1, -1}
 
 
 # A power word glued to a short flag (``git grep -Oreboot``) has no word boundary in front of it.
@@ -647,7 +662,12 @@ _GIT_READ_ONLY = frozenset({"log", "show", "diff", "status", "blame", "shortlog"
 # Redirections that only discard output or duplicate a descriptor; any other ``>`` writes a file (``echo reboot >>
 # ~/.bashrc``), which may run later, so a power word in such a command is never data.
 _HARMLESS_REDIRECT = re.compile(r"(?:\d*|&)>>?\|?[ \t]*(?:/dev/null|nul|\$null)(?=\s|$|[;&|)])|\d*>&\d+", re.IGNORECASE)
-_FILE_WRITERS = frozenset({"tee", "tee-object", "out-file", "set-content", "add-content", "dd", "sponge", "install", "cp", "mv"})
+# awk (``print > "f"``, ``system()``) and sed (``-i``, ``w f``) write files or run commands from the text they read, so
+# they count as writers too (rodada 3 do red team): ``echo reboot | awk '{print > "/etc/cron.d/x"}'`` is never data.
+_FILE_WRITERS = frozenset({
+    "tee", "tee-object", "out-file", "set-content", "add-content", "dd", "sponge", "install", "cp", "mv",
+    "awk", "gawk", "mawk", "nawk", "busybox", "sed", "gsed", "perl",
+})
 _SYSTEMCTL_READ_ONLY = frozenset({"status", "show", "cat", "is-active", "is-enabled", "is-failed", "list-units", "list-dependencies", "help"})
 # Programs that run text that may come from elsewhere (stdin, a file, a variable): with any power word in the command,
 # nothing is exempt.
@@ -657,6 +677,8 @@ _TEXT_EXECUTORS = frozenset({
     "deno", "bun", "tsx", "lua", "osascript", "cscript", "wscript", "mshta", "at", "batch", "crontab", "schtasks",
     "start", "start-process", "saps", "call", "exec", "su", "sudo", "doas", "pkexec", "runas", "env", "nohup",
     "setsid", "timeout", "watch", "nice", "ionice", "stdbuf", "time", "command", "builtin", "find", "wmic", "rundll32",
+    # They run text on another host or in a container (``echo reboot | ssh h sh``): the base blocked them, so do we.
+    "ssh", "docker", "podman", "kubectl", "wsl",
 })
 _NESTED_EXACT_FLAGS = frozenset({"-c", "/c", "-command"})
 _EXECUTING_SYNTAX = re.compile(r"\$\(|\$\{|`|<\(|>\(|@\(")
@@ -753,6 +775,9 @@ def _all_power_words_are_data(command: str, depth: int) -> bool:
     unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", "", body)
     if ">" in _HARMLESS_REDIRECT.sub("", unquoted):
         return False  # writes a file (or a here-document into one): the text may run later
+    # A pipe or an input redirection feeds text to a later command: a program there that runs text (``echo reboot |
+    # python -c '...os.system(sys.stdin.read())'``) would run the word, so no executor is exempt (rodada 3, R3-B2).
+    feeds_stdin = bool(re.search(r"\||<", unquoted))
     if dialect != "posix" and re.search(r"[&|;]", re.sub(r"'[^']*'|\"[^\"]*\"", "", body)):
         # The cmd/PowerShell analysis may drop an operator from a segment (``echo hi & <cmd>`` reads as one echo).
         return False
@@ -763,7 +788,7 @@ def _all_power_words_are_data(command: str, depth: int) -> bool:
         if words and _program(words[0]) in _FILE_WRITERS:
             return False  # echo reboot | tee -a ~/.bashrc
         if not hits:
-            if words and _program(words[0]) in _TEXT_EXECUTORS and not _is_plain_nested_shell(words):
+            if words and _program(words[0]) in _TEXT_EXECUTORS and (feeds_stdin or not _is_plain_nested_shell(words)):
                 return False
             continue
         found_in_segments += hits
@@ -774,11 +799,13 @@ def _all_power_words_are_data(command: str, depth: int) -> bool:
 
 
 def _is_plain_nested_shell(words: list[str]) -> bool:
-    """``bash -c "<text>"`` with nothing else: it runs only that text, which holds no power word here."""
+    """``bash -c "<text>"`` with nothing else: it runs only that text, which holds no power word here.
+
+    ``-`` as the script (``pwsh -Command -``) runs standard input, so it is never plain."""
     program = _program(words[0])
     if program not in {"bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh", "python", "python3", "py", "node"}:
         return False
-    return len(words) >= 3 and words[1].lower() in _NESTED_EXACT_FLAGS | {"-e"}
+    return len(words) >= 3 and words[1].lower() in _NESTED_EXACT_FLAGS | {"-e"} and words[2].strip() != "-"
 
 
 def host_power_command(command: str, *, _depth: int = 0) -> bool:
