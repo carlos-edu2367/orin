@@ -174,7 +174,103 @@ def test_link_resolving_outside_the_root_is_dropped_even_without_symlink_privile
     """Same guarantee as the real-symlink test, for hosts that cannot create symlinks (Windows without developer mode)."""
     _write(tmp_path, "inside-chat.txt")
     _write(tmp_path, "link-chat.txt")
-    real_is_symlink = Path.is_symlink
-    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "link-chat.txt" or real_is_symlink(self))
-    monkeypatch.setattr(workspace_files, "resolve_contained", lambda _item, _root: None)
+    real_resolve_contained = workspace_files.resolve_contained
+    monkeypatch.setattr(
+        workspace_files,
+        "resolve_contained",
+        lambda item, root: None if item.name == "link-chat.txt" else real_resolve_contained(item, root),
+    )
     assert list_workspace_files(tmp_path, "chat", limit=50) == ["inside-chat.txt"]
+
+
+def _junction(link: Path, target: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("junctions are a Windows feature")
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, check=False
+    )
+    if result.returncode != 0 or not link.exists():
+        pytest.skip(f"could not create a junction: {result.stderr.strip()}")
+
+
+def _outside_and_root(tmp_path: Path) -> tuple[Path, Path]:
+    outside = tmp_path / "outside"
+    _write(outside, "secret-chat.txt", "S")
+    _write(outside, "sub/deep-chat.txt", "D")
+    root = tmp_path / "root"
+    _write(root, "a-chat.txt")
+    return outside, root
+
+
+@needs_git
+def test_junction_to_outside_is_never_listed_from_git(tmp_path: Path) -> None:
+    """``git ls-files -o`` on Windows walks through a junction; its files must still be dropped."""
+    outside, root = _outside_and_root(tmp_path)
+    _init_git(root)
+    _junction(root / "jn", outside)
+    _write(root, "new-chat.txt")
+    assert list_workspace_files(root, "", limit=100) == ["a-chat.txt", "new-chat.txt"]
+    assert list_workspace_files(root, "chat", limit=100) == ["a-chat.txt", "new-chat.txt"]
+    assert workspace_files._CACHE[str(root.resolve())].source == "git"
+
+
+def test_junction_to_outside_is_never_listed_from_walk(tmp_path: Path) -> None:
+    outside, root = _outside_and_root(tmp_path)
+    _junction(root / "jn", outside)
+    assert list_workspace_files(root, "chat", limit=100) == ["a-chat.txt"]
+
+
+def test_candidate_behind_a_linked_intermediate_directory_is_dropped(tmp_path: Path) -> None:
+    """A stale index entry ``jn/sub/deep-chat.txt`` (the last component is not a link) is still resolved."""
+    outside, root = _outside_and_root(tmp_path)
+    _junction(root / "jn", outside)
+    index = workspace_files._Index(
+        built_at=0.0,
+        paths=("a-chat.txt", "jn/secret-chat.txt", "jn/sub/deep-chat.txt"),
+        lowered=("a-chat.txt", "jn/secret-chat.txt", "jn/sub/deep-chat.txt"),
+        ignore=workspace_files.PathIgnorePolicy.for_root(root.resolve()),
+        source="git",
+    )
+    resolved_root = root.resolve()
+    assert [rel for rel in index.paths if workspace_files._visible(resolved_root, index, rel)] == ["a-chat.txt"]
+
+
+def test_symlinked_intermediate_directory_is_dropped(tmp_path: Path) -> None:
+    outside, root = _outside_and_root(tmp_path)
+    try:
+        os.symlink(outside, root / "sl", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this host")
+    index = workspace_files._Index(
+        built_at=0.0,
+        paths=("a-chat.txt", "sl/sub/deep-chat.txt"),
+        lowered=("a-chat.txt", "sl/sub/deep-chat.txt"),
+        ignore=workspace_files.PathIgnorePolicy.for_root(root.resolve()),
+        source="git",
+    )
+    resolved_root = root.resolve()
+    assert [rel for rel in index.paths if workspace_files._visible(resolved_root, index, rel)] == ["a-chat.txt"]
+
+
+@needs_git
+def test_workspace_inside_a_folder_ignored_by_a_parent_repo_uses_the_walk(tmp_path: Path) -> None:
+    parent = tmp_path / "parent"
+    _write(parent, "tracked.txt")
+    (parent / ".gitignore").write_text("data/\n", encoding="utf-8")
+    _init_git(parent)
+    workspace = parent / "data" / "ws"
+    _write(workspace, "hello.py")
+    _write(workspace, "pkg/hello_more.py")
+    assert list_workspace_files(workspace, "hello", limit=50) == ["hello.py", "pkg/hello_more.py"]
+    assert workspace_files._CACHE[str(workspace.resolve())].source == "walk"
+
+
+@needs_git
+def test_plain_subdirectory_of_a_repo_uses_the_walk_and_the_repo_root_uses_git(tmp_path: Path) -> None:
+    _populate(tmp_path)
+    _init_git(tmp_path)
+    sub = tmp_path / "src"
+    assert list_workspace_files(sub, "chat", limit=50) == ["app/chat.py", "app/chat_helpers.py"]
+    assert workspace_files._CACHE[str(sub.resolve())].source == "walk"
+    list_workspace_files(tmp_path, "chat", limit=50)
+    assert workspace_files._CACHE[str(tmp_path.resolve())].source == "git"

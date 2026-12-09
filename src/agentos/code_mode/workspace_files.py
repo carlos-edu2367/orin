@@ -69,7 +69,7 @@ def _denied(path: str) -> bool:
 
 
 def _run_git_parallel(git: str, root: Path, *argument_sets: tuple[str, ...]) -> list[bytes] | None:
-    """Run several ``git ls-files`` variants at once (process start-up dominates on Windows)."""
+    """Run several read-only git commands at once (process start-up dominates on Windows)."""
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -78,7 +78,7 @@ def _run_git_parallel(git: str, root: Path, *argument_sets: tuple[str, ...]) -> 
         for arguments in argument_sets:
             processes.append(
                 subprocess.Popen(  # noqa: S603 - fixed argv, no shell, cwd is the authorized workspace root
-                    [git, "-c", "core.quotepath=false", "ls-files", *arguments],
+                    [git, "-c", "core.quotepath=false", *arguments],
                     cwd=str(root),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -101,14 +101,36 @@ def _run_git_parallel(git: str, root: Path, *argument_sets: tuple[str, ...]) -> 
                 process.kill()
 
 
+def _same_directory(first: Path, second: Path) -> bool:
+    try:
+        return os.path.normcase(str(first.resolve())) == os.path.normcase(str(second.resolve()))
+    except OSError:
+        return False
+
+
 def _paths_from_git(root: Path) -> list[str] | None:
+    """Listing from git, only when ``root`` is itself the top of a work tree.
+
+    A workspace nested inside another repository (for example a folder the parent ``.gitignore``
+    excludes, as ``data/`` in a dev checkout) would get an empty or partial ``ls-files``; those roots
+    use the walk instead.
+    """
     git = _git_executable()
     if git is None:
         return None
-    outputs = _run_git_parallel(git, root, ("-s", "-z"), ("-o", "--exclude-standard", "-z"))
+    outputs = _run_git_parallel(
+        git,
+        root,
+        ("rev-parse", "--show-toplevel"),
+        ("ls-files", "-s", "-z"),
+        ("ls-files", "-o", "--exclude-standard", "-z"),
+    )
     if outputs is None:
         return None
-    tracked, untracked = outputs
+    toplevel_raw, tracked, untracked = outputs
+    toplevel = toplevel_raw.decode("utf-8", "replace").strip()
+    if not toplevel or not _same_directory(Path(toplevel), root):
+        return None
     paths: list[str] = []
     for record in tracked.split(b"\0"):
         # ``<mode> <object> <stage>\t<path>``: skip gitlinks (submodules), keep files and symlinks
@@ -212,15 +234,17 @@ def _rank_key(needle: str):
 
 
 def _visible(root: Path, index: _Index, rel: str) -> bool:
-    """The per-path checks the old walk did for every file, now only for the ranked candidates."""
+    """The per-path checks the old walk did for every file, now only for the ranked candidates.
+
+    Every candidate is resolved and must stay inside ``root``: ``Path.is_symlink()`` is ``False`` for
+    a Windows junction and for a link in an intermediate directory, and ``git ls-files -o`` on Windows
+    walks through junctions, so a symlink-only check would leak names from outside the workspace.
+    """
     if rel.startswith(".git/") or rel.startswith(".orin/") or index.ignore.ignores(rel):
         return False
-    target = root / rel
     try:
-        if target.is_symlink():
-            resolved = resolve_contained(target, root)
-            return resolved is not None and resolved.is_file()
-        return target.is_file()
+        resolved = resolve_contained(root / rel, root)
+        return resolved is not None and resolved.is_file()
     except OSError:
         return False
 
@@ -228,6 +252,10 @@ def _visible(root: Path, index: _Index, rel: str) -> bool:
 def list_files(root: Path, query: str = "", *, limit: int = 20) -> list[str]:
     """Workspace-relative file paths filtered and ranked by ``query`` for ``@file`` autocomplete."""
     if not root.is_dir():
+        return []
+    try:
+        root = root.resolve()
+    except OSError:
         return []
     bounded_limit = max(1, min(int(limit), 100))
     needle = (query or "").strip().replace("\\", "/").lstrip("/").lower()
