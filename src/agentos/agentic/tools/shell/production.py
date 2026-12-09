@@ -167,8 +167,12 @@ _VALUE_FLAGS = frozenset({
 })
 
 
-def _positionals(args: list[str]) -> list[str]:
-    """The words that are not flags, skipping the value of a known value-taking flag (``--token X``)."""
+def _positionals(args: list[str], *, skip_values: bool = True) -> list[str]:
+    """The words that are not flags; with ``skip_values``, also skipping the value of a known value-taking flag.
+
+    The same short flag may take a value in one CLI (``vercel -t X``) and be boolean in another (``pnpm -r publish``),
+    so ``_classify`` reads the command both ways and keeps every detection.
+    """
     words: list[str] = []
     skip = False
     for arg in args:
@@ -176,7 +180,7 @@ def _positionals(args: list[str]) -> list[str]:
             skip = False
             continue
         if arg.startswith("-"):
-            skip = "=" not in arg and arg.lower() in _VALUE_FLAGS
+            skip = skip_values and "=" not in arg and arg.lower() in _VALUE_FLAGS
             continue
         words.append(arg)
     return words
@@ -276,12 +280,27 @@ def _sql_client_actions(program: str, args: list[str], cwd: Path | None) -> list
 
 
 def _classify(words: list[str], segment: str, cwd: Path | None) -> list[tuple[str, str]]:
+    """Every action of this simple command, reading it with and without skipping flag values (union of both).
+
+    Skipping catches ``fly --access-token X deploy``; not skipping catches ``pnpm -r publish`` (boolean ``-r``). The union
+    detects at least what the original word-by-word reading did. Labels stay clean either way (``safe_detail``).
+    """
+    found = _classify_once(words, segment, cwd, skip_values=True)
+    kinds = {kind for kind, _detail in found}
+    for kind, detail in _classify_once(words, segment, cwd, skip_values=False):
+        if kind not in kinds:  # the second reading only adds what the first missed (one label per kind)
+            kinds.add(kind)
+            found.append((kind, detail))
+    return found
+
+
+def _classify_once(words: list[str], segment: str, cwd: Path | None, *, skip_values: bool) -> list[tuple[str, str]]:
     words = _unwrap(words)
     if not words:
         return []
     program = _program(words[0])
     args = words[1:]
-    pos = [p.lower() for p in _positionals(args)]
+    pos = [p.lower() for p in _positionals(args, skip_values=skip_values)]
     first = pos[0] if pos else ""
     second = pos[1] if len(pos) > 1 else ""
     flags = {arg.lower().split("=", 1)[0] for arg in args if arg.startswith("-")}
@@ -428,7 +447,7 @@ def _classify(words: list[str], segment: str, cwd: Path | None) -> list[tuple[st
     if not found:
         script_word = None
         if program in _SCRIPT_RUNNERS and pos:
-            script_word = next((p for p in _positionals(args) if re.search(r"\.(sh|ps1|js|mjs|cjs|ts|py|rb|php)$", p, re.IGNORECASE)), None)
+            script_word = next((p for p in _positionals(args, skip_values=skip_values) if re.search(r"\.(sh|ps1|js|mjs|cjs|ts|py|rb|php)$", p, re.IGNORECASE)), None)
         elif re.search(r"[\\/]", words[0]) or re.search(r"\.(sh|ps1)$", words[0], re.IGNORECASE):
             script_word = words[0]
         if script_word:
@@ -521,36 +540,99 @@ def production_actions(command: str, tool: str, *, cwd: Path | None = None, _dep
 # are listed too. Matching is on the word, like the original hard block: the exemptions below are the exception.
 POWER_WORD = re.compile(
     r"\b(?:shutdown|reboot|halt|poweroff)\b"
-    r"|\b(?:tel)?init(?:\.exe)?\s+[06sS]\b"
     r"|\bSetSuspendState\b|\bExitWindowsEx\b|\bInitiateSystemShutdown(?:Ex)?\b|\bWin32Shutdown(?:Tracker)?\b"
-    r"|sysrq-trigger\b|\bkill\s+(?:-\S+\s+)*-?1(?=\s|$|[;&|)])",
+    r"|sysrq-trigger\b",
     re.IGNORECASE,
 )
+# ``init 0``/``init 6``/``telinit``: ``init`` is also a subcommand of many CLIs (``uv init s``, ``git init 5``), so an
+# ``init`` right after one of these programs is that CLI's subcommand. Any other place (start of a segment, behind sudo,
+# a path such as /sbin/init, an unknown program) still counts: the list only removes known false positives.
+_INIT_WORD = re.compile(r"\b(tel)?init(?:\.exe)?\s+[06sS]\b", re.IGNORECASE)
+_INIT_SUBCOMMAND_CLIS = frozenset({
+    "uv", "git", "npm", "pnpm", "yarn", "bun", "deno", "cargo", "poetry", "pdm", "hatch", "rye", "go", "dotnet",
+    "terraform", "tofu", "terragrunt", "pulumi", "helm", "docker", "gh", "eb", "conda", "mamba", "pip", "pipenv",
+    "mvn", "gradle", "ng", "nx", "npx", "pnpx", "bunx", "vue", "rails", "flutter", "firebase", "supabase", "vercel",
+    "wrangler", "netlify", "amplify", "cdk", "sam", "copilot", "kamal", "sst", "jj", "hg", "svn", "dvc", "tsc", "eslint",
+    "composer", "bundle", "mix", "stack", "cabal", "zig", "swift", "west", "repo", "lerna", "turbo", "pre-commit",
+})
+_KILL_COMMAND = re.compile(r"\bkill((?:[ \t]+[^\s;&|)]+)+)", re.IGNORECASE)
 _ENCODED_COMMAND = re.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*?\s-(?:e|ec|enc|encodedcommand)\s+([A-Za-z0-9+/=]{8,})")
+
+
+def _init_hits(text: str) -> int:
+    hits = 0
+    for match in _INIT_WORD.finditer(text):
+        prefix = text[:match.start()]
+        if not match.group(1) and prefix and not prefix[-1].isspace() and prefix[-1] not in ";&|(":
+            hits += 1  # part of a path (/sbin/init 0)
+            continue
+        previous = prefix.split()[-1] if not match.group(1) and prefix.split() else ""
+        if previous and _program(previous) in _INIT_SUBCOMMAND_CLIS:
+            continue
+        hits += 1
+    return hits
+
+
+def _kill_hits(text: str) -> int:
+    """``kill`` aimed at PID 1 or -1 (init / every process). ``kill -1 1234`` is SIGHUP to 1234, not a hit."""
+    hits = 0
+    for match in _KILL_COMMAND.finditer(text):
+        args = match.group(1).split()
+        index = 0
+        if args and args[0] == "--":
+            index = 1
+        elif args and args[0].lower() in {"-s", "-n", "--signal"}:
+            index = 2
+        elif args and args[0].lower() in {"-l", "-L", "--list", "--table"}:
+            continue
+        elif args and args[0].startswith("-") and len(args[0]) > 1:
+            index = 1  # the signal (-9, -KILL, -1 = SIGHUP)
+        rest = args[index:]
+        if rest[:1] == ["--"]:
+            rest = rest[1:]
+        if any(arg in {"1", "-1"} for arg in rest):
+            hits += 1
+    return hits
+
+
+# A power word glued to a short flag (``git grep -Oreboot``) has no word boundary in front of it.
+_GLUED_POWER = re.compile(r"(?<![\w-])-[A-Za-z]{1,4}?(?:shutdown|reboot|halt|poweroff)\b", re.IGNORECASE)
+
+
+def _count_power(text: str) -> int:
+    return len(POWER_WORD.findall(text)) + len(_GLUED_POWER.findall(text)) + _init_hits(text) + _kill_hits(text)
 
 
 def _power_hits(text: str) -> int:
     """How many power words ``text`` holds, also when quotes or escapes split one (sh"ut"down, sh\\utdown, shut^down)."""
     no_quotes = re.sub(r"[\"'^`]", "", text)
     return max(
-        len(POWER_WORD.findall(re.sub(r"[\"'^`\\]", " ", text))),
-        len(POWER_WORD.findall(no_quotes.replace("\\", "/"))),
-        len(POWER_WORD.findall(no_quotes.replace("\\", ""))),
+        _count_power(re.sub(r"[\"'^`\\]", " ", text)),
+        _count_power(no_quotes.replace("\\", "/")),
+        _count_power(no_quotes.replace("\\", "")),
     )
 
 
-def _decoded_power(command: str) -> bool:
-    """True when a ``powershell -EncodedCommand`` payload holds a power word."""
+def encoded_command_payloads(command: str) -> list[str] | None:
+    """The decoded text of every ``powershell -EncodedCommand`` payload; None when one cannot be decoded."""
     import base64
+    import binascii
 
+    texts: list[str] = []
     for payload in _ENCODED_COMMAND.findall(command):
         try:
-            text = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-16-le", errors="ignore")
-        except ValueError:
-            return True  # unreadable payload next to powershell -e: fail closed only when it cannot be read
-        if _power_hits(text):
-            return True
-    return False
+            texts.append(base64.b64decode(payload + "=" * (-len(payload) % 4)).decode("utf-16-le", errors="ignore"))
+        except (ValueError, binascii.Error):
+            return None
+    return texts
+
+
+def _decoded_power(command: str) -> bool:
+    """True when a ``powershell -EncodedCommand`` payload holds a power word (fail closed when it cannot be read)."""
+    texts = encoded_command_payloads(command)
+    if texts is None:
+        return True
+    return any(_power_hits(text) for text in texts)
 # Programs whose arguments are only printed, searched or looked up: a power word there is data.
 _DATA_PROGRAMS = frozenset({
     "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "man", "which", "ls", "dir",
@@ -558,9 +640,14 @@ _DATA_PROGRAMS = frozenset({
 })
 # Options that make one of those programs run another program (``rg --pre``, ``man -P``) or set a variable (``printf -v``).
 _DATA_PROGRAM_EXEC_FLAGS = {
-    "rg": ("--pre",), "man": ("-p", "--pager", "-h", "--html"), "printf": ("-v",),
+    "rg": ("--pre", "--hostname-bin"), "man": ("-p", "--pager", "-h", "--html"), "printf": ("-v",),
 }
-_GIT_READ_ONLY = frozenset({"log", "show", "grep", "diff", "status", "blame", "shortlog"})
+# ``git grep`` is not here: ``-O<cmd>``/``--open-files-in-pager`` runs a program.
+_GIT_READ_ONLY = frozenset({"log", "show", "diff", "status", "blame", "shortlog"})
+# Redirections that only discard output or duplicate a descriptor; any other ``>`` writes a file (``echo reboot >>
+# ~/.bashrc``), which may run later, so a power word in such a command is never data.
+_HARMLESS_REDIRECT = re.compile(r"(?:\d*|&)>>?\|?[ \t]*(?:/dev/null|nul|\$null)(?=\s|$|[;&|)])|\d*>&\d+", re.IGNORECASE)
+_FILE_WRITERS = frozenset({"tee", "tee-object", "out-file", "set-content", "add-content", "dd", "sponge", "install", "cp", "mv"})
 _SYSTEMCTL_READ_ONLY = frozenset({"status", "show", "cat", "is-active", "is-enabled", "is-failed", "list-units", "list-dependencies", "help"})
 # Programs that run text that may come from elsewhere (stdin, a file, a variable): with any power word in the command,
 # nothing is exempt.
@@ -600,20 +687,16 @@ def _power_word_is_data(segment: str, words: list[str], depth: int, dialect: str
     """True when every power word in this simple command is an argument that is only printed, searched or recorded."""
     if not words or _EXECUTING_SYNTAX.search(segment):
         return False
-    if dialect == "powershell":
-        # An unquoted (...) or {...} argument runs as a command in PowerShell (Write-Output (shutdown)).
-        try:
-            raw = shlex.split(segment, posix=False)
-        except ValueError:
-            return False
-        if any(token.startswith(("(", "{")) for token in raw):
-            return False
+    # An unquoted (...) or {...} argument runs as a command in PowerShell (Write-Output (shutdown)); elsewhere it is a
+    # subshell or a syntax error, never plain data.
+    try:
+        raw = shlex.split(segment, posix=False)
+    except ValueError:
+        return False
+    if any(token.startswith(("(", "{")) for token in raw):
+        return False
     if dialect != "posix":
         # An operator the analysis left in the segment (cmd/PowerShell ``&``, ``|``, ``;``) may start another command.
-        try:
-            raw = shlex.split(segment, posix=False)
-        except ValueError:
-            return False
         if any(not token.startswith(("'", '"')) and re.search(r"[&|;]", token) for token in raw):
             return False
     if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
@@ -667,6 +750,9 @@ def _all_power_words_are_data(command: str, depth: int) -> bool:
         return False
     if _EXECUTING_SYNTAX.search(body) and _power_hits(body):
         return False
+    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", "", body)
+    if ">" in _HARMLESS_REDIRECT.sub("", unquoted):
+        return False  # writes a file (or a here-document into one): the text may run later
     if dialect != "posix" and re.search(r"[&|;]", re.sub(r"'[^']*'|\"[^\"]*\"", "", body)):
         # The cmd/PowerShell analysis may drop an operator from a segment (``echo hi & <cmd>`` reads as one echo).
         return False
@@ -674,6 +760,8 @@ def _all_power_words_are_data(command: str, depth: int) -> bool:
     for segment in analysis.subcommands:
         words = _words(segment, word_dialect)
         hits = _power_hits(segment)
+        if words and _program(words[0]) in _FILE_WRITERS:
+            return False  # echo reboot | tee -a ~/.bashrc
         if not hits:
             if words and _program(words[0]) in _TEXT_EXECUTORS and not _is_plain_nested_shell(words):
                 return False

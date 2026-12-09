@@ -185,8 +185,12 @@ def is_blocked_host_command(command: str) -> bool:
     if _BLOCKED_COMMAND.search(command):
         return True
     try:
-        from agentos.agentic.tools.shell.production import host_power_command
+        from agentos.agentic.tools.shell.production import encoded_command_payloads, host_power_command
 
+        decoded = encoded_command_payloads(command)
+        # A powershell -EncodedCommand payload is judged like a typed command (Restart-Computer, Stop-Computer...).
+        if decoded is None or any(text != command and is_blocked_host_command(text) for text in decoded):
+            return True
         return host_power_command(command)
     except Exception:  # noqa: BLE001 - an analysis that cannot run must not open a host-damaging command
         return bool(re.search(r"\b(?:shutdown|reboot|halt|poweroff|telinit|SetSuspendState)\b|\binit\s+[06]\b", command, re.IGNORECASE))
