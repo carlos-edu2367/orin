@@ -7442,6 +7442,24 @@ class TurnSession:
                 except Exception:  # noqa: BLE001 - a hook never fails a turn
                     logger.exception("DirectoryAdded could not be emitted")
 
+    def _apply_goal_directive(self) -> None:
+        """A turn of a conversation with a running /goal reads the rules of the goal as context, not as a message (D4).
+
+        The continuations the goal sends carry the rules in their own text, so they are skipped here; the first turn
+        (whose message is the objective) and any turn the person writes while the goal runs read them from this reminder.
+        """
+        if str(self.turn.get("initiator_kind") or "person") == "subagent":
+            return
+        try:
+            from agentos.pipelines.goal import goal_turn_context
+
+            text = goal_turn_context(self.chat_store, self.turn)
+        except Exception:  # noqa: BLE001 - the directive is advice; a broken lookup never fails a turn
+            logger.exception("the goal directive could not be loaded")
+            return
+        if text:
+            self._reminders.add("goal", text, key="goal-directive")
+
     def _apply_working_directories(self) -> None:
         """Give the workspace its checked additional directories and tell the model about them (W4)."""
         from .directories import working_directories
@@ -8943,6 +8961,7 @@ class TurnSession:
         self._active_permission_broker = permission_broker
         self._reminders = ReminderQueue()
         self._apply_working_directories()
+        self._apply_goal_directive()
         self._load_active_plugins()
         self._disk_skills = self._load_disk_skills(trusted_workspace)
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)

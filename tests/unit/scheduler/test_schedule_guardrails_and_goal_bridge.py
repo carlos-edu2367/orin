@@ -31,7 +31,6 @@ from agentos.persistence.postgres.schema import (
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 from agentos.persistence.sqlite import create_local_engine
 from agentos.pipelines.goal import GoalController
-from agentos.pipelines.goal_evaluator import Evaluation
 from agentos.scheduler.scheduled_chats import ScheduledChatInput, ScheduledChatService
 from agentos.settings.loader import load_effective_settings
 from agentos.workers.chat import ChatWorker
@@ -337,37 +336,12 @@ def test_goal_completion_pauses_linked_schedule_and_human_reply_auto_resumes_wai
     assert status_resumed is not None
     assert status_resumed.state == "running"
 
-    # Now finish the goal with evaluator returning done=True -> linked schedule is paused
-    from agentos.pipelines.goal_evaluator import ModelReply
-
-    class _DoneEvaluator:
-        def complete(self, choice, messages) -> ModelReply:
-            return ModelReply(text='{"done": true, "reason": "all done"}', input_tokens=10, output_tokens=5)
-
-    deps = controller.deps
-    from dataclasses import replace
-
-    done_controller = GoalController(replace(deps, evaluator=_DoneEvaluator()))
-    reply_turn = {
-        "turn_id": reply.turn_id,
-        "conversation_id": conv.conversation_id,
-        "user_id": "user-1",
-        "provider": "openrouter",
-        "model_id": "model-1",
-        "turn_kind": None,
-    }
-    # Mark conversation turns completed (as the worker does before calling after_turn)
-    from sqlalchemy import update as sa_update
-    from agentos.persistence.postgres.schema import conversation_turns
-
-    with engine.begin() as conn:
-        conn.execute(
-            sa_update(conversation_turns)
-            .where(conversation_turns.c.conversation_id == conv.conversation_id)
-            .values(state="completed")
-        )
-    outcome = done_controller.after_turn(reply_turn, "completed")
-    assert outcome == "done"
+    # Now the agent closes the goal with evidence (UpdateGoal complete) -> the linked schedule is paused
+    decision = controller.declare_complete(
+        user_id="user-1", conversation_id=conv.conversation_id, turn_id=reply.turn_id,
+        checklist=[{"requirement": "task finished", "evidence": "pytest output: 3 passed"}], summary="all done",
+    )
+    assert decision.accepted
 
     with engine.connect() as conn:
         sched_row = conn.execute(

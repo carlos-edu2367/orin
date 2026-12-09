@@ -863,7 +863,8 @@ class ChatWorker:
                     is_reconcile = provider_port.reconciliation_required or outcome.state is ExecutionState.PAUSED
                     result = AgenticRunResult(
                         "reconciliation_required" if is_reconcile else "waiting_user",
-                        error_code=(provider_port.error_code or "EFFECT_RECONCILIATION_REQUIRED") if is_reconcile else None,
+                        # a waiting_user may be only the tool-round ceiling (SAFETY_TOOL_ROUNDS): a /goal carries on past it
+                        error_code=(provider_port.error_code or "EFFECT_RECONCILIATION_REQUIRED") if is_reconcile else provider_port.error_code,
                         queued_turn_count=provider_port.queued_turn_count,
                         end_reason=provider_port.end_reason,
                         message=provider_port.message,
@@ -886,7 +887,7 @@ class ChatWorker:
                 except Exception:
                     _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
                 self._finish_store(turn, failed=True, code=exc.code, error_message=str(exc)[:512])
-                self._run_after_failed_turn(turn, exc.code)
+                self._run_after_failed_turn(turn, exc.code, message=str(exc))
                 return
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
@@ -897,7 +898,7 @@ class ChatWorker:
             except Exception:
                 _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
             self._finish_store(turn, failed=True, code="provider_unavailable", error_message=str(exc)[:512] or "provider_unavailable")
-            self._run_after_failed_turn(turn, "provider_unavailable")
+            self._run_after_failed_turn(turn, "provider_unavailable", message=str(exc))
             return
         finally:
             with self._state_lock:
@@ -959,7 +960,7 @@ class ChatWorker:
         if result_state in {"completed", "completed_with_caveats"}:
             self._run_after_turn(turn, result_state)
         else:
-            self._run_after_failed_turn(turn, error_code, result_state=result_state)
+            self._run_after_failed_turn(turn, error_code, result_state=result_state, message=str(result_err_msg or ""))
 
     def _settle_code_mode(
         self,
@@ -1047,14 +1048,17 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not promote the queued input of turn %s", turn.get("turn_id"))
 
-    def _run_after_failed_turn(self, turn: Mapping[str, object], error_code: str | None, *, result_state: str = "failed") -> None:
+    def _run_after_failed_turn(
+        self, turn: Mapping[str, object], error_code: str | None, *, result_state: str = "failed", message: str | None = None
+    ) -> None:
         """The post-turn hook for a turn that did not complete, with the error code the handlers classify; never raises.
 
         Every path that ends a turn must reach the hook (a ``/goal`` waits for it): a worker exception, a refusal, a
         fair-use stop, an expired paused turn and a watchdog failure end here, the same as a runtime that reports ``failed``.
         """
         try:
-            self._run_after_turn({**turn, "error_code": str(error_code or "")}, result_state)  # type: ignore[arg-type]
+            enriched = {**turn, "error_code": str(error_code or ""), "error_message": str(message or "")[:512]}
+            self._run_after_turn(enriched, result_state)  # type: ignore[arg-type]
         except Exception:
             _LOGGER.exception("after-turn hook failed for turn %s", turn.get("turn_id"))
 

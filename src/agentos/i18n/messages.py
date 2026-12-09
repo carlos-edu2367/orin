@@ -33,6 +33,68 @@ CATALOG: dict[str, dict[str, str]] = {
         "goal.stop.cleared": "Goal cleared by user.",
         "goal.notify.done": "Goal achieved: {objective}",
         "goal.notify.blocked": "Goal blocked, it needs you: {objective}",
+        "goal.notify.retry_exhausted": "Goal stopped after {attempts} failed turns in a row. Use Continue to try again: {objective}",
+        "goal.notify.unrecoverable": "Goal stopped, retrying will not help ({code}). Fix it and continue: {objective}",
+        "goal.notify.quota_wait": "Usage limit reached: the goal resumes on its own at {at}. {objective}",
+        "goal.notify.budget": "Goal paused: the token budget was reached. {objective}",
+        "goal.notify.idle_nudge": "The goal agent did nothing for {minutes} min; I nudged it to get back to work. {objective}",
+        "goal.notify.idle_stuck": "The goal agent is still idle after {nudges} nudges ({minutes} min without action). Take a look: {objective}",
+        "goal.stop.turn_failed": "A turn failed and the goal was parked.",
+        "goal.stop.turn_cancelled": "Stopped by you; resume to continue.",
+        "goal.stop.waiting_user": "Waiting for your answer.",
+        "goal.stop.reconciliation": "A turn needs a decision about its side effects.",
+        "goal.stop.retry_exhausted": "Stopped after too many failed turns in a row.",
+        "goal.stop.unrecoverable": "Stopped by an error that retrying cannot fix.",
+        "goal.stop.blocked": "The agent declared a blocker that needs you.",
+        "goal.stop.send_failed": "Could not start the next turn.",
+        "goal.retry.backoff": "Temporary failure ({code}); trying again at {at}.",
+        "goal.retry.quota": "Usage limit; trying again at {at}.",
+        "goal.idle.nudged": "No action for {minutes} min; the agent was nudged.",
+        "goal.continuation.chip": "Goal: continuation {index}",
+        "goal.directive.start": (
+            "[Goal mode] The person started a goal for this conversation. Work until it is fully achieved, in as many turns as it "
+            "takes; there is no turn or time limit.\n\n"
+            "Objective (keep it intact; never redefine success around a smaller task):\n{objective}\n\n"
+            "How to work:\n"
+            "- Do not stop to ask questions or for confirmation. Choose the most reasonable path, say briefly what you decided and "
+            "keep going. If only the person can provide something, finish everything else first and explain what is missing.\n"
+            "- Completion audit before you finish: re-read the objective above, list every deliverable and check each one against "
+            "real evidence in the current state (files read back, commands run with their output, tests passing). Treat the "
+            "conclusion as unproven until you have that evidence.\n"
+            "- Only when the audit holds, call UpdateGoal with status \"complete\" and a checklist of {{requirement, evidence}}. "
+            "Ending your answer without calling it does not end the goal: it will be continued.\n"
+            "- GetGoal shows the objective, the time elapsed and the token usage whenever you need them.{language}"
+        ),
+        "goal.directive.continue": (
+            "[System · Goal] Continuation {index} · {elapsed} elapsed. The goal is not complete yet. This is an automatic "
+            "message, not the person writing: do not answer it, just keep working.\n\n"
+            "Objective (unchanged, still the bar):\n{objective}\n\n"
+            "{note}"
+            "Keep working without asking the person anything; choose the most reasonable path. Before you stop, run the "
+            "completion audit: re-read the objective, list every deliverable, check each against real evidence in the current "
+            "state and treat the conclusion as unproven until you have it. When all of it is proven, call UpdateGoal with status "
+            "\"complete\" and the checklist {{requirement, evidence}}. If only the person can unblock something, work around it "
+            "first and declare \"blocked\" only if it persists.{language}"
+        ),
+        "goal.directive.note.no_tools": (
+            "Your last turn used no tools and changed nothing: change your strategy. Act (read, run, edit, verify) instead of "
+            "describing what you would do.\n\n"
+        ),
+        "goal.directive.note.retry": (
+            "The previous attempt was cut short by a temporary failure ({code}). Check the current state before you redo anything.\n\n"
+        ),
+        "goal.directive.note.resume": "The person resumed this goal. Check what is still missing and finish it.\n\n",
+        "goal.directive.note.recovered": (
+            "The previous turn was lost (Orin restarted or the turn ended without a result). Check the current state and continue.\n\n"
+        ),
+        "goal.directive.language": "\n\nAnswer the person in {language}.",
+        "goal.directive.nudge": (
+            "[System · Goal] No action for {minutes} minutes. Pick up the next step of the objective now; if you are stuck, change "
+            "your strategy. Do not ask the person anything: choose the most reasonable path.{language}"
+        ),
+        "goal.elapsed.hm": "{hours}h {minutes}min",
+        "goal.elapsed.m": "{minutes}min",
+        "goal.elapsed.d": "{days}d {hours}h",
         # Pipeline service/events chrome
         "pipeline.step.turn": "Turn",
         "pipeline.step.evaluate": "Evaluate",
@@ -171,6 +233,67 @@ CATALOG: dict[str, dict[str, str]] = {
         "goal.stop.cleared": "Objetivo encerrado pelo usuário.",
         "goal.notify.done": "Objetivo cumprido: {objective}",
         "goal.notify.blocked": "Objetivo bloqueado, precisa de você: {objective}",
+        "goal.notify.retry_exhausted": "Objetivo parado depois de {attempts} turnos seguidos com falha. Use Continuar para tentar de novo: {objective}",
+        "goal.notify.unrecoverable": "Objetivo parado, tentar de novo não resolve ({code}). Corrija e continue: {objective}",
+        "goal.notify.quota_wait": "Limite de uso atingido: o objetivo retoma sozinho às {at}. {objective}",
+        "goal.notify.budget": "Objetivo pausado: o orçamento de tokens acabou. {objective}",
+        "goal.notify.idle_nudge": "O agente do objetivo ficou {minutes} min sem agir; cutuquei para ele voltar ao trabalho. {objective}",
+        "goal.notify.idle_stuck": "O agente do objetivo segue parado depois de {nudges} cutucadas ({minutes} min sem ação). Dê uma olhada: {objective}",
+        "goal.stop.turn_failed": "Um turno falhou e o objetivo ficou parado.",
+        "goal.stop.turn_cancelled": "Parado por você; retome para continuar.",
+        "goal.stop.waiting_user": "Aguardando a sua resposta.",
+        "goal.stop.reconciliation": "Um turno precisa de uma decisão sobre seus efeitos.",
+        "goal.stop.retry_exhausted": "Parado depois de turnos demais seguidos com falha.",
+        "goal.stop.unrecoverable": "Parado por um erro que tentar de novo não resolve.",
+        "goal.stop.blocked": "O agente declarou um bloqueio que precisa de você.",
+        "goal.stop.send_failed": "Não foi possível iniciar o próximo turno.",
+        "goal.retry.backoff": "Falha temporária ({code}); nova tentativa às {at}.",
+        "goal.retry.quota": "Limite de uso; nova tentativa às {at}.",
+        "goal.idle.nudged": "Sem ação há {minutes} min; o agente foi cutucado.",
+        "goal.continuation.chip": "Objetivo: continuação {index}",
+        "goal.directive.start": (
+            "[Modo objetivo] A pessoa iniciou um objetivo para esta conversa. Trabalhe até cumpri-lo por completo, em quantos turnos "
+            "forem necessários; não há limite de turnos nem de tempo.\n\n"
+            "Objetivo (mantenha intacto; nunca redefina o sucesso em torno de uma tarefa menor):\n{objective}\n\n"
+            "Como trabalhar:\n"
+            "- Não pare para perguntar nem para pedir confirmação. Escolha o caminho mais razoável, diga em uma frase o que decidiu e "
+            "siga em frente. Se só a pessoa puder fornecer algo, termine todo o resto primeiro e explique o que falta.\n"
+            "- Auditoria de conclusão antes de encerrar: releia o objetivo acima, liste cada entregável e confira cada um contra "
+            "evidência real do estado atual (arquivos relidos, comandos rodados com a saída, testes passando). Trate a conclusão como "
+            "não provada até ter essa evidência.\n"
+            "- Só quando a auditoria fechar, chame UpdateGoal com status \"complete\" e um checklist de {{requirement, evidence}}. "
+            "Terminar a resposta sem chamá-la não encerra o objetivo: ele será continuado.\n"
+            "- GetGoal mostra o objetivo, o tempo decorrido e o uso de tokens quando precisar.{language}"
+        ),
+        "goal.directive.continue": (
+            "[Sistema · Goal] Continuação {index} · {elapsed} decorridos. O objetivo ainda não foi cumprido. Esta é uma mensagem "
+            "automática, não é a pessoa escrevendo: não responda a ela, apenas siga trabalhando.\n\n"
+            "Objetivo (inalterado, continua sendo a meta):\n{objective}\n\n"
+            "{note}"
+            "Siga trabalhando sem perguntar nada à pessoa; escolha o caminho mais razoável. Antes de parar, faça a auditoria de "
+            "conclusão: releia o objetivo, liste cada entregável, confira cada um contra evidência real do estado atual e trate a "
+            "conclusão como não provada até tê-la. Quando tudo estiver provado, chame UpdateGoal com status \"complete\" e o checklist "
+            "{{requirement, evidence}}. Se só a pessoa puder destravar algo, contorne primeiro e declare \"blocked\" apenas se persistir.{language}"
+        ),
+        "goal.directive.note.no_tools": (
+            "Seu último turno não usou ferramentas e não mudou nada: mude a estratégia. Aja (leia, rode, edite, verifique) em vez de "
+            "descrever o que faria.\n\n"
+        ),
+        "goal.directive.note.retry": (
+            "A tentativa anterior foi interrompida por uma falha temporária ({code}). Confira o estado atual antes de refazer algo.\n\n"
+        ),
+        "goal.directive.note.resume": "A pessoa retomou este objetivo. Confira o que ainda falta e conclua.\n\n",
+        "goal.directive.note.recovered": (
+            "O turno anterior se perdeu (o Orin reiniciou ou o turno acabou sem resultado). Confira o estado atual e continue.\n\n"
+        ),
+        "goal.directive.language": "\n\nResponda à pessoa em {language}.",
+        "goal.directive.nudge": (
+            "[Sistema · Goal] Sem nenhuma ação há {minutes} minutos. Retome agora o próximo passo do objetivo; se travou, mude a "
+            "estratégia. Não pergunte nada à pessoa: escolha o caminho mais razoável.{language}"
+        ),
+        "goal.elapsed.hm": "{hours}h {minutes}min",
+        "goal.elapsed.m": "{minutes}min",
+        "goal.elapsed.d": "{days}d {hours}h",
         # Pipeline service/events chrome
         "pipeline.step.turn": "Turno",
         "pipeline.step.evaluate": "Avaliar",

@@ -46,14 +46,6 @@ from agentos.pipelines.goal import (
     GoalError,
     TurnEvidence,
 )
-from agentos.pipelines.goal_evaluator import (
-    EVALUATOR_SYSTEM,
-    EvaluatorFailed,
-    ModelChoice,
-    ModelReply,
-    evaluate,
-    evaluate_goal,
-)
 from agentos.pipelines.store import PipelineStore
 
 
@@ -210,43 +202,7 @@ def test_live_voice_session_resolves_initial_language_from_store_and_pulse_insta
     assert _resolve_initial_session_language(services, "user-1", "conv-1") == "es-MX"
 
 
-def test_goal_evaluator_and_pipelines_i18n(tmp_path) -> None:
-    # 1. Evaluator injects <LanguagePolicy> when response_language is supplied and translates errors
-    seen_messages: list[list[dict[str, str]]] = []
-
-    class FakeModel:
-        def __init__(self, reply_text: str) -> None:
-            self.reply_text = reply_text
-
-        def complete(self, choice: ModelChoice, messages: list[dict[str, str]]) -> ModelReply:
-            seen_messages.append(messages)
-            return ModelReply(self.reply_text, 10, 5)
-
-    choice = ModelChoice("openai", "gpt-4o-mini", None, False)
-    res = evaluate(
-        FakeModel('```json\n{"done": true, "reason": "All tests passed."}\n```'),
-        choice,
-        "Run tests",
-        "Tests passed",
-        (),
-        response_language="ja",
-    )
-    assert res.done is True
-    assert "<LanguagePolicy>" in seen_messages[-1][0]["content"]
-    assert "ja" in seen_messages[-1][0]["content"]
-    assert EVALUATOR_SYSTEM in seen_messages[-1][0]["content"]
-
-    with pytest.raises(EvaluatorFailed) as bad_en:
-        evaluate_goal(FakeModel("not json"), choice, "Run tests", "out", ())
-    assert bad_en.value.code == "EVALUATOR_INVALID_OUTPUT"
-    assert "invalid response" in str(bad_en.value).lower()
-    assert "avaliador" not in str(bad_en.value).lower()
-
-    with pytest.raises(EvaluatorFailed) as bad_pt:
-        evaluate_goal(FakeModel("not json"), choice, "Run tests", "out", (), locale="pt-BR")
-    assert bad_pt.value.code == "EVALUATOR_INVALID_OUTPUT"
-    assert "avaliador" in str(bad_pt.value).lower()
-
+def test_goal_controller_and_pipelines_i18n(tmp_path) -> None:
     # 2. GoalController errors default to English and respect user ui_locale
     engine = create_local_engine(f"sqlite:///{tmp_path / 'goal_i18n.db'}")
     upgrade(engine)
@@ -254,7 +210,7 @@ def test_goal_evaluator_and_pipelines_i18n(tmp_path) -> None:
 
     class DummyEvidence:
         def turn_evidence(self, turn: Any) -> TurnEvidence:
-            return TurnEvidence("", (), 0, 0)
+            return TurnEvidence()
 
         def usage_total(self, conversation_id: str) -> tuple[int, int]:
             return (0, 0)
@@ -282,17 +238,21 @@ def test_goal_evaluator_and_pipelines_i18n(tmp_path) -> None:
     assert "objetivo deve ter" in err_pt.value.message.lower()
 
     # 3. Pipeline events default to English and support pt-BR
-    ev_en = pipeline_events.goal_evaluated(
-        run_id="r-1", turn_index=2, met=True, reason="ok", evaluator_model="m"
+    retry_en = pipeline_events.goal_retry_scheduled(
+        run_id="r-1", kind="backoff", error_code="PROVIDER_STREAM_FAILED", attempt=2,
+        next_attempt_at="2026-12-09T12:05:00+00:00", at="09/12 12:05",
     )
-    assert "Evaluate" in ev_en.summary and "Turn 2" in ev_en.summary
-    ev_pt = pipeline_events.goal_evaluated(
-        run_id="r-1", turn_index=2, met=True, reason="ok", evaluator_model="m", locale="pt-BR"
+    assert "Temporary failure" in retry_en.summary and "09/12 12:05" in retry_en.summary
+    retry_pt = pipeline_events.goal_retry_scheduled(
+        run_id="r-1", kind="quota", error_code="QUOTA_EXCEEDED", attempt=1,
+        next_attempt_at="2026-12-09T12:05:00+00:00", at="09/12 12:05", locale="pt-BR",
     )
-    assert "Avaliar" in ev_pt.summary and "Turno 2" in ev_pt.summary
+    assert "Limite de uso" in retry_pt.summary
 
     cont_en = pipeline_events.goal_continued(run_id="r-1", turn_index=3, used_tokens=100)
-    assert "Running" in cont_en.summary and "Turn 3" in cont_en.summary
+    assert "Goal: continuation 3" in cont_en.summary
+    cont_pt = pipeline_events.goal_continued(run_id="r-1", turn_index=3, used_tokens=100, locale="pt-BR")
+    assert "continuação 3" in cont_pt.summary
 
 
 def test_discord_formatter_and_audio_transcriber_i18n(tmp_path) -> None:
