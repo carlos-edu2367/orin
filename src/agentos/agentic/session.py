@@ -7385,6 +7385,10 @@ class TurnSession:
         toolset._on_memory_quarantined = lambda payload: self._record(
             AgentActivityEventType.MEMORY_QUARANTINED, f"Memória em quarentena: {str(payload.get('fact') or '')[:120]}", dict(payload)
         )
+        # Fase 2: what the person's authority let run without a card is visible in the activity (labels only).
+        toolset._on_authority_action = lambda event, summary, payload, agent: self._record(
+            AgentActivityEventType(event), summary, dict(payload), agent_id=agent,
+        )
         if hasattr(self.memory, "set_settings_provider"):
             self.memory.set_settings_provider(lambda: self.effective_settings)
         return toolset

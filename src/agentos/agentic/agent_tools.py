@@ -340,10 +340,8 @@ class AgentToolset(
         self._agent_id = str(agent_id).strip() or None if agent_id else None
         self._correlation_id = str(correlation_id).strip() or None if correlation_id else None
         self._initiator_kind = str(initiator_kind or "person").strip() or "person"
-        # Fase 2: where a full-autonomy turn's authority comes from (permissions/authority.py). Both flags are bound by
-        # the trusted session, never by a tool argument.
-        self._authority_inherited = bool(authority_inherited)
-        self._schedule_full_autonomy = bool(schedule_full_autonomy)
+        # Where the authority comes from (permissions/authority.py): bound by the trusted session, never by a tool argument.
+        self._authority_inherited, self._schedule_full_autonomy = bool(authority_inherited), bool(schedule_full_autonomy)
         self._turn_tainted: bool = bool(initial_turn_tainted)
         self._taint_policy: str = str(taint_policy or "audit").strip().lower() or "audit"
         self._on_permission_resolved = on_permission_resolved
@@ -504,19 +502,6 @@ class AgentToolset(
         self._user_answers: list[tuple[str, str]] = []
         self._approval_dialogue: Callable[[], list[tuple[str, str]]] | None = None
         self._sensitive_approvals: set[str] = set()
-
-    @property
-    def person_authority(self) -> bool:
-        """True when the mode is full autonomy and the authority behind this toolset is the person's (not Pulse, a
-        model-made schedule, a pipeline step, or a subagent of a turn without it). Read live: the mode can change."""
-        from agentos.permissions.authority import has_person_authority
-
-        return has_person_authority(
-            self._permission_mode,
-            self._initiator_kind,
-            inherited=self._authority_inherited,
-            schedule_full_autonomy=self._schedule_full_autonomy,
-        )
 
     def note_user_answer(self, questions_json: str, answer: str) -> None:
         """Record the person's in-turn answer to an AskUserQuestion, so a production action it approves may run."""

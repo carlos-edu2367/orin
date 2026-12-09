@@ -193,12 +193,110 @@ def test_the_turns_dialogue_approves_the_deploy(tmp_path: Path, no_process: list
     assert outcome.error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", outcome.content
 
 
-def test_full_autonomy_permits_push_but_not_a_deploy(tmp_path: Path, no_process: list[Any]) -> None:
+PRODUCTION_COMMANDS = [
+    "supabase functions deploy x",
+    "gh workflow run deploy.yml",
+    "npm publish",
+    "vercel --prod",
+    "curl -s -X POST https://abc.supabase.co/rest/v1/items -H 'apikey: k' -d '{\"a\":1}'",
+    "git push origin main",
+    "gh pr create --fill",
+    "terraform apply -auto-approve",
+    "psql \"postgresql://u:p@db.abc.supabase.co:5432/postgres\" -c \"delete from t\"",
+    "npx supabase projects api-keys --project-ref abc",
+]
+_REFUSED = {"PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED", "PERMISSION_DENIED_NON_INTERACTIVE"}
+
+
+def audited(toolset: AgentToolset) -> list[tuple[str, str, dict[str, Any]]]:
+    events: list[tuple[str, str, dict[str, Any]]] = []
+    toolset._on_authority_action = lambda event, summary, payload, agent: events.append((event, summary, payload))
+    return events
+
+
+@pytest.mark.parametrize("command", PRODUCTION_COMMANDS)
+def test_full_autonomy_with_the_persons_authority_runs_production_actions_without_a_card(
+    tmp_path: Path, no_process: list[Any], command: str,
+) -> None:
     toolset = make(tmp_path, permission_mode="bypassPermissions")
-    assert toolset.invoke("run_command", {"command": "git push origin main"}).error_code != "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
-    deploy_out = toolset.invoke("run_command", {"command": "vercel --prod"})
-    assert deploy_out.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
-    assert deploy_out.payload.get("production_kind") == "deploy"
+    events = audited(toolset)
+    assert toolset.person_authority is True
+    outcome = toolset.invoke("run_command", {"command": command})
+    assert outcome.error_code not in _REFUSED, outcome.content
+    assert no_process, "the command should have been started"
+    # Each one is recorded for the activity: labels only, never the command line (it can hold a key).
+    assert len(events) == 1 and events[0][0] == "permission.production_action"
+    assert events[0][2]["labels"] and events[0][2]["granted_by"] == "person"
+    assert "apikey" not in str(events[0]) and "u:p@" not in str(events[0])
+
+
+def test_a_read_only_command_in_full_autonomy_records_no_production_event(tmp_path: Path, no_process: list[Any]) -> None:
+    toolset = make(tmp_path, permission_mode="bypassPermissions")
+    events = audited(toolset)
+    toolset.invoke("run_command", {"command": "git status"})
+    assert events == []
+
+
+@pytest.mark.parametrize("command", PRODUCTION_COMMANDS)
+@pytest.mark.parametrize("kwargs", [
+    {"permission_mode": "accept_edits"},
+    {"permission_mode": "ask_permissions"},
+    {"permission_mode": "bypassPermissions", "initiator_kind": "pulse"},
+    {"permission_mode": "bypassPermissions", "initiator_kind": "schedule"},
+    {"permission_mode": "bypassPermissions", "initiator_kind": "subagent"},
+    {"permission_mode": "bypassPermissions", "initiator_kind": "discord"},
+], ids=["accept_edits", "ask", "pulse", "model_schedule", "subagent_without_authority", "unknown_initiator"])
+def test_without_the_persons_authority_the_guard_still_blocks(
+    tmp_path: Path, no_process: list[Any], command: str, kwargs: dict[str, Any],
+) -> None:
+    toolset = make(tmp_path, **kwargs)
+    events = audited(toolset)
+    outcome = toolset.invoke("run_command", {"command": command})
+    assert outcome.error_code in _REFUSED, outcome.content
+    assert no_process == []
+    assert events == []
+
+
+def test_a_subagent_of_the_persons_turn_runs_a_deploy_and_one_of_a_turn_without_authority_does_not(
+    tmp_path: Path, no_process: list[Any],
+) -> None:
+    inherited = make(tmp_path, permission_mode="bypassPermissions", initiator_kind="subagent", authority_inherited=True)
+    assert inherited.invoke("run_command", {"command": "vercel --prod"}).error_code not in _REFUSED
+    assert no_process
+    no_process.clear()
+    orphan = make(tmp_path, permission_mode="bypassPermissions", initiator_kind="subagent")
+    assert orphan.invoke("run_command", {"command": "vercel --prod"}).error_code in _REFUSED
+    assert no_process == []
+
+
+def test_a_schedule_with_the_persons_option_runs_a_deploy_and_a_plain_one_does_not(tmp_path: Path, no_process: list[Any]) -> None:
+    marked = make(tmp_path, permission_mode="bypassPermissions", initiator_kind="schedule", schedule_full_autonomy=True)
+    assert marked.invoke("run_command", {"command": "npm publish"}).error_code not in _REFUSED
+    assert no_process
+    no_process.clear()
+    plain = make(tmp_path, permission_mode="bypassPermissions", initiator_kind="schedule")
+    assert plain.invoke("run_command", {"command": "npm publish"}).error_code in _REFUSED
+    assert no_process == []
+
+
+def test_a_deny_rule_still_blocks_a_deploy_in_full_autonomy(tmp_path: Path, no_process: list[Any]) -> None:
+    import json
+    from agentos.settings.paths import orin_user_dir
+
+    orin_user_dir().mkdir(parents=True, exist_ok=True)
+    (orin_user_dir() / "settings.json").write_text(json.dumps({"permissions": {"deny": ["Bash(vercel:*)"]}}), encoding="utf-8")
+    toolset = make(tmp_path, permission_mode="bypassPermissions")
+    outcome = toolset.invoke("run_command", {"command": "vercel --prod"})
+    assert outcome.error_code == "PERMISSION_DENIED_BY_RULE"
+    assert no_process == []
+    # Another deploy that no rule names still runs: only the explicit rule blocks.
+    assert toolset.invoke("run_command", {"command": "npm publish"}).error_code not in _REFUSED
+
+
+def test_the_refusal_names_the_modes_that_still_ask(tmp_path: Path, no_process: list[Any]) -> None:
+    outcome = make(tmp_path, permission_mode="accept_edits").invoke("run_command", {"command": "vercel --prod"})
+    assert outcome.error_code == "PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED"
+    assert "Sem restrições" in outcome.content and "AskUserQuestion" in outcome.content
 
 
 @pytest.mark.parametrize(("decision", "runs"), [("allow_once", True), ("deny", False)])

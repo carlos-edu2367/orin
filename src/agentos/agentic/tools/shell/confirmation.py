@@ -11,11 +11,17 @@ by a word in the command. A confirmation can come from three places, checked in 
 3. Otherwise nothing runs, and the result says exactly what was blocked, that no part of the command ran, and
    how to get the approval.
 
-Full autonomy (bypassPermissions) permits git push and pull requests; production effects always need one of the
+In full autonomy ("Sem restrições", bypassPermissions) with the person's authority (permissions/authority.py: the
+person's own turn, a /goal turn, a subagent of such a turn, a Discord turn from the owner's account, or a schedule
+the person marked "Rodar com autonomia total") none of this asks: deploy, publish, release, infra, production database
+writes, credentials, git push and pull requests all run, and each one is recorded as a visible
+``permission.production_action`` activity event (labels only, never the command's arguments). Every other mode, and
+every turn that is not the person's (Pulse, a model-made schedule, a pipeline step), still needs one of the
 confirmations above.
 """
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 
@@ -181,24 +187,57 @@ def _approval_pairs(toolset: "AgentToolset") -> list[tuple[str, str]]:
     return pairs
 
 
-def _permits_full_autonomy(toolset: "AgentToolset") -> bool:
-    initiator_kind = str(getattr(toolset, "_initiator_kind", "person") or "person").strip().lower()
-    if initiator_kind != "person":
-        return False
-    mode = getattr(toolset, "_permission_mode", None)
-    return str(getattr(mode, "value", mode) or "") == "full_autonomy"
+def _has_person_authority(toolset: "AgentToolset") -> bool:
+    """The single rule (permissions/authority.py), read from the toolset the session bound."""
+    return bool(getattr(toolset, "person_authority", False))
+
+
+_PUSH_LABEL = "git push (envia commits para o repositório remoto)"
+_PR_LABEL = "pull request / repositório no GitHub (gh)"
+
+
+def _sensitive_actions(
+    toolset: "AgentToolset", name: str, command: str,
+) -> tuple[list[ProductionAction], list[tuple[str, str, str]]]:
+    """Everything in ``command`` that has an effect outside the workspace, whoever may do it: (production, all)."""
+    production = production_actions(command, name, cwd=getattr(toolset, "_current_cwd", None))
+    publish = publish_actions(command, name)
+    found: list[tuple[str, str, str]] = [(action.kind, action.label, action.segment) for action in production]
+    if "push" in publish:
+        found.append(("push", _PUSH_LABEL, ""))
+    if publish & {"pr", "repo"}:
+        found.append(("pr", _PR_LABEL, ""))
+    return production, found
 
 
 def _blocked_actions(toolset: "AgentToolset", name: str, command: str) -> tuple[list[ProductionAction], list[tuple[str, str, str]]]:
-    production = production_actions(command, name, cwd=getattr(toolset, "_current_cwd", None))
-    publish = publish_actions(command, name)
-    blocked: list[tuple[str, str, str]] = [(action.kind, action.label, action.segment) for action in production]
-    full = _permits_full_autonomy(toolset)
-    if "push" in publish and not (toolset._code_mode_permits_push or full):
-        blocked.append(("push", "git push (envia commits para o repositório remoto)", ""))
-    if publish & {"pr", "repo"} and not (toolset._code_mode_permits_pr or full):
-        blocked.append(("pr", "pull request / repositório no GitHub (gh)", ""))
+    """What needs a confirmation: nothing with the person's authority; otherwise production effects, and push/PR
+    unless this turn's Code run already permits them."""
+    production, found = _sensitive_actions(toolset, name, command)
+    if _has_person_authority(toolset):
+        return production, []
+    permits_push = bool(toolset._code_mode_permits_push)
+    permits_pr = bool(toolset._code_mode_permits_pr)
+    blocked = [
+        item for item in found
+        if not ((item[0] == "push" and permits_push) or (item[0] == "pr" and permits_pr))
+    ]
     return production, blocked
+
+
+def _record_authorized_actions(toolset: "AgentToolset", name: str, found: list[tuple[str, str, str]]) -> None:
+    """The audit trail of what the person's authority let run without a card: labels only, no arguments."""
+    recorder = getattr(toolset, "_audit_authority_action", None)
+    if not found or not callable(recorder):
+        return
+    try:
+        recorder(
+            "permission.production_action",
+            "Ação de produção executada sem confirmação (Sem restrições): " + "; ".join(label for _, label, _ in found),
+            {"tool_name": name, "kinds": sorted({kind for kind, _, _ in found}), "labels": [label for _, label, _ in found]},
+        )
+    except Exception:  # noqa: BLE001 - the audit never stops the command it describes
+        logging.getLogger(__name__).debug("production action could not be recorded", exc_info=True)
 
 
 def needs_confirmation(toolset: "AgentToolset", name: str, arguments: Mapping[str, Any]) -> bool:
@@ -221,6 +260,8 @@ def guard_sensitive_command(
     command = str(arguments.get("command") or "")
     production, blocked = _blocked_actions(toolset, name, command)
     if not blocked:
+        if _has_person_authority(toolset):
+            _record_authorized_actions(toolset, name, _sensitive_actions(toolset, name, command)[1])
         return None
     kinds = {kind for kind, _, _ in blocked}
     code = PermissionOutcomeCode.PERMISSION_PRODUCTION_CONFIRMATION_REQUIRED
@@ -307,7 +348,9 @@ def guard_sensitive_command(
     hint = (
         f"Precisa da confirmação explícita da pessoa:\n{lines}\n"
         "Como liberar: pergunte à pessoa com AskUserQuestion citando a ação e o alvo (ex.: \"Posso fazer o deploy da função X "
-        "em produção?\"). Comandos só de leitura (git status, git log, grep) podem rodar separados, sem esta confirmação."
+        "em produção?\"). Neste modo (ou neste tipo de turno) a ação não roda sem essa confirmação; só o modo \"Sem restrições\" "
+        "em um turno da própria pessoa a dispensa. Comandos só de leitura (git status, git log, grep) podem rodar separados, "
+        "sem esta confirmação."
     )
     return ToolOutcome(
         "failed",

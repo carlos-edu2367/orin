@@ -79,6 +79,9 @@ class AgentActivityEventType(StrEnum):
     CODE_MODE_BLOCKED = "code_mode.blocked"
     TOOL_PERMISSION_REQUIRED = "tool.permission_required"
     TOOL_PERMISSION_RESOLVED = "tool.permission_resolved"
+    # Fase 2 ("Sem restrições"): what the person's authority let run without a confirmation card, kept in the activity.
+    PERMISSION_PRODUCTION_ACTION = "permission.production_action"
+    PERMISSION_AUTHORITY_ACTION = "permission.authority_action"
     PLUGIN_HOOK_EXECUTED = "plugin.hook_executed"
     NOTIFICATION_PUSHED = "notification.pushed"
     # W6: a question for the SDK host behind `orin code` (its body is in the turn's CLI transcript).

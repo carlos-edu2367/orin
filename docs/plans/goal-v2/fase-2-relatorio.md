@@ -23,3 +23,17 @@ Worktree `orin-sem-restricoes`, branch `fix/sem-restricoes`, base `82c3a567`. Um
   contaminado, `disableBypassPermissionsMode`), herança (filho, neto, modo estreitado, passo de pipeline) e agendas (opção da pessoa,
   cron/wakeup/monitor/subagent recusados, linha editada à mão ignorada, Pulse).
 - Regressão: `tests/unit/scheduler tests/unit/code_mode tests/unit/permissions tests/unit/api tests/unit/agentic/test_subagent_same_freedom.py` verde.
+
+## Etapa 2: guarda de produção do shell (concluída)
+
+- `agentic/tools/shell/confirmation.py`: com `toolset.person_authority`, `_blocked_actions` não bloqueia nada (produção, publish, push, PR).
+  `_sensitive_actions` separa "o que o comando faz" de "quem pode"; sem autoridade a semântica anterior é idêntica (push/PR seguem as flags
+  do Code run). Docstring do módulo e mensagem de recusa atualizados (dizem que só "Sem restrições" em turno da pessoa dispensa a confirmação).
+- Auditoria: evento `permission.production_action` (`AgentActivityEventType.PERMISSION_PRODUCTION_ACTION`) gravado por
+  `ToolAuditMixin._audit_authority_action` (rótulos e tipos, nunca o comando; payload passa por `redact_value`). A sessão liga o callback
+  `toolset._on_authority_action` a `session._record`. Segundo tipo `permission.authority_action` para o que não é shell (etapas 3 e 4).
+- `person_authority` e o emissor moram em `agentic/tools/orin/audit.py` (o `test_split` limita `agent_tools.py` a 1700 linhas).
+- Testes: `tests/unit/agentic/tools/test_production_confirmation.py` (o teste que fixava "full autonomy não libera deploy" virou a matriz:
+  10 comandos rodam sem cartão com autoridade e geram 1 evento sem segredo; os mesmos 10 continuam bloqueados em accept_edits, ask, Pulse,
+  agenda do modelo, subagente sem autoridade e iniciador desconhecido; subagente herdado e agenda marcada rodam; regra `deny` continua
+  bloqueando; mensagem de recusa).
