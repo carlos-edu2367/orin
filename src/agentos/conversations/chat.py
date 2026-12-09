@@ -776,9 +776,21 @@ _OVERVIEW_MESSAGE_LIMIT = 200
 
 
 def _tool_finished_groups(
-    c: Connection, conversation_id: str, user_id: str, *, after_id: int | None = None,
+    c: Connection,
+    conversation_id: str,
+    user_id: str,
+    *,
+    after_id: int | None = None,
+    up_to_id: int | None = None,
 ) -> dict[object, list[int]]:
-    """``{raw tool_name: [count, failures, first_id]}`` of the owner's ``tool.finished`` events."""
+    """``{raw tool_name: [count, failures, first_id]}`` of the owner's ``tool.finished`` events.
+
+    ``after_id``/``up_to_id`` bound the rows to ``after_id < id <= up_to_id``. The overview tally passes the
+    ``max(id)`` of the signature it just read as ``up_to_id``: the signature and the groups are separate
+    statements with no common read snapshot (pysqlite's default mode issues no ``BEGIN`` before a SELECT),
+    so without the bound a row committed between the two reads would be cached under the old signature and
+    folded in a second time by the next incremental call.
+    """
     table = conversation_activity_events
     payload = table.c.payload
     tool_name = func.json_extract(payload, "$.tool_name")
@@ -798,6 +810,8 @@ def _tool_finished_groups(
     )
     if after_id is not None:
         stmt = stmt.where(table.c.id > after_id)
+    if up_to_id is not None:
+        stmt = stmt.where(table.c.id <= up_to_id)
     return {
         row["tool_name"]: [int(row["n"]), int(row["failures"] or 0), int(row["first_id"])]
         for row in c.execute(stmt).mappings()
@@ -818,7 +832,9 @@ class _OverviewToolTally:
     count, max and sum unchanged; a reused id is always above every surviving row, so it lands on the
     conversation's ``max(id)`` and its new ``event_id`` differs. New rows are folded in from
     ``id > cached max`` only after the rows up to the cached max still match the cached signature; any other
-    change recomputes from scratch. An in-place ``UPDATE`` of a payload is not detected (that would need
+    change recomputes from scratch. Every group query is bounded by ``id <= max(id)`` of the signature read
+    in the same call, so a row committed concurrently is never cached under a signature that does not
+    count it (it would be folded in twice). An in-place ``UPDATE`` of a payload is not detected (that would need
     reading every payload, the cost this cache removes); no code updates activity events, they are only
     inserted or deleted. The owner filter is applied to every aggregate, exactly as without the cache.
     """
@@ -871,14 +887,16 @@ class _OverviewToolTally:
                 if self._signature(c, conversation_id, up_to_id=cached_max) == cached_signature:
                     groups = {name: list(values) for name, values in cached_groups.items()}
                     for name, (n, failures, first_id) in _tool_finished_groups(
-                        c, conversation_id, user_id, after_id=cached_max,
+                        c, conversation_id, user_id, after_id=cached_max, up_to_id=max_id,
                     ).items():
                         entry = groups.setdefault(name, [0, 0, first_id])
                         entry[0] += n
                         entry[1] += failures
                         entry[2] = min(entry[2], first_id)
         if groups is None:
-            groups = _tool_finished_groups(c, conversation_id, user_id)
+            # Bounded by the signature's max(id) so the cached groups describe exactly the rows the cached
+            # signature describes; rows committed after the signature read are folded in by the next call.
+            groups = _tool_finished_groups(c, conversation_id, user_id, up_to_id=max_id)
         with self._lock:
             self._entries.pop(key, None)
             self._entries[key] = (signature, groups)

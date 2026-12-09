@@ -538,3 +538,44 @@ Nenhuma migração nova; `alembic heads` continua `0086_pulse_muse_experience`.
 - **Consultas seguintes:** 3 a 16 ms.
 - **A/B intercalado:** isola o custo do código em +11 ms de mediana (ver item 1).
 - **Limite:** a montagem do índice continua passando de 150 ms sob carga, como já constava na verificação final.
+
+## Rodada 2 do red team (09/12/2026)
+
+### Bloqueante: corrida no tally do overview (commit `fix(perf): tally do overview le grupos ate o max(id) da assinatura`)
+
+- **Problema.** `_OverviewToolTally.groups` lia a assinatura (`count`/`max`/`sum`/`event_id`) e os grupos de `tool.finished`
+  em comandos separados, sem um retrato comum do banco: no modo padrão do pysqlite não há `BEGIN` antes de SELECT. Um
+  `tool.finished` gravado entre as duas leituras entrava nos grupos e ficava em cache com a assinatura antiga. A chamada
+  seguinte somava de novo as linhas `id > max antigo`, e a contagem ficava inflada até o processo reiniciar.
+- **Correção.** `_tool_finished_groups` ganhou `up_to_id`. O cálculo completo e o incremental passam o `max(id)` da assinatura
+  lida na mesma chamada (`id <= max_id`). Os grupos em cache descrevem exatamente as linhas da assinatura em cache. Uma linha
+  gravada no meio fica para a próxima chamada, que a soma uma única vez. Escolhi o limite por id em vez de uma transação de
+  leitura porque vale igual no SQLite e no PostgreSQL, sem depender do nível de isolamento nem do modo de transação do driver.
+- **Prova.** Os 2 testes do red team viraram `tests/unit/conversations/test_overview_tally_race.py`, com o `racing` aceitando
+  `**kwargs`. No HEAD anterior: **2 falharam** (`Bash: 2` esperado, `3` obtido). Com a correção: **2 passaram**. Os testes também
+  conferem que a chamada durante a corrida devolve o retrato coerente com a assinatura (`Bash: 1`) e que as duas seguintes
+  devolvem `Bash: 2`.
+- **Scripts originais do red team.** `C:/tmp/redteam-perf/r2/test_tally_race.py` agora falha com `TypeError`, porque o
+  `racing` dele só aceita `after_id` e a função passou a receber `up_to_id`. Não é regressão: a versão no repositório é o mesmo
+  cenário com a assinatura ajustada. `test_attack_tally.py`: 2 passaram, e o reaproveitamento de rowid continua fechado.
+- **Custo.** A condição `id <= max_id` é um intervalo no mesmo índice `(conversation_id, event_type, id)`. Não medi o `/overview`
+  de novo nesta rodada.
+
+### Não bloqueantes da rodada 2: aceitos como estão
+
+1. Workspace que é subpasta não ignorada de um repositório usa o walk, que respeita só o `.gitignore` da própria raiz. Arquivos
+   ignorados pelo repositório pai podem aparecer no `@`, exceto os de `DENIED_SEGMENTS`. A base também usava walk, então não
+   há regressão.
+2. Arquivos de submódulo, worktree git e repositório aninhado não ignorado dentro da raiz não aparecem no `@`, porque
+   `ls-files -o` não entra neles. É perda funcional, sem vazamento.
+3. Páginas antigas maiores que `limit`: 177 de 404 passaram de 150 itens, com máximo de 396. O tempo ficou em mediana de
+   28,8 ms e máximo de 298 ms. O tamanho é limitado pelo teto de varredura.
+4. Os 131 `tool.started` soltos têm o `finished` em outra página. O frontend junta os dois por `invocationId` ao anexar a página.
+5. O Chromium pode espaçar os timers do polling com a janela oculta para cerca de 1 por minuto, igual à base.
+6. Um `UPDATE` de payload no lugar continua sem invalidar o tally. Está documentado e nenhum código faz esse `UPDATE`.
+
+### Testes da rodada 2
+
+- `pytest tests/unit/conversations tests/integration/api/test_profile_isolation.py -n 6`: **251 passaram, 0 falhas**, incluindo
+  os 2 testes novos da corrida e o isolamento entre perfis.
+- `check_ruff_baseline.py`: OK, 1557 de no máximo 1569. `ruff check` do teste novo: OK.
