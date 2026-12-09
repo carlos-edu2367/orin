@@ -886,6 +886,7 @@ class ChatWorker:
                 except Exception:
                     _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
                 self._finish_store(turn, failed=True, code=exc.code, error_message=str(exc)[:512])
+                self._run_after_failed_turn(turn, exc.code)
                 return
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
@@ -896,6 +897,7 @@ class ChatWorker:
             except Exception:
                 _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
             self._finish_store(turn, failed=True, code="provider_unavailable", error_message=str(exc)[:512] or "provider_unavailable")
+            self._run_after_failed_turn(turn, "provider_unavailable")
             return
         finally:
             with self._state_lock:
@@ -954,7 +956,10 @@ class ChatWorker:
         finally:
             self._settle_code_mode(turn, result_state, error_code=error_code, verification=getattr(result, "verification", None))
         self._promote_queued_inputs(turn, result_state)
-        self._run_after_turn(turn, result_state)
+        if result_state in {"completed", "completed_with_caveats"}:
+            self._run_after_turn(turn, result_state)
+        else:
+            self._run_after_failed_turn(turn, error_code, result_state=result_state)
 
     def _settle_code_mode(
         self,
@@ -1042,6 +1047,17 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("could not promote the queued input of turn %s", turn.get("turn_id"))
 
+    def _run_after_failed_turn(self, turn: Mapping[str, object], error_code: str | None, *, result_state: str = "failed") -> None:
+        """The post-turn hook for a turn that did not complete, with the error code the handlers classify; never raises.
+
+        Every path that ends a turn must reach the hook (a ``/goal`` waits for it): a worker exception, a refusal, a
+        fair-use stop, an expired paused turn and a watchdog failure end here, the same as a runtime that reports ``failed``.
+        """
+        try:
+            self._run_after_turn({**turn, "error_code": str(error_code or "")}, result_state)  # type: ignore[arg-type]
+        except Exception:
+            _LOGGER.exception("after-turn hook failed for turn %s", turn.get("turn_id"))
+
     def _run_after_turn(self, turn: dict[str, object], result_state: str) -> None:
         """The pipeline package's single post-turn hook (``/goal`` continuation, runs a tool asked for); never raises."""
         try:
@@ -1097,6 +1113,7 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("execution for refused chat turn %s could not be closed", turn.get("turn_id"))
         self.store.finish(turn, failed=True, code=code)
+        self._run_after_failed_turn(turn, code)
 
     def _project(self, turn: dict[str, object], target: str, reason: str, result_ref: str | None = None) -> None:
         """Commit the canonical execution lifecycle before the provider runs.
@@ -1245,6 +1262,7 @@ class ChatWorker:
                 if turn is not None:
                     self.store.finish(turn, failed=True, code="worker_unavailable")
                     expired.append(str(row["turn_id"]))
+                    self._run_after_failed_turn(turn, "worker_unavailable")
         return tuple(expired)
 
     def recover_stale(self, *, maximum_age: timedelta = timedelta(seconds=120)) -> tuple[str, ...]:
@@ -1296,9 +1314,21 @@ class ChatWorker:
                 expired_paused = expire_paused_fn(older_than=timedelta(hours=2))
                 if expired_paused:
                     recovered.extend(str(tid) for tid in expired_paused)
+                    for expired_id in expired_paused:
+                        self._after_expired_paused_turn(str(expired_id))
             except Exception:
                 _LOGGER.exception("failed to expire abandoned paused turns")
         return tuple(recovered)
+
+    def _after_expired_paused_turn(self, turn_id: str) -> None:
+        """An expired paused turn ended ``failed``: the post-turn hook must hear about it (a ``/goal`` waits for it)."""
+        try:
+            with self.store._engine.connect() as connection:
+                row = connection.execute(select(conversation_turns).where(conversation_turns.c.turn_id == turn_id)).mappings().first()
+            if row is not None:
+                self._run_after_failed_turn(dict(row), "ABANDONED_PAUSED_TURN_EXPIRED")
+        except Exception:
+            _LOGGER.exception("could not run the after-turn hook for the expired paused turn %s", turn_id)
 
     def sweep_exited_processes(self) -> tuple[dict[str, object], ...]:
         """Record ``process.exited`` activity events and fire ``wake_on_pid`` wakeups for idle conversations."""
