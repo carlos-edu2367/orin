@@ -416,3 +416,53 @@ Commits: `6a47d8ee` (B1, B2 e itens do bloqueio de desligar), `0748b3da` (B3, B4
   pedido e da base).
 - Chave de idempotência `subagent:{agent_id}:{run_id}` previsível: criar antes via `POST /v1/schedules` troca o texto do aviso, mas o turno
   sai restrito (agenda `source="user"` sem marcador).
+
+## Rodada 3 do red team (2 bloqueantes)
+
+### R3-B1: texto de Pulse/Friend na fila rodava com a autoridade da pessoa
+Causa: `promote_queued_inputs` juntava as linhas pulse/friend ao texto da pessoa e criava um turno da pessoa; `claim_queued_inputs` deixava
+um turno da pessoa em `full_autonomy` absorver essas linhas; o gate de injeção lia `turn["permission_mode"]`, chave que os turnos do store
+real não têm (falhava aberto). Correção pelo lado do consumo:
+- **Migração nova `0087_queue_person_authority`** (`down_revision="0086_pulse_muse_experience"`): coluna `person_authority BOOLEAN NOT NULL
+  DEFAULT false` em `conversation_input_queue`, via `batch_alter_table` (SQLite), idempotente nos dois sentidos, `downgrade()` testado. O
+  store também a acrescenta sozinho num banco antigo (mesmo mecanismo das colunas `origin`/`attachments_json`). Na integração, reencadear
+  depois da 0087 da fase 1 (`0087_agent_usage_cached_tokens`).
+- **Marcador**: só o servidor grava. `deliver_to_session(person_authority=...)` recebe `ProjectTools.person_authority`; a resposta de
+  `manage_session respond` de quem não tem a autoridade passa a entrar na fila como `origin="friend"` (antes era `user`, ou seja, texto da
+  pessoa). Linha confiável = origem `user` (texto da própria pessoa, rota HTTP/Discord do dono) ou `person_authority=true`.
+- **`claim_queued_inputs`/`has_queued_inputs`**: um turno que pode rodar em `full_autonomy` (o próprio modo fixado no claim/hidratação, o
+  modo atual da conversa, ou modo desconhecido, que falha fechado) não pega linha não confiável. Ela fica pendente.
+- **`promote_queued_inputs`**: separa. Linhas confiáveis viram o turno da pessoa como antes; as demais viram turno próprio com
+  `initiator_kind` do remetente (`pulse`, ou `subagent` para Friend sem autoridade), `initial_turn_tainted=True` e texto emoldurado
+  (`format_friend_injected_text`). `defer_queued_input_to_next_turn` segue a mesma regra. A corrida de entrega (turno terminou entre o olhar e
+  o insert, `session_delivery.py`) só pega a própria linha, não o texto da pessoa nem o de outro remetente.
+- **Gate de injeção**: o modo com que o turno vivo foi reivindicado passa a ficar no evento `turn.running` (`payload.permission_mode`);
+  `PostgresChatStore.turn_claimed_permission_mode` lê esse valor e o gate usa ele. Turno iniciado sem o modo registrado, ou ilegível, falha
+  fechado. Turno ainda `queued` vale pelo modo da conversa (o consumo cobre o resto).
+- **Prova** (scripts do red team contra o store real): Q1 o texto do Pulse vira turno `initiator=pulse`, `person_authority=False` mesmo com a
+  conversa em `full_autonomy`; Q2 nada é injetado no turno `full_autonomy` da pessoa; Q4/G1/G2 `no_injection=True`. Testes do repo com
+  `PostgresChatStore` real sobre SQLite migrado por Alembic: `tests/unit/permissions/test_redteam_r3_queue.py` (12).
+
+### R3-B2: interpretador lendo stdin passava pela exceção de "dado"
+- `_all_power_words_are_data`: com `|` ou `<` fora de aspas, nenhum executor (`python -c`, `node -e`, `pwsh -Command`, `bash -c`) é isento;
+  `-` como script (`-Command -`) nunca é "shell simples".
+- `awk`/`gawk`/`mawk`/`nawk`/`busybox`/`sed`/`gsed`/`perl` contam como escritores (`print >`, `system()`, `sed -i`/`w`).
+- De quebra: `ssh`, `docker`, `podman`, `kubectl`, `wsl` voltam a bloquear como na base (`echo reboot | ssh h sh`); `kill -9 01`, `0x1`,
+  `'1'` e `$((1))` são pegos (`$PID` e `%1` continuam passando).
+- Prova: `power3.py` 54/54 bloqueiam e 17/17 passam; `attack_power2.py` 139/139 e 0/50 falsos positivos nos 3 dialetos; `cmp_power.py` 18/18.
+  Testes: `tests/unit/agentic/tools/test_redteam_r3_shell.py` (28).
+
+### Mudanças mais restritivas nos outros modos (decisão do dono)
+- O gate recusa injeção de Friend/Pulse sem autoridade em turno agendado vivo, em qualquer modo (o texto vira turno próprio).
+- O Friend da pessoa fora de "Sem restrições" (ex.: `accept_edits`) comanda sessão em `full_autonomy` só como `subagent` (rodada 2, B4).
+- Novo nesta rodada: texto de Pulse/Friend sem autoridade promovido ou adiado vira turno com o tipo do remetente, contaminado e emoldurado, em
+  qualquer modo (antes virava turno da pessoa). A resposta de `manage_session respond` sem autoridade aparece emoldurada como do Friend.
+- Aviso com autoridade (rodada 2): em `audit` executa sem cartão; em `enforce` pede cartão (medido pelo red team, `test_r3_wake.py`).
+
+### Riscos residuais (registrados)
+- O limite de 1 geração dos avisos pode ser contornado com `manage_session start` em `full_autonomy` pelo próprio aviso com autoridade; é
+  coerente com D1 (o aviso tem a autoridade da pessoa).
+- Lacunas de detecção iguais à base: `wrangler --env X deploy`, `railway --service X up`, `supabase --workdir X functions deploy`,
+  `kubectl --server … apply`, `git push https://…`.
+- Linhas da fila de antes da 0087 lidas como sem autoridade: um texto de Friend com autoridade pendente no momento da atualização vira turno
+  restrito (falha no lado seguro).
