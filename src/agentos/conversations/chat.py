@@ -810,45 +810,65 @@ class _OverviewToolTally:
     Grouping by ``tool_name`` has to parse every payload (18.9k events / 46 MB of JSON on the longest real
     conversation: ~460 ms), and the overview is polled every few seconds while the panel is open. The
     events are append-only (``tool.finished`` is not in ``TRANSIENT_SETTLED_EVENT_TYPES``), so the tally is
-    kept per ``(user_id, conversation_id)`` and validated on each call by ``count(*)`` and ``max(id)`` of the
-    conversation's ``tool.finished`` rows, answered from the covering ``(conversation_id, event_type, id)``
-    index in ~2 ms. New rows are folded in from ``id > cached max``; any other change (deleted rows, a
-    deleted conversation) recomputes from scratch. The owner filter is applied to every aggregate, exactly as
-    without the cache.
+    kept per ``(user_id, conversation_id)`` and validated on each call by a signature of the conversation's
+    ``tool.finished`` rows: ``count(*)``, ``max(id)`` and ``sum(id)`` from the covering
+    ``(conversation_id, event_type, id)`` index, plus the ``event_id`` of the ``max(id)`` row (one primary-key
+    lookup), ~2 ms in total. The ``event_id`` closes the rowid-reuse hole: the table has no AUTOINCREMENT, so
+    deleting the rows at the top of the table and inserting new ones hands out the same ids, which leaves
+    count, max and sum unchanged; a reused id is always above every surviving row, so it lands on the
+    conversation's ``max(id)`` and its new ``event_id`` differs. New rows are folded in from
+    ``id > cached max`` only after the rows up to the cached max still match the cached signature; any other
+    change recomputes from scratch. An in-place ``UPDATE`` of a payload is not detected (that would need
+    reading every payload, the cost this cache removes); no code updates activity events, they are only
+    inserted or deleted. The owner filter is applied to every aggregate, exactly as without the cache.
     """
 
     MAX_ENTRIES = 64
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._entries: dict[tuple[str, str], tuple[int, int, dict[object, list[int]]]] = {}
+        self._entries: dict[
+            tuple[str, str], tuple[tuple[int, int, int, str | None], dict[object, list[int]]]
+        ] = {}
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
 
-    def groups(self, c: Connection, conversation_id: str, user_id: str) -> dict[object, list[int]]:
+    @staticmethod
+    def _signature(
+        c: Connection, conversation_id: str, *, up_to_id: int | None = None
+    ) -> tuple[int, int, int, str | None]:
         table = conversation_activity_events
-        same_type = (
+        conditions = [
             table.c.conversation_id == conversation_id,
             table.c.event_type == AgentActivityEventType.TOOL_FINISHED.value,
-        )
-        total, max_id = c.execute(select(func.count(), func.max(table.c.id)).where(*same_type)).one()
-        total = int(total or 0)
+        ]
+        if up_to_id is not None:
+            conditions.append(table.c.id <= up_to_id)
+        total, max_id, sum_id = c.execute(
+            select(func.count(), func.max(table.c.id), func.sum(table.c.id)).where(*conditions)
+        ).one()
         max_id = int(max_id or 0)
+        max_event_id = (
+            c.execute(select(table.c.event_id).where(table.c.id == max_id)).scalar_one_or_none() if max_id else None
+        )
+        return int(total or 0), max_id, int(sum_id or 0), (str(max_event_id) if max_event_id is not None else None)
+
+    def groups(self, c: Connection, conversation_id: str, user_id: str) -> dict[object, list[int]]:
+        signature = self._signature(c, conversation_id)
+        max_id = signature[1]
         key = (user_id, conversation_id)
         with self._lock:
             cached = self._entries.get(key)
         groups: dict[object, list[int]] | None = None
         if cached is not None:
-            cached_total, cached_max, cached_groups = cached
-            if cached_total == total and cached_max == max_id:
+            cached_signature, cached_groups = cached
+            cached_max = cached_signature[1]
+            if cached_signature == signature:
                 groups = cached_groups
             elif max_id > cached_max:
-                added = int(
-                    c.execute(select(func.count()).where(*same_type, table.c.id > cached_max)).scalar_one() or 0
-                )
-                if cached_total + added == total:
+                if self._signature(c, conversation_id, up_to_id=cached_max) == cached_signature:
                     groups = {name: list(values) for name, values in cached_groups.items()}
                     for name, (n, failures, first_id) in _tool_finished_groups(
                         c, conversation_id, user_id, after_id=cached_max,
@@ -861,7 +881,7 @@ class _OverviewToolTally:
             groups = _tool_finished_groups(c, conversation_id, user_id)
         with self._lock:
             self._entries.pop(key, None)
-            self._entries[key] = (total, max_id, groups)
+            self._entries[key] = (signature, groups)
             while len(self._entries) > self.MAX_ENTRIES:
                 self._entries.pop(next(iter(self._entries)))
         return groups

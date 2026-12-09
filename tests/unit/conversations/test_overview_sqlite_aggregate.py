@@ -160,3 +160,50 @@ def test_overview_tool_tally_is_incremental_and_recomputes_on_deletion(engine):
         c.execute(insert(conversation_activity_events), [tool("u1", "Edit")])
     got = check()  # apagou uma e inseriu outra: contagem igual, recalcula do zero
     assert [(t["tool_name"], t["count"]) for t in got] == [("Bash", 1), ("Read", 1), ("Grep", 1), ("Edit", 1)]
+
+
+def _finished(cid: str, tid: str, n: int, name: str, user: str = "u1") -> dict[str, object]:
+    return {
+        "event_id": f"r-{n}", "conversation_id": cid, "user_id": user, "workspace_id": None,
+        "turn_id": tid, "execution_id": f"exec-{tid}", "agent_id": f"a{n}", "parent_agent_id": None,
+        "event_type": T.TOOL_FINISHED.value, "sequence": 5000 + n, "summary": "s",
+        "payload": {"tool_name": name, "tool_kind": "k", "status": "succeeded"},
+        "visibility": "public", "created_at": datetime(2026, 12, 2, tzinfo=timezone.utc) + timedelta(seconds=n),
+    }
+
+
+def test_overview_tool_tally_detects_reused_rowids(engine):
+    """Sem AUTOINCREMENT, apagar o topo da tabela e inserir de novo reaproveita o id: count/max/sum iguais."""
+    store = PostgresChatStore(engine)
+    created = store.create(user_id="u1", message="reuse", provider="openrouter", model_id="m", idempotency_key="ov-reuse-1")
+    cid, tid = created.conversation_id, created.turn_id
+    with engine.begin() as c:
+        c.execute(insert(conversation_activity_events), [_finished(cid, tid, 1, "Read"), _finished(cid, tid, 2, "Bash")])
+    assert [(t["tool_name"], t["count"]) for t in store.overview(cid, "u1")["tools"]] == [("Read", 1), ("Bash", 1)]
+    with engine.begin() as c:
+        old_id = c.execute(
+            select(conversation_activity_events.c.id).where(conversation_activity_events.c.event_id == "r-2")
+        ).scalar_one()
+        c.execute(conversation_activity_events.delete().where(conversation_activity_events.c.event_id == "r-2"))
+        c.execute(insert(conversation_activity_events), [_finished(cid, tid, 3, "Edit")])
+        new_id = c.execute(
+            select(conversation_activity_events.c.id).where(conversation_activity_events.c.event_id == "r-3")
+        ).scalar_one()
+    assert new_id == old_id  # o cenário do ataque: mesmo rowid, mesma contagem, mesma soma
+    assert [(t["tool_name"], t["count"]) for t in store.overview(cid, "u1")["tools"]] == [("Read", 1), ("Edit", 1)]
+
+
+def test_overview_tool_tally_detects_reuse_below_new_rows(engine):
+    """Topo reaproveitado e linha nova acima dele: o caminho incremental também recusa o cache."""
+    store = PostgresChatStore(engine)
+    created = store.create(user_id="u1", message="reuse2", provider="openrouter", model_id="m", idempotency_key="ov-reuse-2")
+    cid, tid = created.conversation_id, created.turn_id
+    with engine.begin() as c:
+        c.execute(insert(conversation_activity_events), [_finished(cid, tid, 1, "Read"), _finished(cid, tid, 2, "Bash")])
+    store.overview(cid, "u1")
+    with engine.begin() as c:
+        c.execute(conversation_activity_events.delete().where(conversation_activity_events.c.event_id == "r-2"))
+        c.execute(insert(conversation_activity_events), [_finished(cid, tid, 3, "Edit"), _finished(cid, tid, 4, "Grep")])
+    assert [(t["tool_name"], t["count"]) for t in store.overview(cid, "u1")["tools"]] == [
+        ("Read", 1), ("Edit", 1), ("Grep", 1),
+    ]
