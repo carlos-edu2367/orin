@@ -67,3 +67,14 @@ Worktree `orin-goal-fase1`, branch `fix/goal-fase1`, base `82c3a567`. Atualizado
 - `test_text_sanitize_contract.py::test_every_delta_call_site_is_in_a_file_known_to_sanitize`: já não cita `goal_evaluator.py` neste ramo e passa (rodado na etapa 5).
 - `test_parallel_and_background_subagents.py::test_cannot_resume_background_subagent_while_still_running_and_polling_is_never_cached`: intermitente, sem relação com o goal. Isolado: 5/5 passaram na worktree; o arquivo inteiro passa (6); na main (`../orin`, só leitura) 3/3 passaram. O teste espera a thread filha com `child_started.wait(timeout=2.0)`, prazo que estoura com a máquina carregada pela suíte inteira.
 - `tests/unit/pipelines/test_docs_in_sync.py`: 31 passed.
+
+## Verificação final (rodada depois do commit `7be1db74`)
+
+- `.venv/Scripts/python.exe -m pytest tests/unit -q -p no:cacheprovider`: **9587 passed, 4 failed, 88 skipped, 1 xfailed** (47 min 13 s). As 4 falhas:
+  - `provider_catalog/test_effort_levels_exposed.py::test_provider_catalog_exposes_supported_efforts_and_default_effort` (`KeyError: 'gemini-4-argon-high'`): falha de ambiente conhecida; falha igual na main.
+  - `launcher/test_server_cli_commands.py::test_server_init_status_doctor_and_backup_roundtrip` (`orin server doctor` sai com 1 nesta máquina Windows): falha igual na main (`../orin`, só leitura), em `launcher`, que este ramo não toca. É a segunda falha de ambiente.
+  - `providers/claude_cli/test_native_loop.py::test_idle_timeout_paused_while_tool_in_flight` e `::test_end_reason_for_idle_timeout_stdout_eof_and_error_result`: intermitentes por tempo (timeouts de 2 s do CLI falso com a máquina carregada). Isolados passam 2/2 na worktree e na main; este ramo não muda `providers/claude_cli`.
+- `.venv/Scripts/python.exe -m pytest tests/integration/api/test_profile_isolation.py` (junto com `tests/unit/api`): 315 passed.
+- `scripts/check_ruff_baseline.py`: OK (1556 <= 1569).
+- `alembic heads`: `0087_agent_usage_cached_tokens (head)`, um head só.
+- Frontend: `npm run typecheck` OK, `npm run lint` OK (0 avisos), `npx vitest run` = 306 arquivos, 1899 testes passados.
