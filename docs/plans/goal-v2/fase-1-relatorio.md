@@ -131,3 +131,12 @@ Ficaram como estavam (não pedidos nesta rodada):
 - ferramentas fora da fase RESPOND.
 
 `gateway.py`, `conversations/chat.py`, `workers/chat.py` e `agentic/runtime.py` passam do tamanho que o editor aceita. As edições foram feitas com um script de substituição exata (`.orin/tmp/xreplace.py`, cada âncora conferida 1 vez, preservando CRLF), que ficou fora do commit.
+
+Commits da rodada: `1e9e0ccf` (código e testes) e `ad9f6778` (docs).
+
+Testes rodados na rodada 1:
+- `tests/unit/agentic tests/unit/conversations tests/unit/providers tests/unit/api tests/unit/pipelines tests/unit/workers tests/integration/api/test_profile_isolation.py`: **5008 passed, 1 failed, 12 skipped, 1 xfailed** (19 min 40 s). A falha é `providers/test_cli_registry.py::test_passo1_final_review_fixes` (`KeyError: 'gemini-4-argon-high'`), a falha de ambiente já prevista no briefing.
+- Antes disso: `tests/unit/api/test_create_conversation_with_goal.py tests/unit/pipelines tests/unit/agentic/tools/test_goal_tools.py tests/unit/workers` deu 1132 passed e 1 failed. A falha era `test_goal_heal.py::test_the_workers_recovery_pass...`, que esperava `recovered` (mudança intencional, explicada acima); depois do ajuste, `test_goal_heal.py`, o teste da API do goal e `test_profile_isolation.py` deram 27 passed.
+- Ataques do red team (`C:/tmp/redteam-fase1`): `test_attack_nudge`, `stop`, `stop2`, `delete`, `compact`, `api::test_replay_same_idempotency_key` e `tools` (3 casos de unicode e evidência) passam com o comportamento corrigido. `test_attack_quota.py` falha no próprio script, que importa `QuotaStore` (o nome errado) depois de imprimir `quota_reset`; o caminho real é coberto por `test_the_quota_reset_is_read_from_the_quota_module`.
+- E2E em processo (`e2e_goal.py`): goal de 3 turnos até `succeeded/done` com checklist; falha transitória com `retry_sent` pelo `heal` e depois `succeeded`; contagem com cache igual à de antes (formato OpenAI).
+- Ruff baseline OK (1556 <= 1569). `test_docs_in_sync.py`: 31 passed. Frontend: `npm run typecheck` OK, `npm run lint` OK, `npx vitest run src/features/pipelines` = 9 arquivos e 100 testes passados.
