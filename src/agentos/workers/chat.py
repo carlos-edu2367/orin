@@ -1037,8 +1037,10 @@ class ChatWorker:
         subject = self._hydrate_scheduled_turn(turn) if turn.get("scheduled_by_schedule_id") else turn
         if not turn_acts_for_person(subject):
             # An automatic turn never read the person's text (claim_queued_inputs keeps it out); it was not a question
-            # to them either, so their text becomes their own turn however this one ended, unless they cancelled it.
-            promotable = promotable | {"failed", "waiting_user"}
+            # to them either, so their text becomes their own turn however this one ended, cancelled or interrupted too
+            # (rodada 2 do red team): stopping an automatic turn is not a reason to drop what the person wrote.
+            # take_queued_inputs claims the rows atomically, so the text is promoted once.
+            promotable = promotable | {"failed", "waiting_user", "cancelled", "interrupted"}
         if result_state not in promotable:
             return
         if not callable(getattr(self.store, "take_queued_inputs", None)):
@@ -2884,6 +2886,7 @@ class ChatWorker:
         is_goal_turn = False
         schedule_full_autonomy = False
         wake_origin: dict[str, object] | None = None
+        current_mode: str | None = None
         try:
             with self.store._engine.connect() as connection:
                 schedule_row = connection.execute(
@@ -2906,6 +2909,16 @@ class ChatWorker:
                     from agentos.permissions.wake_origin import clean_wake_origin
 
                     wake_origin = clean_wake_origin(schedule_row[1].get("wake_origin"))
+                    if wake_origin is not None and turn.get("conversation_id"):
+                        from agentos.persistence.postgres.schema import conversations
+
+                        # The mode the conversation has now: the person may have lowered it after the subagent started.
+                        current_mode = connection.execute(
+                            select(conversations.c.permission_mode).where(
+                                conversations.c.conversation_id == str(turn["conversation_id"]),
+                                conversations.c.user_id == turn["user_id"],
+                            )
+                        ).scalar_one_or_none()
                 turn_id = str(turn.get("turn_id") or "")
                 if turn_id:
                     goal_row = connection.execute(
@@ -2933,30 +2946,41 @@ class ChatWorker:
         if schedule_full_autonomy:
             hydrated["permission_mode"] = CodePermissionMode.FULL_AUTONOMY.value
         if wake_origin is not None:
-            hydrated.update(self._wake_origin_fields(wake_origin))
+            hydrated.update(self._wake_origin_fields(wake_origin, current_mode))
         return hydrated
 
     @staticmethod
-    def _wake_origin_fields(wake_origin: Mapping[str, object]) -> dict[str, object]:
-        """What a verified wake origin gives the turn the session's own waker scheduled (permissions/wake_origin.py)."""
-        from agentos.permissions.wake_origin import WAKE_PERSON_MESSAGE
+    def _wake_origin_fields(wake_origin: Mapping[str, object], current_mode: str | None = None) -> dict[str, object]:
+        """What a verified wake origin gives the turn the session's own waker scheduled (permissions/wake_origin.py).
+
+        ``current_mode`` is the conversation's mode now. The wake never reopens what the person closed after the subagent
+        started (rodada 2 do red team, B3): the person's message runs in the lower of the two modes, and a finished
+        subagent's report keeps the authority only while the conversation is still in full autonomy.
+        """
+        from agentos.code_mode.models import CodePermissionMode
+        from agentos.permissions.wake_origin import WAKE_PERSON_MESSAGE, lower_mode
 
         mode = str(wake_origin["permission_mode"])
         if wake_origin["kind"] == WAKE_PERSON_MESSAGE:
-            # The person's own text: their turn, in the mode the turn that started the subagent had.
+            # The person's own text: their turn, in the mode the turn that started the subagent had (or lower).
             return {
                 "initiator_kind": "person",
                 "wake_person_message": True,
                 "interactive_permissions": True,
-                "permission_mode": mode,
+                "permission_mode": lower_mode(mode, current_mode),
             }
-        # A subagent of the person's turn finished: the authority it inherited comes back with its report.
+        if current_mode != CodePermissionMode.FULL_AUTONOMY.value:
+            return {}  # the person left full autonomy: the report wakes a restricted schedule turn, as before
+        # A subagent of the person's turn finished: the authority it inherited comes back with its report. The report is
+        # untrusted data (framed by the waker), so the turn starts tainted: under the default ``audit`` policy nothing
+        # changes for the person; under ``enforce`` it asks like a tainted turn of their own would.
         return {
             "wake_person_authority": True,
             "interactive_permissions": True,
             "permission_mode": mode,
             "code_mode_push_authorized": bool(wake_origin.get("push_authorized")),
             "code_mode_permits_pr": True,
+            "initial_turn_tainted": True,
         }
 
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:

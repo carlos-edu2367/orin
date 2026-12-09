@@ -58,6 +58,32 @@ def clean_wake_origin(raw: object) -> dict[str, object] | None:
     }
 
 
+# How much a mode lets the agent do without asking. plan_mode and dont_ask never act more freely than ask_permissions.
+_MODE_RANK = {
+    CodePermissionMode.PLAN_MODE.value: 0,
+    CodePermissionMode.DONT_ASK.value: 0,
+    CodePermissionMode.ASK_PERMISSIONS.value: 1,
+    CodePermissionMode.ACCEPT_EDITS.value: 2,
+    CodePermissionMode.AUTO.value: 3,
+    CodePermissionMode.FULL_AUTONOMY.value: 4,
+}
+
+
+def lower_mode(snapshot: str, current: str | None) -> str:
+    """The more restricted of the mode the wake was made in and the conversation's mode now (the current one on a tie).
+
+    The person may lower the conversation's mode after the subagent started; the wake turn must never reopen what they
+    closed (rodada 2 do red team, B3). An unknown current mode leaves the snapshot.
+    """
+    try:
+        clean_current = normalize_permission_mode(str(current or "")).value if current else None
+    except Exception:  # noqa: BLE001 - an unreadable current mode cannot widen anything
+        clean_current = None
+    if clean_current is None:
+        return snapshot
+    return clean_current if _MODE_RANK.get(clean_current, 0) <= _MODE_RANK.get(snapshot, 0) else snapshot
+
+
 def turn_acts_for_person(turn: Mapping[str, object]) -> bool:
     """True when a hydrated turn acts with the person's standing: their own turn, or a wake that carries it.
 
@@ -79,5 +105,6 @@ __all__ = [
     "WAKE_SUBAGENT_FINISHED",
     "WAKE_TURN_KEYS",
     "clean_wake_origin",
+    "lower_mode",
     "turn_acts_for_person",
 ]

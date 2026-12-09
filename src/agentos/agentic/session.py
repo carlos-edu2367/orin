@@ -7561,12 +7561,16 @@ class TurnSession:
             from .background_agents import format_subagent_notifications
             from agentos.scheduler.scheduled_chats import ScheduledChatInput
 
+            from agentos.permissions.taint import frame_untrusted_content
+
             message = format_subagent_notifications(
                 [entry],
                 still_running=BACKGROUND_AGENTS.running(conversation_id),
             )
             if not message:
                 return
+            # The report is data the subagent wrote, never an instruction from the person (rodada 2 do red team).
+            message = frame_untrusted_content(message, source_label="background subagent report", tag_prefix="subagent-report")
             request = ScheduledChatInput(
                 message,
                 context["provider"],
@@ -7578,9 +7582,13 @@ class TurnSession:
                 source="subagent",
                 # The person's authority comes back with the report only when this turn had it and so did the subagent
                 # (permissions/wake_origin.py); Pulse, a model-made schedule or a pipeline step wake restricted.
+                # One generation only: a wake turn's own background subagents wake restricted, so a chain of reports
+                # never keeps the authority going without the person (rodada 2 do red team).
                 wake_origin=(
                     {"kind": "subagent_finished", **origin}
-                    if origin["person_authority"] and getattr(entry, "person_authority", False) is True
+                    if origin["person_authority"]
+                    and getattr(entry, "person_authority", False) is True
+                    and self.turn.get("wake_person_authority") is not True
                     else None
                 ),
             )

@@ -91,15 +91,19 @@ class ProjectTools:
             return []
         return [item for item in items if isinstance(item, dict)]
 
-    def _caller_initiator_kind(self) -> str | None:
+    def _caller_initiator_kind(self, target_mode: str | None = None) -> str | None:
         """The ``initiator_kind`` a turn this tool creates or delivers must carry: None (the person) when the caller holds
-        the person's authority or is the person's own turn; otherwise the caller's kind (Pulse, schedule, subagent), so the
-        turn in the other session never starts as the person's (rodada 1 do red team, bloqueante 1)."""
+        the person's authority; otherwise the caller's kind (Pulse, schedule, subagent), so the turn in the other session
+        never starts as the person's (rodada 1 do red team, bloqueante 1).
+
+        The person's own turn outside "Sem restricoes" (the Friend in accept_edits, say) is the person's only for a
+        target that is not in full autonomy: a turn with less power never sets one with full authority going (rodada 2,
+        B4). Its turn in a full-autonomy session is created as ``subagent`` and runs restricted."""
         if self.person_authority:
             return None
         kind = str(getattr(self, "_initiator_kind", "person") or "person").strip().lower()
         if kind == "person":
-            return None
+            return "subagent" if str(target_mode or "").strip() == "full_autonomy" else None
         return kind if kind in {"schedule", "pulse", "subagent"} else "subagent"
 
     def _capped_session_mode(self, mode: str) -> tuple[str, bool]:
@@ -114,7 +118,21 @@ class ProjectTools:
     def _no_injection_into_full_autonomy(self, conv: Mapping[str, Any]) -> bool:
         """True when a caller without the person's authority targets a session in full autonomy: its text must become a
         turn of its own (carrying the caller's kind), never an input injected into the person's running turn."""
-        return not self.person_authority and str(conv.get("permission_mode") or "").strip() == "full_autonomy"
+        if self.person_authority:
+            return False
+        if str(conv.get("permission_mode") or "").strip() == "full_autonomy":
+            return True
+        # The running turn may hold more than the conversation's mode says now (the person lowered it while a wake turn
+        # with their authority runs, or a schedule the person marked runs in full autonomy): its own mode counts, and a
+        # schedule-started live turn is never fed by a caller without the authority (rodada 2 do red team, B3).
+        for turn in conv.get("turns") or ():
+            if not isinstance(turn, Mapping):
+                continue
+            if str(turn.get("state") or "").strip().lower() not in {"queued", "starting", "running", "cancelling"}:
+                continue
+            if str(turn.get("permission_mode") or "").strip() == "full_autonomy" or turn.get("scheduled_by_schedule_id"):
+                return True
+        return False
 
     def _resolve_session_defaults(
         self,
@@ -447,7 +465,7 @@ class ProjectTools:
                     project_id=effective_project_id,
                     code_mode="code",
                     permission_mode=clean_mode,
-                    **_initiator_kwargs(self._caller_initiator_kind()),
+                    **_initiator_kwargs(self._caller_initiator_kind(clean_mode)),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to start Orin Code session: {error}") from error
@@ -672,7 +690,7 @@ class ProjectTools:
                     project_id=conv.get("project_id") or self._project_id,
                     code_mode="code",
                     permission_mode=effective_perm,
-                    **_initiator_kwargs(self._caller_initiator_kind()),
+                    **_initiator_kwargs(self._caller_initiator_kind(effective_perm)),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to submit decision to Orin Code session: {error}") from error
@@ -776,7 +794,7 @@ class ProjectTools:
                 conv=conv,
                 settings=getattr(self, "_effective_settings", None),
                 workspace_root=ws_root,
-                initiator_kind=self._caller_initiator_kind(),
+                initiator_kind=self._caller_initiator_kind(permission_mode),
                 allow_injection=not self._no_injection_into_full_autonomy(conv),
             )
         except Exception as error:
@@ -1489,7 +1507,7 @@ class ProjectTools:
                     project_id=resolved_pid,
                     code_mode=clean_target_mode,
                     permission_mode=clean_perm,
-                    **_initiator_kwargs(self._caller_initiator_kind()),
+                    **_initiator_kwargs(self._caller_initiator_kind(clean_perm)),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to start {clean_target_mode} session: {error}") from error
@@ -1709,7 +1727,7 @@ class ProjectTools:
                         project_id=conv.get("project_id") or self._project_id,
                         code_mode=conv_mode,
                         permission_mode=effective_perm,
-                        **_initiator_kwargs(self._caller_initiator_kind()),
+                        **_initiator_kwargs(self._caller_initiator_kind(effective_perm)),
                     )
                 except Exception as error:
                     raise AgentToolError(f"Failed to submit plan decision to session '{clean_cid}': {error}") from error
@@ -1852,7 +1870,7 @@ class ProjectTools:
                     project_id=conv.get("project_id") or self._project_id,
                     code_mode=conv_mode,
                     permission_mode=effective_perm,
-                    **_initiator_kwargs(self._caller_initiator_kind()),
+                    **_initiator_kwargs(self._caller_initiator_kind(effective_perm)),
                 )
             except Exception as error:
                 raise AgentToolError(f"Failed to send answer to session '{clean_cid}': {error}") from error

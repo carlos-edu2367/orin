@@ -78,7 +78,7 @@ _WRAPPERS = frozenset({
     "xargs", "timeout", "nice", "watch", "start-process",
 })
 _NESTED = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh", "eval", "invoke-expression", "iex"})
-_NESTED_FLAGS = frozenset({"-c", "/c", "/k", "-command", "-c", "-encodedcommand"})
+_NESTED_FLAGS = frozenset({"-c", "/c", "/k", "-command", "-encodedcommand"})
 _MAX_DEPTH = 3
 _WRAPPER_PAIRS = {
     ("pnpm", "dlx"), ("pnpm", "exec"), ("yarn", "dlx"), ("yarn", "exec"), ("npm", "exec"), ("bun", "x"),

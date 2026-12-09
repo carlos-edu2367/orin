@@ -137,6 +137,7 @@ _FULL = {"kind": "subagent_finished", "permission_mode": "full_autonomy", "perso
 
 def test_the_wake_of_the_persons_subagent_runs_in_full_autonomy_and_interactive(tmp_path: Path, monkeypatch) -> None:
     engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
+    store.set_permission_mode(conversation_id, "user-1", "full_autonomy")  # still the person's mode when it wakes
     turn, _ = _wake_turn(engine, store, conversation_id, _FULL)
     hydrated = worker._hydrate_code_mode(worker._hydrate_scheduled_turn(turn))
     assert hydrated["permission_mode"] == "full_autonomy"
@@ -177,6 +178,7 @@ def test_an_edited_wake_loses_the_marker(tmp_path: Path, monkeypatch) -> None:
 
 def test_the_persons_message_wake_is_the_persons_turn(tmp_path: Path, monkeypatch) -> None:
     engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
+    store.set_permission_mode(conversation_id, "user-1", "full_autonomy")
     turn, _ = _wake_turn(engine, store, conversation_id, {
         "kind": "person_message", "permission_mode": "full_autonomy", "person_authority": True,
     })
@@ -294,6 +296,7 @@ def test_an_automatic_turn_still_takes_non_person_deliveries(tmp_path: Path, mon
 @pytest.mark.parametrize("wake_origin", [_FULL, {"kind": "person_message", "permission_mode": "accept_edits"}])
 def test_a_turn_that_acts_for_the_person_takes_the_persons_text(tmp_path: Path, monkeypatch, wake_origin) -> None:
     engine, store, conversation_id, worker = _setup(tmp_path, monkeypatch)
+    store.set_permission_mode(conversation_id, "user-1", "full_autonomy")
     turn, _ = _wake_turn(engine, store, conversation_id, wake_origin)
     hydrated = worker._hydrate_scheduled_turn(turn)
     store.enqueue_input(user_id="user-1", conversation_id=conversation_id, content="person text")
