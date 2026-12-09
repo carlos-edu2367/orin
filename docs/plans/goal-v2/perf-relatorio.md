@@ -110,3 +110,39 @@ recusa na hora, sem esperar o timeout); nada indica falta de timeout. Risco anot
 overflow) com 32 MiB cada permitem em teoria 3 GiB de cache; só chega perto sob carga paralela alta.
 
 Nenhuma mudança de comportamento. `tests/unit/persistence/test_sqlite_engine_config.py` passa a travar esses valores.
+
+## Etapa 5 — busca de arquivos do `@`
+
+Onde ia o tempo (`list_workspace_files`, `GET /v1/conversations/{id}/workspace-files`): a cada tecla o código percorria a árvore inteira
+com `os.walk` e, para cada um dos ~4.000 arquivos, fazia `Path.resolve()` (chamada de sistema cara no Windows), `ws.relative()` e
+`PathIgnorePolicy.ignores()` (cerca de 60 `fnmatch` por arquivo, do `.gitignore`), e ainda parava em 2.000 arquivos em ordem de
+diretório (arquivos de `src/` além disso nunca apareciam: a busca por `chat` não achava `src/agentos/workers/chat.py`).
+
+O que mudou (`code_mode/workspace_files.py`, novo; `mentions.list_workspace_files` agora só delega):
+
+- Índice em memória por raiz de workspace, com TTL de 5 s e no máximo 16 raízes. A chave é a raiz já autorizada pelo gateway
+  (`conversation_workspace(...)` depois de `security.authorize`), então o índice não cruza usuários nem conversas de outra raiz.
+- Montagem: `git ls-files -s -z` (rastreados, sem submódulos) e `git ls-files -o --exclude-standard -z` (não rastreados e não
+  ignorados) em paralelo, sem shell e com `GIT_OPTIONAL_LOCKS=0`. Fora de um repositório git, ou se o git falhar, cai num
+  `os.scandir` podado (`DENIED_SEGMENTS` e `.gitignore` da raiz cortam diretórios inteiros; links nunca são seguidos).
+- O índice só guarda caminhos candidatos (até 20.000, antes 2.000). O que decide o que aparece continua sendo aplicado por consulta, só
+  nos candidatos ranqueados: `PathIgnorePolicy`, `.git/` e `.orin/`, existência em disco (arquivo rastreado apagado não aparece) e
+  confinamento (um link cujo destino sai da raiz é descartado por `resolve_contained`).
+- Ordem e ranking preservados: consulta vazia segue a ordem do `os.walk` (arquivos do diretório antes dos subdiretórios);
+  com consulta vale exato, prefixo do nome, prefixo do caminho, resto, por tamanho e depois alfabético. Limite de resultados (1 a 100)
+  igual.
+
+Números (`scripts/bench_snapshot.py --skip-snapshots --files-root .`, repo do Orin, 3.801 arquivos):
+
+| Consulta | antes | depois |
+|---|---|---|
+| `main` (primeira, monta o índice) | 1578 ms | 94 a 108 ms (3 execuções) |
+| `chat` | 1795 ms | 4 a 5 ms |
+| `snapshot` | 1313 ms | 5 a 6 ms |
+| vazia | 1542 ms | 2 ms |
+| `frontend/src` | n/d | 4 a 6 ms |
+| mediana das consultas | 1560 ms | 4 a 6 ms |
+
+Testes novos: `tests/unit/code_mode/test_workspace_files.py` (10 testes, 1 pulado onde o Windows não cria symlink; o descarte de link
+que sai da raiz também é coberto sem symlink real): regras do walk, git com não rastreados, rastreado apagado, ranking, ordem da
+consulta vazia, symlink fora da raiz, cache sem reler a árvore, atualização após TTL, limite do índice e das raízes em cache.

@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 import re
 from typing import Any, Mapping, MutableMapping, Sequence
 
 from agentos.agentic.agent_tools import ReadFileRecord
 from agentos.agentic.workspace import ConversationWorkspace, WorkspaceError
-from agentos.ignore import PathIgnorePolicy
-from agentos.pathsafety import resolve_contained
+from agentos.code_mode.workspace_files import list_files
 
 
 MAX_MENTIONED_FILES = 5
@@ -18,7 +16,6 @@ MAX_MENTION_LINES = 400
 MAX_MENTION_CHARS_PER_FILE = 8_000
 MAX_TEXT_ATTACHMENT_LINES = 2_000
 MAX_TEXT_ATTACHMENT_CHARS_PER_FILE = 100_000
-MAX_WORKSPACE_FILE_SCAN = 2_000
 
 # Matches `@path/to/file.ext` when `@` is at start of text or preceded by whitespace or open punctuation.
 # Avoids matching email addresses (`foo@bar.com`).
@@ -293,55 +290,13 @@ def inject_text_attachments_into_history(
 
 
 def list_workspace_files(workspace: Any, query: str = "", *, limit: int = 20) -> list[str]:
-    """List workspace-relative file paths filtered and ranked by ``query`` for `@file` autocomplete."""
-    ws = _as_workspace(workspace)
-    root = ws.root
-    if not root.is_dir():
-        return []
-    bounded_limit = max(1, min(int(limit), 100))
-    needle = (query or "").strip().replace("\\", "/").lstrip("/").lower()
-    ignore = PathIgnorePolicy.for_root(root)
+    """List workspace-relative file paths filtered and ranked by ``query`` for `@file` autocomplete.
 
-    candidates: list[str] = []
-    for current_dir, dirnames, filenames in os.walk(root):
-        current = Path(current_dir)
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in {".git", ".orin"}
-            and not ignore.ignores(ws.relative(current / name), is_dir=True)
-        )
-        for filename in sorted(filenames):
-            if len(candidates) >= MAX_WORKSPACE_FILE_SCAN:
-                break
-            item = current / filename
-            resolved = resolve_contained(item, root)
-            if resolved is None or not resolved.is_file():
-                continue
-            rel = ws.relative(resolved)
-            if rel.startswith(".git/") or rel.startswith(".orin/") or ignore.ignores(rel):
-                continue
-            candidates.append(rel)
-        if len(candidates) >= MAX_WORKSPACE_FILE_SCAN:
-            break
-
-    if not needle:
-        return candidates[:bounded_limit]
-
-    def rank_key(path: str) -> tuple[int, int, str]:
-        lower_path = path.lower()
-        basename = lower_path.rsplit("/", 1)[-1]
-        if basename == needle or lower_path == needle:
-            return (0, len(path), lower_path)
-        if basename.startswith(needle):
-            return (1, len(path), lower_path)
-        if lower_path.startswith(needle):
-            return (2, len(path), lower_path)
-        return (3, len(path), lower_path)
-
-    matched = [path for path in candidates if needle in path.lower()]
-    matched.sort(key=rank_key)
-    return matched[:bounded_limit]
+    Served from a short-lived per-root index (see ``agentos.code_mode.workspace_files``): the tree is
+    no longer walked on every keystroke. Ignore rules, existence and containment are still enforced
+    on every returned path.
+    """
+    return list_files(_as_workspace(workspace).root, query, limit=limit)
 
 
 __all__ = [
