@@ -10,7 +10,7 @@ CATALOG: dict[str, dict[str, str]] = {
     "en": {
         # /goal errors and evaluator messages
         "GOAL_OBJECTIVE_INVALID": "Objective must be between 1 and {max_chars} characters.",
-        "GOAL_MAX_TOKENS_INVALID": "Token cap must be between {min_tokens} and {max_tokens}.",
+        "GOAL_MAX_TOKENS_INVALID": "Token cap must be at least {min_tokens}.",
         "GOAL_MAX_TOKENS_OUT_OF_RANGE": "Token cap is outside the allowed range.",
         "GOAL_ACTIVE": "There is already an active goal in this conversation. Use /goal clear to end it.",
         "GOAL_ALREADY_ACTIVE": "The goal for this conversation is already active.",
@@ -146,7 +146,7 @@ CATALOG: dict[str, dict[str, str]] = {
     "pt-BR": {
         # /goal errors and evaluator messages
         "GOAL_OBJECTIVE_INVALID": "O objetivo deve ter de 1 a {max_chars} caracteres.",
-        "GOAL_MAX_TOKENS_INVALID": "O teto de tokens deve ficar entre {min_tokens} e {max_tokens}.",
+        "GOAL_MAX_TOKENS_INVALID": "O teto de tokens deve ser de pelo menos {min_tokens}.",
         "GOAL_MAX_TOKENS_OUT_OF_RANGE": "O teto de tokens está fora da faixa permitida.",
         "GOAL_ACTIVE": "Já existe um objetivo ativo nesta conversa. Use /goal clear para encerrá-lo.",
         "GOAL_ALREADY_ACTIVE": "O objetivo desta conversa já está ativo.",

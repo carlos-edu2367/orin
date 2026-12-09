@@ -12,7 +12,7 @@ EXPECTED = {
     "pipelines.agentMayStart": (False, Scope.USER_ONLY, "boolean"),
     "orchestration.budget.subagent.maxTokens": (None, Scope.PROJECT_LOWER_ONLY, "number"),
     "orchestration.budget.subagent.maxCostUsd": (None, Scope.PROJECT_LOWER_ONLY, "number"),
-    "goal.defaultMaxTokens": (300000, Scope.USER_ONLY, "number"),
+    "goal.defaultMaxTokens": (None, Scope.USER_ONLY, "number"),
 }
 
 
@@ -44,7 +44,6 @@ def test_package_c_keys_registered_with_spec_defaults_and_scopes(path: str) -> N
         ("orchestration.budget.subagent.maxCostUsd", True),
         ("goal.defaultMaxTokens", 0),
         ("goal.defaultMaxTokens", -1),
-        ("goal.defaultMaxTokens", 1.5),
         ("goal.defaultMaxTokens", "300000"),
     ],
 )
@@ -62,9 +61,9 @@ def test_validate_change_accepts_positive_values_and_null_clears_budgets() -> No
     assert validate_change("pipelines.agentMayStart", True) is True
 
 
-def test_goal_default_max_tokens_does_not_accept_null() -> None:
-    with pytest.raises(ValueError):
-        validate_change("goal.defaultMaxTokens", None)
+def test_goal_default_max_tokens_accepts_null_and_a_huge_value() -> None:
+    assert validate_change("goal.defaultMaxTokens", None) is None  # empty = no ceiling
+    assert validate_change("goal.defaultMaxTokens", 50_000_000) == 50_000_000  # there is no maximum
 
 
 def test_project_layer_only_lowers_the_subagent_budget_and_only_turns_pipelines_off() -> None:

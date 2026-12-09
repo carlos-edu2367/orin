@@ -1392,6 +1392,7 @@ class AgenticTurnRuntime:
             input_tokens: int | None = None
             output_tokens: int | None = None
             reported_total_tokens: int | None = None
+            call_cached_input_tokens = 0
             finish = None
             retryable_error = False
             rate_limited = False
@@ -1579,6 +1580,8 @@ class AgenticTurnRuntime:
                             input_tokens = event.usage.input_tokens if event.usage.input_tokens is not None else input_tokens
                             output_tokens = event.usage.output_tokens if event.usage.output_tokens is not None else output_tokens
                             reported_total_tokens = event.usage.total_tokens if event.usage.total_tokens is not None else reported_total_tokens
+                            if isinstance(event.usage.cached_input_tokens, int) and not isinstance(event.usage.cached_input_tokens, bool):
+                                call_cached_input_tokens = max(0, event.usage.cached_input_tokens)
                             self.counters.note_usage(
                                 input_tokens=event.usage.input_tokens,
                                 output_tokens=event.usage.output_tokens,
@@ -1747,7 +1750,11 @@ class AgenticTurnRuntime:
                 total_tokens += provider_total_tokens or 0
                 reporter = getattr(self.store, "record_usage", None)
                 if callable(reporter) and any(value is not None for value in (input_tokens, output_tokens, provider_total_tokens)):
-                    reporter(turn, input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=provider_total_tokens)
+                    cache_kwargs = {"cached_input_tokens": call_cached_input_tokens} if call_cached_input_tokens else {}
+                    reporter(
+                        turn, input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=provider_total_tokens,
+                        **cache_kwargs,
+                    )
                 if not call_cost_reported and self._cost_estimator is not None and (input_tokens is not None or output_tokens is not None):
                     try:
                         estimated = self._cost_estimator(input_tokens, output_tokens)

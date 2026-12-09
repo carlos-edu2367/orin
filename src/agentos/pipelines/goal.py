@@ -70,7 +70,6 @@ GOAL_MAX_TURNS: Final = 50
 NO_PROGRESS_TURNS: Final = 3
 EVALUATOR_FAILURES_TO_STOP: Final = 2
 MIN_MAX_TOKENS: Final = 1_000
-MAX_MAX_TOKENS: Final = 5_000_000
 MAX_OBJECTIVE_CHARS: Final = 4_000
 STEP_TURN: Final = "turno"
 STEP_EVALUATE: Final = "avaliar"
@@ -118,7 +117,7 @@ class GoalEvidence(Protocol):
     def turn_evidence(self, turn: Mapping[str, Any]) -> TurnEvidence: ...
 
     def usage_total(self, conversation_id: str) -> tuple[int, int]:
-        """Cumulative ``(input_tokens, output_tokens)`` of every agent of the conversation."""
+        """Cumulative ``(real input tokens, output tokens)`` of every agent: input without the cache reads, never negative."""
         ...
 
     def has_pending_work(self, turn: Mapping[str, Any]) -> bool:
@@ -169,13 +168,16 @@ class StoreGoalEvidence:
         from agentos.persistence.postgres.schema import conversation_agent_usage
 
         with self._engine.connect() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 select(
-                    func.coalesce(func.sum(conversation_agent_usage.c.input_tokens), 0),
-                    func.coalesce(func.sum(conversation_agent_usage.c.output_tokens), 0),
+                    conversation_agent_usage.c.input_tokens,
+                    conversation_agent_usage.c.cached_input_tokens,
+                    conversation_agent_usage.c.output_tokens,
                 ).where(conversation_agent_usage.c.conversation_id == conversation_id)
-            ).one()
-        return int(row[0] or 0), int(row[1] or 0)
+            ).all()
+        # ``input_tokens`` of a CLI turn includes the cache reads: the real input is what is left after them.
+        real_input = sum(max(0, int(row[0] or 0) - int(row[1] or 0)) for row in rows)
+        return real_input, sum(int(row[2] or 0) for row in rows)
 
     def has_pending_work(self, turn: Mapping[str, Any]) -> bool:
         from agentos.persistence.postgres.schema import conversation_turns
@@ -224,7 +226,7 @@ class GoalDeps:
     evaluator: EvaluatorModelPort | None = None
     candidates: Callable[[Mapping[str, Any]], Sequence[str]] = lambda turn: ()
     tiers_for: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] = lambda turn: None
-    default_max_tokens: int = 300_000
+    default_max_tokens: int | None = None  # None = no ceiling (the default); a value is the person's own budget
     live_turn: Callable[[str], bool] = lambda conversation_id: False
     load_turn: Callable[[str], Mapping[str, Any] | None] = lambda turn_id: None
 
@@ -233,7 +235,7 @@ class GoalDeps:
 class GoalStart:
     run_id: str
     turn_id: str
-    max_tokens: int
+    max_tokens: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +244,7 @@ class GoalStatus:
     state: str
     stop_reason: str | None
     objective: str
-    max_tokens: int
+    max_tokens: int | None
     used_tokens: int
     window_used_tokens: int
     turns: int
@@ -255,8 +257,8 @@ class GoalStatus:
     finished_at: str | None
 
     @property
-    def remaining_tokens(self) -> int:
-        return max(0, self.max_tokens - self.window_used_tokens)
+    def remaining_tokens(self) -> int | None:
+        return None if self.max_tokens is None else max(0, self.max_tokens - self.window_used_tokens)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -286,8 +288,11 @@ class _View:
         return out if isinstance(out, Mapping) else {}
 
     @property
-    def cap(self) -> int:
-        return int(self._window.get("max_tokens") or self.run.inputs.get("max_tokens") or MIN_MAX_TOKENS)
+    def cap(self) -> int | None:
+        """The token ceiling of the current window; ``None`` means the person set none (the default)."""
+        source = self._window if "max_tokens" in self._window else self.run.inputs
+        value = source.get("max_tokens")
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
     @property
     def spent(self) -> int:
@@ -304,6 +309,19 @@ class _View:
 
 def _out(step: StepRecord) -> Mapping[str, Any]:
     return step.output if isinstance(step.output, Mapping) else {}
+
+
+def _valid_cap(requested: int | None, *, default: int | None, locale: str) -> int | None:
+    """The ceiling to use: what the person asked for (at least ``MIN_MAX_TOKENS``, no maximum) or the default, which may be none."""
+    if requested is None:
+        return None if default is None else max(MIN_MAX_TOKENS, int(default))
+    if isinstance(requested, bool) or not isinstance(requested, int) or requested < MIN_MAX_TOKENS:
+        raise GoalError(
+            "GOAL_MAX_TOKENS_INVALID",
+            translate("GOAL_MAX_TOKENS_INVALID", locale=locale, min_tokens=MIN_MAX_TOKENS),
+            422,
+        )
+    return requested
 
 
 def _iso(value: Any) -> str | None:
@@ -393,18 +411,7 @@ class GoalController:
                 translate("GOAL_OBJECTIVE_INVALID", locale=ui_locale, max_chars=MAX_OBJECTIVE_CHARS),
                 422,
             )
-        cap = self.deps.default_max_tokens if max_tokens is None else max_tokens
-        if isinstance(cap, bool) or not isinstance(cap, int) or not MIN_MAX_TOKENS <= cap <= MAX_MAX_TOKENS:
-            raise GoalError(
-                "GOAL_MAX_TOKENS_INVALID",
-                translate(
-                    "GOAL_MAX_TOKENS_INVALID",
-                    locale=ui_locale,
-                    min_tokens=MIN_MAX_TOKENS,
-                    max_tokens=MAX_MAX_TOKENS,
-                ),
-                422,
-            )
+        cap = _valid_cap(max_tokens, default=self.deps.default_max_tokens, locale=ui_locale)
         with _START_LOCK:
             if self._active(conversation_id, user_id) is not None:
                 raise GoalError("GOAL_ACTIVE", translate("GOAL_ACTIVE", locale=ui_locale), 409)
@@ -473,9 +480,7 @@ class GoalController:
         if not (run.state == "interrupted" or (run.state in {"failed", "budget_exceeded"} and run.stop_reason in _RESUMABLE_STOPS)):
             raise GoalError("GOAL_NOT_RESUMABLE", translate("GOAL_NOT_RESUMABLE", locale=ui_locale), 409)
         view = self._view(run)
-        cap = view.cap if max_tokens is None else max_tokens
-        if isinstance(cap, bool) or not isinstance(cap, int) or not MIN_MAX_TOKENS <= cap <= MAX_MAX_TOKENS:
-            raise GoalError("GOAL_MAX_TOKENS_INVALID", translate("GOAL_MAX_TOKENS_OUT_OF_RANGE", locale=ui_locale), 422)
+        cap = view.cap if max_tokens is None else _valid_cap(max_tokens, default=None, locale=ui_locale)
         self._runs.set_run_state(run.run_id, "running")
         opened = len(view.resumes) + 1
         self._write_step(
@@ -540,7 +545,7 @@ class GoalController:
             return "deferred"  # the person has priority: the next turn that ends is evaluated instead
         evidence = self.deps.evidence.turn_evidence(turn)
         view = self._record_turn(self._view(run), turn, evidence)
-        if view.spent >= view.cap:
+        if view.cap is not None and view.spent >= view.cap:
             return self._stop(view, turn, "budget_exceeded", "budget")
         evaluation = self._evaluation_for(view, turn, evidence)
         view = self._view(run)
@@ -566,7 +571,7 @@ class GoalController:
             return self._stop(view, turn, "failed", "no_progress")
         if len(view.window_turns) >= GOAL_MAX_TURNS:
             return self._stop(view, turn, "failed", "max_turns")
-        if view.spent >= view.cap:
+        if view.cap is not None and view.spent >= view.cap:
             return self._stop(view, turn, "budget_exceeded", "budget")
         reason = str(_out(evaluation).get("reason") or "") if evaluation is not None and evaluation.state == "succeeded" else ""
         return self._send_continuation(

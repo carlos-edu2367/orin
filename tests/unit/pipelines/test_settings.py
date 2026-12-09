@@ -28,7 +28,7 @@ def test_defaults_are_the_ones_of_the_spec() -> None:
     assert settings.agent_may_start is False
     assert settings.subagent_max_tokens is None
     assert settings.subagent_max_cost_usd is None
-    assert settings.goal_default_max_tokens == 300000
+    assert settings.goal_default_max_tokens is None  # no ceiling unless the person sets one
 
 
 def test_a_missing_settings_object_means_the_defaults() -> None:
@@ -53,13 +53,19 @@ def test_user_layer_values_are_read() -> None:
     assert settings.goal_default_max_tokens == 120000
 
 
+@pytest.mark.parametrize(("raw", "expected"), [(50_000_000, 50_000_000), (999, 1_000), (1, 1_000), (None, None), ("x", None), (0, None)])
+def test_the_goal_budget_has_a_floor_of_1000_and_no_maximum(raw: object, expected: int | None) -> None:
+    settings = PipelineSettings.from_effective(_settings(("user", {"goal": {"defaultMaxTokens": raw}})))
+    assert settings.goal_default_max_tokens == expected
+
+
 def test_agent_may_start_and_goal_from_the_project_layer_are_ignored() -> None:
     effective = _settings(
         ("project", {"pipelines": {"agentMayStart": True}, "goal": {"defaultMaxTokens": 5000000}}),
     )
     settings = PipelineSettings.from_effective(effective)
     assert settings.agent_may_start is False
-    assert settings.goal_default_max_tokens == 300000
+    assert settings.goal_default_max_tokens is None
 
 
 def test_the_project_can_only_switch_pipelines_off() -> None:
@@ -90,7 +96,7 @@ def test_the_project_layer_of_the_loader_drops_what_a_repository_may_not_set(tmp
     effective = load_effective_settings(root, sources=("project",))
     settings = PipelineSettings.from_effective(effective)
     assert settings.agent_may_start is False
-    assert settings.goal_default_max_tokens == 300000
+    assert settings.goal_default_max_tokens is None
 
 
 @pytest.mark.parametrize(

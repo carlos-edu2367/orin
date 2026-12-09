@@ -146,11 +146,23 @@ def test_a_second_goal_in_the_same_conversation_is_refused_with_goal_active(engi
     assert len(rig.chat.sent) == 1
 
 
-@pytest.mark.parametrize("kwargs", [{"objective": "   "}, {"objective": "x" * 4001}, {"max_tokens": 999}, {"max_tokens": 5_000_001}])
+@pytest.mark.parametrize("kwargs", [{"objective": "   "}, {"objective": "x" * 4001}, {"max_tokens": 999}])
 def test_start_validates_the_objective_and_the_token_cap(engine, kwargs) -> None:  # noqa: ANN001
     with pytest.raises(GoalError) as refused:
         Rig(engine).start(**kwargs)
     assert refused.value.status == 422
+
+
+def test_there_is_no_ceiling_by_default_and_a_huge_budget_is_accepted(engine) -> None:
+    rig = Rig(engine)
+    rig.controller.start(user_id=USER, conversation_id=CONV, objective="g")
+    assert rig.run().inputs["max_tokens"] is None
+    status = rig.controller.status(CONV)
+    assert (status.max_tokens, status.remaining_tokens) == (None, None)
+    assert rig.end_turn(tokens=900_000_000) == "continued"  # nothing to exceed
+    other = Rig(engine)
+    other.controller.start(user_id=USER, conversation_id="conv-2", objective="g", max_tokens=50_000_000)
+    assert other.controller.status("conv-2").max_tokens == 50_000_000
 
 
 def test_the_cap_defaults_to_the_configured_value(engine) -> None:

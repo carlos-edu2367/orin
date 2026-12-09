@@ -2883,11 +2883,13 @@ class _RunnerSink:
 
         reporter = getattr(self._runner.runtime.store, "record_usage", None)
         if callable(reporter):
+            cache_kwargs = {"cached_input_tokens": usage.cache_read_input_tokens} if usage.cache_read_input_tokens else {}
             reporter(
                 self._runner.turn,
                 input_tokens=used_in,
                 output_tokens=out_tok,
                 total_tokens=tot_tok,
+                **cache_kwargs,
             )
 
         runtime = self._runner.runtime

@@ -163,10 +163,14 @@ class ConversationAgentStore:
         total_tokens: int | None,
         effort: str | None = None,
         effort_source: str | None = None,
+        cached_input_tokens: int | None = None,
     ) -> None:
+        """Accumulate one model call. ``cached_input_tokens`` is the ``cache_read`` part already inside ``input_tokens``."""
         values = (input_tokens, output_tokens, total_tokens)
         if any(value is not None and value < 0 for value in values):
             raise ValueError("token usage cannot be negative")
+        if cached_input_tokens is not None and cached_input_tokens < 0:
+            raise ValueError("cached token usage cannot be negative")
         now = datetime.now(UTC)
         with self._lock, self._engine.begin() as connection:
             current = connection.execute(
@@ -181,7 +185,7 @@ class ConversationAgentStore:
                     conversation_id=self._conversation_id, agent_id=agent_id, user_id=self._user_id,
                     provider=provider[:32], model_id=model_id[:512], input_tokens=input_tokens,
                     output_tokens=output_tokens, total_tokens=total_tokens, usage_reported=reported,
-                    updated_at=now,
+                    cached_input_tokens=int(cached_input_tokens or 0), updated_at=now,
                 ))
                 return
             def accumulated(key: str, amount: int | None) -> int | None:
@@ -197,6 +201,7 @@ class ConversationAgentStore:
                 input_tokens=accumulated("input_tokens", input_tokens),
                 output_tokens=accumulated("output_tokens", output_tokens),
                 total_tokens=accumulated("total_tokens", total_tokens),
+                cached_input_tokens=int(current["cached_input_tokens"] or 0) + int(cached_input_tokens or 0),
                 usage_reported=bool(current["usage_reported"]) or reported, updated_at=now,
             ))
 

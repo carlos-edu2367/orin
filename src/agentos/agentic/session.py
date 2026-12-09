@@ -1413,7 +1413,7 @@ class _SubagentStore:
     def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, segments=None) -> None:
         self.failed, self.error_code = failed, code
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, cached_input_tokens: int | None = None) -> None:
         if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
             self._input_tokens += input_tokens
             self._usage_reported = True
@@ -1434,12 +1434,14 @@ class _SubagentStore:
                 self._on_model_step(self.snapshot_transcript())
             except Exception:
                 pass
+        extra: dict[str, Any] = {"cached_input_tokens": cached_input_tokens} if cached_input_tokens else {}
         self._session.record_usage(
             turn,
             agent_id=self.agent_id,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
+            **extra,
         )
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
@@ -1588,12 +1590,14 @@ class _MainAgentStore:
     def has_queued_inputs(self, turn: dict[str, object]) -> bool:
         return self._session._has_queued_user_input()
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, cached_input_tokens: int | None = None) -> None:
+        extra: dict[str, Any] = {"cached_input_tokens": cached_input_tokens} if cached_input_tokens else {}
         self._session.record_usage(
             turn,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
+            **extra,
         )
 
 
@@ -2079,10 +2083,12 @@ class TurnSession:
                 effective_payload["character_name"] = char_name
         recorder(self.turn, event_type, summary, effective_payload, agent_id=agent_id or self.main_agent_id, parent_agent_id=parent_agent_id)
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, agent_id: str | None = None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, agent_id: str | None = None, cached_input_tokens: int | None = None) -> None:
         kwargs: dict[str, Any] = dict(
             input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=total_tokens,
         )
+        if cached_input_tokens:  # the ``cache_read`` part of ``input_tokens``: /goal counts the real input without it
+            kwargs["cached_input_tokens"] = cached_input_tokens
         target_agent_id = agent_id or self.main_agent_id
         agent_efforts = getattr(self, "_agent_efforts", None) or {}
         if target_agent_id in agent_efforts:
