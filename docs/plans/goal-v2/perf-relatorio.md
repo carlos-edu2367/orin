@@ -86,3 +86,27 @@ estatísticas ficam como complemento (etapa 3).
   Nenhuma `0088` foi criada, então não há reencadeamento a fazer na integração com a `0087` da fase 1.
 - Testes: `tests/unit/persistence/test_sqlite_optimize.py` (5 testes): cria `sqlite_stat1`, não deixa `analysis_limit` vazar,
   nunca levanta com banco inacessível, no-op em outros dialetos, agendamento do scheduler (na partida e só depois do intervalo).
+
+## Etapa 4 — configuração das conexões SQLite
+
+`create_local_engine` (`persistence/sqlite.py`) já aplica: `foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=30000` (e `timeout=30` no
+driver), `synchronous=NORMAL`, `wal_autocheckpoint=4000`, `journal_size_limit=64 MiB`, `temp_store=MEMORY`, `cache_size=-32768`
+(32 MiB por conexão). Medido no banco real (`mode=ro`), snapshot das 12 conversas com mais eventos, melhor de 3 chamadas por conversa,
+duas rodadas (mediana por conversa / soma):
+
+| Configuração | rodada 1 | rodada 2 |
+|---|---|---|
+| atual (cache 32 MiB, sem mmap) | 96 ms / 1022 ms | 87 ms / 1106 ms |
+| `mmap_size=1 GiB` | 93 ms / 1107 ms | 84 ms / 940 ms |
+| `cache_size` 128 MiB | 108 ms / 1249 ms | 94 ms / 1087 ms |
+| `cache_size` 2 MiB (padrão do SQLite) | 117 ms / 1357 ms | 108 ms / 1296 ms |
+| sem `temp_store=MEMORY` | 113 ms / 1359 ms | 118 ms / 1372 ms |
+
+Conclusão: a configuração atual já é a melhor ou está empatada dentro do ruído (cerca de 10%). `mmap_size` não mostra ganho consistente
+(uma rodada melhor, outra pior), então não foi adotado. Cache menor e sem `temp_store=MEMORY` pioram 15 a 20%. `busy_timeout`
+fica em 30 s: os 14 `database is locked` dos logs (`worker.log` 10, `backend.log` 2, `scheduler.log` 2, `launcher.log` 1) são raros e
+datam de períodos em que algum escritor segurou o banco por mais de 30 s ou de uma promoção de leitura para escrita (que o SQLite
+recusa na hora, sem esperar o timeout); nada indica falta de timeout. Risco anotado, sem mudança: até 96 conexões (32 + 64 de
+overflow) com 32 MiB cada permitem em teoria 3 GiB de cache; só chega perto sob carga paralela alta.
+
+Nenhuma mudança de comportamento. `tests/unit/persistence/test_sqlite_engine_config.py` passa a travar esses valores.
