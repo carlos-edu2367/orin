@@ -258,3 +258,78 @@ Isso acontece também no código-base e não tem relação com esta frente.
 
 A retomada do SSE (`/events?after=`) não é medida por tempo de resposta, porque é um stream longo. As consultas dela por
 cursor usam a dica `owner_eq` desde a etapa 2.
+
+## Etapa 7 — crescimento do banco (só relatório; nada foi apagado)
+
+Medido no banco real em 09/12/2026, só leitura (`mode=ro`). O tamanho por tabela vem de `dbstat`, que levou 119 s de leitura.
+Os scripts estão em `C:/tmp/orin-perf/db_growth.py` e `db_growth2.py`.
+
+**Visão geral.** O arquivo tem 2.975 MiB, com 12 MiB de páginas livres (`VACUUM` hoje não ganharia nada). O banco começou em
+30/10/2026, o que dá cerca de 74 MiB por dia em média em 40 dias. O ritmo está acelerando: `conversation_turn_steps` recebeu
+de 8 mil a 20 mil linhas por dia na última semana.
+
+| Tabela | Linhas | Dados | Índices | Total | B/linha (dados) | Linhas nos últimos 7 d | Linhas nos últimos 30 d |
+|---|---|---|---|---|---|---|---|
+| `conversation_activity_events` | 614.648 | 960 MiB | 316 MiB | **1.275 MiB** | 1.637 | 281.635 | 613.619 |
+| `conversation_turn_steps` | 276.558 | 1.005 MiB | 85 MiB | **1.090 MiB** | 3.810 | 79.394 | 275.982 |
+| `execution_effects` | 61.184 | 233 MiB | 24 MiB | 257 MiB | 4.000 | 17.519 | — |
+| `execution_checkpoints` | 122.176 | 69 MiB | 28 MiB | 96 MiB | 589 | 34.982 | 121.552 |
+| `conversation_events` | 355.188 | 63 MiB | 19 MiB | 83 MiB | 187 | 94.935 | 352.311 |
+| `tool_activity_events` (desde 03/12) | 63.118 | 57 MiB | 17 MiB | 74 MiB | 947 | 63.118 | 63.118 |
+| `persistence_idempotency` + `outbox` + `audit` + `records` | 20.466 | 39 MiB | 5 MiB | 46 MiB | — | 4.244 | 20.277 |
+| `subscription_quota_snapshots` | 44.348 | 11 MiB | 4 MiB | 15 MiB | 268 | (14 d de retenção) | — |
+| demais tabelas (soma) | — | — | — | cerca de 25 MiB | — | — | — |
+
+### Onde está o volume
+
+1. **A saída das ferramentas é guardada três vezes.**
+   - Em `conversation_turn_steps.payload`, que é a transcrição enviada de volta ao provedor: `tool_result` ocupa 669 MiB em
+     138.520 linhas e `assistant_tool_call` ocupa 167 MiB.
+   - Em `conversation_activity_events`, no payload de `tool.finished`: 307 MiB em 138.509 linhas.
+   - Em `execution_effects.result` do tipo `TOOL`: 163 MiB em 58.507 linhas.
+   - Somando, são cerca de 1,1 GiB do mesmo conteúdo, ou 38% do arquivo.
+2. **`conversation_activity_events`** tem mais 82 MiB em `artifact.created` e 36 MiB em `tool.started`.
+   - Os tipos transitórios estão sob controle. `assistant.delta`, `tool.progressed` e `tool.requested` têm quase todas as
+     linhas nos últimos 7 dias, porque `prune_transient_activity_events` (7 dias, no scheduler) remove o resto.
+   - O que cresce sem limite são os tipos duráveis.
+3. **Tabelas que só crescem e não têm retenção:** `conversation_turn_steps`, `execution_effects`, `execution_checkpoints`,
+   `conversation_events`, `persistence_audit`, `persistence_idempotency` e `persistence_outbox`.
+4. **Tabelas que já têm retenção:**
+   - `subscription_quota_snapshots`, com 14 dias (`QUOTA_SNAPSHOT_RETENTION_DAYS`). A linha mais antiga é de 25/11, então a
+     retenção está funcionando.
+   - Eventos transitórios de atividade, com 7 dias.
+   - Pipelines (90 dias), tombstones de memória (90 dias) e agendamentos finalizados (7 dias).
+
+### Proposta de retenção e compactação (não implementada)
+
+A ordem é por ganho em relação ao risco. Tudo em lotes pequenos pelo scheduler, como `prune_transient_activity_events`, e
+sempre restrito a turnos encerrados (`completed`, `failed` ou `cancelled`).
+
+1. **`conversation_turn_steps` (cerca de 600 MiB de ganho).**
+   - Para turnos encerrados há mais de 30 dias, cortar o `payload` de `tool_result` para cabeça e cauda de 4 KiB e marcar
+     `truncated=1`. A coluna já existe.
+   - A estrutura do replay fica intacta, com `tool_call_id` e ordem preservados. Só o conteúdo bruto antigo sai, e a
+     compactação de contexto já resume essas partes.
+   - Antes de implementar, confirmar que nenhuma retomada de turno antigo lê o resultado integral.
+2. **`execution_effects.result` (cerca de 150 MiB).** Para efeitos `TOOL` resolvidos (`resolved_at` com mais de 14 dias), zerar
+   `result` e manter a linha, por causa da idempotência e da reconciliação. A saída continua em `turn_steps` e na atividade.
+3. **`conversation_activity_events` `tool.finished` / `artifact.created` (cerca de 300 MiB).**
+   - Depois de 30 dias, remover do payload as chaves volumosas (`stdout`, `stderr`, `output`, `content` e afins). São as
+     mesmas que o snapshot já descarta com `json_remove` na etapa 2.
+   - `tool_name`, `status`, `command` e `path` ficam, então o overview e o snapshot continuam iguais.
+4. **`execution_checkpoints`.** Para execuções encerradas há mais de 7 dias, manter só o checkpoint mais recente de cada
+   execução.
+5. **`persistence_outbox` e `persistence_idempotency`.** Fazer retenção de 90 dias nas linhas entregues ou expiradas.
+   `persistence_audit` fica como está, porque é trilha de auditoria e ocupa só 4 MiB.
+6. **Compactação.**
+   - Depois da primeira retenção, o espaço liberado vira página livre e o arquivo não encolhe sozinho.
+   - Proposta: um `VACUUM` único, feito no boot com o backup que já existe (`launcher/db_backup.py`), seguido de
+     `PRAGMA auto_vacuum=INCREMENTAL`, que só passa a valer depois de um `VACUUM`.
+   - Daí em diante, `PRAGMA incremental_vacuum(N)` no mesmo tick de 6 h do `PRAGMA optimize` (etapa 3).
+   - O `VACUUM` de 3 GB precisa de cerca de 3 GB livres em disco e segura o banco por dezenas de segundos. Por isso fica
+     fora do caminho quente e é opcional.
+7. **Na origem.** Deduplicar a saída de ferramenta, de modo que a atividade e o efeito guardem uma referência ao step em vez
+   de cópias. É a mudança de maior ganho (cerca de 450 MiB, e corta o crescimento futuro em cerca de 40%), mas exige migração
+   e mexe em três caminhos de escrita. Fica para uma frente própria.
+
+Ganho estimado com os itens 1 a 4: de 1,0 a 1,1 GiB, cerca de 35% do arquivo atual. Nenhum desses itens precisa de migração.
