@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
+import { setVisibleInterval } from '../../lib/visibleInterval'
 import {
   estimatePipeline,
   getPipeline,
@@ -74,8 +75,7 @@ export function usePipelineRun(client: ApiClient, runId: string): PipelineRunDat
   const state = run?.state ?? null
   useEffect(() => {
     if (state === null) return undefined
-    const timer = window.setInterval(() => { void refresh() }, state === 'running' ? LIVE_POLL_MS : IDLE_POLL_MS)
-    return () => window.clearInterval(timer)
+    return setVisibleInterval(() => { void refresh() }, state === 'running' ? LIVE_POLL_MS : IDLE_POLL_MS)
   }, [state, refresh])
 
   return { run, definition, budget, error, loading, refresh }

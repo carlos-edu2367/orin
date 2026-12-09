@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import threading
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -4512,12 +4513,55 @@ def _inspect_codex_cli_status() -> dict[str, object]:
     }
 
 
+# The provider status routes spawn the CLI (``agy --version``, ``claude auth status``): 200-400 ms of
+# process start-up on Windows, paid on every settings/onboarding render. A version only changes with the
+# binary, so it is cached by (path, mtime, size). A *positive* auth check is reused for a short window;
+# a negative one is never cached, so the UI sees a fresh ``claude auth login`` immediately.
+_CLI_STATUS_AUTH_TTL_SECONDS = 15.0
+_cli_status_lock = threading.Lock()
+_cli_version_cache: dict[tuple[str, str, int, int], tuple[int, int, int] | None] = {}
+_cli_auth_ok_until: dict[tuple[str, int, int], float] = {}
+
+
+def _cli_binary_identity(binary: str) -> tuple[str, int, int] | None:
+    try:
+        stat = os.stat(binary)
+    except OSError:
+        return None
+    return (str(binary), int(stat.st_mtime_ns), int(stat.st_size))
+
+
+def _cached_cli_version(kind: str, binary: str, probe) -> tuple[int, int, int] | None:
+    identity = _cli_binary_identity(binary)
+    if identity is None:
+        return probe(binary)
+    key = (kind, *identity)
+    with _cli_status_lock:
+        if key in _cli_version_cache:
+            return _cli_version_cache[key]
+    version = probe(binary)
+    if version is not None:
+        with _cli_status_lock:
+            _cli_version_cache[key] = version
+    return version
+
+
+def _reset_cli_status_cache() -> None:
+    with _cli_status_lock:
+        _cli_version_cache.clear()
+        _cli_auth_ok_until.clear()
+
+
 def _inspect_antigravity_cli_status() -> dict[str, object]:
     from agentos.providers.antigravity_cli import command as antigravity_command
 
     binary = antigravity_command.resolve_antigravity_binary()
     installed = binary is not None
-    ver_tuple = antigravity_command.antigravity_version(binary) if binary is not None else None
+    ver_tuple = (
+        _cached_cli_version("antigravity", binary, antigravity_command.antigravity_version)
+        if binary is not None
+        else None
+    )
     version_str = ".".join(str(part) for part in ver_tuple) if ver_tuple is not None else None
     supported = antigravity_command.is_antigravity_version_supported(ver_tuple)
     home_path = Path(antigravity_command.resolve_antigravity_home())
@@ -4553,11 +4597,21 @@ def _inspect_claude_cli_status() -> dict[str, object]:
     supported = claude_command.is_version_validated(ver_tuple)
     authenticated = False
     if binary is not None:
-        try:
-            claude_command.check_claude_cli_status(binary=binary)
-            authenticated = True
-        except Exception:
-            authenticated = False
+        identity = _cli_binary_identity(binary)
+        now = monotonic()
+        with _cli_status_lock:
+            authenticated = identity is not None and _cli_auth_ok_until.get(identity, 0.0) > now
+        if not authenticated:
+            try:
+                claude_command.check_claude_cli_status(binary=binary)
+                authenticated = True
+            except Exception:
+                authenticated = False
+            with _cli_status_lock:
+                if identity is not None and authenticated:
+                    _cli_auth_ok_until[identity] = now + _CLI_STATUS_AUTH_TTL_SECONDS
+                elif identity is not None:
+                    _cli_auth_ok_until.pop(identity, None)
     return {
         "installed": installed,
         "version": version_str,

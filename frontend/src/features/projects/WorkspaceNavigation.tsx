@@ -17,6 +17,7 @@ import { SessionActionsHost } from '../sessions/SessionActionsHost'
 import { SessionContextMenu, useSessionMenu } from '../sessions/SessionContextMenu'
 import { SessionNavRow } from '../sessions/SessionNavRow'
 import { syncSessions, useSessionStore, type SessionLiveInfo } from '../sessions/sessionStore'
+import { setVisibleInterval } from '../../lib/visibleInterval'
 
 export type WorkspaceNavigationConversationSummary = Pick<Conversation, 'conversation_id' | 'title' | 'state'> & {
   mode?: ConversationMode
@@ -385,10 +386,9 @@ export function WorkspaceNavigation({
 
   useEffect(() => {
     if (activeSessionCount === 0) return
-    const intervalId = window.setInterval(() => {
+    return setVisibleInterval(() => {
       void reload().catch(() => undefined)
     }, 3000)
-    return () => window.clearInterval(intervalId)
   }, [activeSessionCount, reload])
 
   useEffect(() => {

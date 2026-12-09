@@ -12,6 +12,7 @@ from typing import Any, Literal
 from sqlalchemy import func, insert, select
 
 from agentos.agentic.events import AgentActivityEvent, AgentActivityEventType
+from agentos.persistence.postgres.query_hints import owner_eq
 from agentos.persistence.postgres.schema import (
     conversation_activity_events,
     conversation_events,
@@ -188,7 +189,7 @@ class FriendDeliveryWatcherRegistry:
                         conversation_activity_events.c.created_at,
                     ).where(
                         conversation_activity_events.c.conversation_id == clean_fcid,
-                        conversation_activity_events.c.user_id == clean_uid,
+                        owner_eq(conversation_activity_events.c.user_id, clean_uid),
                         conversation_activity_events.c.event_type == AgentActivityEventType.FRIEND_DELIVERY_STATUS.value,
                     )
                     if last_finished_row is not None and last_finished_row[0] is not None:

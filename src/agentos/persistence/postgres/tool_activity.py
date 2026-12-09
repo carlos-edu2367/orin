@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine
 from agentos.redaction import redact_value
 from agentos.tool_runtime.models import ToolOutboxEntry
 
+from .query_hints import owner_eq
 from .schema import conversation_activity_events, conversations, tool_activity_events
 
 GLOBAL_ACTIVITY_EVENT_TYPES = ("tool.attempt_decided", "tool.attempt_finished")
@@ -113,8 +114,16 @@ def list_global_activity(
     since_dt = _parse_datetime(since)
     until_dt = _parse_datetime(until)
 
+    # With a conversation filter the conversation index is the selective key; ``owner_eq`` keeps the
+    # owner filter but stops SQLite from choosing the (user_id, created_at) index (4.5 s on the live DB).
+    # Without it the user index is exactly what the ``ORDER BY created_at`` listing wants.
+    owner_filter = (
+        owner_eq(tool_activity_events.c.user_id, user_id)
+        if conversation_id
+        else tool_activity_events.c.user_id == user_id
+    )
     conditions = [
-        tool_activity_events.c.user_id == user_id,
+        owner_filter,
         tool_activity_events.c.event_type.in_(GLOBAL_ACTIVITY_EVENT_TYPES),
     ]
     if since_dt is not None:

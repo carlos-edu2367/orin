@@ -7,6 +7,7 @@ import { useKeybindingHandlers } from '../keybindings/engine'
 import { AgentMessageBox } from './AgentMessageBox'
 import { AgentProgressRow } from './AgentProgressRow'
 import type { AgentMessagesState } from './agentMessages'
+import { setVisibleInterval } from '../../lib/visibleInterval'
 import {
   hydrateAgentRuns,
   groupAgentTreeByPipelineRun,
@@ -152,8 +153,8 @@ export function TasksPanel({
 
   useEffect(() => {
     const cancelFirst = refresh()
-    const timer = window.setInterval(() => { refresh() }, REFRESH_MS)
-    return () => { cancelFirst(); window.clearInterval(timer) }
+    const stopPolling = setVisibleInterval(() => { refresh() }, REFRESH_MS)
+    return () => { cancelFirst(); stopPolling() }
   }, [refresh])
 
   const effectiveProgress = useMemo<AgentProgressMap>(() => {

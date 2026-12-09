@@ -8,7 +8,7 @@ from typing import Callable
 
 from agentos.installation import RuntimeProfile
 from agentos.installation.versions import installation_root
-from agentos.persistence.sqlite import create_local_engine
+from agentos.persistence.sqlite import create_local_engine, optimize_database
 
 from .db_backup import (
     _has_user_tables,
@@ -110,6 +110,9 @@ def apply_migrations(
             config.attributes["connection"] = connection
             log.info("applying local SQLite migrations from %s", migrations)
             command.upgrade(config, "head")
+        # Fresh planner statistics once the schema is at head (a no-op when they are current); a
+        # failure is logged by ``optimize_database`` and never blocks startup.
+        optimize_database(engine)
     finally:
         engine.dispose()
 
