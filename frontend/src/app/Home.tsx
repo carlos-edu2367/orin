@@ -28,6 +28,7 @@ import { ModelPicker } from '../components/ModelPicker'
 import { OrinMascot } from '../components/OrinMascot'
 import { OrinActivityCenter } from '../components/OrinActivityCenter'
 import { useInsideWorkspaceShell, useWorkspaceShellSlots } from './WorkspaceShellContext'
+import { parseSlash } from '../features/commands/builtins'
 import { Composer } from '../features/conversations/Composer'
 import { useComposerAttachments } from '../features/conversations/useComposerAttachments'
 import { newSessionDraftKey, useComposerDraft } from '../features/conversations/useComposerDraft'
@@ -37,6 +38,7 @@ import { inspectNewWorkspaceFolder, type WorkspaceState } from '../api/workspace
 import { WorkspaceNavigation, type WorkspaceNavigationConversationSummary } from '../features/projects/WorkspaceNavigation'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { openPulseConversation } from '../features/pulse/pulseNavigation'
+import { goalErrorText, pipelineCommandHandlers } from '../features/pipelines/pipelineCommands'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { PreferencesModal } from '../features/settings/PreferencesModal'
 import { useTheme } from './ThemeContext'
@@ -309,10 +311,35 @@ export function Home({ client, bootstrap }: HomeProps) {
     provider,
   })
 
+  /**
+   * What the composer sends from the home screen. A plain message creates a conversation; `/goal <objetivo>` creates the
+   * conversation and its goal in one action (same model, mode, effort and folder), and the other `/goal` forms
+   * (status, clear, resume) answer that they need an open conversation. Nothing else is interpreted here.
+   */
   async function submit() {
     const text = message.trim()
     const readyUploads = readyUploadIds()
     if ((!text && readyUploads.length === 0) || !modelId || submitting || !sessionReady) return
+    const slash = parseSlash(text)
+    if (slash && slash.name.toLowerCase() === 'goal') {
+      setError(null)
+      await pipelineCommandHandlers({
+        client: apiClient,
+        navigate,
+        notify: (notice) => { setError(notice); setFocusSignal((value) => value + 1) },
+        openInfo: () => undefined,
+        startGoalConversation: (goal) => createAndOpen(text, readyUploads, goal),
+      }).goal(slash.args)
+      return
+    }
+    await createAndOpen(text, readyUploads, null)
+  }
+
+  async function createAndOpen(
+    text: string,
+    readyUploads: string[],
+    goal: { objective: string; maxTokens: number | null } | null,
+  ) {
     triggerCelebration()
     setSubmitting(true)
     setError(null)
@@ -330,9 +357,10 @@ export function Home({ client, bootstrap }: HomeProps) {
           notification_sound: codeNotificationSound,
         }).catch(() => undefined)
       }
-      let effectiveMessage = text
+      // With a goal the first turn is the objective itself, so the message is the objective and nothing else.
+      let effectiveMessage = goal ? goal.objective : text
       let effectiveAttachments = readyUploads
-      if (text.length > MAX_MESSAGE_CHARACTERS) {
+      if (!goal && text.length > MAX_MESSAGE_CHARACTERS) {
         const uploaded = await uploadFile(
           apiClient,
           new File([text], 'prompt.txt', { type: 'text/plain;charset=utf-8' }),
@@ -354,6 +382,7 @@ export function Home({ client, bootstrap }: HomeProps) {
         mode: resolvedMode,
         permission_mode: resolvedPermissionMode,
         ...effortPayload,
+        ...(goal ? { goal: { objective: goal.objective, maxTokens: goal.maxTokens } } : {}),
       })
       if (effortPayload.boost) effortSelection.consumeBoost()
       autoUploadedId = null
@@ -366,7 +395,7 @@ export function Home({ client, bootstrap }: HomeProps) {
         : `/chats/${encodeURIComponent(receipt.conversation_id)}`)
     } catch (caught) {
       if (autoUploadedId) void deleteUpload(apiClient, autoUploadedId).catch(() => undefined)
-      setError(errorHeadline(caught))
+      setError(goal && caught instanceof ApiError && caught.code.startsWith('GOAL_') ? goalErrorText(caught) : errorHeadline(caught))
       setSubmitting(false)
       setFocusSignal((value) => value + 1)
     }

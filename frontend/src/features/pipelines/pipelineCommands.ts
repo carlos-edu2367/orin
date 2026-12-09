@@ -5,12 +5,13 @@
 import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
 import { clearGoal, getGoal, resumeGoal, startGoal, type GoalStatus } from '../../api/pipelines'
-import { formatTokens, stopReasonText } from './format'
+import { formatTokens, nextAttemptText, stopReasonText } from './format'
 
+/** The smallest ceiling the server accepts. There is no largest one: by default a goal has no ceiling at all. */
 export const GOAL_MIN_TOKENS = 1_000
-export const GOAL_MAX_TOKENS = 5_000_000
 
-export const GOAL_USAGE = 'Uso: /goal <objetivo> [--max-tokens N] · /goal status · /goal clear · /goal resume [--max-tokens N]'
+export const GOAL_USAGE = 'Uso: /goal <objetivo> [--max-tokens N | --budget N] · /goal status · /goal clear · /goal resume [--max-tokens N]'
+const TOKEN_EXAMPLES = 'Use um número, como 500k, 2M, 1,5M ou 2.000.000.'
 export const PIPELINE_USAGE = 'Uso: /pipeline <id> [chave=valor ...]. Valores com espaço vão entre aspas. Veja os ids em /pipelines.'
 
 export type GoalCommand =
@@ -20,19 +21,39 @@ export type GoalCommand =
   | { kind: 'resume'; maxTokens: number | null }
   | { kind: 'error'; message: string }
 
+/**
+ * A token amount as a person types it: `500k`, `2M`, `1,5M`, `2.5m`, `2.000.000`, `2_000_000`, `50000`.
+ * With a `k`/`m` suffix the one separator is a decimal point; without one, `.`, `,` and `_` only group digits.
+ * Returns `null` when the text is not an amount.
+ */
+export function parseTokenAmount(text: string): number | null {
+  const raw = text.trim().toLowerCase()
+  const suffixed = /^(\d+)(?:[.,](\d+))?([km])$/.exec(raw)
+  if (suffixed) {
+    const factor = suffixed[3] === 'm' ? 1_000_000 : 1_000
+    const value = Math.round(Number(`${suffixed[1]}.${suffixed[2] ?? '0'}`) * factor)
+    return Number.isSafeInteger(value) ? value : null
+  }
+  if (!/^\d[\d._,]*$/.test(raw)) return null
+  const value = Number(raw.replace(/[._,]/g, ''))
+  return Number.isSafeInteger(value) ? value : null
+}
+
+const TOKENS_FLAG = /(?:^|\s)--(max-tokens|budget)(?:=|\s+)(\S+)/
+const TOKENS_FLAG_WITHOUT_VALUE = /(?:^|\s)--(max-tokens|budget)\s*$/
+
 function readMaxTokens(args: string): { rest: string; maxTokens: number | null; error: string | null } {
-  const match = /(?:^|\s)--max-tokens(?:=|\s+)(\S+)/.exec(args)
+  const match = TOKENS_FLAG.exec(args)
   if (!match) {
-    return /(?:^|\s)--max-tokens\s*$/.test(args)
-      ? { rest: args, maxTokens: null, error: '--max-tokens precisa de um número. ' + GOAL_USAGE }
+    const bare = TOKENS_FLAG_WITHOUT_VALUE.exec(args)
+    return bare
+      ? { rest: args, maxTokens: null, error: `--${bare[1]} precisa de um número. ${TOKEN_EXAMPLES} ${GOAL_USAGE}` }
       : { rest: args.trim(), maxTokens: null, error: null }
   }
-  const raw = match[1].replace(/[._,]/g, '')
-  const value = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
   const rest = (args.slice(0, match.index) + ' ' + args.slice(match.index + match[0].length)).replace(/\s+/g, ' ').trim()
-  if (!Number.isFinite(value) || value < GOAL_MIN_TOKENS || value > GOAL_MAX_TOKENS) {
-    return { rest, maxTokens: null, error: `--max-tokens deve ficar entre ${formatTokens(GOAL_MIN_TOKENS)} e ${formatTokens(GOAL_MAX_TOKENS)}.` }
-  }
+  const value = parseTokenAmount(match[2])
+  if (value === null) return { rest, maxTokens: null, error: `--${match[1]}: não entendi "${match[2]}". ${TOKEN_EXAMPLES}` }
+  if (value < GOAL_MIN_TOKENS) return { rest, maxTokens: null, error: `--${match[1]} deve ser pelo menos ${formatTokens(GOAL_MIN_TOKENS)}.` }
   return { rest, maxTokens: value, error: null }
 }
 
@@ -98,7 +119,7 @@ const GOAL_ERRORS: Record<string, string> = {
   GOAL_NOT_FOUND: 'Não há objetivo ativo ou parado nesta conversa.',
   GOAL_NOT_RESUMABLE: 'Este objetivo não pode ser retomado (já terminou ou foi limpo). Comece outro com /goal <objetivo>.',
   GOAL_OBJECTIVE_INVALID: 'Escreva o objetivo (até 4.000 caracteres).',
-  GOAL_MAX_TOKENS_INVALID: `--max-tokens deve ficar entre ${formatTokens(GOAL_MIN_TOKENS)} e ${formatTokens(GOAL_MAX_TOKENS)}.`,
+  GOAL_MAX_TOKENS_INVALID: `--max-tokens deve ser pelo menos ${formatTokens(GOAL_MIN_TOKENS)}.`,
 }
 
 export function goalErrorText(error: unknown): string {
@@ -111,14 +132,43 @@ export function goalErrorText(error: unknown): string {
   return 'Não foi possível executar o /goal. Tente de novo.'
 }
 
+/** What the person is told when a goal starts: with or without a token ceiling. */
+export function goalStartedText(maxTokens: number | null): string {
+  return maxTokens === null
+    ? 'Objetivo iniciado. Sem teto de tokens; o Orin continua em turnos até o agente provar que terminou (UpdateGoal com checklist).'
+    : `Objetivo iniciado. Teto de ${formatTokens(maxTokens)} tokens; o Orin continua em turnos até o agente provar que terminou (UpdateGoal com checklist) ou o teto acabar.`
+}
+
+const GOAL_STATE_TEXT: Record<string, string> = {
+  running: 'em andamento',
+  succeeded: 'cumprido',
+  interrupted: 'interrompido',
+  budget_exceeded: 'teto de tokens atingido',
+  cancelled: 'limpo',
+}
+
+/** `12.000 de 300.000 · restam 288.000` with a ceiling, `12.000 usados (sem teto)` without one. */
+export function goalTokensText(goal: Pick<GoalStatus, 'windowUsedTokens' | 'maxTokens' | 'remainingTokens'>): string {
+  if (goal.maxTokens === null) return `${formatTokens(goal.windowUsedTokens)} usados (sem teto)`
+  const left = goal.remainingTokens === null ? '' : ` · restam ${formatTokens(goal.remainingTokens)}`
+  return `${formatTokens(goal.windowUsedTokens)} de ${formatTokens(goal.maxTokens)}${left}`
+}
+
 export function goalSummaryLines(goal: GoalStatus): string[] {
   const lines = [
     `Objetivo: ${goal.objective}`,
-    `Estado: ${goal.state === 'running' ? 'em andamento' : goal.state === 'succeeded' ? 'cumprido' : goal.state === 'interrupted' ? 'interrompido' : goal.state === 'budget_exceeded' ? 'teto de tokens atingido' : goal.state === 'cancelled' ? 'limpo' : 'parado'}${goal.stopReason ? ` (${stopReasonText(goal.stopReason)})` : ''}`,
-    `Tokens: ${formatTokens(goal.windowUsedTokens)} de ${formatTokens(goal.maxTokens)} (restam ${formatTokens(goal.remainingTokens)}) · turnos: ${goal.turns}`,
+    `Estado: ${GOAL_STATE_TEXT[goal.state] ?? 'parado'}${goal.stopReason ? ` (${stopReasonText(goal.stopReason)})` : ''}`,
+    `Tokens: ${goalTokensText(goal)} · turnos: ${goal.turns}`,
   ]
-  if (goal.lastEvaluation?.reason) {
-    lines.push(`Última avaliação${goal.evaluatorModel ? ` (${goal.evaluatorModel}${goal.lastEvaluation.fallback ? ', modelo do turno em esforço baixo' : ''})` : ''}: ${goal.lastEvaluation.reason}`)
+  const next = nextAttemptText(goal.nextAttempt)
+  if (next) lines.push(next)
+  if (goal.idleNudges > 0) lines.push(`Cutucadas por inatividade: ${goal.idleNudges}`)
+  const update = goal.lastUpdate
+  if (update) {
+    const label = update.status === 'complete' ? 'concluído' : 'bloqueado'
+    lines.push(`Último UpdateGoal (${label}${update.accepted === false ? ', recusado' : ''})${update.summary ? `: ${update.summary}` : ''}`)
+    if (update.status === 'blocked' && update.blocker) lines.push(`Bloqueio: ${update.blocker}`)
+    for (const item of update.checklist) lines.push(`- ${item.requirement}${item.evidence ? `: ${item.evidence}` : ''}`)
   }
   return lines
 }
@@ -129,33 +179,44 @@ export type PipelineCommandDeps = {
   navigate: (path: string) => void
   notify: (text: string) => void
   openInfo: (panel: { kind: 'text'; title: string; lines: string[] }) => void
+  /**
+   * The home screen's way to start `/goal <objetivo>` with no conversation open: it creates the conversation and the
+   * goal in one action (same model, mode and folder as a normal message) and opens it. Without it, `/goal` asks for a conversation.
+   */
+  startGoalConversation?: (goal: { objective: string; maxTokens: number | null }) => Promise<void>
 }
 
 type Handler = (args: string) => Promise<void> | void
 
 export function pipelineCommandHandlers(deps: PipelineCommandDeps): Record<string, Handler> {
   const conversationId = deps.conversationId ?? ''
-  const needConversation = (): boolean => {
-    if (conversationId) return true
-    deps.notify('Abra uma conversa para usar o /goal.')
-    return false
-  }
   return {
     goal: async (args) => {
       const command = parseGoalArgs(args)
       if (command.kind === 'error') { deps.notify(command.message); return }
-      if (!needConversation()) return
+      if (!conversationId) {
+        if (command.kind === 'start' && deps.startGoalConversation) {
+          try {
+            await deps.startGoalConversation({ objective: command.objective, maxTokens: command.maxTokens })
+          } catch (error) {
+            deps.notify(goalErrorText(error))
+          }
+          return
+        }
+        deps.notify(command.kind === 'start' ? 'Abra uma conversa para usar o /goal.' : `Abra uma conversa para usar o /goal ${command.kind}.`)
+        return
+      }
       try {
         if (command.kind === 'start') {
           const started = await startGoal(deps.client, conversationId, command.objective, command.maxTokens)
-          deps.notify(`Objetivo iniciado. Teto de ${formatTokens(started.maxTokens)} tokens; o Orin continua em turnos até um avaliador pequeno dizer que terminou.`)
+          deps.notify(goalStartedText(started.maxTokens))
         } else if (command.kind === 'status') {
           const goal = await getGoal(deps.client, conversationId)
           if (!goal) { deps.notify('Não há objetivo nesta conversa. Comece um com /goal <objetivo>.'); return }
           deps.openInfo({ kind: 'text', title: 'Objetivo (/goal)', lines: goalSummaryLines(goal) })
         } else if (command.kind === 'clear') {
           await clearGoal(deps.client, conversationId, false)
-          deps.notify('Objetivo encerrado. O turno em andamento, se houver, termina normalmente e não é avaliado.')
+          deps.notify('Objetivo encerrado. O turno em andamento, se houver, termina normalmente.')
         } else {
           await resumeGoal(deps.client, conversationId, command.maxTokens)
           deps.notify('Objetivo retomado.')

@@ -162,7 +162,7 @@ export function rawRun(over: Record<string, unknown> = {}) {
 export function rawGoal(over: Record<string, unknown> = {}) {
   return {
     run_id: 'run-goal', state: 'running', stop_reason: null, objective: 'Migrar o módulo', max_tokens: 300000, used_tokens: 1000,
-    window_used_tokens: 1000, remaining_tokens: 299000, turns: 1, window_turns: 1, max_turns: 50, last_evaluation: null, evaluator_model: null,
+    window_used_tokens: 1000, remaining_tokens: 299000, turns: 1, window_turns: 1, last_update: null, next_attempt: null, idle_nudges: 0,
     resumable: false, started_at: null, finished_at: null, ...over,
   }
 }

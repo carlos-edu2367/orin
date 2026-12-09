@@ -74,7 +74,7 @@ export const BUILTIN_COMMANDS: readonly BuiltinCommand[] = [
   c('plan', 'flow', 'Entra no Modo Plano', [], '[descrição]'),
   c('loop', 'flow', 'Repete um prompt enquanto a sessão estiver aberta', ['proactive'], '[intervalo] [prompt]'),
   c('loops', 'flow', 'Abre os agendamentos'),
-  c('goal', 'flow', 'Continua em turnos até um avaliador dizer que o objetivo foi cumprido', [], '<objetivo> [--max-tokens N] | status | clear | resume'),
+  c('goal', 'flow', 'Continua em turnos até o agente provar que o objetivo foi cumprido', [], '<objetivo> [--max-tokens N | --budget N] | status | clear | resume'),
   c('pipeline', 'flow', 'Abre o formulário de um pipeline para rodar', [], '<id> [chave=valor]'),
   c('pipelines', 'flow', 'Abre o painel de pipelines'),
   c('review', 'flow', 'Revisa as mudanças', [], '[alvo]'),

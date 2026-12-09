@@ -9,10 +9,12 @@ import {
   createSubagentSpawnPlaceholderEvent,
   extractQueuedInputAttachments,
   extractSubagentSpawnTarget,
+  goalChipLabel,
   groupLabel,
   groupingKey,
   isCodeModeEvent,
   isFriendQueuedInputEvent,
+  isGoalChipEvent,
   isMergeEvent,
   isPipelineRunEvent,
   isRenderable,
@@ -682,6 +684,30 @@ export function buildTurnTimeline(
       if (event.type.startsWith('tool.')) {
         flushThought(true, event.occurredAt)
       }
+      continue
+    }
+    if (isGoalChipEvent(event)) {
+      // `/goal` continuation, idle nudge and scheduled retry: a system chip, in its place among the text and tools.
+      flushThought(true, event.occurredAt)
+      flushText()
+      flushGroup()
+      const chipGroup: ActivityGroup = {
+        id: groupingKey(event),
+        kind: 'lifecycle',
+        state: 'completed',
+        label: goalChipLabel(event),
+        count: 1,
+        events: [event],
+        agentId: event.agentId,
+        agentName: event.agentName,
+        failed: false,
+      }
+      items.push({
+        id: `activity:${chipGroup.id}:${event.originEventId ?? event.eventId}`,
+        kind: 'activity',
+        group: chipGroup,
+        event,
+      })
       continue
     }
     flushThought(true, event.occurredAt)

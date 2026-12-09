@@ -3,7 +3,11 @@ import { ApiClient } from '../../../api/client'
 import { BUILTIN_COMMANDS, findBuiltin, parseSlash } from '../../commands/builtins'
 import { moreCommandHandlers } from '../../commands/moreCommands'
 import { chatCommandHandlers } from '../../commands/useChatCommands'
-import { parseGoalArgs, parsePipelineArgs, pipelineFormPath } from '../pipelineCommands'
+import type { GoalStatus } from '../../../api/pipelines'
+import { STOP_REASON_LABEL, stopReasonText } from '../format'
+import {
+  goalStartedText, goalSummaryLines, parseGoalArgs, parsePipelineArgs, parseTokenAmount, pipelineCommandHandlers, pipelineFormPath,
+} from '../pipelineCommands'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -63,9 +67,93 @@ describe('/goal parsing', () => {
     expect(parseGoalArgs('--max-tokens 5000').kind).toBe('error')
     const low = parseGoalArgs('fazer algo --max-tokens 10')
     expect(low).toMatchObject({ kind: 'error' })
-    expect(parseGoalArgs('fazer algo --max-tokens 9000000').kind).toBe('error')
     expect(parseGoalArgs('fazer algo --max-tokens abc').kind).toBe('error')
     expect(parseGoalArgs('fazer algo --max-tokens').kind).toBe('error')
+    expect(parseGoalArgs('fazer algo --budget').kind).toBe('error')
+  })
+
+  it('accepts --budget as a synonym of --max-tokens', () => {
+    expect(parseGoalArgs('migrar tudo --budget 2M')).toEqual({ kind: 'start', objective: 'migrar tudo', maxTokens: 2_000_000 })
+    expect(parseGoalArgs('--budget=500k migrar tudo')).toEqual({ kind: 'start', objective: 'migrar tudo', maxTokens: 500_000 })
+    expect(parseGoalArgs('resume --budget 100k')).toEqual({ kind: 'resume', maxTokens: 100_000 })
+  })
+
+  it('reads the amounts a person types: 2M, 2m, 500k, 500K, 2.000.000, 2_000_000, 1,5M', () => {
+    const cap = (text: string) => parseGoalArgs(`tarefa --max-tokens ${text}`)
+    for (const [text, value] of [
+      ['2M', 2_000_000], ['2m', 2_000_000], ['500k', 500_000], ['500K', 500_000], ['2.000.000', 2_000_000],
+      ['2_000_000', 2_000_000], ['1,5M', 1_500_000], ['1.5m', 1_500_000], ['50000', 50_000], ['1000', 1000],
+    ] as const) {
+      expect(cap(text), text).toEqual({ kind: 'start', objective: 'tarefa', maxTokens: value })
+    }
+  })
+
+  it('has no largest ceiling: 50.000.000 is accepted, while 999 is refused with the minimum', () => {
+    expect(parseGoalArgs('tarefa --max-tokens 50.000.000')).toEqual({ kind: 'start', objective: 'tarefa', maxTokens: 50_000_000 })
+    expect(parseGoalArgs('tarefa --max-tokens 9000000')).toEqual({ kind: 'start', objective: 'tarefa', maxTokens: 9_000_000 })
+    const low = parseGoalArgs('tarefa --max-tokens 999')
+    expect(low).toMatchObject({ kind: 'error' })
+    expect((low as { message: string }).message).toMatch(/pelo menos 1\.000/)
+    expect(parseGoalArgs('tarefa --budget 0.5k').kind).toBe('error')
+  })
+
+  it('parseTokenAmount returns null for text that is not an amount', () => {
+    expect(parseTokenAmount('abc')).toBeNull()
+    expect(parseTokenAmount('2x')).toBeNull()
+    expect(parseTokenAmount('')).toBeNull()
+    expect(parseTokenAmount('-5')).toBeNull()
+    expect(parseTokenAmount('2M')).toBe(2_000_000)
+  })
+})
+
+describe('/goal summary and result texts', () => {
+  const base: GoalStatus = {
+    runId: 'r1', state: 'running', stopReason: null, objective: 'migrar', maxTokens: 300_000, usedTokens: 1000, windowUsedTokens: 1000,
+    remainingTokens: 299_000, turns: 2, windowTurns: 2, lastUpdate: null, nextAttempt: null, idleNudges: 0, resumable: false, startedAt: null, finishedAt: null,
+  }
+
+  it('says "restam" with a ceiling and "sem teto" without one, and never mentions an evaluator', () => {
+    const withCap = goalSummaryLines(base).join('\n')
+    expect(withCap).toMatch(/1\.000 de 300\.000 · restam 299\.000/)
+    const noCap = goalSummaryLines({ ...base, maxTokens: null, remainingTokens: null }).join('\n')
+    expect(noCap).toMatch(/1\.000 usados \(sem teto\)/)
+    expect(noCap).not.toMatch(/restam/)
+    expect(`${withCap}\n${noCap}`).not.toMatch(/avali/i)
+  })
+
+  it('lists the next attempt, the idle nudges and the last UpdateGoal with its checklist', () => {
+    const lines = goalSummaryLines({
+      ...base,
+      state: 'succeeded',
+      stopReason: 'done',
+      nextAttempt: { kind: 'backoff', errorCode: 'PROVIDER_UNAVAILABLE', attempt: 2, nextAttemptAt: '2026-12-09T15:30:00Z' },
+      idleNudges: 2,
+      lastUpdate: { status: 'complete', summary: 'Tudo migrado', checklist: [{ requirement: 'Testes passam', evidence: 'pytest: 120 passed' }], blocker: null, at: null, accepted: true },
+    }).join('\n')
+    expect(lines).toMatch(/Nova tentativa às \d{2}:\d{2} \(falha temporária PROVIDER_UNAVAILABLE, tentativa 2\)/)
+    expect(lines).toMatch(/Cutucadas por inatividade: 2/)
+    expect(lines).toMatch(/Último UpdateGoal \(concluído\): Tudo migrado/)
+    expect(lines).toMatch(/- Testes passam: pytest: 120 passed/)
+    expect(lines).toMatch(/o agente provou que concluiu/)
+  })
+
+  it('writes the start text with and without a ceiling', () => {
+    expect(goalStartedText(null)).toMatch(/Sem teto de tokens/)
+    expect(goalStartedText(null)).not.toMatch(/avali/i)
+    expect(goalStartedText(2_000_000)).toMatch(/Teto de 2\.000\.000 tokens/)
+  })
+
+  it('has pt-BR text for every stop reason the backend can send, and none names an evaluator', () => {
+    for (const reason of [
+      'done', 'blocked', 'budget', 'unrecoverable', 'retry_exhausted', 'turn_failed', 'turn_cancelled', 'waiting_user',
+      'reconciliation', 'send_failed', 'cleared', 'superseded', 'max_turns', 'no_progress', 'evaluator_failed',
+    ]) {
+      const text = stopReasonText(reason) ?? ''
+      expect(STOP_REASON_LABEL[reason], reason).toBeTruthy()
+      expect(text, reason).not.toMatch(/avaliador/i)
+      expect(text, reason).not.toContain('_')
+    }
+    expect(stopReasonText('done')).toBe('o agente provou que concluiu')
   })
 })
 
@@ -132,15 +220,16 @@ describe('handlers', () => {
   it('/goal status opens the summary, and /goal clear and /goal resume call their routes', async () => {
     const goal = {
       run_id: 'r1', state: 'running', stop_reason: null, objective: 'migrar', max_tokens: 300000, used_tokens: 1000, window_used_tokens: 1000,
-      remaining_tokens: 299000, turns: 2, window_turns: 2, max_turns: 50,
-      last_evaluation: { turn_index: 1, done: false, reason: 'faltam os testes', model: 'claude-haiku-5-5', fallback: false },
-      evaluator_model: 'claude-haiku-5-5', resumable: false, started_at: null, finished_at: null,
+      remaining_tokens: 299000, turns: 2, window_turns: 2,
+      last_update: { status: 'blocked', summary: 'faltam os testes', checklist: [], blocker: 'sem acesso ao banco de testes' },
+      next_attempt: null, idle_nudges: 0, resumable: false, started_at: null, finished_at: null,
     }
     const fetchImpl = vi.fn().mockImplementation(async () => jsonResponse(200, { goal }))
     const { handlers, openInfo, notify } = setup(fetchImpl)
     await handlers.goal('status')
     expect(openInfo).toHaveBeenCalledTimes(1)
     expect(openInfo.mock.calls[0][0].lines.join(' ')).toMatch(/faltam os testes/)
+    expect(openInfo.mock.calls[0][0].lines.join(' ')).toMatch(/Bloqueio: sem acesso ao banco de testes/)
     await handlers.goal('clear')
     await handlers.goal('resume --max-tokens 100000')
     const urls = fetchImpl.mock.calls.map((call) => `${call[1].method ?? 'GET'} ${String(call[0])}`)
@@ -170,5 +259,71 @@ describe('handlers', () => {
     await handlers.goal('algo')
     expect(String(notify.mock.calls[0][0])).toMatch(/Abra uma conversa/)
     expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('/goal without a ceiling says so, with no evaluator in the text', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(202, { run_id: 'r1', turn_id: 't1', max_tokens: null }))
+    const { handlers, notify } = setup(fetchImpl)
+    await handlers.goal('migrar tudo')
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ objective: 'migrar tudo' })
+    const text = String(notify.mock.calls[0][0])
+    expect(text).toMatch(/Sem teto de tokens/)
+    expect(text).toMatch(/UpdateGoal/)
+    expect(text).not.toMatch(/avaliador/i)
+  })
+
+  it('/goal with a ceiling of 50.000.000 posts it as is', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(202, { run_id: 'r1', turn_id: 't1', max_tokens: 50_000_000 }))
+    const { handlers, notify } = setup(fetchImpl)
+    await handlers.goal('migrar tudo --budget 50M')
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ objective: 'migrar tudo', max_tokens: 50_000_000 })
+    expect(String(notify.mock.calls[0][0])).toMatch(/Teto de 50\.000\.000 tokens/)
+  })
+
+  it('/goal explains GOAL_MAX_TOKENS_INVALID with the minimum', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(422, { error: { code: 'GOAL_MAX_TOKENS_INVALID', category: 'VALIDATION', message: 'x', retryable: false } }))
+    const { handlers, notify } = setup(fetchImpl)
+    await handlers.goal('algo')
+    expect(String(notify.mock.calls[0][0])).toMatch(/deve ser pelo menos 1\.000/)
+  })
+})
+
+describe('/goal on the home screen (no conversation open)', () => {
+  type Start = (goal: { objective: string; maxTokens: number | null }) => Promise<void>
+  function homeSetup(startGoalConversation: Start) {
+    const notify = vi.fn()
+    const fetchImpl = vi.fn()
+    const client = new ApiClient({ baseUrl: 'http://localhost', fetchImpl: fetchImpl as unknown as typeof fetch })
+    const handlers = pipelineCommandHandlers({ client, navigate: vi.fn(), notify, openInfo: vi.fn(), startGoalConversation })
+    return { handlers, notify, fetchImpl }
+  }
+
+  it('hands the objective and the ceiling to the creation of the conversation, and calls no goal route', async () => {
+    const start = vi.fn<Start>().mockResolvedValue(undefined)
+    const { handlers, notify, fetchImpl } = homeSetup(start)
+    await handlers.goal('escrever os testes --budget 500k')
+    expect(start).toHaveBeenCalledWith({ objective: 'escrever os testes', maxTokens: 500_000 })
+    expect(notify).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('status, clear and resume still ask for a conversation', async () => {
+    const start = vi.fn<Start>()
+    const { handlers, notify } = homeSetup(start)
+    for (const sub of ['status', 'clear', 'resume']) await handlers.goal(sub)
+    expect(start).not.toHaveBeenCalled()
+    expect(notify.mock.calls.map((call) => String(call[0]))).toEqual([
+      'Abra uma conversa para usar o /goal status.',
+      'Abra uma conversa para usar o /goal clear.',
+      'Abra uma conversa para usar o /goal resume.',
+    ])
+  })
+
+  it('reports a bad ceiling without creating anything', async () => {
+    const start = vi.fn<Start>()
+    const { handlers, notify } = homeSetup(start)
+    await handlers.goal('algo --max-tokens 10')
+    expect(start).not.toHaveBeenCalled()
+    expect(String(notify.mock.calls[0][0])).toMatch(/pelo menos 1\.000/)
   })
 })

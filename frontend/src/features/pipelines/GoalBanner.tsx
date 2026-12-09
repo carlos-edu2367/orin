@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { ApiClient } from '../../api/client'
 import { clearGoal, getGoal, resumeGoal, startGoal, type GoalStatus } from '../../api/pipelines'
-import { formatTokens, stopReasonText } from './format'
-import { goalErrorText } from './pipelineCommands'
+import { nextAttemptText, stopReasonText } from './format'
+import { GOAL_MIN_TOKENS, goalErrorText, goalTokensText } from './pipelineCommands'
 import './pipelines.css'
 
 const POLL_MS = 10_000
 
 const STATE_TEXT: Record<string, string> = {
   running: 'Objetivo em andamento',
-  succeeded: 'O avaliador considerou o objetivo cumprido',
+  succeeded: 'Objetivo cumprido',
   interrupted: 'Objetivo parado',
   budget_exceeded: 'Objetivo parado no teto de tokens',
   failed: 'Objetivo parado',
 }
 
 /**
- * The `/goal` strip above the composer (0.13 WS-C11). It reads the objective from the API, shows what the evaluator
- * decided and why, and offers the three things a person may want: clear it, resume it (with a new token cap) or, when
- * the evaluator said "done" too early, continue anyway. It renders nothing when there is no objective.
+ * The `/goal` strip above the composer (0.13 WS-C11). It reads the objective from the API and shows what the agent
+ * itself reported with `UpdateGoal` (done with a checklist and its proof, or blocked), when the goal tries again by
+ * itself, and offers the three things a person may want: clear it, resume it (with a new token ceiling, if it has one)
+ * or, when the agent said "done" too early, continue anyway. It renders nothing when there is no objective.
  */
 export function GoalBanner({ client, conversationId, refreshKey }: { client: ApiClient; conversationId: string; refreshKey?: string }) {
   const [goal, setGoal] = useState<GoalStatus | null>(null)
@@ -30,7 +31,7 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
 
   // The cap field starts at the objective's own ceiling and keeps what the person typed for that same stop.
   const capKey = goal ? `${goal.runId}:${goal.state}:${goal.maxTokens}` : ''
-  const cap = capDraft && capDraft.key === capKey ? capDraft.value : goal ? String(goal.maxTokens) : ''
+  const cap = capDraft && capDraft.key === capKey ? capDraft.value : goal && goal.maxTokens !== null ? String(goal.maxTokens) : ''
   const setCap = (value: string) => setCapDraft({ key: capKey, value })
 
   const load = useCallback(
@@ -72,10 +73,11 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
 
   if (!goal || goal.state === 'cancelled' || dismissed === goal.runId) return null
 
-  const evaluation = goal.lastEvaluation
+  const update = goal.lastUpdate
+  const next = goal.state === 'running' ? nextAttemptText(goal.nextAttempt) : null
   const stopped = goal.state !== 'running' && goal.state !== 'succeeded'
   const parsedCap = Number(cap.replaceAll('.', ''))
-  const capValid = /^\d+$/.test(cap.replaceAll('.', '')) && parsedCap >= 1000 && parsedCap <= 5_000_000
+  const capValid = /^\d+$/.test(cap.replaceAll('.', '')) && parsedCap >= GOAL_MIN_TOKENS
 
   function submitResume(event: FormEvent) {
     event.preventDefault()
@@ -94,27 +96,42 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
       <dl className="goal-banner__facts">
         <div data-testid="goal-tokens">
           <dt>Tokens</dt>
-          <dd>{formatTokens(goal.windowUsedTokens)} de {formatTokens(goal.maxTokens)} · restam {formatTokens(goal.remainingTokens)}</dd>
+          <dd>{goalTokensText(goal)}</dd>
         </div>
         <div>
           <dt>Turnos</dt>
           <dd>{goal.turns}</dd>
         </div>
-        {goal.evaluatorModel && (
-          <div data-testid="goal-evaluator">
-            <dt>Avaliador</dt>
-            <dd>
-              {goal.evaluatorModel}
-              {evaluation?.fallback ? ' · modelo do turno em esforço baixo (custa mais que um modelo pequeno)' : ''}
-            </dd>
+        {goal.idleNudges > 0 && (
+          <div data-testid="goal-nudges">
+            <dt>Inatividade</dt>
+            <dd>{goal.idleNudges === 1 ? '1 cutucada no agente' : `${goal.idleNudges} cutucadas no agente`}</dd>
           </div>
         )}
       </dl>
 
-      {evaluation?.reason && (
-        <p className="goal-banner__reason" data-testid="goal-reason">
-          <strong>Última avaliação{evaluation.turnIndex !== null ? ` (turno ${evaluation.turnIndex})` : ''}:</strong> {evaluation.reason}
-        </p>
+      {next && <p className="goal-banner__next" data-testid="goal-next-attempt" role="status">{next}.</p>}
+      {update && (
+        <div className="goal-banner__update" data-testid="goal-update">
+          <p className="goal-banner__reason">
+            <strong>
+              {update.status === 'blocked' ? 'Bloqueio informado pelo agente' : 'Último UpdateGoal'}
+              {update.accepted === false ? ' (recusado)' : ''}:
+            </strong>{' '}
+            {update.status === 'blocked' ? (update.blocker ?? update.summary) : update.summary}
+          </p>
+          {update.status === 'blocked' && update.blocker && update.summary && <p className="goal-banner__reason">{update.summary}</p>}
+          {goal.state === 'succeeded' && update.checklist.length > 0 && (
+            <ul className="goal-banner__checklist" data-testid="goal-checklist" aria-label="Checklist do objetivo">
+              {update.checklist.map((item, index) => (
+                <li key={`${index}:${item.requirement}`}>
+                  <span className="goal-banner__requirement">{item.requirement}</span>
+                  {item.evidence && <span className="goal-banner__evidence">{item.evidence}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {stopped && goal.stopReason && <p className="goal-banner__stop">Parou porque: {stopReasonText(goal.stopReason)}.</p>}
       {error && <p className="goal-banner__error" role="alert">{error}</p>}
@@ -125,7 +142,7 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
             {goal.state === 'budget_exceeded' && (
               <label className="goal-banner__cap">
                 <span>Novo teto de tokens</span>
-                <input type="number" inputMode="numeric" min={1000} max={5000000} step={1000} value={cap} disabled={busy} onChange={(event) => setCap(event.target.value)} />
+                <input type="number" inputMode="numeric" min={GOAL_MIN_TOKENS} step={1000} value={cap} disabled={busy} onChange={(event) => setCap(event.target.value)} />
               </label>
             )}
             <button type="submit" className="button button--primary pipelines-btn" disabled={busy || (goal.state === 'budget_exceeded' && !capValid)}>
