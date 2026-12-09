@@ -250,6 +250,17 @@ class PipelineStore:
         with self._engine.connect() as connection:
             return [_run_from_row(row) for row in connection.execute(statement).mappings()]
 
+    def list_running(self, pipeline_id: str, *, limit: int = 500) -> list[RunRecord]:
+        """Every ``running`` run of ``pipeline_id`` (all conversations), oldest first: what the worker's tick looks after."""
+        statement = (
+            select(pipeline_runs)
+            .where(and_(pipeline_runs.c.pipeline_id == pipeline_id, pipeline_runs.c.state == "running"))
+            .order_by(pipeline_runs.c.started_at.asc(), pipeline_runs.c.run_id.asc())
+            .limit(max(1, int(limit)))
+        )
+        with self._engine.connect() as connection:
+            return [_run_from_row(row) for row in connection.execute(statement).mappings()]
+
     def set_run_state(
         self,
         run_id: str,
@@ -293,6 +304,15 @@ class PipelineStore:
             result = connection.execute(update(pipeline_runs).where(pipeline_runs.c.run_id == run_id).values(turn_id=turn_id))
             if result.rowcount == 0:
                 raise PipelineStoreError(f"execucao desconhecida: {run_id!r}")
+
+    def claim_turn(self, run_id: str, expected: str | None, turn_id: str | None) -> bool:
+        """Compare-and-set of the run's turn_id: ``True`` only if it still was ``expected`` (an optimistic claim)."""
+        current = pipeline_runs.c.turn_id.is_(None) if expected is None else pipeline_runs.c.turn_id == expected
+        with self._engine.begin() as connection:
+            result = connection.execute(
+                update(pipeline_runs).where(and_(pipeline_runs.c.run_id == run_id, current)).values(turn_id=turn_id)
+            )
+            return bool(result.rowcount)
 
     @staticmethod
     def _run_transition_allowed(current: str, target: str) -> bool:

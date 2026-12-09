@@ -204,8 +204,11 @@ export type AgentActivityEventType =
   | 'pipeline.finished'
   | 'pipeline.resumed'
   | 'goal.started'
+  // Only rows written before the evaluator was removed still carry this one; it is never emitted now.
   | 'goal.evaluated'
   | 'goal.continued'
+  | 'goal.idle_nudged'
+  | 'goal.retry_scheduled'
   | 'goal.finished'
   | 'subagent.budget_exceeded'
   | (string & {})
@@ -564,8 +567,13 @@ export function stateFor(type: string, status?: string, errorCode?: string | nul
   if (type === 'turn.started' || type === 'TURN_STARTED') {
     return status === 'queued' ? 'queued' : 'working'
   }
+  // The `/goal` chips state a fact that already happened; there is nothing in progress behind them.
+  if (GOAL_CHIP_TYPES.has(type)) return 'completed'
   return 'working'
 }
+
+/** `goal.*` events the timeline draws as a one-line system chip (never as a message of the person). */
+export const GOAL_CHIP_TYPES: ReadonlySet<string> = new Set(['goal.continued', 'goal.idle_nudged', 'goal.retry_scheduled'])
 
 export type TurnActivityState = {
   events: ConversationActivityEvent[]

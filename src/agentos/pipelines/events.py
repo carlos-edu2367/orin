@@ -327,38 +327,47 @@ def goal_started(
     )
 
 
-def goal_evaluated(
-    *,
-    run_id: str,
-    turn_index: int,
-    met: bool,
-    reason: str,
-    evaluator_model: str | None,
-    locale: str = "en",
-) -> PipelineEvent:
-    step_label = translate("pipeline.step.evaluate", locale=locale)
-    turn_label = translate("pipeline.step.turn", locale=locale)
-    verdict_label = translate("goal.status.succeeded" if met else "goal.status.running", locale=locale)
-    return _event(
-        T.GOAL_EVALUATED,
-        f"{step_label} ({turn_label} {turn_index}): {verdict_label}",
-        run_id=run_id, turn_index=turn_index, met=met, reason=reason, evaluator_model=evaluator_model,
-    )
-
-
 def goal_continued(
     *,
     run_id: str,
     turn_index: int,
     used_tokens: int,
     locale: str = "en",
+    note: str | None = None,
 ) -> PipelineEvent:
-    status_label = translate("goal.status.running", locale=locale)
-    turn_label = translate("pipeline.step.turn", locale=locale)
+    """The goal sent its next (internal) message: the timeline draws it as a system chip, never as a message of the person."""
     return _event(
         T.GOAL_CONTINUED,
-        f"{status_label} ({turn_label} {turn_index})",
-        run_id=run_id, turn_index=turn_index, used_tokens=used_tokens,
+        translate("goal.continuation.chip", locale=locale, index=turn_index),
+        run_id=run_id, turn_index=turn_index, used_tokens=used_tokens, note=note,
+    )
+
+
+def goal_retry_scheduled(
+    *,
+    run_id: str,
+    kind: str,
+    error_code: str,
+    attempt: int,
+    next_attempt_at: str,
+    at: str,
+    locale: str = "en",
+) -> PipelineEvent:
+    """A turn failed and the goal will try again by itself (``kind``: ``backoff`` or ``quota``)."""
+    key = "goal.retry.quota" if kind == "quota" else "goal.retry.backoff"
+    return _event(
+        T.GOAL_RETRY_SCHEDULED,
+        translate(key, locale=locale, code=error_code or "?", at=at),
+        run_id=run_id, kind=kind, error_code=error_code, attempt=attempt, next_attempt_at=next_attempt_at,
+    )
+
+
+def goal_idle_nudged(*, run_id: str, minutes: int, nudges: int, locale: str = "en") -> PipelineEvent:
+    """The idle watch told a live goal turn that nothing happened for ``minutes`` and to get back to work."""
+    return _event(
+        T.GOAL_IDLE_NUDGED,
+        translate("goal.idle.nudged", locale=locale, minutes=minutes),
+        run_id=run_id, minutes=minutes, nudges=nudges,
     )
 
 
@@ -379,6 +388,11 @@ def goal_finished(
         f"Goal: {state_label}",
         run_id=run_id, state=state, stop_reason=stop_reason, turns=turns, used_tokens=used_tokens,
     )
+
+
+def goal_notification(*, message: str, title: str = "Goal") -> PipelineEvent:
+    """A ``notification.pushed`` the Activity Center, the toast and the phone push show for a goal that needs the person."""
+    return _event(T.NOTIFICATION_PUSHED, f"{title}: {message}"[:240], title=title, message=message[:200], label=message[:120], source="goal")
 
 
 def subagent_budget_exceeded(
@@ -439,8 +453,10 @@ __all__ = [
     "degraded",
     "gate_evaluated",
     "goal_continued",
-    "goal_evaluated",
+    "goal_idle_nudged",
+    "goal_retry_scheduled",
     "goal_finished",
+    "goal_notification",
     "goal_started",
     "loop_iteration",
     "pipeline_finished",

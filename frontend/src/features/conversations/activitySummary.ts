@@ -1,5 +1,7 @@
 import type { MessageAttachment } from '../../api/conversations'
-import type { ActivityGroup, ActivityState, ConversationActivityEvent } from './activityTypes'
+import { goalChipText } from '../pipelines/format'
+import { isInternalSystemMessage } from './internalMessages'
+import { GOAL_CHIP_TYPES, type ActivityGroup, type ActivityState, type ConversationActivityEvent } from './activityTypes'
 
 /**
  * Collapse the raw event log into the short, human lines the chat shows.
@@ -1013,6 +1015,15 @@ export function pipelineRunIdOf(event: ConversationActivityEvent): string {
   return typeof runId === 'string' ? runId : ''
 }
 
+/** `goal.continued`, `goal.idle_nudged` and `goal.retry_scheduled`: one system chip each, in the order they happened. */
+export function isGoalChipEvent(event: ConversationActivityEvent): boolean {
+  return GOAL_CHIP_TYPES.has(event.type)
+}
+
+export function goalChipLabel(event: ConversationActivityEvent): string {
+  return goalChipText(event.type, event.payload, event.summary)
+}
+
 export function isMergeEvent(event: ConversationActivityEvent): boolean {
   return (
     event.type === 'merge.applied' ||
@@ -1106,6 +1117,8 @@ export function isUserQueuedInputEvent(event: ConversationActivityEvent): boolea
   if (!isQueueEvent) return false
   const text = typeof event.payload?.queued_text === 'string' ? event.payload.queued_text.trim() : ''
   if (text.startsWith(QUESTION_ANSWERS_PREFIX)) return false
+  // A `/goal` continuation or idle nudge queued into a live turn is the system talking, never a bubble of the person.
+  if (text && isInternalSystemMessage({ role: 'user', content: text })) return false
   return text.length > 0 || extractQueuedInputAttachments(event).length > 0
 }
 
@@ -1153,6 +1166,8 @@ export function groupingKey(event: ConversationActivityEvent): string {
   if (isVerifierEvent(event)) {
     return `verifier:${event.agentId}:${event.turnId ?? ''}`
   }
+  // Every nudge and every retry is its own fact: never folded into the previous chip of the same type.
+  if (isGoalChipEvent(event)) return `goal-chip:${event.type}:${event.eventId}`
   if (isMergeEvent(event)) {
     const targetAgent =
       (typeof event.payload?.agent_id === 'string' && event.payload.agent_id.trim()) ||
@@ -1261,6 +1276,7 @@ export function groupLabel(group: ActivityGroup): string {
   const first = group.events[0]
   if (first && isPipelineRunEvent(first)) return 'Pipeline'
   if (first && isVerifierEvent(first)) return 'Verificação independente'
+  if (first && isGoalChipEvent(first)) return goalChipLabel(first)
   if (first && isMergeEvent(first)) return 'Integração da worktree'
   if (group.kind === 'tool') return toolGroupLabel(group)
   if (group.kind === 'agent') return agentLabel(first)

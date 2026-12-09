@@ -4,6 +4,10 @@ A worker that died leaves ``running`` rows in the pipeline journal whose turn is
 their open steps become ``interrupted``, which is the state a resume starts from. A run whose turn is still alive
 (running, queued, starting, paused) is not touched: that turn owns it and, if the worker lost it, ``recover_stale``
 re-queues it and ``PipelineDriver`` interrupts and resumes the run itself.
+
+A ``/goal`` run (``pipeline_id = "goal"``) is never touched: its turn ends before the controller reacts to it, so
+"``running`` with a finished turn" is the normal state of a goal between two turns. The goal looks after itself
+(``GoalController.heal``, called from the worker's recovery pass).
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from agentos.persistence.postgres.schema import conversation_turns, pipeline_run
 from .store import PipelineStore
 
 _TERMINAL_TURN_STATES = frozenset({"completed", "failed", "cancelled"})
+GOAL_PIPELINE_ID = "goal"  # the same value as ``pipelines.goal.GOAL_PIPELINE_ID`` (that module imports far more)
 # A run is created before its turn is claimed; one that still has no turn after this long never got one.
 NO_TURN_GRACE = timedelta(minutes=10)
 
@@ -29,7 +34,7 @@ def interrupt_orphaned_pipeline_runs(engine: Any, *, now: datetime | None = None
     statement = (
         select(runs.c.run_id, runs.c.turn_id, runs.c.started_at, turns.c.state)
         .select_from(runs.outerjoin(turns, turns.c.turn_id == runs.c.turn_id))
-        .where(and_(runs.c.state == "running"))
+        .where(and_(runs.c.state == "running", runs.c.pipeline_id != GOAL_PIPELINE_ID))
     )
     orphans: list[str] = []
     with engine.connect() as connection:

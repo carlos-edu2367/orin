@@ -248,3 +248,21 @@ def test_the_periodic_sweep_interrupts_a_turnless_run_once_it_is_old_enough(engi
         assert store.get_run("run-young").state == "interrupted"
     finally:
         publisher._ORPHANS_SWEPT = swept
+
+
+def test_a_goal_run_whose_turn_ended_is_not_an_orphan(engine, tmp_path: Path) -> None:
+    """G4: a goal is ``running`` with a finished turn between two turns; the sweep must not mark it interrupted."""
+    store = PipelineStore(engine)
+    _turn(engine, "t-goal", "completed")
+    _run(store, tmp_path, "run-goal", "t-goal")
+    store.create_run(
+        run_id="goal-1", user_id="u1", conversation_id="c1", workspace_root="", pipeline_id="goal", definition_hash="h" * 64,
+        source="builtin", inputs={"objetivo": "x"}, turn_id="t-goal",
+    )
+    store.create_run(
+        run_id="goal-ghost", user_id="u1", conversation_id="c1", workspace_root="", pipeline_id="goal", definition_hash="h" * 64,
+        source="builtin", inputs={"objetivo": "x"}, turn_id="no-such-turn", state="running",
+    )
+    assert interrupt_orphaned_pipeline_runs(engine) == 1  # only the ordinary pipeline run
+    assert store.get_run("run-goal").state == "interrupted"
+    assert store.get_run("goal-1").state == "running" and store.get_run("goal-ghost").state == "running"

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../../api/client'
@@ -16,9 +16,9 @@ function goal(over: Record<string, unknown> = {}) {
     remaining_tokens: 188000,
     turns: 3,
     window_turns: 3,
-    max_turns: 50,
-    last_evaluation: { turn_index: 2, done: false, reason: 'Os testes de reembolso ainda não passam', model: 'claude-haiku-5-5', fallback: false },
-    evaluator_model: 'claude-haiku-5-5',
+    last_update: null,
+    next_attempt: null,
+    idle_nudges: 0,
     resumable: false,
     started_at: '2026-11-23T10:00:00Z',
     finished_at: null,
@@ -43,24 +43,74 @@ function harness(initial: Record<string, unknown> | null, after: Record<string, 
 }
 
 describe('GoalBanner', () => {
-  it('shows the objective, the tokens used and left, the evaluator model and the last reason', async () => {
+  it('shows the objective, the tokens used and left, and no evaluator block', async () => {
     const { client } = harness(goal())
     render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
     expect(await screen.findByTestId('goal-banner')).toHaveAttribute('data-state', 'running')
     expect(screen.getByText(/Migrar o módulo de pagamentos/)).toBeInTheDocument()
-    expect(screen.getByTestId('goal-tokens')).toHaveTextContent('112.000')
-    expect(screen.getByTestId('goal-tokens')).toHaveTextContent('300.000')
-    expect(screen.getByTestId('goal-tokens')).toHaveTextContent('188.000')
-    expect(screen.getByTestId('goal-evaluator')).toHaveTextContent('claude-haiku-5-5')
-    expect(screen.getByTestId('goal-evaluator')).not.toHaveTextContent(/esforço baixo/)
-    expect(screen.getByTestId('goal-reason')).toHaveTextContent('Os testes de reembolso ainda não passam')
+    expect(screen.getByTestId('goal-tokens')).toHaveTextContent('112.000 de 300.000 · restam 188.000')
+    expect(screen.queryByTestId('goal-evaluator')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('goal-reason')).not.toBeInTheDocument()
+    expect(screen.getByTestId('goal-banner')).not.toHaveTextContent(/avaliador|avaliação/i)
     expect(screen.getByRole('button', { name: 'Limpar' })).toBeEnabled()
   })
 
-  it('says when the evaluator is the turn model at low effort (fallback), because that costs more', async () => {
-    const { client } = harness(goal({ last_evaluation: { turn_index: 1, done: false, reason: 'ok', model: 'claude-opus-5-5', fallback: true }, evaluator_model: 'claude-opus-5-5' }))
+  it('without a ceiling shows only the tokens used, "sem teto", and never "restam"', async () => {
+    const { client } = harness(goal({ max_tokens: null, remaining_tokens: null }))
     render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
-    expect(await screen.findByTestId('goal-evaluator')).toHaveTextContent(/modelo do turno em esforço baixo/)
+    const tokens = await screen.findByTestId('goal-tokens')
+    expect(tokens).toHaveTextContent('112.000 usados (sem teto)')
+    expect(tokens).not.toHaveTextContent(/restam/)
+    expect(screen.getByTestId('goal-banner')).not.toHaveTextContent(/Avaliador/)
+  })
+
+  it('shows when the goal tries again by itself (temporary failure and usage limit)', async () => {
+    const { client } = harness(goal({ next_attempt: { kind: 'backoff', error_code: 'PROVIDER_UNAVAILABLE', attempt: 3, next_attempt_at: '2026-12-09T15:30:00Z' } }))
+    const { unmount } = render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    const next = await screen.findByTestId('goal-next-attempt')
+    expect(next).toHaveTextContent(/Nova tentativa às \d{2}:\d{2} \(falha temporária PROVIDER_UNAVAILABLE, tentativa 3\)/)
+    unmount()
+
+    const quota = harness(goal({ next_attempt: { kind: 'quota', error_code: 'QUOTA_EXCEEDED', attempt: 1, next_attempt_at: '2026-12-09T18:05:00Z' } }))
+    render(<GoalBanner client={quota.client} conversationId="conv-1" refreshKey="a" />)
+    expect(await screen.findByTestId('goal-next-attempt')).toHaveTextContent(/Limite de uso; nova tentativa às \d{2}:\d{2}/)
+  })
+
+  it('tolerates a malformed next_attempt and last_update', async () => {
+    const { client } = harness(goal({ next_attempt: { kind: 'backoff' }, last_update: { status: 'maybe', checklist: 'x' } }))
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    await screen.findByTestId('goal-banner')
+    expect(screen.queryByTestId('goal-next-attempt')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('goal-update')).not.toBeInTheDocument()
+  })
+
+  it('shows the last UpdateGoal, the blocker it reported and the idle nudges as facts', async () => {
+    const { client } = harness(goal({
+      state: 'interrupted', stop_reason: 'blocked', resumable: true,
+      last_update: { status: 'blocked', summary: 'Falta a chave do provedor', blocker: 'OPENAI_API_KEY ausente', checklist: [], accepted: true },
+      idle_nudges: 2,
+    }))
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    const update = await screen.findByTestId('goal-update')
+    expect(update).toHaveTextContent('Bloqueio informado pelo agente')
+    expect(update).toHaveTextContent('OPENAI_API_KEY ausente')
+    expect(screen.getByTestId('goal-nudges')).toHaveTextContent('2 cutucadas')
+    expect(screen.getByText(/Parou porque: o agente informou um bloqueio/)).toBeInTheDocument()
+    expect(screen.queryByTestId('goal-checklist')).not.toBeInTheDocument()
+  })
+
+  it('writes a pt-BR reason for the stop reasons that have no evaluator behind them', async () => {
+    for (const [reason, text] of [
+      ['unrecoverable', /erro sem solução automática/],
+      ['retry_exhausted', /as 8 tentativas seguidas falharam/],
+      ['waiting_user', /esperando a sua resposta/],
+      ['turn_failed', /o turno falhou/],
+    ] as const) {
+      const { client } = harness(goal({ state: 'failed', stop_reason: reason, resumable: true }))
+      const { unmount } = render(<GoalBanner client={client} conversationId="conv-1" refreshKey={reason} />)
+      expect(await screen.findByText(text)).toBeInTheDocument()
+      unmount()
+    }
   })
 
   it('clears the objective and disappears', async () => {
@@ -107,19 +157,58 @@ describe('GoalBanner', () => {
     expect(screen.getByRole('button', { name: 'Limpar' })).toBeInTheDocument()
   })
 
-  it('when the evaluator says it is done, shows its reason and "Continuar mesmo assim" starts the objective again', async () => {
-    const user = userEvent.setup()
-    const done = goal({
-      state: 'succeeded', stop_reason: 'done', resumable: false,
-      last_evaluation: { turn_index: 4, done: true, reason: 'Todos os testes passam', model: 'claude-haiku-5-5', fallback: false },
-    })
-    const { client, calls, bodies } = harness(done, goal())
+  const completed = {
+    status: 'complete', summary: 'Todos os testes passam', blocker: null, accepted: true,
+    checklist: [
+      { requirement: 'Testes de reembolso passam', evidence: 'pytest tests/refund: 14 passed' },
+      { requirement: 'SDK antigo removido', evidence: 'grep não encontra mais "legacy_sdk"' },
+    ],
+  }
+
+  it('when the agent proved it is done, shows "Objetivo cumprido" with each requirement and its evidence', async () => {
+    const { client } = harness(goal({ state: 'succeeded', stop_reason: 'done', last_update: completed }))
     render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
-    expect(await screen.findByTestId('goal-banner')).toHaveAttribute('data-state', 'succeeded')
-    expect(screen.getByTestId('goal-reason')).toHaveTextContent('Todos os testes passam')
-    await user.click(screen.getByRole('button', { name: 'Continuar mesmo assim' }))
+    const banner = await screen.findByTestId('goal-banner')
+    expect(banner).toHaveAttribute('data-state', 'succeeded')
+    expect(banner).toHaveTextContent('Objetivo cumprido')
+    expect(banner).not.toHaveTextContent(/avaliador/i)
+    expect(screen.getByTestId('goal-update')).toHaveTextContent('Todos os testes passam')
+    const items = within(screen.getByTestId('goal-checklist')).getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0]).toHaveTextContent('Testes de reembolso passam')
+    expect(items[0]).toHaveTextContent('pytest tests/refund: 14 passed')
+    expect(items[1]).toHaveTextContent('SDK antigo removido')
+  })
+
+  it('"Continuar mesmo assim" starts the objective again with the same ceiling', async () => {
+    const user = userEvent.setup()
+    const { client, calls, bodies } = harness(goal({ state: 'succeeded', stop_reason: 'done', last_update: completed }), goal())
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    await user.click(await screen.findByRole('button', { name: 'Continuar mesmo assim' }))
     await waitFor(() => expect(calls).toContain('POST /v1/conversations/conv-1/goal'))
     expect(bodies[0]).toEqual({ objective: 'Migrar o módulo de pagamentos para o novo SDK', max_tokens: 300000 })
+  })
+
+  it('"Continuar mesmo assim" on a goal without a ceiling sends no ceiling', async () => {
+    const user = userEvent.setup()
+    const { client, calls, bodies } = harness(goal({ state: 'succeeded', stop_reason: 'done', max_tokens: null, remaining_tokens: null }), goal())
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    await user.click(await screen.findByRole('button', { name: 'Continuar mesmo assim' }))
+    await waitFor(() => expect(calls).toContain('POST /v1/conversations/conv-1/goal'))
+    expect(bodies[0]).toEqual({ objective: 'Migrar o módulo de pagamentos para o novo SDK' })
+  })
+
+  it('the new ceiling field has a minimum of 1.000 and no maximum', async () => {
+    const stopped = goal({ state: 'budget_exceeded', stop_reason: 'budget', resumable: true, remaining_tokens: 0, window_used_tokens: 300000 })
+    const { client } = harness(stopped)
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    const cap = await screen.findByLabelText('Novo teto de tokens')
+    expect(cap).toHaveAttribute('min', '1000')
+    expect(cap).not.toHaveAttribute('max')
+    fireEvent.change(cap, { target: { value: '60000000' } })
+    expect(screen.getByRole('button', { name: 'Retomar' })).toBeEnabled()
+    fireEvent.change(cap, { target: { value: '999' } })
+    expect(screen.getByRole('button', { name: 'Retomar' })).toBeDisabled()
   })
 
   it('disappears when the person dismisses a finished objective', async () => {

@@ -646,6 +646,9 @@ class ProviderUsage:
     cached_input_tokens: int | None = None
     reasoning_tokens: int | None = None
     measurement: Measurement = Measurement.UNAVAILABLE
+    # Whether ``input_tokens`` already counts ``cached_input_tokens``: true for the OpenAI shape and the CLIs, false for
+    # the Anthropic Messages API, whose ``input_tokens`` leaves the cache reads out. /goal subtracts the cache only when true.
+    cache_in_input: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.measurement, Measurement):

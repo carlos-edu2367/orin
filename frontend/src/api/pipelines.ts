@@ -212,12 +212,28 @@ export type StartedRun = {
   quota: PipelineQuota
 }
 
-export type GoalEvaluation = {
-  turnIndex: number | null
-  done: boolean | null
-  reason: string
-  model: string | null
-  fallback: boolean
+/** One line of the checklist the agent hands over with `UpdateGoal(status="complete")`: what was asked and the proof. */
+export type GoalChecklistItem = {
+  requirement: string
+  evidence: string
+}
+
+/** The last `UpdateGoal` call the agent made (there is no evaluator any more: the agent itself says it is done or blocked). */
+export type GoalUpdate = {
+  status: 'complete' | 'blocked'
+  summary: string
+  checklist: GoalChecklistItem[]
+  blocker: string | null
+  at: string | null
+  accepted: boolean | null
+}
+
+/** A resume the goal scheduled by itself after a failed turn (`backoff`) or a usage limit (`quota`). */
+export type GoalNextAttempt = {
+  kind: 'backoff' | 'quota'
+  errorCode: string
+  attempt: number
+  nextAttemptAt: string
 }
 
 export type GoalState = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'interrupted' | 'budget_exceeded'
@@ -227,15 +243,17 @@ export type GoalStatus = {
   state: GoalState
   stopReason: string | null
   objective: string
-  maxTokens: number
+  /** `null` is "no ceiling": the goal keeps going until the agent proves it finished. */
+  maxTokens: number | null
   usedTokens: number
   windowUsedTokens: number
-  remainingTokens: number
+  /** `null` when there is no ceiling. */
+  remainingTokens: number | null
   turns: number
   windowTurns: number
-  maxTurns: number
-  lastEvaluation: GoalEvaluation | null
-  evaluatorModel: string | null
+  lastUpdate: GoalUpdate | null
+  nextAttempt: GoalNextAttempt | null
+  idleNudges: number
   resumable: boolean
   startedAt: string | null
   finishedAt: string | null
@@ -555,33 +573,56 @@ function parseStepOutput(raw: unknown): StepOutput {
   }
 }
 
+function parseChecklistItem(raw: unknown): GoalChecklistItem | null {
+  const data = rec(raw)
+  const requirement = str(data.requirement).trim()
+  const evidence = str(data.evidence).trim()
+  return requirement || evidence ? { requirement, evidence } : null
+}
+
+function parseGoalUpdate(raw: unknown): GoalUpdate | null {
+  const data = rec(raw)
+  if (data.status !== 'complete' && data.status !== 'blocked') return null
+  return {
+    status: data.status,
+    summary: str(data.summary).trim(),
+    checklist: list(data.checklist, parseChecklistItem, 100),
+    blocker: optStr(data.blocker),
+    at: optStr(data.at),
+    accepted: typeof data.accepted === 'boolean' ? data.accepted : null,
+  }
+}
+
+function parseNextAttempt(raw: unknown): GoalNextAttempt | null {
+  const data = rec(raw)
+  const nextAttemptAt = str(data.next_attempt_at)
+  if (!nextAttemptAt) return null
+  return {
+    kind: data.kind === 'quota' ? 'quota' : 'backoff',
+    errorCode: str(data.error_code),
+    attempt: num(data.attempt, 1),
+    nextAttemptAt,
+  }
+}
+
 function parseGoal(raw: unknown): GoalStatus | null {
   const data = rec(raw)
   const runId = str(data.run_id)
   if (!runId) return null
-  const last = rec(data.last_evaluation)
   return {
     runId,
     state: oneOf(data.state, RUN_STATES, 'running'),
     stopReason: optStr(data.stop_reason),
     objective: str(data.objective),
-    maxTokens: num(data.max_tokens),
+    maxTokens: optNum(data.max_tokens),
     usedTokens: num(data.used_tokens),
     windowUsedTokens: num(data.window_used_tokens),
-    remainingTokens: num(data.remaining_tokens),
+    remainingTokens: optNum(data.remaining_tokens),
     turns: num(data.turns),
     windowTurns: num(data.window_turns),
-    maxTurns: num(data.max_turns),
-    lastEvaluation: Object.keys(last).length
-      ? {
-          turnIndex: optNum(last.turn_index),
-          done: typeof last.done === 'boolean' ? last.done : null,
-          reason: str(last.reason),
-          model: optStr(last.model),
-          fallback: bool(last.fallback),
-        }
-      : null,
-    evaluatorModel: optStr(data.evaluator_model),
+    lastUpdate: parseGoalUpdate(data.last_update),
+    nextAttempt: parseNextAttempt(data.next_attempt),
+    idleNudges: num(data.idle_nudges),
     resumable: bool(data.resumable),
     startedAt: optStr(data.started_at),
     finishedAt: optStr(data.finished_at),
@@ -783,14 +824,15 @@ export function startGoal(
   conversationId: string,
   objective: string,
   maxTokens?: number | null,
-): Promise<{ runId: string; turnId: string; maxTokens: number }> {
+): Promise<{ runId: string; turnId: string; maxTokens: number | null }> {
   return client.request({
     path: `/v1/conversations/${encodeURIComponent(conversationId)}/goal`,
     method: 'POST',
+    // `null` / absent is "no ceiling"; the server never invents one.
     body: { objective, ...(maxTokens ? { max_tokens: maxTokens } : {}) },
     parse: (raw) => {
       const data = rec(raw)
-      return { runId: str(data.run_id), turnId: str(data.turn_id), maxTokens: num(data.max_tokens) }
+      return { runId: str(data.run_id), turnId: str(data.turn_id), maxTokens: optNum(data.max_tokens) }
     },
   })
 }

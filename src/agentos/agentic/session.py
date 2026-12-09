@@ -1413,7 +1413,7 @@ class _SubagentStore:
     def finish(self, turn: dict[str, object], *, failed: bool = False, code: str | None = None, segments=None) -> None:
         self.failed, self.error_code = failed, code
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, cached_input_tokens: int | None = None) -> None:
         if isinstance(input_tokens, int) and not isinstance(input_tokens, bool):
             self._input_tokens += input_tokens
             self._usage_reported = True
@@ -1434,12 +1434,14 @@ class _SubagentStore:
                 self._on_model_step(self.snapshot_transcript())
             except Exception:
                 pass
+        extra: dict[str, Any] = {"cached_input_tokens": cached_input_tokens} if cached_input_tokens else {}
         self._session.record_usage(
             turn,
             agent_id=self.agent_id,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
+            **extra,
         )
 
     def lifecycle(self, turn: dict[str, object], state: str, **payload: object) -> None:
@@ -1588,12 +1590,14 @@ class _MainAgentStore:
     def has_queued_inputs(self, turn: dict[str, object]) -> bool:
         return self._session._has_queued_user_input()
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, cached_input_tokens: int | None = None) -> None:
+        extra: dict[str, Any] = {"cached_input_tokens": cached_input_tokens} if cached_input_tokens else {}
         self._session.record_usage(
             turn,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
+            **extra,
         )
 
 
@@ -2079,10 +2083,12 @@ class TurnSession:
                 effective_payload["character_name"] = char_name
         recorder(self.turn, event_type, summary, effective_payload, agent_id=agent_id or self.main_agent_id, parent_agent_id=parent_agent_id)
 
-    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, agent_id: str | None = None) -> None:
+    def record_usage(self, turn: dict[str, object], *, input_tokens: int | None, output_tokens: int | None, total_tokens: int | None, agent_id: str | None = None, cached_input_tokens: int | None = None) -> None:
         kwargs: dict[str, Any] = dict(
             input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=total_tokens,
         )
+        if cached_input_tokens:  # the ``cache_read`` part of ``input_tokens``: /goal counts the real input without it
+            kwargs["cached_input_tokens"] = cached_input_tokens
         target_agent_id = agent_id or self.main_agent_id
         agent_efforts = getattr(self, "_agent_efforts", None) or {}
         if target_agent_id in agent_efforts:
@@ -7436,6 +7442,24 @@ class TurnSession:
                 except Exception:  # noqa: BLE001 - a hook never fails a turn
                     logger.exception("DirectoryAdded could not be emitted")
 
+    def _apply_goal_directive(self) -> None:
+        """A turn of a conversation with a running /goal reads the rules of the goal as context, not as a message (D4).
+
+        The continuations the goal sends carry the rules in their own text, so they are skipped here; the first turn
+        (whose message is the objective) and any turn the person writes while the goal runs read them from this reminder.
+        """
+        if str(self.turn.get("initiator_kind") or "person") == "subagent":
+            return
+        try:
+            from agentos.pipelines.goal import goal_turn_context
+
+            text = goal_turn_context(self.chat_store, self.turn)
+        except Exception:  # noqa: BLE001 - the directive is advice; a broken lookup never fails a turn
+            logger.exception("the goal directive could not be loaded")
+            return
+        if text:
+            self._reminders.add("goal", text, key="goal-directive")
+
     def _apply_working_directories(self) -> None:
         """Give the workspace its checked additional directories and tell the model about them (W4)."""
         from .directories import working_directories
@@ -8937,6 +8961,7 @@ class TurnSession:
         self._active_permission_broker = permission_broker
         self._reminders = ReminderQueue()
         self._apply_working_directories()
+        self._apply_goal_directive()
         self._load_active_plugins()
         self._disk_skills = self._load_disk_skills(trusted_workspace)
         self._agent_definitions = self._load_agent_definitions(trusted_workspace)

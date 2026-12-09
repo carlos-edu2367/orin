@@ -156,6 +156,7 @@ PLAN_MODE_REMINDER = (
 BROWSER_TOOL_NAMES: frozenset[str] = frozenset()
 from .tool_deferral import (
     ALWAYS_LOADED_CODE_TOOLS,
+    GOAL_TOOL_NAMES,
     CODE_MODE_CORE_TOOLS,
     resolve_provider_tool_cap,
     select_tools_for_request,
@@ -1392,6 +1393,8 @@ class AgenticTurnRuntime:
             input_tokens: int | None = None
             output_tokens: int | None = None
             reported_total_tokens: int | None = None
+            call_cached_input_tokens = 0
+            call_cache_in_input = True  # the Anthropic API reports the cache reads outside ``input_tokens``
             finish = None
             retryable_error = False
             rate_limited = False
@@ -1579,6 +1582,9 @@ class AgenticTurnRuntime:
                             input_tokens = event.usage.input_tokens if event.usage.input_tokens is not None else input_tokens
                             output_tokens = event.usage.output_tokens if event.usage.output_tokens is not None else output_tokens
                             reported_total_tokens = event.usage.total_tokens if event.usage.total_tokens is not None else reported_total_tokens
+                            if isinstance(event.usage.cached_input_tokens, int) and not isinstance(event.usage.cached_input_tokens, bool):
+                                call_cached_input_tokens = max(0, event.usage.cached_input_tokens)
+                                call_cache_in_input = bool(getattr(event.usage, "cache_in_input", True))
                             self.counters.note_usage(
                                 input_tokens=event.usage.input_tokens,
                                 output_tokens=event.usage.output_tokens,
@@ -1747,7 +1753,15 @@ class AgenticTurnRuntime:
                 total_tokens += provider_total_tokens or 0
                 reporter = getattr(self.store, "record_usage", None)
                 if callable(reporter) and any(value is not None for value in (input_tokens, output_tokens, provider_total_tokens)):
-                    reporter(turn, input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=provider_total_tokens)
+                    # ``cached_input_tokens`` of the usage row is the part of ``input_tokens`` served from the cache (what
+                    # /goal subtracts): recorded only when the provider counted it inside the input.
+                    cache_kwargs = (
+                        {"cached_input_tokens": call_cached_input_tokens} if call_cached_input_tokens and call_cache_in_input else {}
+                    )
+                    reporter(
+                        turn, input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=provider_total_tokens,
+                        **cache_kwargs,
+                    )
                 if not call_cost_reported and self._cost_estimator is not None and (input_tokens is not None or output_tokens is not None):
                     try:
                         estimated = self._cost_estimator(input_tokens, output_tokens)
@@ -2132,6 +2146,7 @@ class AgenticTurnRuntime:
                     allowed = set(CODE_MODE_CORE_TOOLS)
                 if getattr(self.toolset, "_open_verification_findings", None):
                     allowed.add("resolve_findings")
+                allowed |= GOAL_TOOL_NAMES  # published by the toolset only while the conversation has a running goal
                 if not self._browser_handoff_active():
                     allowed.discard("browser_request_help")
                     allowed.discard("browser_request_secret")
@@ -2166,6 +2181,8 @@ class AgenticTurnRuntime:
             )
         ):
             allowed = allowed | frozenset({"recall_earlier_results"})
+        if self.phases.current is not phases.Phase.RESPOND:
+            allowed = allowed | GOAL_TOOL_NAMES  # like the browser handoff: dynamic, so the static phase tables stay small
         if (
             self.phases.current in (phases.Phase.ORIENT, phases.Phase.EXECUTE)
             and self._browser_handoff_active()
@@ -2220,7 +2237,7 @@ class AgenticTurnRuntime:
         kept, pruned = select_tools_for_request(
             schemas,
             cap=cap,
-            core_tools=ALWAYS_LOADED_CODE_TOOLS,
+            core_tools=ALWAYS_LOADED_CODE_TOOLS | GOAL_TOOL_NAMES,
             active_tools=discovered | active_mcp,
             recent_tools=recent,
         )

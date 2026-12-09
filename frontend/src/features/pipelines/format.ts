@@ -41,6 +41,24 @@ export const RUN_STATE_LABEL: Record<string, string> = {
   budget_exceeded: 'Orçamento esgotado',
 }
 
+/** `HH:MM` in the person's time zone, or `null` when the text is not a date. */
+export function formatClock(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const time = Date.parse(iso)
+  if (!Number.isFinite(time)) return null
+  return new Date(time).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+}
+
+/** The line that says when the goal tries again by itself, or `null` when nothing is scheduled. */
+export function nextAttemptText(next: { kind: string; errorCode: string; attempt: number; nextAttemptAt: string } | null): string | null {
+  if (!next) return null
+  const at = formatClock(next.nextAttemptAt)
+  if (!at) return null
+  if (next.kind === 'quota') return `Limite de uso; nova tentativa às ${at}`
+  const code = next.errorCode ? ` ${next.errorCode}` : ''
+  return `Nova tentativa às ${at} (falha temporária${code}, tentativa ${next.attempt})`
+}
+
 export const STOP_REASON_LABEL: Record<string, string> = {
   paused: 'pausada pela pessoa',
   budget: 'o orçamento acabou',
@@ -51,12 +69,45 @@ export const STOP_REASON_LABEL: Record<string, string> = {
   no_progress: 'sem progresso entre as voltas',
   loop_limit: 'o limite de voltas acabou',
   resume_conflict: 'conflito ao retomar',
-  done: 'o avaliador considerou o objetivo cumprido',
-  evaluator_failed: 'o avaliador falhou duas vezes seguidas',
+  done: 'o agente provou que concluiu',
+  blocked: 'o agente informou um bloqueio',
+  unrecoverable: 'erro sem solução automática (autenticação ou modelo inexistente)',
+  retry_exhausted: 'as 8 tentativas seguidas falharam',
+  turn_failed: 'o turno falhou',
+  turn_cancelled: 'o turno foi cancelado',
+  waiting_user: 'esperando a sua resposta',
+  reconciliation: 'conferindo o efeito de uma ação externa',
+  // Rows written before the agent proved completion by itself (no evaluator any more).
+  evaluator_failed: 'a verificação automática antiga falhou',
   max_turns: 'o limite de turnos acabou',
   send_failed: 'não foi possível enviar o turno',
   cleared: 'limpo pela pessoa',
   superseded: 'substituído por um novo objetivo',
+  conversation_deleted: 'a conversa foi apagada',
+}
+
+/**
+ * The words of the `goal.continued`, `goal.idle_nudged` and `goal.retry_scheduled` chips in the timeline. Built from the
+ * payload so the time reads in the person's own zone; the server's `summary` is the fallback.
+ */
+export function goalChipText(type: string, payload: Record<string, unknown> | undefined, summary: string): string {
+  const data = payload ?? {}
+  if (type === 'goal.continued') {
+    const index = typeof data.turn_index === 'number' && Number.isFinite(data.turn_index) ? data.turn_index : null
+    return index !== null ? `Objetivo: continuação ${index}` : summary || 'Objetivo: continuação'
+  }
+  if (type === 'goal.idle_nudged') {
+    const minutes = typeof data.minutes === 'number' && Number.isFinite(data.minutes) ? Math.round(data.minutes) : null
+    return minutes !== null ? `Sem ação há ${minutes} min; o agente foi cutucado` : summary || 'Sem ação por um tempo; o agente foi cutucado'
+  }
+  if (type === 'goal.retry_scheduled') {
+    const at = formatClock(typeof data.next_attempt_at === 'string' ? data.next_attempt_at : null)
+    if (!at) return summary || 'Nova tentativa agendada'
+    if (data.kind === 'quota') return `Limite de uso; nova tentativa às ${at}`
+    const code = typeof data.error_code === 'string' && data.error_code ? ` (${data.error_code})` : ''
+    return `Nova tentativa às ${at}${code ? ` · falha temporária${code}` : ''}`
+  }
+  return summary
 }
 
 export function stopReasonText(reason: string | null): string | null {

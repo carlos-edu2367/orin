@@ -191,6 +191,12 @@ class ConversationSelectionRequest(_RequestModel):
     model_id: str = Field(min_length=1, max_length=512)
 
 
+class CreateConversationGoal(_RequestModel):
+    """`/goal <objetivo>` typed on the home screen: the conversation is born with the goal already running (G1)."""
+    objective: str = Field(min_length=1, max_length=4000)
+    max_tokens: int | None = None
+
+
 class CreateConversationRequest(_RequestModel):
     message: str = Field(default="", max_length=16000)
     selection: ConversationSelectionRequest
@@ -206,6 +212,16 @@ class CreateConversationRequest(_RequestModel):
     boost: bool = False
     # W6: what `orin code` attaches to the turn; accepted only with this run's CLI token.
     cli: CliTurnOptions | None = None
+    # The goal is created with the conversation and bound to its first turn, whose message is the objective.
+    goal: CreateConversationGoal | None = None
+
+
+class _GoalRefused(Exception):
+    """The goal of a create-conversation request was refused: unwind like any failure, then answer with this."""
+
+    def __init__(self, response: JSONResponse) -> None:
+        super().__init__("goal refused")
+        self.response = response
 
 
 class HostRequestAnswer(_RequestModel):
@@ -1079,7 +1095,12 @@ def create_app(services: ApiServices) -> FastAPI:
             provider = _provider_name(payload.selection.provider, allow_auto=True)
             services.security.check_rate_limit(principal, action="conversation.create", origin=request.headers.get("origin"))
             services.security.authorize(principal, action="conversation.create", resource_id=provider, purpose="conversation.create")
-            require_content(payload.message, payload.attachments)
+            message = payload.message
+            if payload.goal is not None:
+                services.security.authorize(principal, action="pipeline.run", resource_id=None, purpose="goal.start")
+                # The first message is the objective; the rules of the goal reach the turn as context, not as text.
+                message = message if message.strip() else payload.goal.objective.strip()
+            require_content(message, payload.attachments)
             application = require_port(services.conversation_application)
             conversation_id = application.allocate_conversation_id()  # type: ignore[union-attr]
             project = None
@@ -1106,10 +1127,26 @@ def create_app(services: ApiServices) -> FastAPI:
                     # `orin code --trust` (W6): before the turn is queued, so the worker already sees a trusted folder.
                     _trust_workspace(principal.user_id, Path(bind_path_for(principal, inspection)))
             attachments: list[dict[str, object]] = []
+            goal = None
             try:
+                if payload.goal is not None:
+                    from .conversation_goal import ConversationGoal
+
+                    goal = ConversationGoal.for_store(
+                        getattr(application, "store", None), quota_service=getattr(services, "quota_service", None),
+                        user_id=principal.user_id, conversation_id=conversation_id, objective=payload.goal.objective,
+                        max_tokens=payload.goal.max_tokens,
+                        root=Path(bind_path_for(principal, inspection)) if payload.workspace_path else None,
+                    )
+                    if goal is None:
+                        raise ApplicationValidationError("goals are not available here")
+                    refused = goal.open()  # before the turn is queued: the first turn already reads the directive
+                    if refused is not None:
+                        goal = None
+                        raise _GoalRefused(refused)
                 attachments = promote(attachment_workspace_id, principal, payload.attachments)
                 create_kwargs: dict[str, object] = {
-                    "message": payload.message,
+                    "message": message,
                     "provider": provider,
                     "model_id": payload.selection.model_id,
                     "workspace_id": payload.workspace_id,
@@ -1133,13 +1170,17 @@ def create_app(services: ApiServices) -> FastAPI:
                     ProviderCatalogContext(principal.user_id, "conversation.create"),
                     **create_kwargs,
                 )
-            except Exception:
+            except Exception as failure:
+                if goal is not None:
+                    goal.discard()
                 discard_promoted(workspace_for(attachment_workspace_id, principal), attachments)
                 if payload.workspace_path:
                     if previous_root:
                         _require_port(services.local_workspaces).set_root(workspace_root_id, principal.user_id, previous_root)
                     else:
                         _require_port(services.local_workspaces).clear_root(workspace_root_id, principal.user_id)
+                if isinstance(failure, _GoalRefused):
+                    return failure.response
                 raise
             data = _jsonable(result)
             if not isinstance(data, dict):
@@ -1149,6 +1190,8 @@ def create_app(services: ApiServices) -> FastAPI:
                 response_payload["mode"] = data["mode"]
             if "permission_mode" in data:
                 response_payload["permission_mode"] = data["permission_mode"]
+            if goal is not None:
+                response_payload["goal"] = goal.settle(data)  # a replayed request gets the first attempt's goal back
             return JSONResponse(response_payload, status_code=201)
 
         return await run_in_threadpool(_sync)

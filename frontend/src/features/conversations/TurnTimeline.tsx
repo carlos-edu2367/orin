@@ -23,7 +23,9 @@ import { WorkspaceFileCard, type WorkspaceFilePreviewHandler } from './Workspace
 import {
   extractQueuedInputAttachments,
   formatTurnWorkDuration,
+  goalChipLabel,
   isFriendQueuedInputEvent,
+  isGoalChipEvent,
   isMergeEvent,
   isSubagentCoordinationOrWaitEvent,
   isUserQueuedInputEvent,
@@ -1309,6 +1311,14 @@ export const TurnTimeline = memo(function TurnTimeline({
             />
           )}
         </article>
+      )
+    }
+
+    if (isGoalChipEvent(first)) {
+      return (
+        <div className="goal-chip" data-testid="goal-chip" data-type={first.type} role="status">
+          {goalChipLabel(first)}
+        </div>
       )
     }
 

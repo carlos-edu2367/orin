@@ -1196,6 +1196,7 @@ conversation_agent_usage = Table(
     Column("input_tokens", Integer, nullable=True),
     Column("output_tokens", Integer, nullable=True),
     Column("total_tokens", Integer, nullable=True),
+    Column("cached_input_tokens", Integer, nullable=True, server_default="0"),
     Column("usage_reported", Boolean, nullable=False, server_default="false"),
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )

@@ -157,12 +157,14 @@ class FakeStore:
         input_tokens: int | None = None,
         output_tokens: int | None = None,
         total_tokens: int | None = None,
+        cached_input_tokens: int | None = None,
     ) -> None:
         self.usages.append(
             {
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
                 "total_tokens": total_tokens,
+                **({"cached_input_tokens": cached_input_tokens} if cached_input_tokens else {}),
             }
         )
 
@@ -526,6 +528,7 @@ def test_usage_recorded_once_per_assistant_message(tmp_path: Path) -> None:
     assert len(store.usages) == 1
     assert store.usages[0]["input_tokens"] == 1500
     assert store.usages[0]["output_tokens"] == 100
+    assert store.usages[0]["cached_input_tokens"] == 1000  # the cache read travels apart so /goal can leave it out
     assert runtime.counters.input_tokens == 1500
 
 

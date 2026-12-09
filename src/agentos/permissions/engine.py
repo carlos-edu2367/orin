@@ -41,12 +41,14 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "preview_logs", "preview_open", "search_mcp_tools", "inspect_mcp_server", "list_mcp_servers", "list_mcp_catalog",
     "list_plugins", "search_plugin", "list_projects", "read_project_conversation", "cron_list",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",
+    "get_goal",
 })
 # W4-R26: tools that never prompt but are not read-only (they ask the person, notify, run a skill, or schedule a
 # later run). They run unprompted in every mode except plan mode, which keeps only the first three: a wakeup
 # schedules a future run that can change files.
-NO_PROMPT_TOOLS: frozenset[str] = frozenset({"ask_user", "push_notification", "use_skill", "schedule_wakeup"})
-PLAN_MODE_NO_PROMPT_TOOLS: frozenset[str] = frozenset({"ask_user", "push_notification", "use_skill"})
+# ``update_goal`` only writes the goal's own journal (it ends or records, it never touches files or accounts), so it never asks.
+NO_PROMPT_TOOLS: frozenset[str] = frozenset({"ask_user", "push_notification", "use_skill", "schedule_wakeup", "update_goal"})
+PLAN_MODE_NO_PROMPT_TOOLS: frozenset[str] = frozenset({"ask_user", "push_notification", "use_skill", "update_goal"})
 DELEGATION_TOOLS: frozenset[str] = frozenset({"run_subagent", "create_agent", "ask_agent", "ask_agents", "send_message"})
 SAFE_FILE_COMMANDS: frozenset[str] = frozenset({"mkdir", "touch", "cp", "mv"})
 _PLAN_SUBAGENTS = frozenset({"explore", "plan"})

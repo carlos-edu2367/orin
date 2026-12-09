@@ -120,6 +120,8 @@ class AgentActivityEventType(StrEnum):
     GOAL_EVALUATED = "goal.evaluated"
     GOAL_CONTINUED = "goal.continued"
     GOAL_FINISHED = "goal.finished"
+    GOAL_RETRY_SCHEDULED = "goal.retry_scheduled"
+    GOAL_IDLE_NUDGED = "goal.idle_nudged"
     SUBAGENT_BUDGET_EXCEEDED = "subagent.budget_exceeded"
 
 

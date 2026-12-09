@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from agentos.agentic.usage_budget import BudgetLimits, default_subagent_budget
-from agentos.settings.keys_pipelines import DEFAULT_GOAL_MAX_TOKENS
+from agentos.settings.keys_pipelines import DEFAULT_GOAL_IDLE_NUDGE_MINUTES, DEFAULT_GOAL_MAX_TOKENS
 
 from . import schema_v1 as sv
 from .model import Budget, PipelineDefinition
@@ -40,6 +40,15 @@ def _positive_int(value: Any) -> int | None:
     return int(value)
 
 
+GOAL_MIN_BUDGET_TOKENS = 1_000
+
+
+def _goal_budget(value: Any) -> int | None:
+    """The /goal token budget: empty or unreadable means no ceiling; below the floor it rises to it; there is no maximum."""
+    parsed = _positive_int(value)
+    return None if parsed is None else max(GOAL_MIN_BUDGET_TOKENS, parsed)
+
+
 def _positive_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
         return None
@@ -52,17 +61,19 @@ class PipelineSettings:
     agent_may_start: bool = False
     subagent_max_tokens: int | None = None
     subagent_max_cost_usd: float | None = None
-    goal_default_max_tokens: int = DEFAULT_GOAL_MAX_TOKENS
+    goal_default_max_tokens: int | None = DEFAULT_GOAL_MAX_TOKENS
+    goal_idle_nudge_minutes: int = DEFAULT_GOAL_IDLE_NUDGE_MINUTES
 
     @classmethod
     def from_effective(cls, effective: object | None) -> PipelineSettings:
-        goal = _positive_int(_read(effective, "goal.defaultMaxTokens", DEFAULT_GOAL_MAX_TOKENS))
+        goal = _goal_budget(_read(effective, "goal.defaultMaxTokens", DEFAULT_GOAL_MAX_TOKENS))
         return cls(
             enabled=_read(effective, "pipelines.enabled", True) is not False,
             agent_may_start=_read(effective, "pipelines.agentMayStart", False) is True,
             subagent_max_tokens=_positive_int(_read(effective, "orchestration.budget.subagent.maxTokens", None)),
             subagent_max_cost_usd=_positive_float(_read(effective, "orchestration.budget.subagent.maxCostUsd", None)),
-            goal_default_max_tokens=goal if goal is not None else DEFAULT_GOAL_MAX_TOKENS,
+            goal_default_max_tokens=goal,
+            goal_idle_nudge_minutes=max(2, _positive_int(_read(effective, "goal.idleNudgeMinutes", None)) or DEFAULT_GOAL_IDLE_NUDGE_MINUTES),
         )
 
 

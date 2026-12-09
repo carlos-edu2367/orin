@@ -696,60 +696,12 @@ class ChatWorker:
         notify_kind: str,
     ) -> bool:
         """Optionally push schedule failure/auto-pause notifications to Discord via REST (cross-process, non-blocking)."""
-        try:
-            from agentos.settings.loader import load_effective_settings
+        from agentos.discord.notify_user import send_discord_notice
 
-            effective = load_effective_settings(None)
-            data = getattr(effective, "data", effective)
-            sched_cfg = data.get("schedules") if isinstance(data, Mapping) else None
-            enabled = bool(sched_cfg.get("notifyDiscordOnFailure", False)) if isinstance(sched_cfg, Mapping) else False
-        except Exception:
-            enabled = False
-        if not enabled:
-            return False
-
-        engine = getattr(self.store, "_engine", None)
-        if engine is None:
-            return False
-
-        try:
-            import asyncio
-            from agentos.discord.rest_client import DiscordRestClient
-            from agentos.discord.store import PostgresDiscordStore
-            from agentos.persistence.provider_secrets import ProviderSecretCipher
-
-            cipher = ProviderSecretCipher.from_environment(required=True)
-            discord_store = PostgresDiscordStore(engine, cipher)
-            config = discord_store.get_config(user_id)
-            token = discord_store.get_decrypted_bot_token(user_id)
-            if not config or not config.enabled or not token:
-                return False
-
-            message = f"**{title}**\n{summary}"
-
-            async def _dispatch() -> bool:
-                async with DiscordRestClient(token) as rest:
-                    channel_id = str(getattr(config, "default_notify_channel_id", "") or "").strip()
-                    if not channel_id:
-                        allowed = tuple(getattr(config, "allowed_discord_user_ids", ()) or ())
-                        if not allowed:
-                            return False
-                        dm = await rest.open_dm(str(allowed[0]))
-                        channel_id = str(dm.get("id") or "").strip() if isinstance(dm, Mapping) else ""
-                        if not channel_id:
-                            return False
-                    await rest.send_message(channel_id, content=message)
-                    return True
-
-            return bool(asyncio.run(asyncio.wait_for(_dispatch(), timeout=5.0)))
-        except Exception as exc:  # noqa: BLE001 - never block or fail the chat worker on network errors
-            _LOGGER.warning(
-                "discord failure notification skipped for schedule %s (%s): %s",
-                schedule_id,
-                notify_kind,
-                exc,
-            )
-            return False
+        sent = send_discord_notice(getattr(self.store, "_engine", None), user_id, f"**{title}**\n{summary}")
+        if not sent:
+            _LOGGER.debug("discord failure notification not sent for schedule %s (%s)", schedule_id, notify_kind)
+        return sent
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()
@@ -863,7 +815,8 @@ class ChatWorker:
                     is_reconcile = provider_port.reconciliation_required or outcome.state is ExecutionState.PAUSED
                     result = AgenticRunResult(
                         "reconciliation_required" if is_reconcile else "waiting_user",
-                        error_code=(provider_port.error_code or "EFFECT_RECONCILIATION_REQUIRED") if is_reconcile else None,
+                        # a waiting_user may be only the tool-round ceiling (SAFETY_TOOL_ROUNDS): a /goal carries on past it
+                        error_code=(provider_port.error_code or "EFFECT_RECONCILIATION_REQUIRED") if is_reconcile else provider_port.error_code,
                         queued_turn_count=provider_port.queued_turn_count,
                         end_reason=provider_port.end_reason,
                         message=provider_port.message,
@@ -886,6 +839,7 @@ class ChatWorker:
                 except Exception:
                     _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
                 self._finish_store(turn, failed=True, code=exc.code, error_message=str(exc)[:512])
+                self._run_after_failed_turn(turn, exc.code, message=str(exc))
                 return
             # A newly created turn always has its Execution now.  Do not run
             # A turn that dies silently is the single worst failure mode for a
@@ -896,6 +850,7 @@ class ChatWorker:
             except Exception:
                 _LOGGER.exception("execution failure transition could not be committed for chat turn %s", turn_id)
             self._finish_store(turn, failed=True, code="provider_unavailable", error_message=str(exc)[:512] or "provider_unavailable")
+            self._run_after_failed_turn(turn, "provider_unavailable", message=str(exc))
             return
         finally:
             with self._state_lock:
@@ -954,7 +909,10 @@ class ChatWorker:
         finally:
             self._settle_code_mode(turn, result_state, error_code=error_code, verification=getattr(result, "verification", None))
         self._promote_queued_inputs(turn, result_state)
-        self._run_after_turn(turn, result_state)
+        if result_state in {"completed", "completed_with_caveats"}:
+            self._run_after_turn(turn, result_state)
+        else:
+            self._run_after_failed_turn(turn, error_code, result_state=result_state, message=str(result_err_msg or ""))
 
     def _settle_code_mode(
         self,
@@ -1028,7 +986,14 @@ class ChatWorker:
 
         A turn that ends ``waiting_user`` (a question, or a safety pause) leaves the queue to the person: queued
         text written before the question existed would otherwise answer it. A cancelled or failed turn leaves it too.
+        A ``/goal`` idle nudge the turn never read is dropped whatever the end: it was meant for this turn only.
         """
+        cancel_nudges = getattr(self.store, "cancel_goal_nudges", None)
+        if callable(cancel_nudges):
+            try:
+                cancel_nudges(str(turn["conversation_id"]), str(turn["user_id"]))
+            except Exception:
+                _LOGGER.exception("could not drop the goal nudges of turn %s", turn.get("turn_id"))
         if result_state not in {"completed", "completed_with_caveats"}:
             return
         if not callable(getattr(self.store, "take_queued_inputs", None)):
@@ -1041,6 +1006,20 @@ class ChatWorker:
             )
         except Exception:
             _LOGGER.exception("could not promote the queued input of turn %s", turn.get("turn_id"))
+
+    def _run_after_failed_turn(
+        self, turn: Mapping[str, object], error_code: str | None, *, result_state: str = "failed", message: str | None = None
+    ) -> None:
+        """The post-turn hook for a turn that did not complete, with the error code the handlers classify; never raises.
+
+        Every path that ends a turn must reach the hook (a ``/goal`` waits for it): a worker exception, a refusal, a
+        fair-use stop, an expired paused turn and a watchdog failure end here, the same as a runtime that reports ``failed``.
+        """
+        try:
+            enriched = {**turn, "error_code": str(error_code or ""), "error_message": str(message or "")[:512]}
+            self._run_after_turn(enriched, result_state)  # type: ignore[arg-type]
+        except Exception:
+            _LOGGER.exception("after-turn hook failed for turn %s", turn.get("turn_id"))
 
     def _run_after_turn(self, turn: dict[str, object], result_state: str) -> None:
         """The pipeline package's single post-turn hook (``/goal`` continuation, runs a tool asked for); never raises."""
@@ -1097,6 +1076,7 @@ class ChatWorker:
         except Exception:
             _LOGGER.exception("execution for refused chat turn %s could not be closed", turn.get("turn_id"))
         self.store.finish(turn, failed=True, code=code)
+        self._run_after_failed_turn(turn, code)
 
     def _project(self, turn: dict[str, object], target: str, reason: str, result_ref: str | None = None) -> None:
         """Commit the canonical execution lifecycle before the provider runs.
@@ -1245,6 +1225,7 @@ class ChatWorker:
                 if turn is not None:
                     self.store.finish(turn, failed=True, code="worker_unavailable")
                     expired.append(str(row["turn_id"]))
+                    self._run_after_failed_turn(turn, "worker_unavailable")
         return tuple(expired)
 
     def recover_stale(self, *, maximum_age: timedelta = timedelta(seconds=120)) -> tuple[str, ...]:
@@ -1296,9 +1277,21 @@ class ChatWorker:
                 expired_paused = expire_paused_fn(older_than=timedelta(hours=2))
                 if expired_paused:
                     recovered.extend(str(tid) for tid in expired_paused)
+                    for expired_id in expired_paused:
+                        self._after_expired_paused_turn(str(expired_id))
             except Exception:
                 _LOGGER.exception("failed to expire abandoned paused turns")
         return tuple(recovered)
+
+    def _after_expired_paused_turn(self, turn_id: str) -> None:
+        """An expired paused turn ended ``failed``: the post-turn hook must hear about it (a ``/goal`` waits for it)."""
+        try:
+            with self.store._engine.connect() as connection:
+                row = connection.execute(select(conversation_turns).where(conversation_turns.c.turn_id == turn_id)).mappings().first()
+            if row is not None:
+                self._run_after_failed_turn(dict(row), "ABANDONED_PAUSED_TURN_EXPIRED")
+        except Exception:
+            _LOGGER.exception("could not run the after-turn hook for the expired paused turn %s", turn_id)
 
     def sweep_exited_processes(self) -> tuple[dict[str, object], ...]:
         """Record ``process.exited`` activity events and fire ``wake_on_pid`` wakeups for idle conversations."""

@@ -372,15 +372,34 @@ Notas de comportamento real:
 
 ## `/goal`
 
-`/goal <objetivo> [--max-tokens N]` continua o trabalho em turnos sucessivos até um avaliador pequeno dizer que terminou (`{done, reason}`) ou até o teto de tokens (`goal.defaultMaxTokens`, padrão 300.000). Só roda quando você o pede. A execução é uma linha de `pipeline_runs` com `pipeline_id="goal"`.
+`/goal <objetivo> [--max-tokens N | --budget N]` faz o agente trabalhar em turnos sucessivos até provar que terminou. Só roda quando você o pede; nenhuma ferramenta do modelo inicia um goal. A execução é uma linha de `pipeline_runs` com `pipeline_id="goal"`.
 
-Subcomandos: `/goal clear` encerra o objetivo (não cancela o turno em curso; pela API, `{"cancel_turn": true}` também o cancela) e `/goal resume [--max-tokens N]` reabre um objetivo parado com uma janela nova de tokens, turnos e falhas.
+- **Onde digitar.** Numa conversa aberta, ou na tela inicial: ali o comando cria a conversa já com o goal numa ação só (campo `goal` de `POST /v1/conversations`). A mensagem do primeiro turno é o objetivo; as regras do goal entram no turno como contexto, não como texto seu.
+- **Sem teto por padrão.** Não há limite de tokens, turnos nem tempo. Orçamento só se você pedir: `--max-tokens`/`--budget` aceitam `2M`, `500k` ou `2.000.000` (mínimo 1.000, sem máximo), e `goal.defaultMaxTokens` vale quando o comando não traz o valor. A contagem desconta o cache lido (`cached_input_tokens`) só quando o provedor o conta dentro do `input_tokens` (CLIs e formato OpenAI); na API Anthropic, onde o `input_tokens` já vem sem o cache, nada é descontado.
+- **Diretiva.** Cada turno do goal recebe, no idioma da pessoa: o objetivo intacto, trabalhar até cumprir, não parar para perguntar nem reduzir o objetivo, a auditoria de conclusão (reler o objetivo, listar entregáveis, conferir cada um contra evidência real) e, ao terminar, chamar `UpdateGoal`. As continuações começam com `[Sistema · Goal]` e aparecem como chip de sistema, não como mensagem sua; o turno continua com `initiator_kind="person"`, então a autonomia da conversa vale nele.
+- **Ferramentas do agente.** Com goal `running`, o agente principal (nunca subagente) recebe `GetGoal` e `UpdateGoal`, nos três CLIs (`mcp__orin__*`) e no loop nativo, sem pedir permissão. `UpdateGoal(status="complete", checklist=[{requirement, evidence}], summary)` é recusada com checklist vazio, com mais de 60 itens (recusa, não corta), item sem requisito ou item sem evidência real: menos de 3 letras ou dígitos depois de tirar caracteres invisíveis, marcador (`n/a`, `TODO`, `-`, `x`...) ou o próprio requisito repetido (o goal segue); aceita, o run fica `succeeded`/`done`, o checklist vai para o step `concluir` e agendas ligadas pausam. `UpdateGoal(status="blocked", blocker)` só é aceita quando o mesmo bloqueio vem em 3 turnos seguidos (`failed`/`blocked`, com aviso); antes a resposta é "registrado; siga contornando" e pede o mesmo texto, palavra por palavra. A comparação ignora caixa, acentos e pontuação em qualquer escrita (latina, cirílica, CJK, árabe...).
 
-Ordem de parada ao fim de cada turno: turno do usuário na fila ou outro turno vivo adia a avaliação; teto de tokens para sem avaliar; o avaliador diz `done` e o objetivo termina; duas falhas seguidas do avaliador param (`evaluator_failed`); 3 turnos seguidos sem ferramenta nem arquivo alterado param (`no_progress`); 50 turnos param (`max_turns`), depois de avaliar. Os turnos `compact`, `shell` e `pipeline` não contam.
+Ao fim de cada turno do goal:
 
-O avaliador é um favorito de nível 1 ou 2 do provedor do turno (senão o modelo do turno com esforço `low`), chamado sem ferramentas, com a transcrição entre delimitadores sorteados a cada chamada. Retomáveis: `interrupted` e `failed` ou `budget_exceeded` com motivo `budget`, `max_turns`, `no_progress`, `evaluator_failed` ou `send_failed`. Um objetivo `succeeded` ou limpo não volta.
+| Turno | O que acontece |
+|---|---|
+| concluído sem `complete` aceito | Registra o uso e envia a continuação; turno sem ferramenta pede mudança de estratégia. Com orçamento atingido: `budget_exceeded`/`budget` (retomável). |
+| falha transitória (timeout ou ociosidade do CLI, `PROVIDER_RETRY_EXHAUSTED`, `PROVIDER_STREAM_FAILED`, 5xx, rede, `TURN_DEADLINE_EXCEEDED`, `REPEATED_TOOL_FAILURE`, `ITERATION_LIMIT`, `MAX_TURNS`, `provider_unavailable`, código desconhecido) | Agenda retomada em 1, 5, 15, 30 e 60 min, depois 60 min fixo (step `retomada_agendada`, evento `goal.retry_scheduled`); o run segue `running`. Na 8ª falha seguida sem turno concluído: `interrupted`/`retry_exhausted`, com aviso. |
+| limite de assinatura ou cota | Espera o reset (lido do erro, depois do módulo `quota/`; sem saber, 30 min), sem teto de tentativas. |
+| erro irrecuperável (autenticação com contexto: `HTTP 401`, `status 401`, `401 Unauthorized`, chave inválida, token expirado sem renovação em curso ("refreshing"), "run /login"; crédito insuficiente; modelo inexistente, inclusive `not_found_error` de modelo da API Anthropic e "issue with the selected model" do Claude CLI), lido do código ou do texto do erro mesmo com código genérico | `interrupted`/`unrecoverable`, com aviso imediato. Um `401` solto (URL, "401 events"), uma rota `/login`, "tool ... not found" ou "not found in registry" continuam transitórios. |
+| cancelado pelo botão Parar | `interrupted`/`turn_cancelled` na hora em que você para, sem esperar o worker devolver o turno, inclusive quando o Parar atinge um turno seu que o goal esperava. Só não encerra o goal o Parar que atingiu apenas turnos `compact`, `shell` ou `pipeline`. |
+| "Enviar agora" (cancelamento com `keep_subagents` seguido do seu texto) | O turno do goal cede a vez (step `cedeu`): seu texto passa na frente e o goal continua quando esse turno termina; se você não mandar nada, o tique continua o goal depois de 60 s. |
+| `waiting_user` | `interrupted`/`waiting_user`; sua resposta retoma sozinha. Se for só o teto de rodadas de ferramenta (`SAFETY_TOOL_ROUNDS`), o goal continua. |
 
-A API de `/goal` é descrita abaixo. Na interface, o comando de texto depende da tela de conversa (WS-C11).
+Turno seu na fila ou outro turno vivo adia a continuação. Os turnos `compact`, `shell` e `pipeline` não contam; quando um deles termina e o turno do goal tinha cedido a vez a ele, o goal continua na hora.
+
+**Tique de autocura** (a cada passada de recuperação do worker, inclusive depois de reiniciar o Orin): envia a retomada vencida; retoma um goal `running` sem turno vivo, sem retomada agendada e sem fila sua há mais de 60 s. Um turno do goal concluído cujo gancho se perdeu é contado e continuado sem o aviso de turno perdido; último turno `cancelled` (sem ter cedido a vez) ou `waiting_user` é parada, nunca turno perdido, e isso é checado antes de promover a fila. Uma trava por processo e uma reserva otimista no run (compare-and-set do `turn_id` para `heal:<instante>:<id>:<turn_id anterior>`) impedem dois tiques de criar dois turnos. A liberação da reserva é tentada duas vezes e, se ainda falhar, de novo no tique seguinte; uma reserva com mais de 5 min (o tique morreu no meio) é tomada de volta, com o `turn_id` anterior restaurado, e o goal segue o caminho normal. Texto seu deixado na fila depois de um turno que falhou ou foi cancelado vira o próximo turno depois de 60 s de silêncio, e o goal continua quando ele termina. Goal de conversa apagada (ou que não existe) é encerrado (`cancelled`/`conversation_deleted`), sem retomadas. A varredura de execuções órfãs não mexe em goal.
+
+**Vigia de ociosidade:** turno vivo de goal sem nenhum evento de atividade há `goal.idleNudgeMinutes` (padrão 10), sem ferramenta em voo, sem aprovação ou pergunta pendente e sem subagente rodando recebe uma cutucada pela fila de mensagens, e você é avisado (Central de Atividade, push e, com `schedules.notifyDiscordOnFailure` ligado, Discord). No máximo uma cutucada por janela; depois de 3 seguidas sem atividade, avisa uma vez só e fica em silêncio até haver atividade. Cutucada que o turno não leu é descartada quando ele termina (nunca vira turno nem trava o goal). Evento `goal.idle_nudged`.
+
+Subcomandos: `/goal status`, `/goal clear` (encerra o objetivo; não cancela o turno em curso; pela API, `{"cancel_turn": true}` também o cancela) e `/goal resume [--max-tokens N]` (reabre um objetivo parado com uma janela nova de tokens e falhas). Retomáveis: `interrupted` e `failed` ou `budget_exceeded` com motivo `budget`, `blocked`, `retry_exhausted`, `unrecoverable` ou `send_failed` (e os motivos antigos `max_turns`, `no_progress`, `evaluator_failed`). Um objetivo `succeeded` volta só por "Continuar mesmo assim", que abre outro com o mesmo objetivo; um limpo não volta.
+
+O banner acima do composer mostra tokens (sem "restam" quando não há teto), turnos, a próxima tentativa agendada, o último `UpdateGoal` e, no `succeeded`, o checklist com a evidência.
 
 ## A ferramenta `RunPipeline`
 
@@ -416,6 +435,7 @@ Todas as rotas exigem pessoa autenticada e uma das ações `pipeline.read`, `pip
 | `POST /v1/pipeline-runs/{run_id}/resume` | run | Retoma (202; `definition`, `rerun_gates`, `budget_override`). |
 | `GET /v1/conversations/{id}/goal` | read | Estado do objetivo. |
 | `POST /v1/conversations/{id}/goal` | run | Inicia (`objective`, `max_tokens`). |
+| `POST /v1/conversations` com `goal` | run | Cria a conversa já com o goal (`goal: {objective, max_tokens?}`); a resposta traz `goal: {run_id, max_tokens}`. Repetir o pedido com a mesma `Idempotency-Key` devolve a mesma conversa e o mesmo goal (o run aberto na repetição é descartado como `superseded`). |
 | `POST /v1/conversations/{id}/goal/clear` | run | Encerra (`cancel_turn`). |
 | `POST /v1/conversations/{id}/goal/resume` | run | Retoma (`max_tokens`). |
 
@@ -436,7 +456,7 @@ Chama a API local com o token da instalação (o mesmo caminho do `orin code`). 
 
 ## Configurações
 
-As cinco chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e aparecem em Configurações. A interface grava na camada do usuário.
+As seis chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e aparecem em Configurações. A interface grava na camada do usuário.
 
 <!-- settings -->
 | Chave | Padrão | Camada | Efeito |
@@ -445,12 +465,13 @@ As cinco chaves estão no registro de `src/agentos/settings/keys_pipelines.py` e
 | `pipelines.agentMayStart` | `false` | só usuário | Publica a ferramenta `RunPipeline`. |
 | `orchestration.budget.subagent.maxTokens` | sem teto | usuário; o projeto só reduz | Teto de tokens por subagente, também sobre o orçamento pedido pelo agente. |
 | `orchestration.budget.subagent.maxCostUsd` | sem teto | usuário; o projeto só reduz | Teto de custo (US$) por subagente; só conta custo conhecido. |
-| `goal.defaultMaxTokens` | `300000` | só usuário | Teto de tokens do `/goal` quando não há `--max-tokens`. |
+| `goal.defaultMaxTokens` | sem teto | só usuário | Teto de tokens do `/goal` quando não há `--max-tokens`; vazio = sem teto, mínimo 1.000, sem máximo. |
+| `goal.idleNudgeMinutes` | `10` | só usuário | Minutos sem atividade num turno de `/goal` até o vigia cutucar o agente e avisar você (mínimo 2). |
 <!-- /settings -->
 
 ## Eventos
 
-Os eventos entram no histórico da conversa que iniciou a execução: `pipeline.started`, `pipeline.step_started`, `pipeline.step_finished`, `pipeline.step_reused`, `pipeline.step_retrying`, `pipeline.gate_evaluated`, `pipeline.loop`, `pipeline.stalled`, `pipeline.degraded`, `pipeline.budget_exceeded`, `pipeline.finished`, `pipeline.resumed` e, do `/goal`, `goal.started`, `goal.evaluated`, `goal.continued`, `goal.finished`.
+Os eventos entram no histórico da conversa que iniciou a execução: `pipeline.started`, `pipeline.step_started`, `pipeline.step_finished`, `pipeline.step_reused`, `pipeline.step_retrying`, `pipeline.gate_evaluated`, `pipeline.loop`, `pipeline.stalled`, `pipeline.degraded`, `pipeline.budget_exceeded`, `pipeline.finished`, `pipeline.resumed` e, do `/goal`, `goal.started`, `goal.continued`, `goal.retry_scheduled`, `goal.idle_nudged`, `goal.finished` (`goal.evaluated` só aparece em histórico antigo).
 
 Privacidade: nenhum prompt nem saída de modelo vai em evento (grandes resultados viajam como referência), e nenhuma saída de modelo vai para comando. Entradas aparecem nos eventos só pelo nome e pelo hash, nunca pelo valor.
 
@@ -497,7 +518,8 @@ Códigos de execução (não fazem parte da lista fechada da carga): `E_RENDER` 
 ## Limites conhecidos
 
 - `proven_by` sem checagem cruzada: no `revisao-multimodelo`, o esquema só exige `proven_by` não vazio para severidade `major` ou `blocker`. Que os nomes citados pertençam mesmo aos revisores é pedido no prompt, não verificado; o v1 não tem forma limpa de expressar isso. Fica para a 0.14.
-- O avaliador do `/goal` não consulta a cota do provedor que ele usa.
+- O aviso do `/goal` no Discord depende de `schedules.notifyDiscordOnFailure`; não há chave própria do goal.
+- Um CLI com processo persistente pode só enxergar `GetGoal`/`UpdateGoal` no turno seguinte a um novo processo quando o goal começa no meio da conversa.
 - Um gate em voo não é interrompido por estouro de orçamento: só por cancelamento do turno. Ele termina no próprio `timeout_seconds` (máximo 600 s).
 - O aviso `pipeline.degraded` de "só há N famílias" vem da resolução de `auto` na API, não do motor.
 - O cartão de permissão de `RunPipeline` mostra só o nome da ferramenta.

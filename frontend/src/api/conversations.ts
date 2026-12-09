@@ -50,6 +50,8 @@ export type CreateConversationInput = {
   permission_mode?: PermissionMode
   effort?: string
   boost?: boolean
+  /** `/goal` on the home screen: creates the conversation and its goal in one action (the first turn is the objective). */
+  goal?: { objective: string; maxTokens?: number | null }
 }
 
 export type CodeModeChoice = 'auto' | 'code' | 'chat' | 'friend' | 'pulse'
@@ -62,6 +64,8 @@ export type ConversationReceipt = {
   state: string
   mode: ConversationMode
   permission_mode: PermissionMode
+  /** Present when the conversation was created together with a `/goal`; `max_tokens` is `null` for "no ceiling". */
+  goal?: { run_id: string; max_tokens: number | null }
 }
 
 export type MessageAttachment = { path: string; original_name: string; media_type: string; kind: string; bytes: number }
@@ -151,6 +155,7 @@ export function createConversation(client: ApiClient, input: CreateConversationI
       ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
       ...(input.effort ? { effort: input.effort } : {}),
       ...(input.boost === true ? { boost: true } : {}),
+      ...(input.goal ? { goal: { objective: input.goal.objective, max_tokens: input.goal.maxTokens ?? null } } : {}),
     },
     parse: parseConversationReceipt,
   })
@@ -160,6 +165,8 @@ export function parseConversationReceipt(value: unknown): ConversationReceipt {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidResponseError()
   const data = value as Record<string, unknown>
   const { mode, permission_mode } = parseModeAndPermission(data)
+  const goal = typeof data.goal === 'object' && data.goal !== null && !Array.isArray(data.goal) ? (data.goal as Record<string, unknown>) : null
+  const goalRunId = goal && typeof goal.run_id === 'string' ? goal.run_id : ''
   return {
     conversation_id: string(data.conversation_id),
     title: string(data.title),
@@ -168,6 +175,9 @@ export function parseConversationReceipt(value: unknown): ConversationReceipt {
     state: string(data.state),
     mode,
     permission_mode,
+    ...(goal && goalRunId
+      ? { goal: { run_id: goalRunId, max_tokens: typeof goal.max_tokens === 'number' && Number.isFinite(goal.max_tokens) ? goal.max_tokens : null } }
+      : {}),
   }
 }
 
@@ -1469,6 +1479,17 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   if (type.startsWith('verifier.') || type === 'code_mode.completed_with_caveats') {
     for (const [k, v] of Object.entries(payload)) {
       if (v !== undefined && !(k in extraPayload)) extraPayload[k] = v
+    }
+  }
+  if (type.startsWith('goal.')) {
+    // `/goal` chips (continuation, idle nudge, scheduled retry): the numbers and the time the chip text is built from.
+    for (const key of ['run_id', 'kind', 'error_code', 'next_attempt_at', 'at'] as const) {
+      const value = optionalText(payload[key], 128)
+      if (value) extraPayload[key] = value
+    }
+    for (const key of ['turn_index', 'used_tokens', 'minutes', 'nudges', 'attempt'] as const) {
+      const value = payload[key]
+      if (typeof value === 'number' && Number.isFinite(value)) extraPayload[key] = value
     }
   }
   const sanitizeBrowserHandoffFields = (raw: unknown): Record<string, unknown> | undefined => {

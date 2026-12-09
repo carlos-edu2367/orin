@@ -25,7 +25,8 @@ NEW_TYPES = {
     "PIPELINE_FINISHED": "pipeline.finished",
     "PIPELINE_RESUMED": "pipeline.resumed",
     "GOAL_STARTED": "goal.started",
-    "GOAL_EVALUATED": "goal.evaluated",
+    "GOAL_RETRY_SCHEDULED": "goal.retry_scheduled",
+    "GOAL_IDLE_NUDGED": "goal.idle_nudged",
     "GOAL_CONTINUED": "goal.continued",
     "GOAL_FINISHED": "goal.finished",
     "SUBAGENT_BUDGET_EXCEEDED": "subagent.budget_exceeded",
@@ -83,7 +84,12 @@ def _every_event() -> list[pe.PipelineEvent]:
         ),
         pe.pipeline_resumed(run_id="run-1", reused_steps=3, pending_steps=2, definition_changed=False),
         pe.goal_started(run_id="run-2", condition="todos os testes passam", max_tokens=100000, max_turns=10),
-        pe.goal_evaluated(run_id="run-2", turn_index=1, met=False, reason="faltam testes", evaluator_model="claude-sonnet-5-5"),
+        pe.goal_retry_scheduled(
+            run_id="run-2", kind="backoff", error_code="PROVIDER_STREAM_FAILED", attempt=1,
+            next_attempt_at="2026-12-09T12:01:00+00:00", at="12:01",
+        ),
+        pe.goal_idle_nudged(run_id="run-2", minutes=10, nudges=1),
+        pe.goal_notification(message="Objetivo cumprido"),
         pe.goal_continued(run_id="run-2", turn_index=2, used_tokens=5000),
         pe.goal_finished(run_id="run-2", state="succeeded", stop_reason=None, turns=3, used_tokens=9000),
         pe.subagent_budget_exceeded(
@@ -111,7 +117,7 @@ def test_unknown_event_types_are_still_refused() -> None:
 def test_every_constructor_produces_a_type_the_contract_accepts_and_uses_each_new_type() -> None:
     events = _every_event()
     seen = {event.type.value for event in events}
-    assert seen == set(NEW_TYPES.values())
+    assert seen == set(NEW_TYPES.values()) | {"notification.pushed"}  # the goal's notice reuses the existing push event
     for event in events:
         wrapped = _wrap(event)
         assert wrapped.event_type is event.type
