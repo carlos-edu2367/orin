@@ -78,3 +78,56 @@ Worktree `orin-goal-fase1`, branch `fix/goal-fase1`, base `82c3a567`. Atualizado
 - `scripts/check_ruff_baseline.py`: OK (1556 <= 1569).
 - `alembic heads`: `0087_agent_usage_cached_tokens (head)`, um head só.
 - Frontend: `npm run typecheck` OK, `npm run lint` OK (0 avisos), `npx vitest run` = 306 arquivos, 1899 testes passados.
+
+## Red team, rodada 1 (correções)
+
+Relatório do red team: 4 bloqueantes reproduzidos e uma lista de não bloqueantes. Os ataques ficaram em `C:/tmp/redteam-fase1/`; os casos relevantes viraram testes do repo em `tests/unit/pipelines/test_goal_red_team_round1.py` (45), `tests/unit/pipelines/test_goal_usage_cache_shapes.py` (5) e `tests/unit/api/test_create_conversation_with_goal.py::test_a_replayed_request_returns_the_first_goal_and_leaves_no_ghost`.
+
+Bloqueantes:
+
+1. **Cutucada presa na fila travava o goal.**
+   - `StoreGoalEvidence.queued_input` e `has_pending_work` ignoram itens `origin="goal"`.
+   - Nova `PostgresChatStore.cancel_goal_nudges`. O hook (`after_turn`, para qualquer fim de turno), `_park` e `_park_with` cancelam as cutucadas pendentes. O worker também as descarta em `_promote_queued_inputs` antes de promover a fila, para que uma cutucada nunca vire turno.
+   - Texto da pessoa deixado na fila depois de um turno que falhou ou foi cancelado (ninguém o promove) é promovido pelo tique depois de 60 s de silêncio (`queue_promoted`), e o goal continua quando esse turno termina.
+   - Prova: `test_attack_nudge.py` termina com a cutucada `cancelled`, `heal` = `retry_sent` e turno novo `queued`. Antes ficava `[]` para sempre.
+2. **Botão Parar.**
+   - `PostgresChatStore.request_cancel`, usado pela rota de cancel via `ChatApplication.cancel`, pelo Discord e pela ferramenta de projetos, chama `GoalController.stop_on_cancel`. O goal vai para `interrupted`/`turn_cancelled` na hora e as cutucadas são canceladas.
+   - O `_heal_one` trata o último turno `cancelled` ou `waiting_user` (exceto `SAFETY_TOOL_ROUNDS`) como parada (`_park`), nunca como turno perdido.
+   - Prova: com a continuação enfileirada (`test_attack_stop.py`), o goal fica `interrupted turn_cancelled` e `heal` = `[]`. Com o worker lento (`test_attack_stop2.py`), fica `interrupted` logo depois do Parar, `heal` = `[]` 90 s depois e nenhum turno novo aparece.
+3. **Goal fantasma.**
+   - `ConversationGoal.settle`: se `create` devolve outra conversa (replay da mesma `Idempotency-Key`), o run desta tentativa é descartado (`cancelled`/`superseded`) e a resposta traz o goal da primeira.
+   - `_send_continuation` com `ApplicationNotFoundError` cancela o run (`cancelled`/`conversation_deleted`) em vez de agendar retomada.
+   - `ChatApplication.delete` encerra os goals `running`/`interrupted` da conversa apagada (`end_for_deleted_conversation`).
+   - Prova: no replay (`test_attack_api.py::test_replay_same_idempotency_key`), A e B têm o mesmo `run_id`, um só run `running` e o outro `cancelled`, e `heal` = `[]`. No delete (`test_attack_delete.py`), o run fica `cancelled conversation_deleted`, as 10 passadas do `heal` voltam `[]` e não sai Discord.
+4. **`blocked` fora do alfabeto latino.**
+   - `_normalize_blocker` faz NFKD e tira só as marcas combinantes (categoria `Mn`). Depois aplica NFKC e `casefold`, troca `[\W_]+` por espaço e remove os invisíveis.
+   - Prova: russo, chinês, japonês e árabe agora dão `recorded`. Os testes do repo cobrem esses quatro e pt, com `recorded`, `recorded`, `accepted` em 3 turnos.
+
+Não bloqueantes:
+
+- **Evidência.**
+  - Os caracteres invisíveis (`Cf`/`Cc`) são removidos antes de validar.
+  - É recusada a evidência com menos de 3 letras ou dígitos (qualquer escrita), com marcador (`n/a`, `TODO`, `tbd`, `none`, `-`, `x`...) ou igual ao requisito.
+  - Requisito vazio dá `requirement_required`. Lista com mais de 60 itens dá `checklist_too_long` (recusa, não trunca).
+  - A descrição de `UpdateGoal` diz isso.
+- **`quota_reset`:** o import passa a ser `QuotaSnapshotStore` em `pipelines/goal.py` e em `workers/publisher.py` (mesmo bug, anterior). Teste com snapshot real `rejected` mostra que o reset é lido.
+- **Classificação** (`goal_errors.py`):
+  - `_FATAL_TEXT` reconhece 401, `unauthorized`, chave inválida, `authentication_error`, token expirado, `/login`, `not logged in`, crédito insuficiente, `insufficient_quota` e modelo inexistente. Vale com código genérico (ou código fora da lista de transitórios), e o resultado é irrecuperável com aviso imediato.
+  - O texto de cota exige palavra inteira: "quotation" não casa mais.
+- **Turno `compact`, `shell` ou `pipeline` no meio do goal:** quando ele termina e o turno do goal tinha cedido a vez (concluído e não contado), o goal continua na hora (`_after_skipped`). O tique faz o mesmo para um turno concluído cujo gancho se perdeu, agora sem o aviso de "o Orin reiniciou". Por isso `test_goal_heal.py::test_the_workers_recovery_pass...` passou a esperar `continued` (o turno é contado) em vez de `recovered`.
+- **Vigia:** depois da 3ª cutucada sem atividade, avisa uma vez (`idle_notified`) e fica em silêncio até haver atividade.
+- **`blocked`:** a descrição do campo e da ferramenta e a mensagem "registrado (n de 3)" pedem o mesmo texto do bloqueio, palavra por palavra.
+- **Cache:**
+  - `ProviderUsage.cache_in_input` tem padrão `True` (formato OpenAI e CLIs, cujo `CliUsage.context_tokens` inclui o cache). `_usage` marca `False` no formato Anthropic: `cache_read_input_tokens` no topo e sem `prompt_tokens`.
+  - O runtime clássico só grava `cached_input_tokens` (o que o goal desconta) quando o cache está dentro do input.
+  - Testado nos dois formatos, no `CliUsage` e no runtime.
+- **Frontend:** `format.ts` ganhou o rótulo `conversation_deleted`.
+
+Ficaram como estavam (não pedidos nesta rodada):
+- o objetivo no texto do Discord;
+- `_goal_runs` limitado a 200 runs;
+- a chave `goal:` vinda do cliente;
+- flag no meio do objetivo;
+- ferramentas fora da fase RESPOND.
+
+`gateway.py`, `conversations/chat.py`, `workers/chat.py` e `agentic/runtime.py` passam do tamanho que o editor aceita. As edições foram feitas com um script de substituição exata (`.orin/tmp/xreplace.py`, cada âncora conferida 1 vez, preservando CRLF), que ficou fora do commit.
