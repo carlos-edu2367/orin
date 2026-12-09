@@ -5,7 +5,6 @@ from pathlib import Path
 from agentos.agentic.phases import PHASE_TOOLS, TOOLKIT_TOOLS, Phase, tools_for
 from agentos.agentic.runtime import CODE_MODE_CORE_TOOLS
 from agentos.agentic.session import TurnSession, build_system_prompt
-from agentos.code_mode.prompt import build_code_mode_system_prompt
 from agentos.skills.builtins import load_builtin_skills
 from agentos.skills.registry import SkillRegistry
 
@@ -145,11 +144,6 @@ def test_code_mode_core_tools_includes_all_skill_mcp_and_plugin_tools() -> None:
 
 
 def test_prompts_document_extension_tools_in_chat_and_code() -> None:
-    code_prompt = build_code_mode_system_prompt()
-    assert "configure_mcp" in code_prompt
-    assert "install_plugin" in code_prompt
-    assert "create_skill" in code_prompt
-
     chat_stable, _ = build_system_prompt(
         tool_names=tuple(sorted(SKILL_TOOLS | MCP_TOOLS | PLUGIN_TOOLS)),
         memories=[],

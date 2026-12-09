@@ -71,3 +71,21 @@ Todas leem `toolset.person_authority`, gravam `permission.authority_action` (ró
   responde mantêm o cartão, com a proposta pendente.
 - Testes: `tests/unit/agentic/test_person_authority_tools.py` (novo, 30), ajustes em `test_preview_workspace_trust.py` (os fluxos do cartão agora provam-se em
   `accept_edits`/Pulse) e `test_propose_skill_tool.py` (+1 caso).
+
+## Etapa 5: prompts (concluída)
+
+- `code_mode/system_prompt.py`: `CodePromptOptions` ganha `permission_mode` e `person_authority` (`total_autonomy` = modo `full_autonomy` + autoridade da pessoa).
+  `safety_section(total_autonomy=...)`: com autonomia total diz "autonomia total", sem confirmação para push, PR, deploy, migração, publicação ou
+  ação destrutiva pedida; agir e relatar; evitar perda irreversível de dados não pedida; nunca expor segredos; o que segue bloqueado
+  (deny, hook, política `disableBypass`, comandos que derrubam a máquina) segue. Os outros modos (e `full_autonomy` sem autoridade, ex.: Pulse) mantêm o texto de antes, byte a byte.
+- `_mode_text` / `render_code_turn_context(person_authority=)`: a linha de `full_autonomy` deixa de prometer confirmação de deploy quando a autoridade é da pessoa
+  (mantém a ressalva só para turnos sem ela); a linha "push autorizado... PR e deploy ainda pedem confirmação" some em autonomia total.
+- `agentic/session.py`: a sessão passa modo e autoridade ao prompt estável e ao contexto do turno; `_snapshot_key` inclui `total_autonomy` (entrar ou sair
+  da autonomia total re-renderiza o snapshot uma vez, as trocas entre os outros modos não); o prompt de subagente segue a autoridade herdada.
+- `providers/claude_cli/native_loop.py`: o resumo de `bypassPermissions` diz que, no turno da pessoa, deploy/publicação/migração/push/PR não pedem confirmação.
+- Legado `code_mode/prompt.py` removido (a sessão já não o chamava) junto com o export `code_mode_instructions`. Ao contrário do que o plano dizia ("só um teste usa"),
+  7 arquivos de teste o usavam; as asserções que só provavam o legado saíram (`test_extension_tools_exposure`, `test_skill_prompt_induction`,
+  `test_models`, `test_orin_code_phase_a`, `test_full_autonomy_unrestricted`) e as que valem foram portadas para `render_code_system_prompt`/`_mode_text`
+  (`test_full_autonomy_host_folders`, `test_claude_code_plan_and_permissions`).
+- Testes: `test_code_prompt.py` +8 (prompt estável só muda em autonomia total, texto da seção, mode+autoridade juntos, contexto do turno, sessão pessoa x Pulse,
+  chave do snapshot, subagente, módulo legado ausente).

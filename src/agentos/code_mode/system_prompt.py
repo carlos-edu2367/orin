@@ -30,6 +30,37 @@ class CodePromptOptions:
     output_style_instructions: str = ""
     keep_coding_instructions: bool = True
     deferred_tool_names: frozenset[str] = frozenset()
+    # Fase 2: the effective permission mode and whether the authority behind the turn is the person's
+    # (permissions/authority.py). Only "full_autonomy" with that authority changes the stable prompt.
+    permission_mode: str = ""
+    person_authority: bool = False
+
+    @property
+    def total_autonomy(self) -> bool:
+        return self.person_authority and self.permission_mode == "full_autonomy"
+
+
+def safety_section(*, total_autonomy: bool) -> str:
+    """"Safety and reversibility": the text that has to agree with what the engine and the shell guard actually do."""
+    if total_autonomy:
+        return "\n".join((
+            "# Safety and reversibility",
+            "- Your autonomy is total: the person chose \"Sem restrições\" for this conversation. Do not ask for confirmation before "
+            "`git push`, opening pull requests, deploying, running migrations, publishing a release or package, or any destructive action "
+            "the task asks for. Act, then report what you did, with the evidence.",
+            "- Still avoid irreversible loss of data the task did not ask for: do not delete, overwrite or reset what nobody asked you to touch, "
+            "and when two paths reach the same result take the reversible one.",
+            "- Never print, commit or log secrets: read them from the environment and keep them out of commands you echo and of files you write.",
+            "- What is still blocked (an explicit deny rule, a hook, a policy that disables bypass, commands that would take the machine down) stays blocked: "
+            "report what stopped you with evidence instead of looking for a way around it.",
+        ))
+    return "\n".join((
+        "# Safety and reversibility",
+        "- Weigh how reversible an action is and how far its effects reach. Local, reversible actions (reading, editing files in scope, running tests, local commits) are fine within your permissions.",
+        "- Destructive or far-reaching actions (deleting many files, `git reset --hard`, force pushes, changing credentials or the environment, destructive migrations) need the user's explicit go-ahead.",
+        "- Pushing, opening pull requests, publishing and deploying need explicit confirmation unless the user granted them for this turn. Never deploy to production without asking.",
+        "- Never print, commit or log secrets.",
+    ))
 
 
 def render_code_system_prompt(options: CodePromptOptions) -> str:
@@ -150,13 +181,7 @@ def render_code_system_prompt(options: CodePromptOptions) -> str:
             "# Planning",
             f"- For work that touches many files or has unclear requirements, explore first and propose a plan. In plan mode only read, write nothing but the plan file, and call {t('exit_plan_mode')} with the plan when it is ready for approval.",
         )))
-    sections.append("\n".join((
-        "# Safety and reversibility",
-        "- Weigh how reversible an action is and how far its effects reach. Local, reversible actions (reading, editing files in scope, running tests, local commits) are fine within your permissions.",
-        "- Destructive or far-reaching actions (deleting many files, `git reset --hard`, force pushes, changing credentials or the environment, destructive migrations) need the user's explicit go-ahead.",
-        "- Pushing, opening pull requests, publishing and deploying need explicit confirmation unless the user granted them for this turn. Never deploy to production without asking.",
-        "- Never print, commit or log secrets.",
-    )))
+    sections.append(safety_section(total_autonomy=options.total_autonomy))
     if options.keep_coding_instructions:
         sections.append("# Git\n- Commit only when the user asks. Never skip hooks or signing, and never rewrite published history unless asked.")
 
@@ -186,7 +211,21 @@ def render_code_system_prompt(options: CodePromptOptions) -> str:
     return "\n\n".join(sections)
 
 
-def _mode_text(permission_mode: str, plan_path: str | None, exit_label: str, *, host_access: bool = False) -> str:
+def _mode_text(
+    permission_mode: str, plan_path: str | None, exit_label: str, *, host_access: bool = False, person_authority: bool = False,
+) -> str:
+    """The mode line of a turn's context. ``person_authority`` says whether nothing asks for confirmation in full autonomy."""
+    if permission_mode == "full_autonomy" and person_authority:
+        scope = (
+            "You have full unrestricted autonomy inside and outside the workspace (any path or directory on the machine)"
+            if host_access else
+            # A shared instance has no host folders: the mode skips the prompts, never the workspace boundary (Lote 0).
+            "Act inside the workspace without asking first; this instance gives no access to folders outside it"
+        )
+        return (
+            f"Permission mode: bypassPermissions (Sem restrições). {scope}. Nothing asks for confirmation, deploys, publishing, "
+            "migrations, push and pull requests included: act and report. Explicit deny rules and a policy that disables bypass still apply."
+        )
     texts = {
         "accept_edits": "Permission mode: acceptEdits. You have code autonomy for this turn: edit files in the workspace and run local, safe commands directly, without asking first.",
         "plan_mode": (
@@ -194,13 +233,13 @@ def _mode_text(permission_mode: str, plan_path: str | None, exit_label: str, *, 
             f"and call {exit_label} for approval. Do not change any other file and do not run commands that change state."
         ),
         "ask_permissions": "Permission mode: default. File edits and shell commands may need the user's approval; the interface asks them when needed. Plan before large changes.",
+        # Without the person's authority (a Pulse or model-made schedule turn) the guard still asks about production.
         "full_autonomy": (
             "Permission mode: bypassPermissions. You have full unrestricted autonomy inside and outside the workspace "
-            "(any path or directory on the machine); production deploys still need explicit confirmation."
+            "(any path or directory on the machine); in this kind of turn production deploys still need explicit confirmation."
             if host_access else
-            # A shared instance has no host folders: the mode skips the prompts, never the workspace boundary (Lote 0).
             "Permission mode: bypassPermissions. Act inside the workspace without asking first; this instance gives no "
-            "access to folders outside it. Production deploys still need explicit confirmation."
+            "access to folders outside it. In this kind of turn production deploys still need explicit confirmation."
         ),
         "auto": "Permission mode: auto. A classifier approves safe actions; risky ones are refused or sent to the user.",
         "dont_ask": "Permission mode: dontAsk. Anything a rule does not already allow is refused instead of asked; work with the allowed tools.",
@@ -222,10 +261,14 @@ def render_code_turn_context(
     is_git_repo: bool = False,
     today: str = "",
     workspace_root_in_shell: str = "",
+    person_authority: bool = False,
 ) -> str:
     exit_label = f"`{tool_label('exit_plan_mode', public_names)}`"
-    lines = ["# Session", f"- {_mode_text(permission_mode, plan_path, exit_label, host_access=host_access)}"]
-    if permits_push:
+    lines = [
+        "# Session",
+        f"- {_mode_text(permission_mode, plan_path, exit_label, host_access=host_access, person_authority=person_authority)}",
+    ]
+    if permits_push and not (person_authority and permission_mode == "full_autonomy"):
         lines.append("- The user authorized `git push` for this turn. Pull requests and deploys still need confirmation.")
     where = (
         "a folder on the user's machine attached to this conversation; its files are theirs, so change only what the task needs"

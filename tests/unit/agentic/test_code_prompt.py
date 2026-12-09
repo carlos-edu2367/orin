@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from agentos.agentic.agent_tools import AgentToolset
 from agentos.agentic.runtime import CODE_MODE_CORE_TOOLS
@@ -381,3 +384,101 @@ def test_code_prompt_subagent_parallel_and_check_subagent_guidance() -> None:
 
 
 
+
+
+# -- Fase 2, etapa 5: the prompts agree with what the engine and the shell guard do in "Sem restrições" --------------------------------
+
+
+def test_the_stable_prompt_only_changes_for_total_autonomy() -> None:
+    default = render_code_system_prompt(_options())
+    for mode in ("accept_edits", "ask_permissions", "plan_mode", "auto", "dont_ask", "full_autonomy"):
+        # Without the person's authority even full autonomy keeps the ordinary text (the guard still asks).
+        assert render_code_system_prompt(_options(permission_mode=mode)) == default, mode
+    assert "Never deploy to production without asking." in default
+    assert "Your autonomy is total" not in default
+
+
+def test_total_autonomy_stable_prompt_says_to_act_and_report() -> None:
+    prompt = render_code_system_prompt(_options(permission_mode="full_autonomy", person_authority=True))
+    safety = prompt.split("# Safety and reversibility", 1)[1].split("\n# ", 1)[0]
+    assert "Your autonomy is total" in safety
+    for action in ("`git push`", "pull requests", "deploying", "migrations", "publishing", "destructive"):
+        assert action in safety
+    assert "Act, then report" in safety
+    assert "irreversible loss of data the task did not ask for" in safety
+    assert "Never print, commit or log secrets" in safety
+    assert "deny rule" in safety
+    # The old text that told the model to ask is gone from this mode only.
+    assert "Never deploy to production without asking" not in prompt
+    assert "need the user's explicit go-ahead" not in prompt
+    # The rest of the prompt is the same.
+    assert prompt.replace(safety, "") != ""
+    assert render_code_system_prompt(_options(permission_mode="full_autonomy", person_authority=True)) == prompt
+
+
+def test_total_autonomy_needs_the_mode_and_the_authority_together() -> None:
+    assert _options(permission_mode="full_autonomy", person_authority=True).total_autonomy is True
+    assert _options(permission_mode="full_autonomy", person_authority=False).total_autonomy is False
+    assert _options(permission_mode="accept_edits", person_authority=True).total_autonomy is False
+
+
+def test_the_turn_context_names_total_autonomy_without_the_old_promise_to_ask() -> None:
+    environment = {"os": "Windows 10", "shell": "cmd.exe", "python": "3.13", "available": "git"}
+    kwargs = dict(
+        plan_path=None, permits_push=True, environment=environment, workspace_root="C:/work", workspace_is_local=True,
+        git_status="", public_names=True, host_access=True,
+    )
+    total = render_code_turn_context(permission_mode="full_autonomy", person_authority=True, **kwargs)
+    assert "bypassPermissions (Sem restrições)" in total and "outside the workspace" in total
+    assert "Nothing asks for confirmation" in total and "act and report" in total
+    assert "still need" not in total and "git push" not in total  # the push line only belongs to the modes that ask
+    server = render_code_turn_context(permission_mode="full_autonomy", person_authority=True, **{**kwargs, "host_access": False})
+    assert "outside the workspace" not in server and "any path" not in server and "Nothing asks for confirmation" in server
+    asking = render_code_turn_context(permission_mode="full_autonomy", person_authority=False, **kwargs)
+    assert "this kind of turn production deploys still need explicit confirmation" in asking
+    assert "Pull requests and deploys still need confirmation" in asking  # the push line stays where a person did not grant all
+    other = render_code_turn_context(permission_mode="accept_edits", person_authority=True, **kwargs)
+    assert "code autonomy" in other and "Pull requests and deploys still need confirmation" in other
+
+
+def test_a_session_in_total_autonomy_renders_the_new_prompts_and_a_pulse_one_does_not(tmp_path: Path) -> None:
+    person = _session(tmp_path, code_mode="code", permission_mode="full_autonomy").build_runtime()
+    assert "Your autonomy is total" in person.system_prompt
+    assert "bypassPermissions (Sem restrições)" in person.volatile_prompt
+    pulse = _session(tmp_path / "pulse", code_mode="code", permission_mode="full_autonomy", initiator_kind="pulse").build_runtime()
+    assert "Your autonomy is total" not in pulse.system_prompt and "Never deploy to production without asking" in pulse.system_prompt
+    assert "this kind of turn production deploys still need explicit confirmation" in pulse.volatile_prompt
+    plain = _session(tmp_path / "plain", code_mode="code", permission_mode="accept_edits").build_runtime()
+    assert "Your autonomy is total" not in plain.system_prompt
+
+
+def test_switching_into_total_autonomy_changes_the_prompt_snapshot_key(tmp_path: Path) -> None:
+    keys = {}
+    for mode in ("accept_edits", "full_autonomy", "ask_permissions"):
+        session = _session(tmp_path / mode, code_mode="code", permission_mode=mode)
+        session.build_runtime()
+        keys[mode] = session._snapshot_key()
+    assert keys["accept_edits"] == keys["ask_permissions"] != keys["full_autonomy"]
+
+
+def test_the_subagent_prompt_follows_the_authority_it_inherited(tmp_path: Path) -> None:
+    session = _session(tmp_path, code_mode="code", permission_mode="full_autonomy")
+    parent = session.build_runtime().toolset
+    child = session._toolset(
+        subagents=False, code_mode_active=True, permission_mode="full_autonomy", read_only_mode=False,
+        **session._inherited_code_grants(SimpleNamespace(toolset=parent, permission_mode="full_autonomy"), "full_autonomy", read_only=False),
+    )
+    text = session._subagent_prompt({"name": "worker", "role": "Engineer"}, "Deploy it.", child)
+    assert "You act with the person's full autonomy" in text and "Production deploys still need confirmation" not in text
+    orphan = session._toolset(subagents=False, code_mode_active=True, permission_mode="full_autonomy", code_mode_permits_push=True)
+    assert "Production deploys still need confirmation" in session._subagent_prompt({"name": "w", "role": "E"}, "x", orphan)
+
+
+def test_the_legacy_code_prompt_module_is_gone() -> None:
+    import importlib
+
+    import agentos.code_mode as code_mode
+
+    assert not hasattr(code_mode, "code_mode_instructions")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("agentos.code_mode.prompt")

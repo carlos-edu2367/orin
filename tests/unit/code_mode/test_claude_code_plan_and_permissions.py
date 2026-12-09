@@ -295,24 +295,13 @@ def test_plan_mode_starts_active_and_blocks_mutations_outside_orin_plans(tmp_pat
     assert plan_write.status == "succeeded", plan_write.content
 
 
-def test_build_code_mode_system_prompt_documents_permission_modes_and_claude_code_style() -> None:
-    from agentos.code_mode.prompt import build_code_mode_system_prompt
+def test_the_turn_context_documents_each_permission_mode() -> None:
+    from agentos.code_mode.system_prompt import _mode_text
 
-    accept_prompt = build_code_mode_system_prompt(permission_mode="accept_edits")
-    assert "accept_edits" in accept_prompt
-    assert "plan_mode" in accept_prompt
-    assert "ask_permissions" in accept_prompt
-    assert "full_autonomy" in accept_prompt
-    assert "todo_write" in accept_prompt
-    assert "task_create" in accept_prompt
-    assert "task_update" in accept_prompt
-    assert "enter_plan_mode" in accept_prompt
-    assert "exit_plan_mode" in accept_prompt
-
-    plan_prompt = build_code_mode_system_prompt(
-        permission_mode="plan_mode",
-        plan_path=".orin/plans/turn-1-plan.md",
-    )
-    assert "plan_mode" in plan_prompt
-    assert ".orin/plans/" in plan_prompt
-    assert "exit_plan_mode" in plan_prompt
+    accept = _mode_text("accept_edits", None, "`ExitPlanMode`")
+    assert "acceptEdits" in accept and "without asking" in accept
+    plan = _mode_text("plan_mode", ".orin/plans/turn-1-plan.md", "`ExitPlanMode`")
+    assert "plan" in plan and ".orin/plans/turn-1-plan.md" in plan and "`ExitPlanMode`" in plan
+    assert "default" in _mode_text("ask_permissions", None, "`ExitPlanMode`")
+    assert "bypassPermissions" in _mode_text("full_autonomy", None, "`ExitPlanMode`", host_access=True, person_authority=True)
+    assert "dontAsk" in _mode_text("dont_ask", None, "`ExitPlanMode`")

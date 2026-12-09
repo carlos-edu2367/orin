@@ -6750,7 +6750,8 @@ class TurnSession:
             return "\n".join(lines)
         mode = getattr(getattr(toolset, "_permission_mode", None), "value", None) or str(self.permission_mode)
         exit_label = "`exit_plan_mode`"
-        lines.append(f"- {_mode_text(mode, None, exit_label, host_access=bool(self.host_folders))}")
+        authority = bool(getattr(toolset, "person_authority", False))
+        lines.append(f"- {_mode_text(mode, None, exit_label, host_access=bool(self.host_folders), person_authority=authority)}")
         if mode != "plan_mode":
             lines.append(
                 "- You have the same freedom as the main agent: create, edit and delete files and run commands with "
@@ -6766,7 +6767,12 @@ class TurnSession:
             lines.append(
                 "- To test a server use run_command with run_in_background, not `&`; never stop a server the leader or the user opened."
             )
-        if getattr(toolset, "_code_mode_permits_push", False):
+        if authority:
+            lines.append(
+                "- You act with the person's full autonomy: do not ask for confirmation before push, pull requests, deploys, migrations "
+                "or publishing that your task requires; act and report. Never print secrets."
+            )
+        elif getattr(toolset, "_code_mode_permits_push", False):
             lines.append("- `git push` is authorized for this turn. Production deploys still need confirmation.")
         return "\n".join(lines)
 
@@ -8296,6 +8302,8 @@ class TurnSession:
             "style": options.output_style_name if options is not None else "",
             "style_sha": hashlib.sha256((options.output_style_instructions if options is not None else "").encode("utf-8")).hexdigest(),
             "keep": bool(options.keep_coding_instructions) if options is not None else True,
+            # Fase 2: total autonomy changes the "Safety and reversibility" section, so switching into or out of it re-renders.
+            "total_autonomy": bool(options is not None and options.total_autonomy),
         }
         return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -8380,6 +8388,8 @@ class TurnSession:
             output_style_name=style.name if style is not None else "",
             output_style_instructions=style.instructions if style is not None else "",
             keep_coding_instructions=style.keep_coding_instructions if style is not None else True,
+            permission_mode=str(self.permission_mode),
+            person_authority=bool(toolset.person_authority),
             deferred_tool_names=(
                 toolset.deferred_tool_names
                 if tool_search_enabled() and (self.cli_options is None or self.cli_options.tools is None)
@@ -8401,6 +8411,7 @@ class TurnSession:
             is_git_repo=find_git_dir(self.workspace.root) is not None,
             today=date.today().isoformat(),
             workspace_root_in_shell=windows_to_posix_path(self.workspace.root) if os.name == "nt" and environment.get("shell_dialect") == "posix" else "",
+            person_authority=bool(toolset.person_authority),
         )
         cli = getattr(self, "cli_options", None)
         if cli is not None and (cli.append_system_prompt or "").strip():

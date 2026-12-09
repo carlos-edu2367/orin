@@ -6,7 +6,6 @@ from pathlib import Path
 from agentos.agentic.prompts import EXTENSION_TOOLS_GUIDANCE
 from agentos.agentic.session import TurnSession, build_system_prompt
 from agentos.agentic.tools.orin.skills_admin import SPECS
-from agentos.code_mode.prompt import build_code_mode_system_prompt
 from agentos.code_mode.system_prompt import CodePromptOptions, render_code_system_prompt
 from agentos.settings.paths import agents_user_dir
 
@@ -58,9 +57,6 @@ def test_code_mode_system_prompt_actively_induces_skill_loading() -> None:
     assert "Potentially useful Skills" in rendered
     assert "call `Skill` first" in rendered
 
-    legacy_code = build_code_mode_system_prompt("accept_edits")
-    assert "use_skill" in legacy_code
-    assert "Potentially useful Skills" in legacy_code
     assert "use_skill" in EXTENSION_TOOLS_GUIDANCE
 
 
