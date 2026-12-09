@@ -3,6 +3,7 @@ import type { ApiClient } from '../../api/client'
 import { clearGoal, getGoal, resumeGoal, startGoal, type GoalStatus } from '../../api/pipelines'
 import { formatTokens, stopReasonText } from './format'
 import { goalErrorText } from './pipelineCommands'
+import { setVisibleInterval } from '../../lib/visibleInterval'
 import './pipelines.css'
 
 const POLL_MS = 10_000
@@ -51,8 +52,7 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
   const running = goal?.state === 'running'
   useEffect(() => {
     if (!running) return undefined
-    const timer = window.setInterval(() => { void load() }, POLL_MS)
-    return () => window.clearInterval(timer)
+    return setVisibleInterval(() => { void load() }, POLL_MS)
   }, [running, load])
 
   async function act(work: () => Promise<GoalStatus | null | void>) {

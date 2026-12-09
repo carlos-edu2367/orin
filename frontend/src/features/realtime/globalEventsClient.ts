@@ -95,7 +95,9 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
     }
     if (pollTimer !== null) return
     pollTimer = globalThis.setInterval(() => {
-      if (!stopped) void options.onPollTick()
+      // Fallback sem SSE: com a aba oculta o tick é pulado; o próximo, já visível, atualiza.
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      if (!stopped && !hidden) void options.onPollTick()
     }, pollIntervalMs)
   }
 

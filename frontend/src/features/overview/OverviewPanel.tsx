@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../../api/client'
+import { setVisibleInterval } from '../../lib/visibleInterval'
 import { getConversationOverview, type ConversationOverview, type TokenUsage } from '../../api/conversations'
 import type { AgentEdge, AgentNode, ActivityState, ConversationActivityEvent } from '../conversations/activityTypes'
 import { activityStateLabel, toolKindLabel } from '../conversations/activitySummary'
@@ -127,14 +128,14 @@ export function OverviewPanel({ conversationId, client, liveEvents, onClose }: O
     load()
     // The overview is a projection of the same log the chat streams, so it is
     // refreshed on a slow interval instead of holding a second live connection.
-    const timer = window.setInterval(load, OVERVIEW_POLL_INTERVAL_MS)
+    const stopPolling = setVisibleInterval(load, OVERVIEW_POLL_INTERVAL_MS)
     return () => {
       mountedRef.current = false
       loadGenRef.current += 1
       inFlightRef.current = false
       pendingStructuralRef.current = false
       clearThrottleTimer()
-      window.clearInterval(timer)
+      stopPolling()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, conversationId, load, clearThrottleTimer])

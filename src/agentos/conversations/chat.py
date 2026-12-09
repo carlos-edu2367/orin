@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import case, delete, func, insert, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -772,6 +772,217 @@ TRANSIENT_SETTLED_EVENT_TYPES: tuple[str, ...] = (
 )
 
 
+_OVERVIEW_MESSAGE_LIMIT = 200
+
+
+def _tool_finished_groups(
+    c: Connection, conversation_id: str, user_id: str, *, after_id: int | None = None,
+) -> dict[object, list[int]]:
+    """``{raw tool_name: [count, failures, first_id]}`` of the owner's ``tool.finished`` events."""
+    table = conversation_activity_events
+    payload = table.c.payload
+    tool_name = func.json_extract(payload, "$.tool_name")
+    stmt = (
+        select(
+            tool_name.label("tool_name"),
+            func.count().label("n"),
+            func.sum(case((func.json_extract(payload, "$.status").is_not("succeeded"), 1), else_=0)).label("failures"),
+            func.min(table.c.id).label("first_id"),
+        )
+        .where(
+            table.c.conversation_id == conversation_id,
+            owner_eq(table.c.user_id, user_id),
+            table.c.event_type == AgentActivityEventType.TOOL_FINISHED.value,
+        )
+        .group_by(tool_name)
+    )
+    if after_id is not None:
+        stmt = stmt.where(table.c.id > after_id)
+    return {
+        row["tool_name"]: [int(row["n"]), int(row["failures"] or 0), int(row["first_id"])]
+        for row in c.execute(stmt).mappings()
+    }
+
+
+class _OverviewToolTally:
+    """Incremental per-conversation tally of ``tool.finished`` events for the overview.
+
+    Grouping by ``tool_name`` has to parse every payload (18.9k events / 46 MB of JSON on the longest real
+    conversation: ~460 ms), and the overview is polled every few seconds while the panel is open. The
+    events are append-only (``tool.finished`` is not in ``TRANSIENT_SETTLED_EVENT_TYPES``), so the tally is
+    kept per ``(user_id, conversation_id)`` and validated on each call by ``count(*)`` and ``max(id)`` of the
+    conversation's ``tool.finished`` rows, answered from the covering ``(conversation_id, event_type, id)``
+    index in ~2 ms. New rows are folded in from ``id > cached max``; any other change (deleted rows, a
+    deleted conversation) recomputes from scratch. The owner filter is applied to every aggregate, exactly as
+    without the cache.
+    """
+
+    MAX_ENTRIES = 64
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], tuple[int, int, dict[object, list[int]]]] = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def groups(self, c: Connection, conversation_id: str, user_id: str) -> dict[object, list[int]]:
+        table = conversation_activity_events
+        same_type = (
+            table.c.conversation_id == conversation_id,
+            table.c.event_type == AgentActivityEventType.TOOL_FINISHED.value,
+        )
+        total, max_id = c.execute(select(func.count(), func.max(table.c.id)).where(*same_type)).one()
+        total = int(total or 0)
+        max_id = int(max_id or 0)
+        key = (user_id, conversation_id)
+        with self._lock:
+            cached = self._entries.get(key)
+        groups: dict[object, list[int]] | None = None
+        if cached is not None:
+            cached_total, cached_max, cached_groups = cached
+            if cached_total == total and cached_max == max_id:
+                groups = cached_groups
+            elif max_id > cached_max:
+                added = int(
+                    c.execute(select(func.count()).where(*same_type, table.c.id > cached_max)).scalar_one() or 0
+                )
+                if cached_total + added == total:
+                    groups = {name: list(values) for name, values in cached_groups.items()}
+                    for name, (n, failures, first_id) in _tool_finished_groups(
+                        c, conversation_id, user_id, after_id=cached_max,
+                    ).items():
+                        entry = groups.setdefault(name, [0, 0, first_id])
+                        entry[0] += n
+                        entry[1] += failures
+                        entry[2] = min(entry[2], first_id)
+        if groups is None:
+            groups = _tool_finished_groups(c, conversation_id, user_id)
+        with self._lock:
+            self._entries.pop(key, None)
+            self._entries[key] = (total, max_id, groups)
+            while len(self._entries) > self.MAX_ENTRIES:
+                self._entries.pop(next(iter(self._entries)))
+        return groups
+
+
+def _overview_activity_sqlite(
+    c: Connection, conversation_id: str, user_id: str, main_id: str, tally: _OverviewToolTally | None = None,
+) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+    """Tools, agent messages and failures of one conversation, aggregated inside SQLite.
+
+    The previous implementation pulled every ``tool.finished`` row of the conversation (tens of
+    thousands on a long one) into Python only to count them; the overview polls this every few seconds
+    while the tasks panel is open. Same results, same ordering, same owner filter (``owner_eq`` keeps the
+    ``user_id`` predicate without letting SQLite pick the per-user index).
+    """
+    table = conversation_activity_events
+    own = (table.c.conversation_id == conversation_id, owner_eq(table.c.user_id, user_id))
+    payload = table.c.payload
+
+    raw_groups = (
+        tally.groups(c, conversation_id, user_id)
+        if tally is not None
+        else _tool_finished_groups(c, conversation_id, user_id)
+    )
+    grouped = [
+        {"tool_name": name, "n": n, "failures": failures, "first_id": first_id}
+        for name, (n, failures, first_id) in raw_groups.items()
+    ]
+    first_ids = [int(row["first_id"]) for row in grouped]
+    first_rows: dict[int, Mapping[str, object]] = {}
+    if first_ids:
+        first_rows = {
+            int(row["id"]): row
+            for row in c.execute(
+                select(
+                    table.c.id,
+                    table.c.agent_id,
+                    func.json_extract(payload, "$.tool_kind").label("tool_kind"),
+                ).where(table.c.id.in_(first_ids))
+            ).mappings()
+        }
+    tools: dict[str, dict[str, object]] = {}
+    # The old loop created each entry at the first occurrence of the (blank-normalised) name.
+    for row in sorted(grouped, key=lambda item: int(item["first_id"])):
+        name = str(row["tool_name"] or "tool")
+        first = first_rows.get(int(row["first_id"]))
+        entry = tools.setdefault(
+            name,
+            {
+                "tool_name": name,
+                "kind": (first["tool_kind"] if first is not None else None) or "tool",
+                "count": 0,
+                "failures": 0,
+                "agent_id": first["agent_id"] if first is not None else None,
+            },
+        )
+        entry["count"] = int(entry["count"]) + int(row["n"])
+        entry["failures"] = int(entry["failures"]) + int(row["failures"] or 0)
+
+    sent_type = AgentActivityEventType.AGENT_MESSAGE_SENT.value
+    message_rows = c.execute(
+        select(
+            table.c.id,
+            table.c.event_id,
+            table.c.event_type,
+            table.c.agent_id,
+            table.c.created_at,
+            func.json_extract(payload, "$.from_agent_id").label("from_agent_id"),
+            func.json_extract(payload, "$.to_agent_id").label("to_agent_id"),
+            func.substr(func.json_extract(payload, "$.content"), 1, 400).label("content_preview"),
+        )
+        .where(*own, table.c.event_type.in_((sent_type, AgentActivityEventType.AGENT_MESSAGE_RECEIVED.value)))
+        # ``id + 0``: ordering by the bare id lets SQLite walk the ``(conversation_id, id)`` cursor index
+        # backwards and test every event of the conversation for its type (85k table lookups on a long
+        # one). Hiding the id from the ORDER BY keeps it on ``(conversation_id, event_type, id)``, which
+        # reads only the message rows and sorts those few.
+        .order_by((table.c.id + 0).desc())
+        .limit(_OVERVIEW_MESSAGE_LIMIT)
+    ).mappings().all()
+    messages: list[dict[str, object]] = []
+    for row in reversed(message_rows):
+        sent = row["event_type"] == sent_type
+        messages.append({
+            "event_id": row["event_id"],
+            "from_agent_id": main_id if sent else str(row["from_agent_id"] or row["agent_id"]),
+            "to_agent_id": str(row["to_agent_id"] or row["agent_id"]) if sent else main_id,
+            "preview": str(row["content_preview"] or "")[:400],
+            "occurred_at": row["created_at"].isoformat(),
+        })
+
+    error_code = func.json_extract(payload, "$.error_code")
+    error_rows = c.execute(
+        select(
+            table.c.id,
+            table.c.event_id,
+            table.c.summary,
+            table.c.created_at,
+            error_code.label("error_code"),
+        )
+        .where(
+            *own,
+            table.c.event_type == AgentActivityEventType.TURN_FAILED.value,
+            error_code.is_not(None),
+            # Python truthiness of the decoded JSON value: null, "", 0/false, [] and {} are not codes.
+            error_code.not_in(("", 0, "[]", "{}")),
+        )
+        .order_by(table.c.id.desc())
+        .limit(_OVERVIEW_MESSAGE_LIMIT)
+    ).mappings().all()
+    errors = [
+        {
+            "event_id": row["event_id"],
+            "code": str(row["error_code"]),
+            "summary": row["summary"],
+            "occurred_at": row["created_at"].isoformat(),
+        }
+        for row in reversed(error_rows)
+    ]
+    return list(tools.values()), messages, errors
+
+
 class PostgresChatStore:
     def __init__(
         self,
@@ -790,6 +1001,7 @@ class PostgresChatStore:
         self._claim_lock = threading.Lock()
         self._live_mode_turns: dict[str, bool] = {}
         self._effort_boost_turns: dict[str, bool] = {}
+        self._overview_tool_tally = _OverviewToolTally()
         _ensure_conversation_mode_columns(engine)
 
     def _bump_conversation_updated_at(self, conversation_id: str, ts: datetime) -> None:
@@ -3904,41 +4116,25 @@ class PostgresChatStore:
                     provider_model_catalog.c.output_per_million,
                 ).where(provider_model_catalog.c.user_id == user_id)
             ).mappings().all()
+            # The conversation row above already proved ownership and a conversation id belongs to exactly
+            # one owner, so the count needs no ``user_id`` predicate: by conversation alone it is answered
+            # from the covering ``(conversation_id, event_type, id)`` index in ~6 ms instead of ~260 ms of
+            # table lookups on an 85k-event conversation.
             total_activity_count = int(
                 c.execute(
                     select(func.count())
                     .select_from(conversation_activity_events)
-                    .where(
-                        conversation_activity_events.c.conversation_id == conversation_id,
-                        owner_eq(conversation_activity_events.c.user_id, user_id),
-                    )
+                    .where(conversation_activity_events.c.conversation_id == conversation_id)
                 ).scalar_one()
                 or 0
             )
+            main_id = f"agent:{conversation_id}:main"
             is_sqlite = c.dialect.name == "sqlite"
             if is_sqlite:
-                raw_activity = c.execute(
-                    select(
-                        conversation_activity_events.c.id,
-                        conversation_activity_events.c.user_id,
-                        conversation_activity_events.c.event_id,
-                        conversation_activity_events.c.event_type,
-                        conversation_activity_events.c.agent_id,
-                        conversation_activity_events.c.summary,
-                        conversation_activity_events.c.created_at,
-                        func.json_extract(conversation_activity_events.c.payload, "$.tool_name").label("tool_name"),
-                        func.json_extract(conversation_activity_events.c.payload, "$.tool_kind").label("tool_kind"),
-                        func.json_extract(conversation_activity_events.c.payload, "$.status").label("status"),
-                        func.json_extract(conversation_activity_events.c.payload, "$.from_agent_id").label("from_agent_id"),
-                        func.json_extract(conversation_activity_events.c.payload, "$.to_agent_id").label("to_agent_id"),
-                        func.substr(func.json_extract(conversation_activity_events.c.payload, "$.content"), 1, 400).label("content_preview"),
-                        func.json_extract(conversation_activity_events.c.payload, "$.error_code").label("error_code"),
-                    )
-                    .where(
-                        conversation_activity_events.c.conversation_id == conversation_id,
-                        conversation_activity_events.c.event_type.in_(overview_event_types),
-                    )
-                ).mappings().all()
+                sql_tools, sql_messages, sql_errors = _overview_activity_sqlite(
+                    c, conversation_id, user_id, main_id, self._overview_tool_tally,
+                )
+                raw_activity = []
             else:
                 raw_activity = c.execute(
                     select(
@@ -3968,7 +4164,6 @@ class PostgresChatStore:
             for r in catalog_rows
             if r.get("input_per_million") is not None or r.get("output_per_million") is not None
         }
-        main_id = f"agent:{conversation_id}:main"
         usage_by_agent = {
             str(row["agent_id"]): _token_usage(
                 row,
@@ -3992,27 +4187,9 @@ class PostgresChatStore:
         tools: dict[str, dict[str, object]] = {}
         messages: list[dict[str, object]] = []
         errors: list[dict[str, object]] = []
+        if is_sqlite:
+            tool_entries, messages, errors = sql_tools, sql_messages, sql_errors
         for row in activity:
-            if is_sqlite:
-                ev_type = row["event_type"]
-                if ev_type == AgentActivityEventType.TOOL_FINISHED.value:
-                    name = str(row["tool_name"] or "tool")
-                    entry = tools.setdefault(name, {"tool_name": name, "kind": row["tool_kind"] or "tool", "count": 0, "failures": 0, "agent_id": row["agent_id"]})
-                    entry["count"] = int(entry["count"]) + 1
-                    if row["status"] != "succeeded":
-                        entry["failures"] = int(entry["failures"]) + 1
-                elif ev_type in (AgentActivityEventType.AGENT_MESSAGE_SENT.value, AgentActivityEventType.AGENT_MESSAGE_RECEIVED.value):
-                    sent = ev_type == AgentActivityEventType.AGENT_MESSAGE_SENT.value
-                    messages.append({
-                        "event_id": row["event_id"],
-                        "from_agent_id": main_id if sent else str(row["from_agent_id"] or row["agent_id"]),
-                        "to_agent_id": str(row["to_agent_id"] or row["agent_id"]) if sent else main_id,
-                        "preview": str(row["content_preview"] or "")[:400],
-                        "occurred_at": row["created_at"].isoformat(),
-                    })
-                elif ev_type == AgentActivityEventType.TURN_FAILED.value and row["error_code"]:
-                    errors.append({"event_id": row["event_id"], "code": str(row["error_code"]), "summary": row["summary"], "occurred_at": row["created_at"].isoformat()})
-                continue
             raw_payload = row["payload"]
             payload = dict(raw_payload) if isinstance(raw_payload, Mapping) else {}
             if row["event_type"] == AgentActivityEventType.TOOL_FINISHED.value:
@@ -4032,8 +4209,10 @@ class PostgresChatStore:
                 })
             elif row["event_type"] == AgentActivityEventType.TURN_FAILED.value and payload.get("error_code"):
                 errors.append({"event_id": row["event_id"], "code": str(payload["error_code"]), "summary": row["summary"], "occurred_at": row["created_at"].isoformat()})
-        messages = messages[-200:]
-        errors = errors[-200:]
+        if not is_sqlite:
+            tool_entries = list(tools.values())
+        messages = messages[-_OVERVIEW_MESSAGE_LIMIT:]
+        errors = errors[-_OVERVIEW_MESSAGE_LIMIT:]
         started_raw = next((t["started_at"] for t in turns if t["started_at"]), None)
         finished_raw = turns[-1]["finished_at"] if turns and turns[-1]["finished_at"] else None
         started = _utc(started_raw) if started_raw is not None else None
@@ -4042,7 +4221,7 @@ class PostgresChatStore:
         return {
             "conversation_id": conversation_id, "title": conv["title"], "state": conv["state"],
             "provider": conv["provider"], "model_id": conv["model_id"],
-            "agents": agents, "tools": list(tools.values()), "messages": messages, "errors": errors,
+            "agents": agents, "tools": tool_entries, "messages": messages, "errors": errors,
             "turns": [{"turn_id": t["turn_id"], "state": t["state"], "created_at": t["created_at"].isoformat(), "started_at": t["started_at"].isoformat() if t["started_at"] else None, "finished_at": t["finished_at"].isoformat() if t["finished_at"] else None} for t in turns],
             "activity_count": total_activity_count,
             "duration_seconds": duration,

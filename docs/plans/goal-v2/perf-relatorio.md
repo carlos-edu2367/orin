@@ -143,6 +143,118 @@ Números (`scripts/bench_snapshot.py --skip-snapshots --files-root .`, repo do O
 | `frontend/src` | n/d | 4 a 6 ms |
 | mediana das consultas | 1560 ms | 4 a 6 ms |
 
-Testes novos: `tests/unit/code_mode/test_workspace_files.py` (10 testes, 1 pulado onde o Windows não cria symlink; o descarte de link
+Testes novos: `tests/unit/code_mode/test_workspace_files.py` (11 testes, 1 pulado onde o Windows não cria symlink; o descarte de link
 que sai da raiz também é coberto sem symlink real): regras do walk, git com não rastreados, rastreado apagado, ranking, ordem da
 consulta vazia, symlink fora da raiz, cache sem reler a árvore, atualização após TTL, limite do índice e das raízes em cache.
+
+## Etapa 6 — auditoria das rotas quentes
+
+Comando (sobe a app FastAPI real sobre uma **cópia** do banco, `VACUUM INTO` a partir de conexão `mode=ro`; o script recusa
+o banco vivo, porque a app escreve heartbeats e `ensure_*`):
+
+```
+.venv/Scripts/python.exe scripts/bench_routes.py --db C:/tmp/orin-perf/orin-copy.db            # melhor de 2 chamadas
+.venv/Scripts/python.exe scripts/bench_routes.py --db C:/tmp/orin-perf/orin-copy.db --repeat 1 # 1ª chamada (fria)
+ORIN_BENCH_SRC=<src exportado de afa8710c> ...                                                  # "antes" (código da etapa 5)
+```
+
+60 rotas: 43 da abertura do app e 17 de conversa aberta. As de conversa são medidas nas 4 mais recentes e nas 4 com mais
+eventos, 7 conversas distintas, incluindo a de 84.944 eventos. O "antes" é o código da etapa 5 no mesmo banco e no mesmo
+script. O antes e o depois foram medidos com a máquina livre. Numa rodada com o vitest em paralelo as rotas de disco passaram
+de 200 ms, e ela foi descartada.
+
+| Rota | Antes (pior caso; mediana) | Depois (pior caso; mediana) | Depois, 1ª chamada |
+|---|---|---|---|
+| `/conversations/{id}/overview` | **818 ms**; 67 ms | 53 ms; 25 ms | 399 ms; 66 ms |
+| `/providers/claude-cli/status` | **348 ms** | 7 ms | 586 ms |
+| `/providers/google-antigravity/status` | **225 ms** | 14 ms | 264 ms |
+| `/conversations/{id}?message_limit=50` (snapshot) | 145 ms; 112 ms | 159 ms; 101 ms | — |
+| `/conversations/{id}/turns?limit=20` | 155 ms; 107 ms | 166 ms; 109 ms | — |
+| `/conversations/{id}/file-history` | 148 ms; 100 ms | 151 ms; 119 ms (melhor de 3) | — |
+| `/conversations/{id}/directories` | 143 ms; 114 ms | 146 ms; 135 ms (melhor de 3) | — |
+| `/conversations/{id}/worktree` | 115 ms; 93 ms | 134 ms; 88 ms (melhor de 3) | — |
+| `/conversations/{id}/tasks` | 112 ms; 89 ms | 115 ms; 94 ms (melhor de 3) | — |
+| `/conversations/{id}/activities?limit=150` | ≤ 10 ms | ≤ 10 ms | — |
+| demais 50 rotas | ≤ 70 ms | ≤ 95 ms | — |
+
+Resultado: antes, 3 rotas passavam de 200 ms. Depois, nenhuma rota de conversa passa de 200 ms em chamada repetida. A
+única que ainda passa na primeira chamada é o `/overview` da conversa de 85 mil eventos. As rotas de status também passam
+na primeira chamada, mas porque esperam a CLI responder, sem nenhuma consulta ao banco.
+
+### O que foi corrigido
+
+1. **`/overview`** (`src/agentos/conversations/chat.py`, `_overview_activity_sqlite`, `_OverviewToolTally`):
+   - **Antes.** A rota lia para o Python todas as linhas `tool.finished`, `agent.message_*` e `turn.failed` da conversa,
+     extraindo campos do JSON, só para contar. Na conversa maior isso dava cerca de 20 mil linhas a cada 3–4 s de polling.
+   - **Agregação no SQLite.** O SQLite agora agrega ferramentas com `GROUP BY tool_name`. Para mensagens e erros, lê só as
+     últimas 200 linhas, com `ORDER BY id+0 DESC LIMIT 200`.
+     - O `+0` força o índice `(conversation_id, event_type, id)`. Sem ele, o SQLite caminharia pelo índice
+       `(conversation_id, id)` de trás para frente, testando o tipo de 85 mil linhas.
+     - O teste existente `test_overview_sql_uses_conv_type_id_composite_index` continua exigindo esse plano.
+   - **Contagem total.** Passou a ser feita só por conversa, pelo índice de cobertura: 6 a 13 ms, contra cerca de 260 ms. A
+     posse da conversa já é verificada na linha de `conversations`.
+   - **Tally incremental.**
+     - O agrupamento por ferramenta precisa abrir o payload. Na conversa maior são 18.887 eventos `tool.finished` e 46 MB de
+       JSON, cerca de 460 ms.
+     - Como esses eventos só crescem (`tool.finished` não está em `TRANSIENT_SETTLED_EVENT_TYPES`), o tally fica em memória
+       por `(user_id, conversation_id)`, no máximo 64 conversas.
+     - A cada chamada ele é validado por `count(*)` e `max(id)` pelo índice, em cerca de 2 ms. As linhas novas entram a
+       partir de `id > max` anterior. Qualquer outra mudança (linha apagada, conversa apagada) força recálculo completo.
+     - O filtro de dono (`owner_eq`) vale em toda agregação.
+   - **Resultado.** No polling, a conversa maior caiu de cerca de 700 ms para 24–37 ms. A primeira abertura do painel em cada
+     processo ainda paga o parse uma vez (cerca de 400 ms nessa conversa; mediana de 66 ms).
+2. **`/providers/{claude-cli,google-antigravity}/status`** (`src/agentos/api/gateway.py`):
+   - **Causa.** O custo não estava no banco. A cada render das telas de configuração ou onboarding, as rotas abriam
+     `claude auth status` e `agy --version`, cerca de 350 ms e 225 ms de criação de processo no Windows.
+   - **Versão.** A versão agora fica em cache pela identidade do binário (caminho, `mtime` e tamanho), então atualizar a CLI
+     invalida o cache. Falha de sondagem não entra no cache.
+   - **Autenticação.** Um resultado positivo de `claude auth status` vale por 15 s. Um resultado negativo nunca fica em cache,
+     então o `claude auth login` aparece na hora.
+   - **Primeira chamada.** Continua pagando o processo.
+3. **Frontend: abas em segundo plano.**
+   - **Auditoria.**
+     - Nenhum polling pausava com a aba oculta.
+     - O pior caso de uma aba oculta, com uma conversa rodando e os painéis de overview e tarefas abertos, era cerca de
+       120 requisições por minuto: overview 15, tarefas 60, menu lateral 40 e meta 6.
+     - Não há polling de snapshot.
+     - O SSE é uma conexão por `ChatPage` montado e é abortado quando a conversa muda, então não abre conexões demais.
+   - **Correção.** `frontend/src/lib/visibleInterval.ts` (`setVisibleInterval`) pula o tick enquanto
+     `document.visibilityState === 'hidden'`. Ao voltar a ficar visível, roda uma vez na hora, para não mostrar dado velho.
+     - Aplicado em `OverviewPanel.tsx`, `TasksPanel.tsx`, `WorkspaceNavigation.tsx`, `GoalBanner.tsx` e
+       `usePipelineRun.ts`.
+     - O fallback de polling do SSE global (`globalEventsClient.ts`) ganhou a mesma guarda.
+     - Uma aba oculta passa de cerca de 120 para 0 requisições por minuto de polling.
+
+### Testes da etapa 6
+
+- `tests/unit/conversations/test_overview_sqlite_aggregate.py` (2 testes):
+  - paridade exata com o laço Python antigo: nome vazio ou nulo vira `tool` com `kind` e `agent_id` da primeira ocorrência,
+    falhas, ordem e teto de 200 mensagens, e veracidade de `error_code` com `""`, `0`, `false`, `[]`, `{}` e `"0"`;
+  - **isolamento**: linhas de outro dono na mesma conversa não aparecem, e o outro dono recebe 404;
+  - tally incremental sem reagregar quando nada muda, e recálculo quando uma linha é apagada e outra inserida com a mesma
+    contagem.
+- `tests/unit/api/test_cli_status_cache.py` (3 testes): cache da versão por identidade do binário, invalidação ao trocar o
+  binário, falha não cacheada, autenticação positiva reutilizada e negativa sempre reconsultada.
+- `frontend/src/lib/__tests__/visibleInterval.test.ts` (4 testes).
+- Rodados juntos: `test_chat_store.py`, `test_overview_prune_and_paused.py`, `test_forensic_stability_2026_11_17.py`,
+  `test_activity_scan_scope.py` e os novos: 61 passaram. Status das CLIs, incluindo `test_antigravity_cli_status.py` e
+  `test_codex_cli_status.py`: 21 passaram. Frontend: `typecheck` OK, `eslint` sem erros nos arquivos tocados e vitest nas
+  pastas tocadas com 145 testes passando em 14 arquivos.
+
+### Rotas que ficaram entre 100 e 200 ms, e por quê
+
+Nenhuma delas depende do banco. O SQL de cada uma leva menos de 10 ms.
+
+| Rota | Onde vai o tempo |
+|---|---|
+| `/tasks` | Cerca de 75 ms em `shell_tasks`, que lê o fim de 50 logs de shell do disco e aplica a redação (`redact_text`) a cada um (cProfile). |
+| `/file-history`, `/directories`, `/worktree` | `resolve()`/`realpath` do workspace no disco. |
+| snapshot, `/turns` | Serialização das mensagens e dos turnos. |
+
+Não mexi nelas porque estão dentro do limite e o ganho seria pequeno diante do risco.
+
+`/v1/capabilities` responde 500 e `/v1/auth/me` responde 404 no ambiente do benchmark, sem `ORIN_HOME` real nem conta.
+Isso acontece também no código-base e não tem relação com esta frente.
+
+A retomada do SSE (`/events?after=`) não é medida por tempo de resposta, porque é um stream longo. As consultas dela por
+cursor usam a dica `owner_eq` desde a etapa 2.
