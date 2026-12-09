@@ -170,3 +170,25 @@ Testes rodados na rodada 2:
 - Frontend não foi tocado nesta rodada; typecheck, lint e vitest não foram rodados de novo.
 
 Commits da rodada 2: `f852bdc1` (código e testes) e `0ac84d16` (docs).
+
+## Red team, rodada 3 (correções)
+
+Testes do repo: `tests/unit/pipelines/test_goal_red_team_round3.py` (reproduções de `test_attack_r3.py`).
+
+**B1, Parar no turno da pessoa não parava o goal (D4).** `GoalController.on_cancel`: sem `keep_subagents`, o Parar sempre encerra o goal (`interrupted/turn_cancelled`), salvo quando todos os turnos cancelados são `compact`/`shell`/`pipeline` (lidos por `load_turn`; turno desconhecido conta como real). "Enviar agora" segue cedendo a vez. O teste da rodada 2 que esperava o goal seguir após Parar no turno da pessoa foi invertido, conforme a decisão do dono.
+- Prova: `test_send_now_then_stop_person_turn` e `test_plain_deferred_then_stop_person_turn` agora passam (run `interrupted`, nenhum turno vivo, hook do turno da pessoa `no_goal`). `test_cancel_compact_keeps_goal` continua passando (goal `running`, hook do compact `continued`).
+
+**B2, reserva do tique presa.** O token passou a ser `heal:<epoch>:<hex>:<turn_id anterior>` (`_claim_token`/`_parse_claim`, cabe em 255). A liberação vai para `_release_claim`: duas tentativas e, se falharem, o token fica em `_UNRELEASED_CLAIMS` e é liberado no início do tique seguinte. No `_heal_one`, uma reserva com mais de `CLAIM_TTL` (5 min) ou ilegível é tomada de volta por compare-and-set, restaurando o `turn_id` anterior, e o goal segue o caminho normal (retomada vencida → `retry_sent`; sem turno anterior → `recovered`). Reserva recente continua intocada.
+- Prova: reprodução A (`test_claim_release_failure_leaves_goal_orphan`) e B (`test_stale_claim_after_crash`) passam. Testes do repo: liberação que falha é refeita no tique seguinte e o goal ganha um turno; reserva `heal:deadbeef` de 10 h dá `recovered`; reserva vencida com retomada agendada dá `retry_sent` sem aviso de reinício; reserva de 1 min fica com o dono.
+
+**Não bloqueante 1.** `goal_errors._FATAL_TEXT`: a exceção do token expirado agora é `refreshing\b` (a mensagem OAuth real da Anthropic volta a ser fatal) e entraram `not_found_error[^\n]{0,80}\bmodel\b` e `issue with the selected model`. Os 11 transitórios da rodada 2 seguem transitórios, e um `not_found_error` de arquivo também.
+
+**Registrados, sem mudança (decisão do dono):** `_same_blocker` ainda iguala "repo foo"/"repo bar" e "banco de produção"/"banco de homologação" e separa "fazer push"/"fazer o push" (as 3 falhas restantes de `test_attack_r3.py`); filtro de evidência aceita "verified", "nada" etc.; `max_tokens` sem teto nem tipo estrito; turno da pessoa conta para o goal.
+
+Testes rodados na rodada 3:
+- `test_goal_red_team_round3.py` + `round2` + `round1` + `test_goal_tools.py`: 194 passed.
+- `C:/tmp/redteam-fase1/test_attack_r3.py`: 108 passed, 3 failed (só o não bloqueante 2, registrado). Ataques das rodadas 1 e 2: 133 passed. E2E `e2e_goal.py`: exit 0.
+- `tests/unit/pipelines tests/unit/workers tests/unit/api tests/unit/conversations tests/unit/agentic/tools/test_goal_tools.py tests/integration/api/test_profile_isolation.py`: **1807 passed, 2 skipped, 1 xfailed, 0 failed** (5 min 46 s).
+- Ruff baseline OK (1556 <= 1569). Frontend não foi tocado.
+
+Commit da rodada 3: `5e3e1dc8` (código, testes e PIPELINES.md).
