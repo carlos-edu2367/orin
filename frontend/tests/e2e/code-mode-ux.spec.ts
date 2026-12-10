@@ -1266,7 +1266,9 @@ test('Orin allows activating Sem restrições (full_autonomy) via pill, Shift+Ta
   const dialog = page.getByTestId('session-context-dialog')
   await expect(dialog).toBeVisible()
   // W7 (W6): the wording follows the instance; a local Orin reaches outside the session's folder in this mode.
-  await expect(dialog).toContainText('Executa ferramentas sem confirmação, inclusive fora da pasta da sessão')
+  // Fase 2 (1.1.2): the copy says plainly that nothing asks for a confirmation and what still applies.
+  await expect(dialog).toContainText('Nada pede confirmação')
+  await expect(dialog).toContainText('Alcança também fora da pasta da sessão.')
 })
 
 test('answering UserQuestionCard with trailing note whitespace does not render a duplicate user message pinned at the bottom', async ({

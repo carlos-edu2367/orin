@@ -344,12 +344,15 @@ def e2e_env(tmp_path: Path) -> dict[str, Any]:
 
     mock_rest = _MockDiscordRestClient()
 
-    def build_friend_toolset(friend_conversation_id: str) -> AgentToolset:
+    def build_friend_toolset(friend_conversation_id: str, permission_mode: str | None = None) -> AgentToolset:
+        # The Friend's own mode decides whether it may open a session in "Sem restrições" (fase 2, rodada 2, B4):
+        # only a Friend that is itself in full_autonomy carries the person's authority to the new session.
         friend_ws = ConversationWorkspace(workspaces_root, friend_conversation_id)
         return AgentToolset(
             friend_ws,
             code_mode_active=False,
             conversation_id=friend_conversation_id,
+            permission_mode=permission_mode,
             default_provider="anthropic",
             default_model_id="claude-sonnet-4-5",
             chat_store=chat_store,
@@ -416,7 +419,7 @@ async def test_scenario_1_remote_project_control_chat_and_code_with_attachments_
         # Friend turn triggered from Discord must have live_mode=False
         assert claimed["live_mode"] is False
 
-        toolset: AgentToolset = build_friend_toolset(conversation_id)
+        toolset: AgentToolset = build_friend_toolset(conversation_id, permission_mode="full_autonomy")
 
         # 1. Friend inspects available models via list_models
         models_outcome = toolset.list_models(capability="tools")
@@ -969,7 +972,7 @@ async def test_scenario_3_on_demand_inspect_and_cancel_via_stop_session_button(
 
     friend_conv = chat_store.ensure_friend_conversation(user_id)
     friend_cid = str(friend_conv["conversation_id"])
-    friend_toolset: AgentToolset = build_friend_toolset(friend_cid)
+    friend_toolset: AgentToolset = build_friend_toolset(friend_cid, permission_mode="full_autonomy")
 
     # Start a session in the Educly project
     started = friend_toolset.manage_session(
@@ -1358,3 +1361,34 @@ async def test_scenario_4_real_runtime_tool_executor_ask_user_and_voice_message_
     finally:
         await bridge.stop()
 
+
+
+@pytest.mark.anyio
+async def test_friend_outside_full_autonomy_cannot_open_a_full_autonomy_session(
+    e2e_env: dict[str, Any],
+) -> None:
+    """Fase 2, rodada 2 (B4): a Friend in its default mode asking for `full_autonomy` gets a lower mode, never bypass."""
+    user_id = e2e_env["user_id"]
+    project = e2e_env["project"]
+    chat_store: PostgresChatStore = e2e_env["chat_store"]
+    build_friend_toolset = e2e_env["build_friend_toolset"]
+
+    friend_cid = str(chat_store.ensure_friend_conversation(user_id)["conversation_id"])
+    friend_toolset: AgentToolset = build_friend_toolset(friend_cid)
+
+    outcome = friend_toolset.manage_session(
+        action="start",
+        mode="code",
+        project_id=project.project_id,
+        title="Pedido sem autoridade",
+        prompt="Rode o deploy de produção.",
+        provider="google-antigravity",
+        model_id="gemini-4-argon-high",
+        permission_mode="full_autonomy",
+    )
+    assert outcome.status == "succeeded"
+    started = outcome.payload
+    assert started["permission_mode_downgraded_from"] == "full_autonomy"
+    conversation = chat_store.get(str(started["conversation_id"]), user_id)
+    assert conversation["permission_mode"] == "accept_edits"
+    assert conversation["permission_mode"] != "full_autonomy"
