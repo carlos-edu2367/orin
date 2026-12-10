@@ -233,6 +233,9 @@ html[data-desktop="true"] .settings-shell__bar { padding-right: max(156px, calc(
   display: flex; align-items: center; gap: 8px;
   flex: 1 1 0%; min-width: 0; overflow: hidden; text-align: left;
 }
+.chat__title.canvas-header__center {
+  overflow: visible;
+}
 .chat__title h1,
 .chat__head h1,
 .canvas-header__center h1 {
@@ -1037,6 +1040,7 @@ kbd {
   backdrop-filter: blur(18px);
 }
 .canvas-header .picker-panel,
+.chat-header-center-pill .picker-panel,
 .home__bar .picker-panel,
 .chat__bar .picker-panel {
   top: calc(100% + 8px);
@@ -3366,7 +3370,7 @@ html[data-desktop="true"] .chat__bar {
 .canvas-header__center {
   flex: 1 1 auto;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .canvas-header__right {

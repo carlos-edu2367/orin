@@ -33,6 +33,9 @@ export function CodeModeCard({ group }: { group: ActivityGroup }) {
   const cancelled = group.state === 'cancelled' || latest.errorCode === 'TURN_CANCELLED'
   const index = terminal ? STAGES.length - 1 : Math.max(0, STAGES.findIndex(([id]) => id === stage))
   const providerFailure = stage === 'blocked' && PROVIDER_FAILURES.has(latest.errorCode ?? '')
+  const providerFailureMessage =
+    (typeof latest.payload?.message === 'string' ? latest.payload.message.trim() : '') ||
+    (latest.content ?? '').trim()
   const stateLabel = terminal ? (hasCaveats ? 'Concluído com pendências' : unverified ? 'Concluído · não verificado' : 'Concluído')
     : cancelled ? 'Cancelada'
     : stage === 'waiting_decision' || stage === 'waiting_approval'
@@ -63,7 +66,7 @@ export function CodeModeCard({ group }: { group: ActivityGroup }) {
     {terminal && hasCaveats && <CaveatsNotice summary={caveatsEvent?.summary} />}
     {terminal && !hasCaveats && unverified && <UnverifiedNotice />}
     {stage === 'waiting_decision' && <p className="code-mode-card__notice">O Orin precisa de uma decisão para seguir com segurança.</p>}
-    {providerFailure && <p className="code-mode-card__notice">Não foi possível alcançar o provedor depois de uma nova tentativa. Revise e reenvie a solicitação abaixo.</p>}
+    {providerFailure && <p className="code-mode-card__notice">{providerFailureMessage || 'Não foi possível alcançar o provedor depois de uma nova tentativa. Revise e reenvie a solicitação abaixo.'}</p>}
     {stage === 'blocked' && !providerFailure && <p className="code-mode-card__notice">A execução está bloqueada; consulte a atividade para ver a evidência.</p>}
   </article>
 }

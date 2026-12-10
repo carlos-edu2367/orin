@@ -21,6 +21,20 @@ PACKAGE_E_KEYS: tuple[SettingKey, ...] = (
         value_maximum=1_000_000,
     ),
     SettingKey(
+        path="context.ollamaNumCtx",
+        type="number",
+        default=None,
+        scope=Scope.USER_ONLY,
+        group="context",
+        label="Janela de contexto do Ollama (num_ctx)",
+        description=(
+            "Tokens de contexto alocados em VRAM pelo Ollama local (4.096 a 262.144). "
+            "Deixe vazio para usar o padrão automático (32.768, limitado à janela do modelo)."
+        ),
+        minimum=4_096,
+        maximum=262_144,
+    ),
+    SettingKey(
         path="claudeCli.longContextWithCredits",
         type="boolean",
         default=False,

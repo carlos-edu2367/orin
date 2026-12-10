@@ -39,17 +39,50 @@ DEFAULT_MAX_CONTEXT_TOKENS = 60_000
 MIN_MAX_CONTEXT_TOKENS = 4_000
 CONTEXT_WINDOW_RESERVE_TOKENS = 12_000
 OLLAMA_FALLBACK_NUM_CTX = 16_384
+OLLAMA_DEFAULT_MAX_NUM_CTX = 32_768
+OLLAMA_MIN_NUM_CTX = 4_096
+OLLAMA_MAX_NUM_CTX = 262_144
 
 
-def resolve_ollama_num_ctx(context_window: int | None) -> int:
-    """Resolve the KV-cache ``num_ctx`` Ollama should allocate for a model window."""
+def configured_ollama_num_ctx(settings: object | None = None) -> int | None:
+    """Read the user-configured ``context.ollamaNumCtx`` setting, or None for automatic sizing."""
+    try:
+        from agentos.settings.loader import load_effective_settings
+        from agentos.settings.registry import resolve
+
+        effective = settings if settings is not None else load_effective_settings(None, trusted=False)
+        raw = resolve(effective, "context.ollamaNumCtx").value  # type: ignore[arg-type]
+    except Exception:  # noqa: BLE001 - settings errors fall back to automatic sizing
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    value = int(raw)
+    if value < OLLAMA_MIN_NUM_CTX:
+        return None
+    return min(OLLAMA_MAX_NUM_CTX, value)
+
+
+def resolve_ollama_num_ctx(
+    context_window: int | None,
+    *,
+    configured_num_ctx: int | None = None,
+) -> int:
+    """Resolve the KV-cache ``num_ctx`` Ollama should allocate for a model window.
+
+    An explicit user setting (``context.ollamaNumCtx``) wins, clamped to the
+    valid range and (when known) to the model's catalog context window.
+    Otherwise automatic sizing caps local KV allocation at
+    ``OLLAMA_DEFAULT_MAX_NUM_CTX`` (32k) so consumer GPUs (e.g. 8 GB VRAM) do
+    not spill layers to CPU and time out on large-window models.
+    """
+    if configured_num_ctx is not None and configured_num_ctx > 0:
+        clamped = max(OLLAMA_MIN_NUM_CTX, min(OLLAMA_MAX_NUM_CTX, int(configured_num_ctx)))
+        if context_window is not None and context_window > 0:
+            return min(context_window, clamped)
+        return clamped
     if context_window is None or context_window <= 0:
         return OLLAMA_FALLBACK_NUM_CTX
-    capped = max(
-        MIN_MAX_CONTEXT_TOKENS,
-        min(DEFAULT_MAX_CONTEXT_TOKENS, context_window - CONTEXT_WINDOW_RESERVE_TOKENS),
-    )
-    return min(context_window, capped + CONTEXT_WINDOW_RESERVE_TOKENS)
+    return min(context_window, OLLAMA_DEFAULT_MAX_NUM_CTX)
 
 
 def resolve_provider_base_url(provider: str, credential: Mapping[str, object]) -> str:
@@ -299,9 +332,13 @@ __all__ = [
     "CONTEXT_WINDOW_RESERVE_TOKENS",
     "DEFAULT_MAX_CONTEXT_TOKENS",
     "MIN_MAX_CONTEXT_TOKENS",
+    "OLLAMA_DEFAULT_MAX_NUM_CTX",
     "OLLAMA_FALLBACK_NUM_CTX",
+    "OLLAMA_MAX_NUM_CTX",
+    "OLLAMA_MIN_NUM_CTX",
     "PROVIDER_BASE_URLS",
     "build_provider_transport",
+    "configured_ollama_num_ctx",
     "resolve_ollama_num_ctx",
     "resolve_provider_base_url",
 ]

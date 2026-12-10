@@ -6,6 +6,10 @@ import { bool, list, optStr, rec, str } from './parse'
 
 export const MIN_CONTEXT_OVERRIDE = 50_000
 export const MAX_CONTEXT_OVERRIDE = 1_000_000
+export const MIN_OLLAMA_NUM_CTX = 4_096
+export const MAX_OLLAMA_NUM_CTX = 262_144
+export const DEFAULT_OLLAMA_NUM_CTX = 32_768
+export const OLLAMA_NUM_CTX_PRESETS = [8_192, 16_384, 32_768, 65_536, 131_072] as const
 
 export type LearnedContextWindow = {
   tokens: number
@@ -113,6 +117,21 @@ export function forgetLearnedContextWindow(
       }
     },
   })
+}
+
+export function validateOllamaNumCtx(rawValue: string): { value: number | null; error: string | null } {
+  const cleaned = rawValue.trim().replace(/\./g, '').replace(/\s+/g, '')
+  if (!cleaned) {
+    return { value: null, error: null }
+  }
+  if (!/^\d+$/.test(cleaned)) {
+    return { value: null, error: 'Use apenas números inteiros entre 4.096 e 262.144 tokens.' }
+  }
+  const parsed = Number.parseInt(cleaned, 10)
+  if (!Number.isFinite(parsed) || parsed < MIN_OLLAMA_NUM_CTX || parsed > MAX_OLLAMA_NUM_CTX) {
+    return { value: null, error: 'A janela de contexto do Ollama deve ficar entre 4.096 e 262.144 tokens.' }
+  }
+  return { value: parsed, error: null }
 }
 
 export function validateContextOverride(rawValue: string): { value: number | null; error: string | null } {

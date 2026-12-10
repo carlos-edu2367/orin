@@ -21,6 +21,7 @@
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   box-shadow: inset 0 -1px 0 var(--orin-glass-border);
+  overflow: visible;
   z-index: 20;
 }
 
@@ -48,6 +49,7 @@
   min-width: 0;
   max-width: 100%;
   justify-self: center;
+  overflow: visible;
 }
 
 .canvas-header.canvas-header--glass .canvas-header__right {
@@ -227,6 +229,11 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   padding: 0;
+}
+
+.chat-header-center-pill .picker-panel {
+  top: calc(100% + 8px);
+  bottom: auto;
 }
 
 .chat-header-center-pill__pulse {

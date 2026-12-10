@@ -4,7 +4,9 @@ import {
   describeWindowSource,
   forgetLearnedContextWindow,
   getContextWindows,
+  OLLAMA_NUM_CTX_PRESETS,
   validateContextOverride,
+  validateOllamaNumCtx,
   type ContextWindowEntry,
 } from '../../api/contextWindows'
 import type {
@@ -75,8 +77,34 @@ export function ContextWindowPanel({
 
   const byPath = useMemo(() => new Map(items.map((item) => [item.path, item])), [items])
   const overridesItem = byPath.get('context.windowOverrides')
+  const ollamaNumCtxItem = byPath.get('context.ollamaNumCtx')
   const longCreditsItem = byPath.get('claudeCli.longContextWithCredits')
   const overridesMap = useMemo(() => readOverridesMap(overridesItem), [overridesItem])
+  const currentOllamaNumCtx =
+    typeof ollamaNumCtxItem?.value === 'number' && Number.isFinite(ollamaNumCtxItem.value)
+      ? Math.round(ollamaNumCtxItem.value)
+      : null
+  const [seenOllamaNumCtx, setSeenOllamaNumCtx] = useState<number | null>(currentOllamaNumCtx)
+  const [ollamaNumCtxDraft, setOllamaNumCtxDraft] = useState<string>(
+    currentOllamaNumCtx !== null ? String(currentOllamaNumCtx) : '',
+  )
+  const [ollamaNumCtxError, setOllamaNumCtxError] = useState<string | null>(null)
+  if (currentOllamaNumCtx !== seenOllamaNumCtx) {
+    setSeenOllamaNumCtx(currentOllamaNumCtx)
+    setOllamaNumCtxDraft(currentOllamaNumCtx !== null ? String(currentOllamaNumCtx) : '')
+  }
+
+  async function saveOllamaNumCtxValue(raw: string) {
+    if (!ollamaNumCtxItem || busy || ollamaNumCtxItem.locked) return
+    const { value, error } = validateOllamaNumCtx(raw)
+    if (error) {
+      setOllamaNumCtxError(error)
+      return
+    }
+    setOllamaNumCtxError(null)
+    await onSave({ 'context.ollamaNumCtx': value })
+    await loadWindows()
+  }
 
   const loadWindows = useCallback(
     async (signal?: AbortSignal) => {
@@ -179,6 +207,116 @@ export function ContextWindowPanel({
 
   return (
     <div className="context-window-panel" data-testid="context-window-panel">
+      {ollamaNumCtxItem && (
+        <div
+          className={`orch-settings__row${ollamaNumCtxItem.locked ? ' is-locked' : ''}`}
+          data-testid="context-setting-context.ollamaNumCtx"
+        >
+          <div className="orch-settings__row-head">
+            <div className="orch-settings__meta">
+              <label
+                className="orch-settings__label"
+                htmlFor="context-setting-ollama-num-ctx"
+              >
+                {ollamaNumCtxItem.label}
+              </label>
+              {ollamaNumCtxItem.description && (
+                <p className="orch-settings__description">{ollamaNumCtxItem.description}</p>
+              )}
+              <span className="orch-settings__path">{ollamaNumCtxItem.path}</span>
+            </div>
+            <div className="orch-settings__badges">
+              <span
+                className={
+                  ollamaNumCtxItem.layer === 'managed'
+                    ? 'code-settings__layer code-settings__layer--managed'
+                    : 'code-settings__layer'
+                }
+              >
+                {LAYER_LABELS[ollamaNumCtxItem.layer]}
+              </span>
+              {ollamaNumCtxItem.hasUserOverride && !ollamaNumCtxItem.locked && (
+                <button
+                  type="button"
+                  className="button button--quiet orch-settings__reset"
+                  disabled={busy}
+                  onClick={() => void saveOllamaNumCtxValue('')}
+                >
+                  Restaurar padrão
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div
+            className="ollama-flow__modes ollama-flow__context-presets"
+            role="group"
+            aria-label="Predefinições de contexto do Ollama"
+          >
+            <button
+              type="button"
+              className={currentOllamaNumCtx === null ? 'chip is-selected' : 'chip'}
+              disabled={busy || ollamaNumCtxItem.locked}
+              onClick={() => {
+                setOllamaNumCtxDraft('')
+                void saveOllamaNumCtxValue('')
+              }}
+            >
+              Auto (32k)
+            </button>
+            {OLLAMA_NUM_CTX_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={currentOllamaNumCtx === preset ? 'chip is-selected' : 'chip'}
+                disabled={busy || ollamaNumCtxItem.locked}
+                onClick={() => {
+                  setOllamaNumCtxDraft(String(preset))
+                  void saveOllamaNumCtxValue(String(preset))
+                }}
+              >
+                {`${Math.round(preset / 1024)}k`}
+              </button>
+            ))}
+          </div>
+
+          <form
+            className="context-window-panel__override-form"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void saveOllamaNumCtxValue(ollamaNumCtxDraft)
+            }}
+          >
+            <div className="orch-settings__control">
+              <input
+                id="context-setting-ollama-num-ctx"
+                type="text"
+                inputMode="numeric"
+                placeholder="Automático (32768)"
+                value={ollamaNumCtxDraft}
+                disabled={busy || ollamaNumCtxItem.locked}
+                onChange={(event) => {
+                  setOllamaNumCtxError(null)
+                  setOllamaNumCtxDraft(event.target.value)
+                }}
+              />
+              <button
+                type="submit"
+                className="button button--quiet"
+                disabled={busy || ollamaNumCtxItem.locked}
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+          {ollamaNumCtxError && (
+            <p className="context-window-panel__error" role="alert">
+              {ollamaNumCtxError}
+            </p>
+          )}
+        </div>
+      )}
+
       {longCreditsItem && (
         <div
           className={`orch-settings__row${longCreditsItem.locked ? ' is-locked' : ''}`}

@@ -1422,6 +1422,9 @@ export function parseConversationActivityEvent(value: unknown, cursor: string): 
   ) {
     event.summary = pauseMessage
   }
+  if (pauseMessage && (type === 'turn.failed' || type === 'TURN_FAILED') && !event.content) {
+    event.content = pauseMessage
+  }
   if (payload.in_turn === true) extraPayload.in_turn = true
   if (payload.waiting_subagents === true || payload.state === 'waiting_subagents') {
     extraPayload.waiting_subagents = true

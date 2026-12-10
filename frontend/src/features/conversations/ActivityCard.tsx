@@ -76,7 +76,9 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
   const title =
     payloadMessage && (!humanizedRawTitle || humanizedRawTitle === 'Aguardando reconciliação de efeito externo')
       ? payloadMessage
-      : humanizedRawTitle
+      : payloadMessage && humanizedRawTitle === 'Falhou' && (latestEvent?.type === 'turn.failed' || latestEvent?.type === 'TURN_FAILED')
+        ? `Falhou — ${payloadMessage}`
+        : humanizedRawTitle
   const resumableTurnId = latestEvent?.turnId
   const isResumablePause = Boolean(
     !isTool &&

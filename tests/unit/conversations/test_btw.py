@@ -787,7 +787,7 @@ def test_ollama_btw_budget_matches_num_ctx_and_resolve_transport_uses_worker_win
     transport_big = resolve_btw_transport(engine, user_id="user-a", snapshot=snap_big)
     try:
         assert isinstance(transport_big, HTTPProviderStreamTransport)
-        assert transport_big._num_ctx == 72_000
+        assert transport_big._num_ctx == 32_768
     finally:
         transport_big.close()
 

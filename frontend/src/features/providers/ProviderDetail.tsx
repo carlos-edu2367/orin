@@ -1,7 +1,8 @@
-import { useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useState, type CSSProperties, type FormEvent } from 'react'
 import type { ApiClient } from '../../api/client'
 import { readBrowserSessionBootstrap, type BrowserSessionBootstrap } from '../../api/browserSession'
 import { isAuthenticationError, isCsrfAuthorizationError } from '../../api/errors'
+import { getOrchestrationSettings, updateOrchestrationSettings } from '../../api/orchestrationSettings'
 import { setProviderKeyCooldownSeconds, type ModelOutputModality, type ProviderName } from '../../api/providers'
 import { SettingsDrawer } from '../settings/SettingsDrawer'
 import { AnthropicSetup } from './AnthropicSetup'
@@ -23,6 +24,48 @@ export function ProviderDetail({ provider, client, bootstrap, onClose }: { provi
   const keysState = useProviderKeysState(client, provider, session)
   const [cooldownSeconds, setCooldownSeconds] = useState(60)
   const [cooldownError, setCooldownError] = useState(false)
+  const [ollamaNumCtx, setOllamaNumCtx] = useState<number | null>(null)
+  const [ollamaNumCtxSaving, setOllamaNumCtxSaving] = useState(false)
+  const [ollamaNumCtxError, setOllamaNumCtxError] = useState<string | null>(null)
+  const [ollamaNumCtxSaved, setOllamaNumCtxSaved] = useState(false)
+
+  useEffect(() => {
+    if (provider !== 'ollama') return
+    let active = true
+    getOrchestrationSettings(client, { prefix: 'context.ollamaNumCtx' })
+      .then((report) => {
+        if (!active) return
+        const item = report.items.find((entry) => entry.path === 'context.ollamaNumCtx')
+        const val = item?.value
+        setOllamaNumCtx(typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : null)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [client, provider])
+
+  async function saveOllamaNumCtx(value: number | null) {
+    if (session.status === 'missing_csrf') return
+    setOllamaNumCtxSaving(true)
+    setOllamaNumCtxError(null)
+    setOllamaNumCtxSaved(false)
+    try {
+      const report = await updateOrchestrationSettings(
+        client,
+        { 'context.ollamaNumCtx': value },
+        { prefix: 'context.ollamaNumCtx' },
+      )
+      const item = report.items.find((entry) => entry.path === 'context.ollamaNumCtx')
+      const savedVal = item?.value
+      setOllamaNumCtx(typeof savedVal === 'number' && Number.isFinite(savedVal) ? Math.round(savedVal) : value)
+      setOllamaNumCtxSaved(true)
+    } catch {
+      setOllamaNumCtxError('Não foi possível salvar a janela de contexto do Ollama.')
+    } finally {
+      setOllamaNumCtxSaving(false)
+    }
+  }
   // Adopt the saved cooldown during render rather than from an effect: an
   // effect repaints the control once with the default before correcting it.
   const loadedCooldown = state.load.status === 'loaded' ? state.load.state.extra.key_cooldown_seconds : undefined
@@ -70,7 +113,7 @@ export function ProviderDetail({ provider, client, bootstrap, onClose }: { provi
   return <SettingsDrawer title={title} onClose={onClose}>
     <div className="provider-detail__identity"><span className="provider-card__mark" style={{ '--card-accent': brand.accent } as CSSProperties} aria-hidden="true" dangerouslySetInnerHTML={{ __html: brand.mark }} /><div><p className="eyebrow">PROVIDER / CONEXÃO</p><p className="provider-detail__state" role="status">{describeState(state.load)}</p></div></div>
     {provider === 'omniroute' && <OmniRouteSetup open={omniOpen} installed={state.installed} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} onOpen={() => setOmniOpen(true)} onInstall={() => void state.install()} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}
-    {provider === 'ollama' && <OllamaSetup mode={state.ollamaMode} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} onModeChange={(mode) => { state.setOllamaMode(mode); state.setBaseUrl(mode === 'cloud' ? 'https://ollama.com' : 'http://localhost:11434'); state.setApiKey('') }} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}
+    {provider === 'ollama' && <OllamaSetup mode={state.ollamaMode} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} numCtx={ollamaNumCtx} numCtxSaving={ollamaNumCtxSaving} numCtxError={ollamaNumCtxError} numCtxSaved={ollamaNumCtxSaved} onSaveNumCtx={saveOllamaNumCtx} onModeChange={(mode) => { state.setOllamaMode(mode); state.setBaseUrl(mode === 'cloud' ? 'https://ollama.com' : 'http://localhost:11434'); state.setApiKey('') }} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}
     {provider === 'opencode' && <OpenCodeSetup mode={state.opencodeMode} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} onModeChange={(mode) => { state.setOpencodeMode(mode); state.setBaseUrl(mode === 'cloud' ? 'https://opencode.ai/zen/v1' : 'http://127.0.0.1:18446'); state.setApiKey('') }} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}
     {provider === 'anthropic' && <AnthropicSetup mode={state.anthropicMode} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} onModeChange={(mode) => { state.setAnthropicMode(mode); state.setBaseUrl(mode === 'cloud' ? 'https://api.anthropic.com' : 'http://127.0.0.1:18447'); state.setApiKey('') }} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}
     {provider === 'nvidia' && <NvidiaSetup mode={state.nvidiaMode} enabled={state.enabled} apiKey={state.apiKey} baseUrl={state.baseUrl} action={state.action} canRevoke={state.canRevoke} bootstrap={session} connection={state.connection} testResult={state.nvidiaTestResult} onModeChange={(mode) => { state.setNvidiaMode(mode); state.setBaseUrl(mode === 'cloud' ? 'https://integrate.api.nvidia.com/v1' : 'http://localhost:8000/v1'); state.setApiKey('') }} onTest={() => void state.testConnection()} onSave={(event) => void onSaveCredential(event)} onRevoke={onRevoke} onApiKeyChange={state.setApiKey} onBaseUrlChange={state.setBaseUrl} onEnabledChange={state.setEnabled} />}

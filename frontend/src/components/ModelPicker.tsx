@@ -73,7 +73,14 @@ export function ModelPicker(props: ModelPickerProps) {
     if ((props.openSignal ?? 0) > lastOpenSignal && !props.disabled) { setQuery(''); setOpen('model') }
   }
   const containerRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const reduced = useReducedMotion()
+
+  useEffect(() => {
+    if (open === 'model') {
+      searchInputRef.current?.focus({ preventScroll: true })
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -250,10 +257,10 @@ export function ModelPicker(props: ModelPickerProps) {
               </div>
             )}
             <input
+              ref={searchInputRef}
               className="picker-search"
               type="search"
               value={query}
-              autoFocus
               placeholder="Filtrar modelos"
               aria-label="Filtrar modelos"
               onChange={(event) => setQuery(event.target.value)}

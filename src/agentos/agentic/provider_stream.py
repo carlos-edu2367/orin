@@ -37,6 +37,24 @@ def project_messages(messages: Iterable[Mapping[str, Any]], provider: str) -> li
 # value every current Anthropic model accepts; a model with a smaller ceiling
 # needs an explicit AgenticLimits.max_output_tokens.
 ANTHROPIC_REQUIRED_MAX_TOKENS = 8192
+DEFAULT_HTTP_TIMEOUT_SECONDS = 60.0
+# Local Ollama models can take >60s on cold load + large prompt prefill before
+# emitting the first NDJSON token; a 60s read timeout cuts off healthy local runs.
+OLLAMA_LOCAL_READ_TIMEOUT_SECONDS = 300.0
+
+
+def _default_client_timeout(provider: str, base_url: str) -> httpx.Timeout:
+    if str(provider or "").strip().lower() == "ollama":
+        from agentos.provider_catalog.ollama import is_ollama_cloud
+
+        if not is_ollama_cloud(base_url):
+            return httpx.Timeout(
+                connect=15.0,
+                read=OLLAMA_LOCAL_READ_TIMEOUT_SECONDS,
+                write=30.0,
+                pool=15.0,
+            )
+    return httpx.Timeout(DEFAULT_HTTP_TIMEOUT_SECONDS)
 
 
 class StreamKind(StrEnum):
@@ -674,7 +692,7 @@ class HTTPProviderStreamTransport:
         self._api_key = api_key
         self._num_ctx = num_ctx
         self._risk_acknowledged_at = risk_acknowledged_at
-        self._client = client or httpx.Client(timeout=60)
+        self._client = client or httpx.Client(timeout=_default_client_timeout(self.provider, self.base_url))
         self._owns_client = client is None
         self._closed = False
         self._active_response: httpx.Response | None = None
@@ -1242,7 +1260,9 @@ class HTTPProviderStreamTransport:
 
 __all__ = [
     "ANTHROPIC_REQUIRED_MAX_TOKENS",
+    "DEFAULT_HTTP_TIMEOUT_SECONDS",
     "HTTPProviderStreamTransport",
+    "OLLAMA_LOCAL_READ_TIMEOUT_SECONDS",
     "NormalizedStreamEvent",
     "NormalizedStreamItem",
     "ProviderKeyRejected",

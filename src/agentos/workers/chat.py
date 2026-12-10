@@ -139,9 +139,11 @@ from agentos.agentic.transport_factory import (
     CONTEXT_WINDOW_RESERVE_TOKENS,
     DEFAULT_MAX_CONTEXT_TOKENS,
     MIN_MAX_CONTEXT_TOKENS,
+    OLLAMA_DEFAULT_MAX_NUM_CTX as OLLAMA_DEFAULT_MAX_NUM_CTX,
     OLLAMA_FALLBACK_NUM_CTX,
     PROVIDER_BASE_URLS,
     build_provider_transport,
+    configured_ollama_num_ctx,
     resolve_ollama_num_ctx,
     resolve_provider_base_url,
 )
@@ -1700,8 +1702,18 @@ class ChatWorker:
         proportional = -(-context_window * 10 // 100)  # ceil without importing math
         return min(CONTEXT_WINDOW_RESERVE_CEILING, max(CONTEXT_WINDOW_RESERVE_TOKENS, proportional))
 
+    def _configured_ollama_num_ctx(self, turn: dict[str, object]) -> int | None:
+        try:
+            settings = self._load_turn_settings(turn)
+        except Exception:
+            settings = None
+        return configured_ollama_num_ctx(settings)
+
     def _context_limits_for(self, turn: dict[str, object]) -> tuple[int, int | None]:
         """(max_context_tokens, context_window_tokens) for the turn's model, as the main turn derives them."""
+        if str(turn.get("provider") or "").strip().lower() == "ollama":
+            num_ctx = self._num_ctx_for(turn)
+            return self._max_context_tokens_for(turn), num_ctx
         return self._max_context_tokens_for(turn), self._context_window_for(turn)
 
     def _max_context_tokens_for(self, turn: dict[str, object]) -> int:
@@ -1714,7 +1726,14 @@ class ChatWorker:
         re-run searches it had already run. A model with no catalogued window
         still falls back to the safe flat default rather than risking an
         oversized request.
+
+        For Ollama, the real active context window is ``num_ctx`` (the KV cache
+        allocated for this turn), so the trim budget aligns to ``num_ctx``
+        rather than the model's theoretical catalog ceiling.
         """
+        if str(turn.get("provider") or "").strip().lower() == "ollama":
+            num_ctx = self._num_ctx_for(turn)
+            return max(MIN_MAX_CONTEXT_TOKENS, num_ctx - self._context_reserve_for(num_ctx))
         context_window = self._context_window_for(turn)
         if context_window is None:
             return DEFAULT_MAX_CONTEXT_TOKENS
@@ -1723,14 +1742,18 @@ class ChatWorker:
     def _num_ctx_for(self, turn: dict[str, object]) -> int:
         """The KV cache Ollama should allocate for this turn.
 
-        Deliberately *not* derived from ``_max_context_tokens_for``. That
-        budget is a bound on tokens sent to a remote provider; this one is
-        real VRAM on the user's own machine, so it keeps the conservative
-        flat ceiling even for a model whose window is far larger. Asking a
-        262k local model for a 262k KV cache is what spills into system RAM
-        and drops inference by 20-50x.
+        Respects the user's ``context.ollamaNumCtx`` setting (or an explicit
+        per-model ``context.windowOverrides`` entry) when configured;
+        otherwise caps local KV allocation at ``OLLAMA_DEFAULT_MAX_NUM_CTX``
+        so consumer GPUs do not spill into system RAM and time out on
+        large-window models.
         """
-        return resolve_ollama_num_ctx(self._context_window_for(turn))
+        ew = self._effective_window_for(turn)
+        context_window = ew.tokens if ew is not None else None
+        configured = self._configured_ollama_num_ctx(turn)
+        if configured is None and ew is not None and ew.source == "override":
+            configured = ew.tokens
+        return resolve_ollama_num_ctx(context_window, configured_num_ctx=configured)
 
     def _provider_base_url(self, provider: str, *, user_id: str | None = None) -> str:
         try:

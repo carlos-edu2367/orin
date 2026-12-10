@@ -367,7 +367,7 @@ def test_num_ctx_never_exceeds_the_models_own_window() -> None:
     })
     turn = {**TURN, "provider": "ollama", "model_id": "qwen3:8b"}
 
-    assert worker._num_ctx_for(turn) == chat_module.DEFAULT_MAX_CONTEXT_TOKENS + chat_module.CONTEXT_WINDOW_RESERVE_TOKENS
+    assert worker._num_ctx_for(turn) == chat_module.OLLAMA_DEFAULT_MAX_NUM_CTX
     assert worker._num_ctx_for(turn) < 262_144
 
 
@@ -452,19 +452,16 @@ def test_a_small_window_keeps_the_flat_minimum_reserve() -> None:
 
 
 def test_num_ctx_does_not_follow_the_liberated_context_budget() -> None:
-    """The trim budget is someone else's tokens; num_ctx is the user's VRAM.
-
-    Liberating the first must never enlarge the second, or a large-window
-    local model spills its KV cache into system RAM.
-    """
+    """num_ctx stays capped to protect local VRAM, and Ollama's trim budget aligns to it."""
     worker = _ollama_worker({
         "user_id": "user-1", "provider": "ollama", "model_id": "qwen3:8b",
         "display_name": "qwen3:8b", "context_window": 262_144,
     })
     turn = {**TURN, "provider": "ollama", "model_id": "qwen3:8b"}
 
-    assert worker._num_ctx_for(turn) < worker._max_context_tokens_for(turn)
-    assert worker._num_ctx_for(turn) <= chat_module.DEFAULT_MAX_CONTEXT_TOKENS + chat_module.CONTEXT_WINDOW_RESERVE_TOKENS
+    assert worker._num_ctx_for(turn) == chat_module.OLLAMA_DEFAULT_MAX_NUM_CTX
+    assert worker._max_context_tokens_for(turn) <= worker._num_ctx_for(turn)
+    assert worker._context_limits_for(turn) == (worker._max_context_tokens_for(turn), worker._num_ctx_for(turn))
 
 
 def test_chat_worker_handles_application_conflict_error_when_cancelled_concurrently() -> None:

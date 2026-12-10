@@ -10,6 +10,10 @@ from fastapi import FastAPI, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from agentos.agentic.transport_factory import (
+    configured_ollama_num_ctx,
+    resolve_ollama_num_ctx,
+)
 from agentos.provider_catalog.models import ProviderCatalogContext
 from agentos.providers.claude_cli.catalog import (
     _SUBSCRIPTION_MODELS,
@@ -227,6 +231,14 @@ def register_context_window_routes(
             visible_overrides = {**overrides, **managed_overrides}
             models = _collect_models(services, principal.user_id, obs_by_key, visible_overrides)
 
+            ollama_num_ctx: int | None = None
+            try:
+                ollama_num_ctx = configured_ollama_num_ctx(
+                    load_effective_settings(root_path, trusted=trusted)
+                )
+            except Exception:  # noqa: BLE001
+                ollama_num_ctx = None
+
             results: list[dict[str, Any]] = []
             for item in models:
                 prov = item["provider"]
@@ -269,6 +281,24 @@ def register_context_window_routes(
                         managed_overrides=managed_overrides,
                     )
                 )
+                effective_tokens = ew.tokens
+                effective_source = ew.source
+                effective_detail = ew.detail
+                if prov.lower() == "ollama":
+                    ollama_configured = (
+                        ollama_num_ctx
+                        if ollama_num_ctx is not None
+                        else (ew.tokens if ew.source == "override" else None)
+                    )
+                    effective_tokens = resolve_ollama_num_ctx(
+                        catalog_tokens if catalog_tokens is not None else ew.tokens,
+                        configured_num_ctx=ollama_configured,
+                    )
+                    if ollama_num_ctx is not None:
+                        effective_source = "override"
+                        effective_detail = f"{effective_tokens:,}".replace(",", ".") + " tokens, num_ctx do Ollama"
+                    elif ew.source != "override":
+                        effective_detail = f"{effective_tokens:,}".replace(",", ".") + " tokens, padrão local do Ollama (num_ctx)"
                 results.append(
                     {
                         "provider": prov,
@@ -277,9 +307,9 @@ def register_context_window_routes(
                         "catalog_tokens": catalog_tokens,
                         "learned": obs.to_public_dict() if obs is not None else None,
                         "override_tokens": override_tokens,
-                        "effective_tokens": ew.tokens,
-                        "effective_source": ew.source,
-                        "effective_detail": ew.detail,
+                        "effective_tokens": effective_tokens,
+                        "effective_source": effective_source,
+                        "effective_detail": effective_detail,
                     }
                 )
             return {"windows": results}

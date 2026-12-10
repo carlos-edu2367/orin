@@ -12,6 +12,7 @@ import hashlib
 from functools import lru_cache
 import inspect
 import json
+import logging
 import os
 import re
 import threading
@@ -22,6 +23,7 @@ from agentos.providers.models import ProviderError, ProviderErrorCategory, Retry
 
 from .action_loop import ActionLoop, MalformedToolCall
 from .events import AgentActivityEventType
+from .provider_errors import describe_provider_failure, is_tools_unsupported_error
 from .provider_stream import ANTHROPIC_REQUIRED_MAX_TOKENS, NormalizedStreamItem, StreamKind
 from .speak_stream import SpeakParseResult, SpeakStreamParser
 from .text_sanitize import new_assistant_text_stream
@@ -305,6 +307,7 @@ class AgenticRunResult:
     caveats: tuple[dict[str, object], ...] = ()
 
 
+_LOGGER = logging.getLogger("agentos.agentic.runtime")
 _EXIT_CODE_RE = re.compile(r"\bcode=(-?\d+)\b")
 
 
@@ -474,6 +477,7 @@ class AgenticTurnRuntime:
         context_reporting: bool = False,
         hook_engine=None,
         phase_controller: PhaseController | None = None,
+        model_calls_tools: bool = True,
         learning_sink: Callable[[tuple[LearnedMemory, ...]], None] | None = None,
         lifecycle: LifecycleBus | None = None,
         prompt_block_reason: str | None = None,
@@ -605,6 +609,7 @@ class AgenticTurnRuntime:
         self._rejected_contracts = 0
         self.phases = phase_controller
         self.phase_controller = phase_controller
+        self.model_calls_tools = bool(model_calls_tools)
         self._phase_transition_note: str | None = None
         self._first_request_text = ""
         self._failed_signatures: dict[str, str] = {}
@@ -1364,6 +1369,31 @@ class AgenticTurnRuntime:
                 events = self.provider.stream(request)
             except Exception as exc:
                 self._report_quota_error(turn, exc)
+                failure_detail = describe_provider_failure(
+                    exc,
+                    provider=str(turn.get("provider") or ""),
+                    model=str(turn.get("model_id") or ""),
+                )
+                _LOGGER.warning(
+                    "provider_stream_start_failed turn_id=%s provider=%s model=%s exc_type=%s status=%s detail=%s",
+                    turn_id,
+                    turn.get("provider"),
+                    turn.get("model_id"),
+                    type(exc).__name__,
+                    status_code_of(exc),
+                    failure_detail,
+                )
+                if (
+                    self.model_calls_tools
+                    and bool(request.get("tools"))
+                    and is_tools_unsupported_error(exc)
+                    and self.clock() < deadline
+                ):
+                    self._effect_finished(
+                        turn, provider_effect_id, state="NOT_APPLIED", error_code="PROVIDER_TOOLS_UNSUPPORTED"
+                    )
+                    self.model_calls_tools = False
+                    continue
                 self._effect_finished(
                     turn, provider_effect_id, state="NOT_APPLIED", error_code="PROVIDER_STREAM_NOT_STARTED"
                 )
@@ -1380,7 +1410,7 @@ class AgenticTurnRuntime:
                     continue
                 if recovery == "cancel":
                     return self._cancel(turn, iteration, action_count)
-                return self._fail(turn, "PROVIDER_STREAM_FAILED", iteration, action_count)
+                return self._fail(turn, "PROVIDER_STREAM_FAILED", iteration, action_count, detail=failure_detail)
             text_parts: list[str] = []
             thinking_parts: list[str] = []
             thinking_signature: str | None = None
@@ -1399,6 +1429,7 @@ class AgenticTurnRuntime:
             retryable_error = False
             rate_limited = False
             context_overflow_error = False
+            last_stream_error: str | None = None
             call_cost_reported = False
             live_fallback_enabled = bool(turn.get("live_mode")) or (
                 is_live_or_friend and turn.get("live_mode") is not False
@@ -1598,6 +1629,11 @@ class AgenticTurnRuntime:
                         rate_limited = True
                     elif event.kind is StreamKind.ERROR and event.error:
                         err_desc = f"{getattr(event.error, 'code', '')} {getattr(event.error, 'message', '')}"
+                        last_stream_error = describe_provider_failure(
+                            event.error,
+                            provider=str(turn.get("provider") or ""),
+                            model=str(turn.get("model_id") or ""),
+                        )
                         if self._is_context_length_error(err_desc):
                             context_overflow_error = True
                         retryable_error = event.error.retryability.value == "SAFE"
@@ -1625,6 +1661,36 @@ class AgenticTurnRuntime:
                         last_emitted_text_ended_with_newline = fin_tail.endswith("\n")
             except Exception as exc:
                 self._report_quota_error(turn, exc)
+                failure_detail = describe_provider_failure(
+                    exc,
+                    provider=str(turn.get("provider") or ""),
+                    model=str(turn.get("model_id") or ""),
+                )
+                _LOGGER.warning(
+                    "provider_stream_failed turn_id=%s provider=%s model=%s yielded=%s exc_type=%s status=%s detail=%s",
+                    turn_id,
+                    turn.get("provider"),
+                    turn.get("model_id"),
+                    provider_yielded,
+                    type(exc).__name__,
+                    status_code_of(exc),
+                    failure_detail,
+                )
+                if (
+                    self.model_calls_tools
+                    and bool(request.get("tools"))
+                    and not provider_yielded
+                    and is_tools_unsupported_error(exc)
+                    and self.clock() < deadline
+                ):
+                    self._effect_finished(
+                        turn,
+                        provider_effect_id,
+                        state="NOT_APPLIED",
+                        error_code="PROVIDER_TOOLS_UNSUPPORTED",
+                    )
+                    self.model_calls_tools = False
+                    continue
                 if not reactive_compacted and not text_parts and not calls and self._is_context_length_error(exc) and self.clock() < deadline:
                     self._effect_finished(
                         turn, provider_effect_id,
@@ -1740,7 +1806,7 @@ class AgenticTurnRuntime:
                     continue
                 if recovery == "cancel":
                     return self._cancel(turn, iteration, action_count)
-                return self._fail(turn, "PROVIDER_STREAM_FAILED", iteration, action_count)
+                return self._fail(turn, "PROVIDER_STREAM_FAILED", iteration, action_count, detail=failure_detail)
             # One provider call is over; fold its usage into the turn total
             # before the next call starts reporting its own.
             self.counters.settle_provider_call()
@@ -1796,7 +1862,7 @@ class AgenticTurnRuntime:
                     continue
                 if recovery == "cancel":
                     return self._cancel(turn, iteration, action_count)
-                return self._fail(turn, "PROVIDER_RETRY_EXHAUSTED", iteration, action_count)
+                return self._fail(turn, "PROVIDER_RETRY_EXHAUSTED", iteration, action_count, detail=last_stream_error)
             if self._recover_from_output_limit(turn, provider_effect_id, finish, text_parts, calls, messages, request, final_iteration):
                 continuing_text = not calls
                 self._life(turn, "running")
@@ -2127,6 +2193,8 @@ class AgenticTurnRuntime:
         return provider
 
     def _tool_schemas(self, turn: Mapping[str, object], *, allow_deferral: bool = True) -> list[dict[str, object]]:
+        if not self.model_calls_tools:
+            return []
         if self.toolset is None:
             return self.actions.tool_schemas(turn)
         sync_restrictions = getattr(self.toolset, "set_tool_restrictions", None)
@@ -4729,10 +4797,15 @@ class AgenticTurnRuntime:
         actions: int,
         *,
         message: str | None = None,
+        detail: str | None = None,
     ) -> AgenticRunResult:
         self._close_turn_browser_handoffs(turn, new_status="interrupted")
         self._emit(HookEvent.STOP_FAILURE, error_code=code)
-        self._life(turn, "failed", code=code)
+        failure_info = detail or message
+        if failure_info:
+            self._life(turn, "failed", code=code, message=failure_info)
+        else:
+            self._life(turn, "failed", code=code)
         if message:
             append_fn = getattr(self.store, "append_delta", None)
             if callable(append_fn):
@@ -4742,7 +4815,7 @@ class AgenticTurnRuntime:
                     pass
         self.store.finish(turn, failed=True, code=code)
         self._settle_quality(turn, "failed", code)
-        return AgenticRunResult("failed", iteration, actions, code, message=message)
+        return AgenticRunResult("failed", iteration, actions, code, message=failure_info)
 
     def _cancel(self, turn: dict[str, object], iteration: int, actions: int) -> AgenticRunResult:
         self._close_turn_browser_handoffs(turn, new_status="cancelled")

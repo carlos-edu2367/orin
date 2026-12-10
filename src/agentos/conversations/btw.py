@@ -41,6 +41,7 @@ from agentos.agentic.transcript import (
 )
 from agentos.agentic.transport_factory import (
     build_provider_transport,
+    configured_ollama_num_ctx,
     resolve_ollama_num_ctx,
 )
 from agentos.conversations.chat import BLOCKED_BY_HOOK_STATUS, COMMAND_STATUS
@@ -158,7 +159,10 @@ def _compute_budget_chars(
             max(BTW_MIN_CONTEXT_CHARS, int(context_window * 0.55) * 4),
         )
     if provider == "ollama":
-        effective_num_ctx = resolve_ollama_num_ctx(context_window)
+        effective_num_ctx = resolve_ollama_num_ctx(
+            context_window,
+            configured_num_ctx=configured_ollama_num_ctx(),
+        )
         question_tokens = max(64, (question_chars + 2) // 3)
         prompt_token_budget = max(
             1_000,
@@ -1141,7 +1145,10 @@ def resolve_btw_transport(
 ) -> object:
     """Resolve the streaming transport for a `/btw` snapshot."""
     num_ctx = (
-        resolve_ollama_num_ctx(snapshot.context_window)
+        resolve_ollama_num_ctx(
+            snapshot.context_window,
+            configured_num_ctx=configured_ollama_num_ctx(),
+        )
         if snapshot.provider == "ollama"
         else None
     )

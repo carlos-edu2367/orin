@@ -278,5 +278,5 @@ def test_btw_route_real_transport_resolution_for_ollama_end_to_end(world, monkey
     assert thinking_ev["delta"] == "verificando versao"
     done_ev = next(data for name, data in events if name == "done")
     assert done_ev["text"] == "PostgreSQL 16."
-    assert captured_payload["options"]["num_ctx"] == 72_000
+    assert captured_payload["options"]["num_ctx"] == 32_768
     assert "tools" not in captured_payload

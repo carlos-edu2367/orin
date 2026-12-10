@@ -2732,7 +2732,12 @@ class TurnSession:
                         )
                     except Exception:
                         pass
-                self._record(AgentActivityEventType.TURN_FAILED, "Falhou", {**base, "error_code": payload.get("code")}, agent_id=actor)
+                fail_payload: dict[str, object] = {**base, "error_code": payload.get("code")}
+                fail_message = str(payload.get("message") or "").strip()
+                if fail_message:
+                    fail_payload["message"] = fail_message[:300]
+                    fail_payload["content"] = fail_message[:300]
+                self._record(AgentActivityEventType.TURN_FAILED, "Falhou", fail_payload, agent_id=actor)
             return
         if state == "cancelled":
             if not is_subagent:
@@ -9357,6 +9362,7 @@ class TurnSession:
             prompt_block_reason=turn_start["blocked"],
             config_block_reason=turn_start["config_blocked"],
             phase_controller=phase_controller,
+            model_calls_tools=self.model_calls_tools,
             learning_sink=learning_sink_for(
                 self.memory, self._record,
                 str(self.turn["project_id"]) if self.turn.get("project_id") else None,
