@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../../api/client'
 import { GoalBanner } from '../GoalBanner'
 
@@ -43,6 +43,8 @@ function harness(initial: Record<string, unknown> | null, after: Record<string, 
 }
 
 describe('GoalBanner', () => {
+  beforeEach(() => window.localStorage.clear())
+
   it('shows the objective, the tokens used and left, and no evaluator block', async () => {
     const { client } = harness(goal())
     render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
@@ -166,12 +168,14 @@ describe('GoalBanner', () => {
   }
 
   it('when the agent proved it is done, shows "Objetivo cumprido" with each requirement and its evidence', async () => {
+    const user = userEvent.setup()
     const { client } = harness(goal({ state: 'succeeded', stop_reason: 'done', last_update: completed }))
     render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
     const banner = await screen.findByTestId('goal-banner')
     expect(banner).toHaveAttribute('data-state', 'succeeded')
     expect(banner).toHaveTextContent('Objetivo cumprido')
     expect(banner).not.toHaveTextContent(/avaliador/i)
+    await user.click(screen.getByRole('button', { name: 'Ver detalhes' }))
     expect(screen.getByTestId('goal-update')).toHaveTextContent('Todos os testes passam')
     const items = within(screen.getByTestId('goal-checklist')).getAllByRole('listitem')
     expect(items).toHaveLength(2)
@@ -211,12 +215,51 @@ describe('GoalBanner', () => {
     expect(screen.getByRole('button', { name: 'Retomar' })).toBeDisabled()
   })
 
-  it('disappears when the person dismisses a finished objective', async () => {
+  it('disappears when the person dismisses a finished objective, and stays gone after a reload', async () => {
     const user = userEvent.setup()
-    const { client } = harness(goal({ state: 'succeeded', stop_reason: 'done' }))
-    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    const { client, fetchImpl } = harness(goal({ state: 'succeeded', stop_reason: 'done' }))
+    const { unmount } = render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
     await user.click(await screen.findByRole('button', { name: 'Dispensar' }))
     expect(screen.queryByTestId('goal-banner')).not.toBeInTheDocument()
+    unmount()
+
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="b" />)
+    await waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2))
+    expect(screen.queryByTestId('goal-banner')).not.toBeInTheDocument()
+  })
+
+  it('a new objective in the same conversation shows up even after the previous one was dismissed', async () => {
+    window.localStorage.setItem('orin.goalBanner.dismissed.conv-1', 'run-old')
+    const { client } = harness(goal({ state: 'succeeded', stop_reason: 'done' }))
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    expect(await screen.findByTestId('goal-banner')).toBeInTheDocument()
+  })
+
+  it('a finished objective starts folded: one line and its actions, with the long checklist behind "Ver detalhes"', async () => {
+    const user = userEvent.setup()
+    const { client } = harness(goal({ state: 'succeeded', stop_reason: 'done', last_update: completed }))
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    const banner = await screen.findByTestId('goal-banner')
+    expect(banner).toHaveAttribute('data-open', 'false')
+    expect(screen.queryByTestId('goal-checklist')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Dispensar' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Continuar mesmo assim' })).toBeEnabled()
+    const toggle = screen.getByRole('button', { name: 'Ver detalhes' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    await user.click(toggle)
+    expect(screen.getByTestId('goal-checklist')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Recolher' }))
+    expect(screen.queryByTestId('goal-checklist')).not.toBeInTheDocument()
+  })
+
+  it('a running objective starts open and can be folded', async () => {
+    const user = userEvent.setup()
+    const { client } = harness(goal())
+    render(<GoalBanner client={client} conversationId="conv-1" refreshKey="a" />)
+    expect(await screen.findByTestId('goal-banner')).toHaveAttribute('data-open', 'true')
+    await user.click(screen.getByRole('button', { name: 'Recolher' }))
+    expect(screen.queryByTestId('goal-tokens')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Limpar' })).toBeEnabled()
   })
 
   it('renders nothing when there is no objective, and reads again when the refresh key changes', async () => {

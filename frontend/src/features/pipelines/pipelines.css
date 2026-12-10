@@ -376,7 +376,6 @@
 
 /* ------------------------------------------------------------------------------------------ goal banner */
 .goal-banner {
-  display: grid;
   gap: 8px;
   min-width: 0;
   margin: 0 0 8px;
@@ -386,7 +385,42 @@
   background: color-mix(in srgb, var(--orin-accent, #b4a4ef) 7%, var(--pl-surface));
   color: var(--pl-text);
   font-size: 12.5px;
+  /* A long UpdateGoal checklist must never push the conversation and the composer off screen: the card has a
+     ceiling, the head and the actions stay put, and only the body scrolls. */
+  display: flex;
+  flex-direction: column;
+  max-height: min(38vh, 340px);
 }
+
+.goal-banner > * { flex: 0 0 auto; }
+
+.goal-banner > .goal-banner__body {
+  flex: 0 1 auto;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+
+.goal-banner__toggle {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--pl-line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pl-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.goal-banner__toggle:hover { color: var(--pl-text); border-color: var(--pl-line-strong); }
+.goal-banner__toggle:focus-visible { outline: 2px solid var(--pl-accent); outline-offset: 1px; }
 
 .goal-banner[data-state='succeeded'] { border-color: color-mix(in srgb, var(--pl-ok) 45%, var(--pl-line-strong)); background: color-mix(in srgb, var(--pl-ok) 6%, var(--pl-surface)); }
 .goal-banner[data-state='budget_exceeded'],
@@ -395,7 +429,7 @@
 
 .goal-banner__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   min-width: 0;
 }
