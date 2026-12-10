@@ -199,6 +199,11 @@ def build_bwrap_argv(
             ]
         )
 
+    # ``prlimit`` always runs inside the sandbox, after ``bwrap --unshare-user``. RLIMIT_NPROC counts every task of the
+    # real uid in the user namespace where it is checked: placed before ``bwrap`` it is checked against all of the host
+    # user's processes and threads, so a host user that already runs more than ``tasks_max`` tasks (the Orin backend
+    # itself, a busy test run) makes ``bwrap`` fail with "Creating new namespace failed: Resource temporarily
+    # unavailable". Inside the new user namespace it limits only the sandbox's own tasks.
     prlimit_prefix: list[str] = []
     if prlimit:
         prlimit_prefix.extend(
@@ -295,7 +300,7 @@ def build_bwrap_argv(
     if use_pasta_outer:
         # Install unreachable routes in pasta's netns (which has CAP_NET_ADMIN) BEFORE exec'ing
         # bwrap --unshare-user, so the nested sandboxed process cannot remove those routes.
-        inner_bwrap = [*prlimit_prefix, *bwrap_cmd, *inner_argv]
+        inner_bwrap = [*bwrap_cmd, *prlimit_prefix, *inner_argv]
         guarded = build_netns_egress_guard_prefix(
             inner_bwrap,
             network_backend=NetworkBackend.PASTA,
@@ -312,7 +317,7 @@ def build_bwrap_argv(
         # sandboxed process never holds CAP_NET_ADMIN).
         return [*systemd_prefix, *bwrap_cmd, *prlimit_prefix, *inner_argv]
 
-    return [*systemd_prefix, *prlimit_prefix, *bwrap_cmd, *inner_argv]
+    return [*systemd_prefix, *bwrap_cmd, *prlimit_prefix, *inner_argv]
 
 
 class BwrapSandboxBackend:

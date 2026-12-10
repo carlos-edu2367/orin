@@ -454,7 +454,9 @@ def test_manager_prepare_spawn_and_mode_resolution(tmp_path: Path) -> None:
         cwd_host=runner.layout.workspaces,
         allow_network=False,
     )
-    assert prepared_offline.argv[0] == "/usr/bin/prlimit"
+    # prlimit runs inside the sandbox (after bwrap's "--"), never in front of bwrap.
+    assert prepared_offline.argv[0] == "/usr/bin/bwrap"
+    assert prepared_offline.argv.index("/usr/bin/prlimit") > prepared_offline.argv.index("--")
     assert "--unshare-net" in prepared_offline.argv
     assert prepared_offline.argv[-2:] == ["echo", "hello"]
 
@@ -1108,3 +1110,38 @@ def test_pasta_flag_feature_detection_handles_ubuntu_2404_and_newer_passt(
     assert pasta_supports_flag("/fake/newer/pasta", "--no-map-guest-addr") is True
     pasta_supports_flag.cache_clear()
 
+
+
+@pytest.mark.parametrize(
+    ("backend", "allow_network"),
+    [
+        (NetworkBackend.PASTA, False),
+        (NetworkBackend.PASTA, True),
+        (NetworkBackend.SLIRP4NETNS, True),
+        (NetworkBackend.UNSHARE_PROXY, True),
+    ],
+)
+def test_prlimit_always_runs_inside_the_sandbox_after_bwrap(
+    tmp_path: Path, backend: NetworkBackend, allow_network: bool
+) -> None:
+    """RLIMIT_NPROC counts every task of the real uid: in front of bwrap it made bwrap itself fail with
+    "Creating new namespace failed: Resource temporarily unavailable" whenever the host user already ran more than
+    ``tasks_max`` tasks. After ``bwrap --unshare-user ... --`` it limits only the sandbox's own processes."""
+    layout = provision_profile_layout("alice", paths=_make_paths(tmp_path))
+    spec = SandboxSpawnSpec(user_id="alice", argv=("echo", "ok"), allow_network=allow_network)
+    argv = build_bwrap_argv(
+        layout,
+        spec,
+        existing_host_paths=lambda p: p == "/usr",
+        bwrap_bin="/usr/bin/bwrap",
+        prlimit="/usr/bin/prlimit",
+        network_backend=backend,
+        pasta_bin="/usr/bin/pasta",
+    )
+    bwrap_at = argv.index("/usr/bin/bwrap")
+    assert "/usr/bin/prlimit" not in argv[:bwrap_at]
+    separator_at = argv.index("--", bwrap_at)
+    prlimit_at = argv.index("/usr/bin/prlimit", bwrap_at)
+    assert prlimit_at == separator_at + 1
+    assert argv[prlimit_at + 1].startswith("--nproc=")
+    assert argv[-2:] == ["echo", "ok"]
