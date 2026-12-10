@@ -132,3 +132,32 @@ def test_a_replayed_request_returns_the_first_goal_and_leaves_no_ghost(world) ->
         connection.execute(update(pipeline_runs).values(started_at=datetime.now(UTC) - timedelta(minutes=10)))
     assert GoalController.from_store(world.store).heal() == []  # the first turn is still queued: nothing to heal
     assert len(_rows(world.engine, conversation_turns)) == 1
+
+
+def test_a_long_objective_from_the_home_screen_starts_the_goal(world) -> None:  # noqa: ANN001
+    """The home screen refused any objective over 4,000 characters with a generic error; a detailed brief now starts."""
+    from agentos.persistence.postgres.schema import conversation_messages
+
+    objective = "Implemente a v0.2.17 do KinoBy.\n\n## Contexto\n" + "- requisito com detalhes e evidências esperadas\n" * 600
+    assert len(objective) > 16_000
+    response = world.client.post(
+        "/v1/conversations", headers=_headers("long-goal"),
+        json={"message": "", "selection": SELECTION, "goal": {"objective": objective}},
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    status = world.client.get(f"/v1/conversations/{body['conversation_id']}/goal", headers=AUTH).json()["goal"]
+    assert status["state"] == "running" and status["objective"] == objective.strip()
+    with world.engine.connect() as connection:
+        first = connection.execute(
+            select(conversation_messages.c.content).where(conversation_messages.c.conversation_id == body["conversation_id"])
+        ).scalars().first()
+    assert first.startswith("Implemente a v0.2.17 do KinoBy.") and len(first) <= 16_000 and "GetGoal" in first
+
+
+def test_an_objective_over_the_ceiling_is_refused_without_creating_a_conversation(world) -> None:  # noqa: ANN001
+    response = world.client.post(
+        "/v1/conversations", headers=_headers("too-long"), json={"selection": SELECTION, "goal": {"objective": "x" * 100_001}},
+    )
+    assert response.status_code == 422
+    assert _rows(world.engine, conversation_turns) == []

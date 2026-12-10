@@ -33,6 +33,10 @@ function renderHome(createReply: () => Response | Promise<Response>) {
     const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
     const method = (init?.method ?? 'GET').toUpperCase()
     if (url.includes('/models')) return json({ items: [MODEL] })
+    if (url.endsWith('/v1/uploads') && method === 'POST') {
+      other.push(`${method} ${url}`)
+      return json({ upload_id: 'up-prompt', filename: 'prompt.txt', media_type: 'text/plain', kind: 'text', bytes: 1 }, 201)
+    }
     if (url.endsWith('/v1/conversations') && method === 'POST') {
       created.push(typeof init?.body === 'string' ? JSON.parse(init.body) : {})
       return createReply()
@@ -107,6 +111,26 @@ describe('/goal on the home screen', () => {
     expect(await screen.findByText(/deve ser pelo menos 1\.000/)).toBeInTheDocument()
     expect(created).toHaveLength(1)
     expect(screen.queryByTestId('navigated-chat')).not.toBeInTheDocument()
+  })
+
+  it('a long objective (over one message) starts the goal whole and sends the full text as prompt.txt', async () => {
+    const { created, other } = renderHome(() => json(RECEIPT, 201))
+    const objective = `Implemente a v0.2.17 do KinoBy\n\n## Contexto\n${'- requisito com detalhe e evidência\n'.repeat(600)}`.trim()
+    expect(objective.length).toBeGreaterThan(16000)
+    await send(`/goal ${objective}`)
+    await waitFor(() => expect(screen.getByTestId('navigated-chat')).toBeInTheDocument())
+    expect(other.some((entry) => entry.endsWith('/v1/uploads'))).toBe(true)
+    expect(created[0].goal).toEqual({ objective, max_tokens: null })
+    expect(String(created[0].message)).toContain('prompt.txt')
+    expect(String(created[0].message).length).toBeLessThan(16000)
+    expect(created[0].attachments).toEqual(['up-prompt'])
+  })
+
+  it('a validation refusal of the request (422 without a goal code) says why instead of the generic headline', async () => {
+    renderHome(() => json({ error: { code: 'validation_error', category: 'VALIDATION', message: 'objective is too long', retryable: false } }, 422))
+    await send('/goal algo')
+    expect(await screen.findByText(/objective is too long/)).toBeInTheDocument()
+    expect(screen.queryByText('Não foi possível iniciar a conversa. Tente novamente.')).not.toBeInTheDocument()
   })
 
   it('/goal status on the home screen asks for a conversation and creates nothing', async () => {

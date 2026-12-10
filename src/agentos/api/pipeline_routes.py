@@ -64,7 +64,7 @@ class ResumeBody(_Body):
 
 
 class GoalStartBody(_Body):
-    objective: str = Field(min_length=1, max_length=4_000)
+    objective: str = Field(min_length=1, max_length=100_000)
     max_tokens: int | None = None
 
 

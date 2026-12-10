@@ -135,7 +135,7 @@ def test_a_second_goal_in_the_same_conversation_is_refused_with_goal_active(engi
     assert len(rig.chat.sent) == 1
 
 
-@pytest.mark.parametrize("kwargs", [{"objective": "   "}, {"objective": "x" * 4001}, {"max_tokens": 999}])
+@pytest.mark.parametrize("kwargs", [{"objective": "   "}, {"objective": "x" * 100_001}, {"max_tokens": 999}])
 def test_start_validates_the_objective_and_the_token_budget(engine, kwargs) -> None:  # noqa: ANN001
     with pytest.raises(GoalError) as refused:
         Rig(engine).start(**kwargs)
@@ -606,3 +606,29 @@ def test_the_turn_context_carries_the_directive_for_the_first_turn_and_the_perso
     assert goal_turn_context(store, {**turn, "idempotency_key": f"goal:{run_id}:1:0"}) is None  # the continuation carries its own
     assert goal_turn_context(store, {**turn, "turn_kind": "compact"}) is None
     assert goal_turn_context(store, {**turn, "user_id": "someone-else"}) is None
+
+
+# ------------------------------------------------------------------------------------------ long objective
+def test_a_long_objective_is_accepted_and_kept_whole_while_every_message_fits_in_one_message(engine) -> None:  # noqa: ANN001
+    """A detailed brief (well over the old 4,000 limit, even over one message) is a normal /goal."""
+    objective = "Implemente a entrega 0b do plano. " + "Requisito detalhado com contexto. " * 1_400  # ~49k chars
+    rig = Rig(engine)
+    rig.start(objective=objective)
+    run = rig.run()
+    assert run.inputs["objetivo"] == objective.strip()  # stored whole: GetGoal returns it
+    first = rig.chat.sent[0][1]
+    assert len(first) <= 16_000 and first.startswith("Implemente a entrega 0b") and "GetGoal" in first
+    assert rig.end_turn() == "continued"
+    continuation = rig.chat.sent[-1][1]
+    assert is_goal_continuation(continuation) and len(continuation) <= 16_000
+    assert "Implemente a entrega 0b" in continuation and str(len(objective.strip())) in continuation
+    assert rig.controller.status(CONV).objective == objective.strip()
+
+
+def test_an_objective_that_fits_in_one_message_is_sent_and_quoted_whole(engine) -> None:  # noqa: ANN001
+    objective = "Faça a v0.2.17. " + "Detalhe. " * 900  # ~8k chars: over the old limit, under one message
+    rig = Rig(engine)
+    rig.start(objective=objective)
+    assert rig.chat.sent[0][1] == objective.strip()
+    assert rig.end_turn() == "continued"
+    assert len(rig.chat.sent[-1][1]) <= 16_000

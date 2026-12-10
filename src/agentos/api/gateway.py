@@ -193,7 +193,8 @@ class ConversationSelectionRequest(_RequestModel):
 
 class CreateConversationGoal(_RequestModel):
     """`/goal <objetivo>` typed on the home screen: the conversation is born with the goal already running (G1)."""
-    objective: str = Field(min_length=1, max_length=4000)
+    # The goal module's ceiling (100,000): a detailed brief is a normal /goal; the first message carries what fits.
+    objective: str = Field(min_length=1, max_length=100_000)
     max_tokens: int | None = None
 
 
@@ -1099,7 +1100,14 @@ def create_app(services: ApiServices) -> FastAPI:
             if payload.goal is not None:
                 services.security.authorize(principal, action="pipeline.run", resource_id=None, purpose="goal.start")
                 # The first message is the objective; the rules of the goal reach the turn as context, not as text.
-                message = message if message.strip() else payload.goal.objective.strip()
+                # A brief longer than one message goes as its beginning plus a pointer to GetGoal (the client sends a
+                # long one as a prompt file instead, with a short message).
+                if not message.strip():
+                    from agentos.i18n.language import normalize_ui_locale
+                    from agentos.pipelines.goal_directive import first_message_for
+
+                    header_locale = str(request.headers.get("accept-language") or "").split(",")[0]
+                    message = first_message_for(payload.goal.objective, locale=normalize_ui_locale(header_locale))
             require_content(message, payload.attachments)
             application = require_port(services.conversation_application)
             conversation_id = application.allocate_conversation_id()  # type: ignore[union-attr]

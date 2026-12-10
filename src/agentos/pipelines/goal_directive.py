@@ -19,6 +19,15 @@ from agentos.i18n.messages import translate
 Note = Literal["no_tools", "retry", "resume", "recovered"]
 
 CONTINUATION_PREFIXES: Final = ("[system · goal]", "[sistema · goal]")
+# A long objective is quoted whole only up to this size in the directive and in each continuation; above it they carry its
+# beginning and point to the full text (the first message, or its prompt file, and GetGoal), so a continuation stays well
+# under the 16,000-character message bound however long the objective is.
+INLINE_OBJECTIVE_CHARS: Final = 6_000
+OBJECTIVE_EXCERPT_CHARS: Final = 4_000
+# The first message of a goal started inside a conversation carries the objective whole up to this size (one message holds
+# at most 16,000 characters); above it, its beginning and a pointer to GetGoal.
+FIRST_MESSAGE_OBJECTIVE_CHARS: Final = 15_000
+FIRST_MESSAGE_EXCERPT_CHARS: Final = 14_000
 _NATIVE_LANGUAGES: Final = frozenset({"auto", "", "en", "pt", "pt-br", "pt_br", "english", "portuguese", "português"})
 
 
@@ -57,9 +66,27 @@ def format_elapsed(seconds: float, *, locale: str) -> str:
     return translate("goal.elapsed.m", locale=locale, minutes=minutes)
 
 
+def objective_for_directive(objective: str, *, locale: str) -> str:
+    """The objective as the directive and the continuations quote it: whole when short, else its beginning and a pointer."""
+    text = str(objective or "").strip()
+    if len(text) <= INLINE_OBJECTIVE_CHARS:
+        return text
+    return translate("goal.directive.objective_long", locale=locale, excerpt=text[:OBJECTIVE_EXCERPT_CHARS].rstrip(), chars=len(text))
+
+
+def first_message_for(objective: str, *, locale: str) -> str:
+    """The first message of a goal: the objective itself, or (above one message's size) its beginning and a pointer to GetGoal."""
+    text = str(objective or "").strip()
+    if len(text) <= FIRST_MESSAGE_OBJECTIVE_CHARS:
+        return text
+    return translate("goal.first_message.long", locale=locale, excerpt=text[:FIRST_MESSAGE_EXCERPT_CHARS].rstrip(), chars=len(text))
+
+
 def start_directive(*, locale: str, objective: str, language: str = "") -> str:
     """The rules of the goal as turn context: the first turn, and every turn the person talks in while the goal runs."""
-    return translate("goal.directive.start", locale=locale, objective=objective, language=language)
+    return translate(
+        "goal.directive.start", locale=locale, objective=objective_for_directive(objective, locale=locale), language=language,
+    )
 
 
 def continuation_message(
@@ -75,7 +102,7 @@ def continuation_message(
     """The next message of the goal: the objective intact, the audit, the count and the time, plus one note if it applies."""
     note_text = translate(f"goal.directive.note.{note}", locale=locale, code=error_code or "?") if note else ""
     return translate(
-        "goal.directive.continue", locale=locale, objective=objective, index=index,
+        "goal.directive.continue", locale=locale, objective=objective_for_directive(objective, locale=locale), index=index,
         elapsed=format_elapsed(elapsed_seconds, locale=locale), note=note_text, language=language,
     )
 
@@ -87,8 +114,12 @@ def nudge_message(*, locale: str, minutes: int, language: str = "") -> str:
 
 __all__ = [
     "CONTINUATION_PREFIXES",
+    "FIRST_MESSAGE_OBJECTIVE_CHARS",
+    "INLINE_OBJECTIVE_CHARS",
     "continuation_message",
+    "first_message_for",
     "format_elapsed",
+    "objective_for_directive",
     "is_goal_continuation",
     "language_line",
     "locale_for",

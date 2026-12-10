@@ -357,16 +357,18 @@ export function Home({ client, bootstrap }: HomeProps) {
           notification_sound: codeNotificationSound,
         }).catch(() => undefined)
       }
-      // With a goal the first turn is the objective itself, so the message is the objective and nothing else.
-      let effectiveMessage = goal ? goal.objective : text
+      // With a goal the first turn is the objective itself, so the message is the objective and nothing else. A text longer
+      // than one message (plain or a goal's objective) goes whole as prompt.txt with a short message pointing to it.
+      const firstText = goal ? goal.objective : text
+      let effectiveMessage = firstText
       let effectiveAttachments = readyUploads
-      if (!goal && text.length > MAX_MESSAGE_CHARACTERS) {
+      if (firstText.length > MAX_MESSAGE_CHARACTERS) {
         const uploaded = await uploadFile(
           apiClient,
-          new File([text], 'prompt.txt', { type: 'text/plain;charset=utf-8' }),
+          new File([firstText], 'prompt.txt', { type: 'text/plain;charset=utf-8' }),
         )
         autoUploadedId = uploaded.upload_id
-        effectiveMessage = buildOversizedPromptMessage(text)
+        effectiveMessage = buildOversizedPromptMessage(firstText)
         effectiveAttachments = [...readyUploads, uploaded.upload_id]
       }
       const effortPayload = effortSelection.payloadFields()
@@ -395,7 +397,9 @@ export function Home({ client, bootstrap }: HomeProps) {
         : `/chats/${encodeURIComponent(receipt.conversation_id)}`)
     } catch (caught) {
       if (autoUploadedId) void deleteUpload(apiClient, autoUploadedId).catch(() => undefined)
-      setError(goal && caught instanceof ApiError && caught.code.startsWith('GOAL_') ? goalErrorText(caught) : errorHeadline(caught))
+      // A refused /goal (its own codes, or a 422 on the request) says why instead of the generic headline.
+      const goalRefused = goal !== null && caught instanceof ApiError && (caught.code.startsWith('GOAL_') || caught.status === 422)
+      setError(goalRefused ? goalErrorText(caught) : errorHeadline(caught))
       setSubmitting(false)
       setFocusSignal((value) => value + 1)
     }

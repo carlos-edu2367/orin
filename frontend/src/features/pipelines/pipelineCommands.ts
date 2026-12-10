@@ -118,7 +118,7 @@ const GOAL_ERRORS: Record<string, string> = {
   GOAL_ACTIVE: 'Já existe um objetivo ativo nesta conversa. Use /goal clear para encerrá-lo antes de começar outro.',
   GOAL_NOT_FOUND: 'Não há objetivo ativo ou parado nesta conversa.',
   GOAL_NOT_RESUMABLE: 'Este objetivo não pode ser retomado (já terminou ou foi limpo). Comece outro com /goal <objetivo>.',
-  GOAL_OBJECTIVE_INVALID: 'Escreva o objetivo (até 4.000 caracteres).',
+  GOAL_OBJECTIVE_INVALID: 'Escreva o objetivo (até 100.000 caracteres).',
   GOAL_MAX_TOKENS_INVALID: `--max-tokens deve ser pelo menos ${formatTokens(GOAL_MIN_TOKENS)}.`,
 }
 

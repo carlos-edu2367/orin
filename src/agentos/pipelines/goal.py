@@ -60,7 +60,14 @@ from agentos.i18n.store import UserLanguagePrefs, UserLanguageStore
 
 from . import events as pipeline_events
 from .events import PipelineEvent
-from .goal_directive import continuation_message, language_line, locale_for, nudge_message, start_directive
+from .goal_directive import (
+    continuation_message,
+    first_message_for,
+    language_line,
+    locale_for,
+    nudge_message,
+    start_directive,
+)
 from .goal_errors import MAX_CONSECUTIVE_FAILURES, Failure, backoff, classify, quota_wait_until
 from .hashing import hash_text
 from .store import PipelineStore, PipelineStoreError, RunRecord, StepRecord
@@ -72,7 +79,11 @@ logger = logging.getLogger("agentos.pipelines.goal")
 
 GOAL_PIPELINE_ID: Final = "goal"
 MIN_MAX_TOKENS: Final = 1_000
-MAX_OBJECTIVE_CHARS: Final = 4_000
+# A long objective is accepted whole (a detailed brief is a normal /goal); the directive and the continuations quote only
+# its beginning above ``goal_directive.INLINE_OBJECTIVE_CHARS``, and GetGoal returns it whole.
+MAX_OBJECTIVE_CHARS: Final = 100_000
+# What the goal.started event keeps of the objective (an activity event is not the place for a 100 KB brief).
+EVENT_OBJECTIVE_CHARS: Final = 2_000
 STEP_TURN: Final = "turno"
 STEP_RESUME: Final = "retomar"
 STEP_CONCLUDE: Final = "concluir"
@@ -735,7 +746,9 @@ class GoalController:
         ui_locale = locale or self._user_language_prefs(user_id).ui_locale
         self._emit(
             self.deps.load_turn(turn_id),
-            pipeline_events.goal_started(run_id=run_id, condition=objective, max_tokens=cap, max_turns=None, locale=ui_locale),
+            pipeline_events.goal_started(
+                run_id=run_id, condition=str(objective or "")[:EVENT_OBJECTIVE_CHARS], max_tokens=cap, max_turns=None, locale=ui_locale,
+            ),
         )
 
     def discard(self, run_id: str, reason: str = "send_failed") -> None:
@@ -766,8 +779,9 @@ class GoalController:
             user_id=user_id, conversation_id=conversation_id, objective=text, max_tokens=max_tokens,
             workspace_root=workspace_root, locale=locale,
         )
+        first_message = first_message_for(text, locale=locale or self._user_language_prefs(user_id).ui_locale)
         try:
-            receipt = self.deps.send(user_id, conversation_id, text, f"goal:{run_id}:0", effort=effort)
+            receipt = self.deps.send(user_id, conversation_id, first_message, f"goal:{run_id}:0", effort=effort)
         except Exception:
             self.discard(run_id)
             raise

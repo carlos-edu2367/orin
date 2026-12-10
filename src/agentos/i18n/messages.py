@@ -89,6 +89,13 @@ CATALOG: dict[str, dict[str, str]] = {
             "The previous turn was lost (Orin restarted or the turn ended without a result). Check the current state and continue.\n\n"
         ),
         "goal.directive.language": "\n\nAnswer the person in {language}.",
+        "goal.directive.objective_long": (
+            "{excerpt}\n[…] (the objective has {chars} characters; this is only its beginning. The full text is the first message "
+            "of this conversation (or the prompt file attached to it), and GetGoal returns it whole.)"
+        ),
+        "goal.first_message.long": (
+            "{excerpt}\n\n[…] (the objective continues: it has {chars} characters. Read it whole with GetGoal before you start.)"
+        ),
         "goal.directive.nudge": (
             "[System · Goal] No action for {minutes} minutes. Pick up the next step of the objective now; if you are stuck, change "
             "your strategy. Do not ask the person anything: choose the most reasonable path.{language}"
@@ -289,6 +296,13 @@ CATALOG: dict[str, dict[str, str]] = {
             "O turno anterior se perdeu (o Orin reiniciou ou o turno acabou sem resultado). Confira o estado atual e continue.\n\n"
         ),
         "goal.directive.language": "\n\nResponda à pessoa em {language}.",
+        "goal.directive.objective_long": (
+            "{excerpt}\n[…] (o objetivo tem {chars} caracteres; este é só o começo. O texto completo é a primeira mensagem desta "
+            "conversa (ou o arquivo de prompt anexado a ela), e o GetGoal devolve o objetivo inteiro.)"
+        ),
+        "goal.first_message.long": (
+            "{excerpt}\n\n[…] (o objetivo continua: ele tem {chars} caracteres. Leia o texto inteiro com o GetGoal antes de começar.)"
+        ),
         "goal.directive.nudge": (
             "[Sistema · Goal] Sem nenhuma ação há {minutes} minutos. Retome agora o próximo passo do objetivo; se travou, mude a "
             "estratégia. Não pergunte nada à pessoa: escolha o caminho mais razoável.{language}"
