@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { isPulseOrFriendMode } from '../../api/conversations'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { displayTitle, requestDelete, sessionPath, startRename, togglePin, useSessionStore, type RenameSurface, type SessionRef } from './sessionStore'
 
 export type SessionMenuState = { ref: SessionRef; x: number; y: number; where: RenameSurface } | null
@@ -62,6 +63,7 @@ export function SessionContextMenu({ menu, onClose }: { menu: SessionMenuState; 
       if (ref.current && !ref.current.contains(event.target as Node)) onClose()
     }
     const onKey = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()

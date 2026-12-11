@@ -8,6 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { Link } from 'react-router-dom'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { ApiClient } from '../../api/client'
 import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES, type CodePermissionMode } from '../../api/codeMode'
 import type { ConversationMode } from '../../api/conversations'
@@ -372,6 +373,7 @@ export function SessionContextPopover({
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

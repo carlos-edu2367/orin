@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, type JSX, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { useI18n } from '../../i18n'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { UnifiedSettingsCenter } from './UnifiedSettingsCenter'
 import { mapLegacyTabToHub, type SettingsHubId } from './hubs'
 import { useSettingsBadges } from './useSettingsBadges'
@@ -51,6 +52,7 @@ export function PreferencesModal({
   useEffect(() => {
     if (!open) return undefined
     const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key !== 'Escape') return
       if (
         dialogRef.current &&

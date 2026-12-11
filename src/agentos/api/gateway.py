@@ -513,6 +513,7 @@ class ApiServices:
         presence_store: Any | None = None,
         mobile_push_dispatcher: Any | None = None,
         remote_access: Any | None = None,
+        orin_pc: Any | None = None,
     ) -> None:
         self.security = security or InMemorySecurityService()
         self.accounts = accounts
@@ -568,6 +569,7 @@ class ApiServices:
         self.presence_store = presence_store
         self.mobile_push_dispatcher = mobile_push_dispatcher
         self.remote_access = remote_access
+        self.orin_pc = orin_pc
 
     def managed_root_for(self, user_id: str) -> Path:
         """Where a profile's managed workspaces live; an explicit root (tests) wins."""
@@ -1921,6 +1923,7 @@ def create_app(services: ApiServices) -> FastAPI:
         def _sync() -> JSONResponse:
             principal = principal_for(request, mutable=True)
             conv_mode = ""
+            conv_orin_pc_linked = False
             if services.conversation_application is not None and (
                 hasattr(services.conversation_application, "get_header")
                 or hasattr(services.conversation_application, "get")
@@ -1928,8 +1931,10 @@ def create_app(services: ApiServices) -> FastAPI:
                 try:
                     conv_hdr = conversation_header(conversation_id, principal)
                     conv_mode = str(conv_hdr.get("mode") or "").strip().lower()
+                    conv_orin_pc_linked = bool(conv_hdr.get("orin_pc_linked"))
                 except ApplicationNotFoundError:
                     conv_mode = ""
+                    conv_orin_pc_linked = False
             auth_purpose = "pulse.interact" if conv_mode in {"pulse", "friend"} else "conversation.send"
             services.security.authorize(
                 principal,
@@ -1972,6 +1977,24 @@ def create_app(services: ApiServices) -> FastAPI:
             if payload.attachments:
                 workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
                 attachments = promote(workspace_id, principal, payload.attachments)
+            orin_pc_context: str | None = None
+            orin_pc_skipped: str | None = None
+            if conv_orin_pc_linked:
+                from .orin_pc_conversation_routes import capture_orin_pc_for_message, record_orin_pc_skipped_event
+
+                if not payload.attachments:
+                    try:
+                        workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
+                    except Exception:
+                        workspace_id = conversation_id
+                orin_pc_context, pc_attachments, orin_pc_skipped = capture_orin_pc_for_message(
+                    services,
+                    user_id=principal.user_id,
+                    workspace=workspace_for(workspace_id, principal),
+                    existing_attachments=attachments,
+                )
+                if pc_attachments:
+                    attachments = [*attachments, *pc_attachments]
             try:
                 send_kwargs: dict[str, object] = {}
                 if payload.permission_mode is not None:
@@ -1984,6 +2007,8 @@ def create_app(services: ApiServices) -> FastAPI:
                     send_kwargs["effort"] = payload.effort
                 if payload.boost:
                     send_kwargs["boost"] = True
+                if orin_pc_context is not None:
+                    send_kwargs["orin_pc_context"] = orin_pc_context
                 result = require_port(services.conversation_application).send(
                     principal.user_id, conversation_id, payload.message, _idempotency(request),
                     attachments=attachments, provider=provider, model_id=model_id, code_mode=payload.code_mode,
@@ -1992,6 +2017,14 @@ def create_app(services: ApiServices) -> FastAPI:
             except Exception:
                 discard_promoted(workspace_for(workspace_id, principal), attachments)
                 raise
+            if conv_orin_pc_linked and orin_pc_skipped:
+                record_orin_pc_skipped_event(
+                    services,
+                    result=result,
+                    user_id=principal.user_id,
+                    conversation_id=conversation_id,
+                    reason=orin_pc_skipped,
+                )
             return JSONResponse(_jsonable(result), status_code=201)
 
         return await run_in_threadpool(_sync)
@@ -2220,21 +2253,58 @@ def create_app(services: ApiServices) -> FastAPI:
             if payload.attachments:
                 workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
                 attachments = promote(workspace_id, principal, payload.attachments)
+            conv_orin_pc_linked = False
+            if services.conversation_application is not None and (
+                hasattr(services.conversation_application, "get_header")
+                or hasattr(services.conversation_application, "get")
+            ):
+                try:
+                    conv_orin_pc_linked = bool(conversation_header(conversation_id, principal).get("orin_pc_linked"))
+                except ApplicationNotFoundError:
+                    conv_orin_pc_linked = False
+            orin_pc_context: str | None = None
+            if conv_orin_pc_linked:
+                from .orin_pc_conversation_routes import capture_orin_pc_for_message
+
+                if not payload.attachments:
+                    try:
+                        workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
+                    except Exception:
+                        workspace_id = conversation_id
+                orin_pc_context, pc_attachments, _ = capture_orin_pc_for_message(
+                    services,
+                    user_id=principal.user_id,
+                    workspace=workspace_for(workspace_id, principal),
+                    existing_attachments=attachments,
+                )
+                if pc_attachments:
+                    attachments = [*attachments, *pc_attachments]
             app_port = require_port(services.conversation_application)
             try:
+                enqueue_kwargs: dict[str, object] = {}
                 if attachments:
+                    enqueue_kwargs["attachments"] = attachments
+                if orin_pc_context is not None:
+                    enqueue_kwargs["orin_pc_context"] = orin_pc_context
+                try:
                     result = app_port.enqueue(  # type: ignore[union-attr]
                         principal.user_id, conversation_id, payload.message, idempotency,
-                        attachments=attachments,
+                        **enqueue_kwargs,
                     )
-                else:
+                except TypeError:
+                    enqueue_kwargs.pop("orin_pc_context", None)
                     result = app_port.enqueue(  # type: ignore[union-attr]
                         principal.user_id, conversation_id, payload.message, idempotency,
+                        **enqueue_kwargs,
                     )
             except Exception:
                 if attachments:
                     discard_promoted(workspace_for(workspace_id, principal), attachments)
                 raise
+            if conv_orin_pc_linked and orin_pc_context and isinstance(result, Mapping) and result.get("queued") and result.get("queue_id"):
+                from agentos.orin_pc.capture import save_queued_context
+
+                save_queued_context(workspace_for(workspace_id, principal).root, str(result["queue_id"]), orin_pc_context)
             return JSONResponse(_jsonable(result), status_code=201)
 
         return await run_in_threadpool(_sync)
@@ -2261,6 +2331,17 @@ def create_app(services: ApiServices) -> FastAPI:
             )
             if not cancelled:
                 raise ApplicationNotFoundError(queue_id)
+            try:
+                from agentos.orin_pc.capture import delete_queued_context
+
+                workspace_id = conversation_id
+                try:
+                    workspace_id, _ = effective_workspace_id(conversation_record(conversation_id, principal), principal)
+                except Exception:
+                    workspace_id = conversation_id
+                delete_queued_context(workspace_for(workspace_id, principal).root, queue_id)
+            except Exception:
+                pass
             return JSONResponse({"queue_id": queue_id, "cancelled": True})
 
         return await run_in_threadpool(_sync)
@@ -4346,6 +4427,10 @@ def create_app(services: ApiServices) -> FastAPI:
         services.remote_access.bind_app(app)
     from .remote_access_routes import register_remote_access_routes
     register_remote_access_routes(app, services, principal_for, _is_remote_boundary)
+    from .orin_pc_routes import register_orin_pc_routes
+    register_orin_pc_routes(app, services, principal_for, principal_for_websocket, _is_remote_boundary)
+    from .orin_pc_conversation_routes import register_orin_pc_conversation_routes
+    register_orin_pc_conversation_routes(app, services, principal_for, _is_remote_boundary)
     from .installation_update_routes import register_installation_update_routes
     register_installation_update_routes(
         app,
@@ -4446,6 +4531,16 @@ def create_app(services: ApiServices) -> FastAPI:
             return
         try:
             await bridge.stop()
+        except Exception:
+            return
+
+    @app.on_event("shutdown")
+    async def _stop_orin_pc() -> None:
+        manager = getattr(services, "orin_pc", None)
+        if manager is None or not callable(getattr(manager, "shutdown", None)):
+            return
+        try:
+            await run_in_threadpool(manager.shutdown)
         except Exception:
             return
 

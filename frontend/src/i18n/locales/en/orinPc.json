@@ -1,0 +1,249 @@
+{
+  "title": "Orin PC",
+  "subtitle": "Persistent Linux computer with an observer agent alongside",
+  "mode": {
+    "observer": "Observer",
+    "observerTooltip": "In Observer mode the agent only sees the screen and replies in chat. It never clicks or types. Additional modes arrive in future releases."
+  },
+  "state": {
+    "not_installed": "Not installed",
+    "installing": "Installing",
+    "stopped": "Stopped",
+    "starting": "Starting",
+    "running": "Running",
+    "stopping": "Stopping",
+    "uninstalling": "Uninstalling",
+    "error": "Error"
+  },
+  "controls": {
+    "start": "Start",
+    "stop": "Stop",
+    "restart": "Restart",
+    "resolution": "Screen resolution",
+    "resolutionFit": "Fit panel",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit fullscreen",
+    "openWindow": "Open in window",
+    "settings": "PC settings",
+    "inspectContext": "What Orin sees",
+    "retry": "Try again",
+    "refreshContext": "Refresh snapshot"
+  },
+  "contextSharing": {
+    "label": "Visual context",
+    "on": "Orin sees the screen",
+    "off": "Screen paused",
+    "onHint": "Captures the screen and context with each message sent in the side chat.",
+    "offHint": "No screen capture or context is sent while paused.",
+    "toggleAria": "Toggle Orin PC visual context"
+  },
+  "agentActivity": {
+    "working": "Agent observing and replying",
+    "idle": "Agent idle"
+  },
+  "reprovision": {
+    "title": "Orin PC update available",
+    "description": "The installed image is version {{current}}, while version {{expected}} is expected. Automatic updates will be available soon."
+  },
+  "needsRestart": {
+    "title": "Orin PC restart required",
+    "description": "Recent environment changes require restarting Orin PC to take effect.",
+    "action": "Restart PC"
+  },
+  "wslWarning": {
+    "mirrored": "WSL is using mirrored networking mode: local Windows ports are reachable from inside Linux.",
+    "mirroredBlockedTitle": "WSL mirrored networking detected",
+    "mirroredBlockedDescription": "In mirrored mode, Linux can reach local Windows services (localhost), which reduces Orin PC isolation. Start anyway?",
+    "mirroredStartAnyway": "Start anyway",
+    "mirroredCancel": "Cancel"
+  },
+  "unavailable": {
+    "title": "Orin PC is unavailable here",
+    "not_windows": {
+      "title": "Windows desktop only",
+      "description": "Orin PC runs on a local WSL2 distribution and requires the Orin desktop app on Windows."
+    },
+    "server_mode": {
+      "title": "Unavailable in server mode",
+      "description": "For security, Orin PC is only available in the local desktop instance of Orin."
+    },
+    "wsl_missing": {
+      "title": "WSL2 is not installed",
+      "description": "Install Windows Subsystem for Linux (WSL) to run Orin PC on this computer.",
+      "step1": "Open PowerShell as administrator.",
+      "step2": "Run the command below:",
+      "command": "wsl --install --no-distribution",
+      "step3": "Restart Windows and return to Orin PC."
+    },
+    "wsl_outdated": {
+      "title": "Update WSL2 to continue",
+      "description": "Orin PC requires WSL 2.4.4 or newer.",
+      "step1": "Open PowerShell or Terminal on Windows.",
+      "step2": "Run the command below:",
+      "command": "wsl --update",
+      "step3": "Once finished, try again here."
+    },
+    "wsl_timeout": {
+      "title": "WSL timed out",
+      "description": "The WSL2 availability check timed out. Wait a moment and try again."
+    },
+    "wsl_unavailable": {
+      "title": "WSL2 is currently unavailable",
+      "description": "Could not query or initialize WSL2 on this machine. Check the WSL service and try again."
+    }
+  },
+  "unrecognizedDistro": {
+    "title": "Unrecognized \"orin-pc\" distro in WSL",
+    "description": "An \"orin-pc\" distro exists in WSL that Orin does not recognize. If it holds no important data, confirm below to remove it permanently.",
+    "confirmLabel": "Type orin-pc to confirm removal",
+    "confirmPlaceholder": "orin-pc",
+    "action": "Remove unrecognized distro",
+    "removing": "Removing distro...",
+    "cancel": "Cancel"
+  },
+  "install": {
+    "title": "Install Orin PC",
+    "lead": "Set up a complete, isolated Linux desktop to work alongside Orin.",
+    "summaryTitle": "What will be installed",
+    "summaryItems": {
+      "distro": "Debian 13 with XFCE desktop, Chromium, VS Code, terminal, and file manager.",
+      "disk": "About 3 GB of disk space; setup takes a few minutes depending on your connection.",
+      "isolation": "Isolated from Windows: the PC cannot access your Windows files or clipboard.",
+      "observer": "Observer mode: you control the PC while the agent only sees the screen and guides you in chat."
+    },
+    "passwordLabel": "Linux user password (orin)",
+    "passwordHint": "8 to 128 characters. Used to install software with sudo inside the PC. Orin does not store this password.",
+    "confirmPasswordLabel": "Confirm password",
+    "passwordMismatch": "Passwords do not match.",
+    "passwordTooShort": "Password must be between 8 and 128 characters.",
+    "passwordInvalidChars": "Password cannot contain line breaks.",
+    "submit": "Install",
+    "submitting": "Starting installation..."
+  },
+  "installing": {
+    "title": "Installing Orin PC",
+    "defaultMessage": "Preparing Linux environment...",
+    "phaseLabel": "Phase: {{phase}}",
+    "progressLabel": "{{percent}}%",
+    "cancel": "Cancel installation",
+    "cancelling": "Cancelling installation..."
+  },
+  "stopped": {
+    "title": "Orin PC is turned off",
+    "description": "Your files and installed programs persist between sessions. Start the PC to open the desktop.",
+    "action": "Start Orin PC"
+  },
+  "transition": {
+    "startingTitle": "Starting Orin PC",
+    "startingDescription": "Booting the Linux desktop and graphical session...",
+    "stoppingTitle": "Stopping Orin PC",
+    "stoppingDescription": "Shutting down the graphical session safely...",
+    "uninstallingTitle": "Uninstalling Orin PC",
+    "uninstallingDescription": "Removing the Linux distribution and Orin PC disk..."
+  },
+  "errorState": {
+    "title": "Could not run Orin PC",
+    "codeLabel": "Code: {{code}}",
+    "fallbackMessage": "An unexpected error occurred in the Orin PC environment."
+  },
+  "errors": {
+    "networking_mirrored": "WSL is running in mirrored networking mode, allowing Linux to reach local Windows services.",
+    "csrf_required": "Action blocked by cross-site request protection. Reload Orin and try again.",
+    "not_installed": "Orin PC is not installed yet.",
+    "already_installed": "Orin PC is already installed.",
+    "already_installing": "Orin PC installation is already in progress.",
+    "not_running": "Orin PC must be running for this operation.",
+    "installing": "Orin PC installation is still in progress.",
+    "starting": "Orin PC is already starting.",
+    "stopping": "Orin PC is currently stopping.",
+    "uninstalling": "Orin PC is currently being uninstalled.",
+    "install_timeout": "Installation timed out. You can start the installation again.",
+    "install_cancelled": "Installation was cancelled. You can install again whenever you want.",
+    "install_cancelling": "The previous installation is still shutting down. Try again in a moment.",
+    "install_incomplete": "Installation was interrupted before completing.",
+    "install_failed": "Could not finish installing Orin PC.",
+    "provision_failed": "Failed to provision packages inside the Linux environment.",
+    "provision_version_failed": "Could not write the Orin PC provisioning version.",
+    "wsl_install_failed": "Failed to register the Orin PC WSL2 distribution.",
+    "wsl_exec_failed": "Failed to execute a command inside the WSL2 distribution.",
+    "wsl_conf_restore_failed": "Could not restore the wsl.conf configuration inside the distribution.",
+    "x11_dir_failed": "Could not prepare the Linux X11 graphics directory.",
+    "owner_marker_failed": "Could not write the Orin PC distribution ownership marker.",
+    "staging_failed": "Could not prepare the Orin PC installation files.",
+    "assets_missing": "Internal Orin PC installation assets were not found.",
+    "distro_unrecognized": "An \"orin-pc\" distro exists in WSL that Orin does not recognize.",
+    "distro_not_owned": "The existing WSL distribution does not belong to this Orin installation.",
+    "invalid_password": "The provided password is invalid.",
+    "password_too_short": "Password must be between 8 and 128 characters.",
+    "password_too_long": "Password must be between 8 and 128 characters.",
+    "password_update_failed": "Could not update the Linux user password.",
+    "invalid_confirmation": "Invalid confirmation. Type orin-pc to continue.",
+    "too_many_viewers": "Too many simultaneous viewers. Close another screen window and try again.",
+    "orin_pc_unavailable": "Orin PC is not available in this environment.",
+    "wsl_missing": "WSL2 is not installed on this machine.",
+    "wsl_outdated": "WSL2 must be updated to run Orin PC.",
+    "wsl_timeout": "WSL took too long to respond. Try again.",
+    "wsl_unavailable": "WSL2 is currently unavailable. Check the WSL service and try again.",
+    "start_failed": "Could not start Orin PC.",
+    "stop_failed": "Could not stop Orin PC.",
+    "uninstall_failed": "Could not uninstall Orin PC.",
+    "not_windows": "Orin PC is only available on Windows.",
+    "server_mode": "Orin PC is not available in server mode.",
+    "operation_in_progress": "Another Orin PC operation is already in progress. Wait and try again."
+  },
+  "screen": {
+    "ariaLabel": "Orin PC screen",
+    "connecting": "Connecting to screen...",
+    "connected": "Screen connected",
+    "reconnecting": "Reconnecting to screen...",
+    "pcStopped": "Orin PC is turned off.",
+    "notInstalled": "Orin PC is not installed.",
+    "unauthorized": "You do not have permission to view the Orin PC screen.",
+    "tooManyViewers": "Too many simultaneous viewers. Close another screen window and try again.",
+    "error": "Screen connection failed.",
+    "keyboardCaptured": "Keyboard in PC",
+    "retry": "Reconnect"
+  },
+  "settingsModal": {
+    "title": "Orin PC settings",
+    "keepRunningLabel": "Keep PC running when closing Orin",
+    "keepRunningHint": "When enabled, your programs keep running in the background after closing Orin.",
+    "passwordSectionTitle": "Reset Linux password",
+    "passwordSectionHint": "Sets a new password for the Linux user orin (sudo). Orin does not store it.",
+    "newPasswordLabel": "New password",
+    "confirmNewPasswordLabel": "Confirm new password",
+    "passwordSubmit": "Reset password",
+    "passwordSuccess": "Linux password updated.",
+    "dangerTitle": "Uninstall Orin PC",
+    "dangerDescription": "Permanently deletes the Linux distro and the entire Orin PC disk, including all files and installed software.",
+    "confirmLabel": "Type orin-pc to confirm",
+    "confirmPlaceholder": "orin-pc",
+    "uninstallSubmit": "Uninstall permanently"
+  },
+  "contextPanel": {
+    "title": "What Orin sees",
+    "empty": "No context captured yet.",
+    "pausedNotice": "Visual context is paused. Resume to share the screen and context in chat.",
+    "activeWindow": "Active window",
+    "selection": "Selection",
+    "editor": "Editor",
+    "terminal": "Terminal",
+    "browser": "Browser",
+    "none": "None",
+    "capturedAt": "Captured at {{time}}",
+    "loadError": "Could not read current PC context."
+  },
+  "chat": {
+    "panelTitle": "Orin PC Chat",
+    "newConversation": "New conversation",
+    "conversationSelectAria": "Select Orin PC conversation",
+    "placeholder": "Ask about what is on the Orin PC screen...",
+    "splitterAria": "Resize Orin PC screen and chat panel",
+    "loadingConversation": "Preparing Orin PC conversation...",
+    "unavailableConversations": "Orin PC linked conversations are not responding on this server yet."
+  },
+  "standalone": {
+    "title": "Orin PC — Screen",
+    "windowBadge": "Standalone window"
+  }
+}

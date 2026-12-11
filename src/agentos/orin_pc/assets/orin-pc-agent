@@ -1,0 +1,1755 @@
+#!/usr/bin/env python3
+"""Orin PC Linux guest agent (Observer mode, stdlib only)."""
+
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, TextIO
+from xml.sax.saxutils import escape as xml_escape
+import zipfile
+
+AGENT_PROTOCOL = 1
+AGENT_VERSION = "1.0.0"
+PROVISION_VERSION_PATH = "/opt/orin-pc/PROVISION_VERSION"
+DISPLAY_NUM = ":1"
+DEFAULT_WIDTH = 1600
+DEFAULT_HEIGHT = 900
+MIN_DIM = 320
+MAX_WIDTH = 7680
+MAX_HEIGHT = 4320
+HARD_MAX_FILE_BYTES = 10 * 1024 * 1024
+MAX_SELECTION_CHARS = 4000
+VSCODE_MAX_AGE_SECONDS = 600.0
+TERM_READ_TAIL_BYTES = 262144
+
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_CHARSET_RE = re.compile(r"\x1b[()][A-B0-2]")
+_ANSI_ESC2_RE = re.compile(r"\x1b[@-Z\\-_]")
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SCRIPT_BANNER_RE = re.compile(r"^Script (?:started|done) on .+$")
+_XRANDR_CUR_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)")
+_XRANDR_MODE_RE = re.compile(r"^\s+(\d+)x(\d+)\s+.*\*", re.MULTILINE)
+_XRANDR_OUT_RE = re.compile(r"^(\S+)\s+connected", re.MULTILINE)
+_XPROP_CLASS_RE = re.compile(r'WM_CLASS\([^)]*\)\s*=\s*(.+)')
+
+
+class AgentError(Exception):
+    """Structured error returned over the agent JSON protocol."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _home_dir() -> str:
+    return os.path.expanduser("~")
+
+
+def _uid() -> int | None:
+    getter = getattr(os, "getuid", None)
+    if getter is None:
+        return None
+    return int(getter())
+
+
+def _orin_pc_dir(home_dir: str | None = None) -> str:
+    base = _home_dir() if home_dir is None else home_dir
+    return os.path.join(base, ".orin-pc")
+
+
+def _run_dir(home_dir: str | None = None) -> str:
+    return os.path.join(_orin_pc_dir(home_dir), "run")
+
+
+def _state_dir(home_dir: str | None = None) -> str:
+    return os.path.join(_orin_pc_dir(home_dir), "state")
+
+
+def _term_dir(home_dir: str | None = None) -> str:
+    return os.path.join(_orin_pc_dir(home_dir), "term")
+
+
+def _vnc_socket_path(home_dir: str | None = None) -> str:
+    return os.path.join(_run_dir(home_dir), "vnc.sock")
+
+
+def _cdp_socket_path(home_dir: str | None = None) -> str:
+    return os.path.join(_run_dir(home_dir), "cdp.sock")
+
+
+def _vscode_state_path(home_dir: str | None = None) -> str:
+    return os.path.join(_state_dir(home_dir), "vscode.json")
+
+
+def _utc_iso(ts: float | None = None) -> str:
+    dt = datetime.now(timezone.utc) if ts is None else datetime.fromtimestamp(ts, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ensure_private_dirs(home_dir: str | None = None) -> None:
+    for path in (
+        _orin_pc_dir(home_dir),
+        _run_dir(home_dir),
+        _state_dir(home_dir),
+        _term_dir(home_dir),
+    ):
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
+
+def _run_cmd(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 5.0,
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        env=env,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _pgrep_exact(name: str) -> list[int]:
+    uid = _uid()
+    cmd = ["pgrep"]
+    if uid is not None:
+        cmd.extend(["-u", str(uid)])
+    cmd.extend(["-x", name])
+    try:
+        proc = _run_cmd(cmd, timeout=3.0)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    pids: list[int] = []
+    for tok in proc.stdout.decode(errors="replace").split():
+        if tok.isdigit():
+            pids.append(int(tok))
+    return pids
+
+
+def _session_env(home_dir: str | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("PULSE_SERVER", None)
+    env["DONT_PROMPT_WSL_INSTALL"] = "1"
+    env.setdefault("LANG", "pt_BR.UTF-8")
+    env.setdefault("XDG_RUNTIME_DIR", _run_dir(home_dir))
+
+    path_val = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    if "/usr/local/bin" not in path_val.split(os.pathsep):
+        env["PATH"] = f"/usr/local/bin{os.pathsep}{path_val}"
+
+    xfce_pids = _pgrep_exact("xfce4-session")
+    if xfce_pids:
+        environ_path = f"/proc/{xfce_pids[0]}/environ"
+        try:
+            raw = Path(environ_path).read_bytes()
+            for item in raw.split(b"\0"):
+                key, sep, val = item.decode(errors="replace").partition("=")
+                if sep and key in {"DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}:
+                    env[key] = val
+        except OSError:
+            pass
+
+    env.setdefault("DISPLAY", DISPLAY_NUM)
+    return env
+
+
+def _is_unix_socket(path: str) -> bool:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISSOCK(st.st_mode)
+
+
+def _socket_connectable(path: str, timeout: float = 0.5) -> bool:
+    if not _is_unix_socket(path):
+        return False
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        return False
+    sock = socket.socket(af_unix, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers (unit-tested on Windows and Linux)
+# ---------------------------------------------------------------------------
+
+
+_ALLOWED_HIDDEN_FILES = frozenset({
+    ".gitignore",
+    ".env.example",
+    ".editorconfig",
+})
+_ALLOWED_HIDDEN_FILE_PREFIXES = (
+    ".prettierrc",
+    ".eslintrc",
+)
+
+
+def _is_allowed_hidden_file(name: str) -> bool:
+    if name in _ALLOWED_HIDDEN_FILES:
+        return True
+    return any(name.startswith(prefix) for prefix in _ALLOWED_HIDDEN_FILE_PREFIXES)
+
+
+def denied_roots(home_dir: str | None = None) -> list[str]:
+    home = _home_dir() if home_dir is None else home_dir
+    raw_roots = [
+        os.path.join(home, ".config", "chromium-orin"),
+        os.path.join(home, ".ssh"),
+        os.path.join(home, ".gnupg"),
+        os.path.join(home, ".local", "share", "keyrings"),
+        os.path.join(home, ".orin-pc", "run"),
+        os.path.join(home, ".orin-pc", "term"),
+        os.path.join(home, ".config", "Code", "User", "globalStorage"),
+        "/proc",
+        "/sys",
+        "/dev",
+    ]
+    return [os.path.normcase(os.path.realpath(r)) for r in raw_roots]
+
+
+def resolve_user_path(path: str, home_dir: str | None = None) -> str:
+    if home_dir is not None and (path == "~" or path.startswith("~/") or path.startswith("~\\")):
+        suffix = path[2:] if len(path) > 1 else ""
+        expanded = os.path.join(home_dir, suffix)
+    else:
+        expanded = os.path.expanduser(path)
+    return os.path.realpath(expanded)
+
+
+def is_denied_path(path: str, home_dir: str | None = None) -> tuple[bool, str]:
+    real = resolve_user_path(path, home_dir=home_dir)
+    norm_real = os.path.normcase(real)
+    sep = os.sep
+    for root in denied_roots(home_dir=home_dir):
+        root_clean = root.rstrip(sep)
+        if norm_real == root_clean or norm_real.startswith(root_clean + sep):
+            return True, real
+
+    real_home = os.path.realpath(_home_dir() if home_dir is None else home_dir)
+    norm_home = os.path.normcase(real_home).rstrip(sep)
+    if norm_real.startswith(norm_home + sep):
+        rel = os.path.relpath(real, real_home)
+        parts = [p for p in rel.split(sep) if p and p != "."]
+        last_idx = len(parts) - 1
+        for idx, part in enumerate(parts):
+            if not part.startswith("."):
+                continue
+            # Allow project-level .vscode/ directories (never $HOME/.vscode or inside ~/.config).
+            if part == ".vscode" and idx >= 1:
+                continue
+            # Allow a short allowlist of non-secret project dotfiles as final file components.
+            if idx == last_idx and _is_allowed_hidden_file(part):
+                continue
+            return True, real
+
+    return False, real
+
+
+def _apply_backspaces(line: str) -> str:
+    if "\x08" not in line:
+        return line
+    chars: list[str] = []
+    for ch in line:
+        if ch == "\x08":
+            if chars:
+                chars.pop()
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def clean_terminal_output(raw: str) -> str:
+    """Strip ANSI escape sequences and carriage-return overwrites from terminal logs."""
+    text = raw.replace("\r\n", "\n")
+    text = _ANSI_OSC_RE.sub("", text)
+    text = _ANSI_CSI_RE.sub("", text)
+    text = _ANSI_CHARSET_RE.sub("", text)
+    text = _ANSI_ESC2_RE.sub("", text)
+
+    cleaned_lines: list[str] = []
+    for line in text.split("\n"):
+        if "\r" in line:
+            parts = line.split("\r")
+            chosen = ""
+            for part in reversed(parts):
+                if part:
+                    chosen = part
+                    break
+            line = chosen
+        line = _apply_backspaces(line)
+        line = _CONTROL_RE.sub("", line)
+        if _SCRIPT_BANNER_RE.match(line):
+            continue
+        cleaned_lines.append(line)
+
+    while cleaned_lines and cleaned_lines[-1] == "":
+        cleaned_lines.pop()
+    return "\n".join(cleaned_lines)
+
+
+def normalize_window_id(raw_id: str | int | None) -> str | None:
+    if raw_id is None:
+        return None
+    s = str(raw_id).strip()
+    if not s:
+        return None
+    try:
+        val = int(s, 16) if s.lower().startswith("0x") else int(s, 10)
+    except ValueError:
+        return None
+    return f"0x{val:08x}"
+
+
+def parse_xprop_wm_class(output: str) -> str:
+    match = _XPROP_CLASS_RE.search(output)
+    if not match:
+        return ""
+    quoted = re.findall(r'"([^"]+)"', match.group(1))
+    if not quoted:
+        return ""
+    return quoted[0].strip().lower()
+
+
+def _app_from_wm_class_token(token: str) -> str:
+    cleaned = token.strip()
+    if not cleaned or cleaned == "N/A":
+        return ""
+    instance = cleaned.split(".", 1)[0]
+    return instance.strip().lower()
+
+
+def parse_wmctrl_windows(output: str, active_id: str | None = None) -> list[dict[str, Any]]:
+    norm_active = normalize_window_id(active_id)
+    windows: list[dict[str, Any]] = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            continue
+        wid_raw, desktop, pid_raw, wm_class, _host = parts[:5]
+        title = parts[5] if len(parts) > 5 else ""
+        if desktop == "-1":
+            continue
+        wid = normalize_window_id(wid_raw)
+        if wid is None:
+            continue
+        pid = int(pid_raw) if pid_raw.isdigit() else None
+        entry: dict[str, Any] = {
+            "id": wid,
+            "title": title,
+            "app": _app_from_wm_class_token(wm_class),
+            "active": bool(norm_active and wid == norm_active),
+        }
+        if pid is not None:
+            entry["pid"] = pid
+        windows.append(entry)
+    return windows
+
+
+def parse_xdotool_mouse(output: str) -> dict[str, int] | None:
+    vals: dict[str, int] = {}
+    for token in output.split():
+        key, sep, val = token.partition("=")
+        if sep and key in {"X", "Y"}:
+            try:
+                vals[key.lower()] = int(val)
+            except ValueError:
+                pass
+    if "x" in vals and "y" in vals:
+        return {"x": vals["x"], "y": vals["y"]}
+    return None
+
+
+def parse_xrandr_geometry(output: str) -> tuple[int, int] | None:
+    match = _XRANDR_CUR_RE.search(output)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    match = _XRANDR_MODE_RE.search(output)
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    return None
+
+
+def parse_xrandr_output_name(output: str) -> str | None:
+    match = _XRANDR_OUT_RE.search(output)
+    return match.group(1) if match else None
+
+
+def parse_image_dimensions(data: bytes, fmt: str) -> tuple[int, int] | None:
+    if fmt == "png":
+        if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", data[16:24])
+            return int(w), int(h)
+        return None
+    if fmt in {"jpeg", "jpg"}:
+        if len(data) < 4 or data[:2] != b"\xff\xd8":
+            return None
+        i = 2
+        n = len(data)
+        sof_markers = {
+            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+        }
+        while i + 3 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in {0xD8, 0xD9, 0x01} or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            seg_len = struct.unpack(">H", data[i : i + 2])[0]
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in sof_markers and seg_len >= 7:
+                h, w = struct.unpack(">HH", data[i + 3 : i + 7])
+                return int(w), int(h)
+            i += seg_len
+    return None
+
+
+def _snapshot_text_length(snapshot: dict[str, Any]) -> int:
+    total = len(str(snapshot.get("selection") or ""))
+    browser = snapshot.get("browser")
+    if isinstance(browser, dict):
+        total += len(str(browser.get("text") or ""))
+        total += len(str(browser.get("selection") or ""))
+    editor = snapshot.get("editor")
+    if isinstance(editor, dict):
+        total += len(str(editor.get("visible_text") or ""))
+        total += len(str(editor.get("selection") or ""))
+    terminal = snapshot.get("terminal")
+    if isinstance(terminal, dict):
+        total += len(str(terminal.get("tail") or ""))
+    return total
+
+
+def trim_snapshot(snapshot: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Trim snapshot text fields to satisfy max_chars in contract order:
+    1. browser.text
+    2. editor.visible_text
+    3. terminal.tail (keeps the latest lines at the end)
+    Then fallback fields (selection, editor.selection, browser.selection) if still over budget.
+    """
+    budget = max(0, int(max_chars))
+    overflow = _snapshot_text_length(snapshot) - budget
+    if overflow <= 0:
+        return snapshot
+
+    def _shrink_end(container: dict[str, Any] | None, key: str) -> None:
+        nonlocal overflow
+        if overflow <= 0 or not isinstance(container, dict):
+            return
+        val = container.get(key)
+        if not isinstance(val, str) or not val:
+            return
+        cut = min(len(val), overflow)
+        container[key] = val[: len(val) - cut]
+        overflow -= cut
+
+    def _shrink_start(container: dict[str, Any] | None, key: str) -> None:
+        nonlocal overflow
+        if overflow <= 0 or not isinstance(container, dict):
+            return
+        val = container.get(key)
+        if not isinstance(val, str) or not val:
+            return
+        cut = min(len(val), overflow)
+        container[key] = val[cut:]
+        overflow -= cut
+
+    # Contract priority order: browser.text -> editor.visible_text -> terminal.tail
+    _shrink_end(snapshot.get("browser"), "text")
+    _shrink_end(snapshot.get("editor"), "visible_text")
+    _shrink_start(snapshot.get("terminal"), "tail")
+
+    # Fallback if selections alone still exceed a very small max_chars
+    _shrink_end(snapshot, "selection")
+    _shrink_end(snapshot.get("editor"), "selection")
+    _shrink_end(snapshot.get("browser"), "selection")
+    return snapshot
+
+
+def build_vsix(ext_dir: str | os.PathLike[str], output_path: str | os.PathLike[str]) -> str:
+    """Package a pure-JS VS Code extension directory into an installable .vsix archive."""
+    src = Path(ext_dir)
+    pkg_path = src / "package.json"
+    ext_js_path = src / "extension.js"
+    if not pkg_path.is_file():
+        raise FileNotFoundError(f"Missing package.json in {src}")
+    if not ext_js_path.is_file():
+        raise FileNotFoundError(f"Missing extension.js in {src}")
+
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    ext_id = str(pkg["name"])
+    publisher = str(pkg["publisher"])
+    version = str(pkg["version"])
+    display_name = str(pkg.get("displayName") or ext_id)
+    description = str(pkg.get("description") or "")
+    categories = ",".join(str(c) for c in pkg.get("categories") or ["Other"])
+
+    content_types_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+        '  <Default Extension=".json" ContentType="application/json"/>\n'
+        '  <Default Extension=".js" ContentType="application/javascript"/>\n'
+        '  <Default Extension=".vsixmanifest" ContentType="text/xml"/>\n'
+        "</Types>\n"
+    )
+
+    manifest_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<PackageManifest Version="2.0.0" '
+        'xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">\n'
+        "  <Metadata>\n"
+        f'    <Identity Language="en-US" Id="{xml_escape(ext_id)}" '
+        f'Version="{xml_escape(version)}" Publisher="{xml_escape(publisher)}"/>\n'
+        f"    <DisplayName>{xml_escape(display_name)}</DisplayName>\n"
+        f'    <Description xml:space="preserve">{xml_escape(description)}</Description>\n'
+        "    <Tags></Tags>\n"
+        f"    <Categories>{xml_escape(categories)}</Categories>\n"
+        "  </Metadata>\n"
+        "  <Installation>\n"
+        '    <InstallationTarget Id="Microsoft.VisualStudio.Code"/>\n'
+        "  </Installation>\n"
+        "  <Dependencies/>\n"
+        "  <Assets>\n"
+        '    <Asset Type="Microsoft.VisualStudio.Code.Manifest" '
+        'Path="extension/package.json" Addressable="true"/>\n'
+        "  </Assets>\n"
+        "</PackageManifest>\n"
+    )
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml.encode("utf-8"))
+        zf.writestr("extension.vsixmanifest", manifest_xml.encode("utf-8"))
+        for file_path in sorted(src.rglob("*")):
+            if file_path.is_file():
+                rel = file_path.relative_to(src).as_posix()
+                zf.write(file_path, arcname=f"extension/{rel}")
+    return str(out)
+
+
+# ---------------------------------------------------------------------------
+# Operation handlers
+# ---------------------------------------------------------------------------
+
+
+def _validate_dimensions(args: dict[str, Any]) -> tuple[int, int]:
+    width = args.get("width", DEFAULT_WIDTH)
+    height = args.get("height", DEFAULT_HEIGHT)
+    if not isinstance(width, int) or isinstance(width, bool):
+        raise AgentError("invalid_args", "width must be an integer")
+    if not isinstance(height, int) or isinstance(height, bool):
+        raise AgentError("invalid_args", "height must be an integer")
+    if not (MIN_DIM <= width <= MAX_WIDTH and MIN_DIM <= height <= MAX_HEIGHT):
+        raise AgentError(
+            "invalid_args",
+            f"geometry out of range: {width}x{height}",
+        )
+    return width, height
+
+
+def op_hello(_args: dict[str, Any]) -> dict[str, Any]:
+    prov = 0
+    try:
+        prov = int(Path(PROVISION_VERSION_PATH).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        prov = 0
+    return {
+        "protocol": AGENT_PROTOCOL,
+        "agent_version": AGENT_VERSION,
+        "provision_version": prov,
+    }
+
+
+def _query_geometry(env: dict[str, str]) -> tuple[int, int] | None:
+    try:
+        proc = _run_cmd(["xrandr", "--current"], env=env, timeout=3.0)
+        if proc.returncode == 0:
+            dims = parse_xrandr_geometry(proc.stdout.decode(errors="replace"))
+            if dims is not None:
+                return dims
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc = _run_cmd(["xdotool", "getdisplaygeometry"], env=env, timeout=3.0)
+        if proc.returncode == 0:
+            parts = proc.stdout.decode(errors="replace").split()
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                return int(parts[0]), int(parts[1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def op_session_start(args: dict[str, Any]) -> dict[str, Any]:
+    width, height = _validate_dimensions(args)
+    _ensure_private_dirs()
+    run_dir = _run_dir()
+    vnc_sock = _vnc_socket_path()
+
+    xvnc_pids = _pgrep_exact("Xvnc")
+    xfce_pids = _pgrep_exact("xfce4-session")
+    xvnc_alive = bool(xvnc_pids and _is_unix_socket(vnc_sock))
+    xfce_alive = bool(xfce_pids)
+
+    if xvnc_alive and xfce_alive:
+        dims = _query_geometry(_session_env())
+        geom = f"{dims[0]}x{dims[1]}" if dims else f"{width}x{height}"
+        return {"started": False, "geometry": geom, "vnc_socket": vnc_sock}
+
+    base_env = dict(os.environ)
+    base_env.pop("WAYLAND_DISPLAY", None)
+    base_env.pop("PULSE_SERVER", None)
+    base_env["XDG_RUNTIME_DIR"] = run_dir
+    base_env["DONT_PROMPT_WSL_INSTALL"] = "1"
+    base_env["LANG"] = "pt_BR.UTF-8"
+    path_val = base_env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    if "/usr/local/bin" not in path_val.split(os.pathsep):
+        base_env["PATH"] = f"/usr/local/bin{os.pathsep}{path_val}"
+
+    started_any = False
+
+    if not xvnc_alive:
+        for stale in (vnc_sock, "/tmp/.X1-lock", "/tmp/.X11-unix/X1"):
+            try:
+                os.unlink(stale)
+            except OSError:
+                pass
+        xvnc_cmd = [
+            "Xvnc",
+            DISPLAY_NUM,
+            "-geometry",
+            f"{width}x{height}",
+            "-depth",
+            "24",
+            "-rfbport",
+            "-1",
+            "-rfbunixpath",
+            vnc_sock,
+            "-rfbunixmode",
+            "0600",
+            "-SecurityTypes",
+            "None",
+            "-AlwaysShared",
+            "-AcceptSetDesktopSize",
+            "-nolisten",
+            "tcp",
+        ]
+        xvnc_log = open(os.path.join(run_dir, "xvnc.log"), "ab")
+        try:
+            proc = subprocess.Popen(
+                xvnc_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=xvnc_log,
+                stderr=subprocess.STDOUT,
+                env=base_env,
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            xvnc_log.close()
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if _is_unix_socket(vnc_sock):
+                break
+            if proc.poll() is not None:
+                raise AgentError("xvnc_failed", f"Xvnc exited with status {proc.returncode}")
+            time.sleep(0.1)
+        if not _is_unix_socket(vnc_sock):
+            raise AgentError("xvnc_failed", "Timed out waiting for vnc.sock")
+        started_any = True
+
+    if not xfce_alive:
+        xfce_env = dict(base_env)
+        xfce_env["DISPLAY"] = DISPLAY_NUM
+        xfce_log = open(os.path.join(run_dir, "xfce.log"), "ab")
+        try:
+            subprocess.Popen(
+                ["dbus-run-session", "--", "startxfce4"],
+                stdin=subprocess.DEVNULL,
+                stdout=xfce_log,
+                stderr=subprocess.STDOUT,
+                env=xfce_env,
+                start_new_session=True,
+                close_fds=True,
+            )
+        finally:
+            xfce_log.close()
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if _pgrep_exact("xfce4-session"):
+                break
+            time.sleep(0.2)
+        if not _pgrep_exact("xfce4-session"):
+            raise AgentError("xfce_failed", "Timed out waiting for xfce4-session")
+        started_any = True
+
+    dims = _query_geometry(_session_env())
+    geom = f"{dims[0]}x{dims[1]}" if dims else f"{width}x{height}"
+    return {"started": started_any, "geometry": geom, "vnc_socket": vnc_sock}
+
+
+def op_session_status(_args: dict[str, Any]) -> dict[str, Any]:
+    xvnc_pids = _pgrep_exact("Xvnc")
+    xfce_pids = _pgrep_exact("xfce4-session")
+    vnc_sock = _vnc_socket_path()
+    xvnc_pid = xvnc_pids[0] if xvnc_pids else None
+    sock_ok = _is_unix_socket(vnc_sock)
+    xfce_ok = bool(xfce_pids)
+    running = bool(xvnc_pid is not None and sock_ok and xfce_ok)
+
+    geometry: str | None = None
+    if xvnc_pid is not None:
+        dims = _query_geometry(_session_env())
+        if dims is not None:
+            geometry = f"{dims[0]}x{dims[1]}"
+
+    return {
+        "running": running,
+        "geometry": geometry,
+        "xvnc_pid": xvnc_pid,
+        "xfce": xfce_ok,
+    }
+
+
+def _terminate_process_group(name: str, wait_s: float) -> bool:
+    pids = _pgrep_exact(name)
+    if not pids:
+        return False
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if not _pgrep_exact(name):
+            return True
+        time.sleep(0.1)
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    for pid in _pgrep_exact(name):
+        try:
+            os.kill(pid, sigkill)
+        except OSError:
+            pass
+    time.sleep(0.2)
+    return True
+
+
+def op_session_stop(_args: dict[str, Any]) -> dict[str, Any]:
+    _terminate_process_group("xfce4-session", 5.0)
+    _terminate_process_group("Xvnc", 3.0)
+    for stale in (_vnc_socket_path(), "/tmp/.X1-lock", "/tmp/.X11-unix/X1"):
+        try:
+            os.unlink(stale)
+        except OSError:
+            pass
+    still_up = bool(_pgrep_exact("Xvnc") or _pgrep_exact("xfce4-session"))
+    return {"stopped": not still_up}
+
+
+def _generate_modeline_args(width: int, height: int) -> list[str]:
+    try:
+        proc = _run_cmd(["cvt", str(width), str(height), "60"], timeout=3.0)
+        if proc.returncode == 0:
+            for line in proc.stdout.decode(errors="replace").splitlines():
+                if line.strip().startswith("Modeline "):
+                    parts = line.strip().split()
+                    if len(parts) >= 12:
+                        return parts[2:]
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    h_sync_start = width + 48
+    h_sync_end = width + 80
+    h_total = width + 160
+    v_sync_start = height + 3
+    v_sync_end = height + 10
+    v_total = height + 38
+    pclk = round((h_total * v_total * 60.0) / 1_000_000.0, 2)
+    return [
+        f"{pclk:.2f}",
+        str(width),
+        str(h_sync_start),
+        str(h_sync_end),
+        str(h_total),
+        str(height),
+        str(v_sync_start),
+        str(v_sync_end),
+        str(v_total),
+        "+hsync",
+        "-vsync",
+    ]
+
+
+def op_set_resolution(args: dict[str, Any]) -> dict[str, Any]:
+    width, height = _validate_dimensions(args)
+    env = _session_env()
+    proc = _run_cmd(["xrandr", "--current"], env=env, timeout=5.0)
+    if proc.returncode != 0:
+        err = proc.stderr.decode(errors="replace").strip()
+        raise AgentError("xrandr_failed", f"xrandr failed: {err}")
+
+    out_text = proc.stdout.decode(errors="replace")
+    output_name = parse_xrandr_output_name(out_text)
+    if not output_name:
+        raise AgentError("xrandr_failed", "No connected X11 output found")
+
+    mode_name = f"{width}x{height}"
+    has_mode = bool(re.search(rf"^\s+{re.escape(mode_name)}(?:_\d+\.\d+)?\s+", out_text, re.MULTILINE))
+    if not has_mode:
+        timings = _generate_modeline_args(width, height)
+        _run_cmd(["xrandr", "--newmode", mode_name, *timings], env=env, timeout=5.0)
+        _run_cmd(["xrandr", "--addmode", output_name, mode_name], env=env, timeout=5.0)
+
+    apply_proc = _run_cmd(["xrandr", "--output", output_name, "--mode", mode_name], env=env, timeout=5.0)
+    if apply_proc.returncode != 0:
+        fb_proc = _run_cmd(["xrandr", "--fb", mode_name], env=env, timeout=5.0)
+        if fb_proc.returncode != 0:
+            err = apply_proc.stderr.decode(errors="replace").strip()
+            raise AgentError("xrandr_failed", f"Failed to set resolution {mode_name}: {err}")
+
+    return {"geometry": mode_name}
+
+
+def op_screenshot(args: dict[str, Any]) -> dict[str, Any]:
+    fmt = str(args.get("format", "png")).lower()
+    if fmt == "jpg":
+        fmt = "jpeg"
+    if fmt not in {"png", "jpeg"}:
+        raise AgentError("invalid_args", f"Unsupported format: {fmt}")
+
+    quality = args.get("quality", 80)
+    if not isinstance(quality, int) or isinstance(quality, bool) or not (1 <= quality <= 100):
+        raise AgentError("invalid_args", "quality must be an integer between 1 and 100")
+
+    env = _session_env()
+    if fmt == "png":
+        cmd = ["maim", "-u", "-f", "png"]
+        media_type = "image/png"
+    else:
+        maim_q = max(1, min(10, round(quality / 10)))
+        cmd = ["maim", "-u", "-f", "jpg", "-m", str(maim_q)]
+        media_type = "image/jpeg"
+
+    try:
+        proc = _run_cmd(cmd, env=env, timeout=8.0)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise AgentError("screenshot_failed", f"maim execution failed: {exc}") from exc
+
+    if proc.returncode != 0 or not proc.stdout:
+        err = proc.stderr.decode(errors="replace").strip()
+        raise AgentError("screenshot_failed", f"maim failed: {err}")
+
+    dims = parse_image_dimensions(proc.stdout, fmt)
+    if dims is None:
+        dims = _query_geometry(env) or (0, 0)
+
+    return {
+        "media_type": media_type,
+        "width": dims[0],
+        "height": dims[1],
+        "data_b64": base64.b64encode(proc.stdout).decode("ascii"),
+    }
+
+
+def op_read_file(args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    raw_path = args.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise AgentError("invalid_args", "path is required")
+
+    offset = args.get("offset", 1)
+    limit = args.get("limit", 400)
+    max_bytes = args.get("max_bytes", 200000)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 1:
+        raise AgentError("invalid_args", "offset must be an integer >= 1")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise AgentError("invalid_args", "limit must be an integer >= 1")
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1:
+        raise AgentError("invalid_args", "max_bytes must be an integer >= 1")
+
+    denied, real = is_denied_path(raw_path, home_dir=home_dir)
+    if denied:
+        raise AgentError("denied", f"Access denied: {real}")
+
+    if not os.path.exists(real):
+        raise AgentError("not_found", f"Path not found: {real}")
+    if os.path.isdir(real):
+        raise AgentError("is_directory", f"Path is a directory: {real}")
+
+    try:
+        st = os.stat(real)
+    except OSError as exc:
+        raise AgentError("not_found", str(exc)) from exc
+
+    if not stat.S_ISREG(st.st_mode):
+        raise AgentError("denied", f"Not a regular file: {real}")
+    if st.st_size > HARD_MAX_FILE_BYTES:
+        raise AgentError("too_large", f"File exceeds maximum size ({st.st_size} bytes)")
+
+    try:
+        with open(real, "rb") as fh:
+            raw_bytes = fh.read(HARD_MAX_FILE_BYTES + 1)
+    except PermissionError as exc:
+        raise AgentError("denied", f"Permission denied: {real}") from exc
+    except OSError as exc:
+        raise AgentError("read_failed", str(exc)) from exc
+
+    if len(raw_bytes) > HARD_MAX_FILE_BYTES:
+        raise AgentError("too_large", "File exceeds maximum size")
+    if b"\x00" in raw_bytes[:8192]:
+        raise AgentError("binary_file", f"Binary file cannot be read as text: {real}")
+
+    decoded = raw_bytes.decode("utf-8", errors="replace")
+    all_lines = decoded.splitlines()
+    total_lines = len(all_lines)
+    if total_lines == 0:
+        return {
+            "path": real,
+            "text": "",
+            "start_line": offset,
+            "end_line": 0,
+            "total_lines": 0,
+            "truncated": False,
+        }
+
+    start_idx = offset - 1
+    if start_idx >= total_lines:
+        return {
+            "path": real,
+            "text": "",
+            "start_line": offset,
+            "end_line": offset - 1,
+            "total_lines": total_lines,
+            "truncated": False,
+        }
+
+    slice_lines = all_lines[start_idx : start_idx + limit]
+    truncated = (start_idx + len(slice_lines)) < total_lines
+
+    out_lines: list[str] = []
+    byte_count = 0
+    for line in slice_lines:
+        line_bytes = len(line.encode("utf-8")) + (1 if out_lines else 0)
+        if byte_count + line_bytes > max_bytes:
+            remaining = max_bytes - byte_count - (1 if out_lines else 0)
+            if remaining > 0 and not out_lines:
+                clipped = line.encode("utf-8")[:remaining].decode("utf-8", errors="ignore")
+                out_lines.append(clipped)
+            truncated = True
+            break
+        out_lines.append(line)
+        byte_count += line_bytes
+
+    end_line = offset + len(out_lines) - 1 if out_lines else offset - 1
+    return {
+        "path": real,
+        "text": "\n".join(out_lines),
+        "start_line": offset,
+        "end_line": end_line,
+        "total_lines": total_lines,
+        "truncated": truncated,
+    }
+
+
+def op_list_dir(args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    raw_path = args.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise AgentError("invalid_args", "path is required")
+
+    max_entries = args.get("max_entries", 200)
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 1:
+        raise AgentError("invalid_args", "max_entries must be an integer >= 1")
+
+    denied, real = is_denied_path(raw_path, home_dir=home_dir)
+    if denied:
+        raise AgentError("denied", f"Access denied: {real}")
+    if not os.path.exists(real):
+        raise AgentError("not_found", f"Path not found: {real}")
+    if not os.path.isdir(real):
+        raise AgentError("not_a_directory", f"Path is not a directory: {real}")
+
+    try:
+        raw_entries = sorted(os.scandir(real), key=lambda e: e.name)
+    except PermissionError as exc:
+        raise AgentError("denied", f"Permission denied: {real}") from exc
+    except OSError as exc:
+        raise AgentError("list_failed", str(exc)) from exc
+
+    truncated = len(raw_entries) > max_entries
+    entries: list[dict[str, Any]] = []
+    for item in raw_entries[:max_entries]:
+        try:
+            lstat = item.stat(follow_symlinks=False)
+            mode = lstat.st_mode
+            if stat.S_ISLNK(mode):
+                kind = "link"
+            elif stat.S_ISDIR(mode):
+                kind = "dir"
+            elif stat.S_ISREG(mode):
+                kind = "file"
+            else:
+                kind = "other"
+            size = int(lstat.st_size)
+            mtime = _utc_iso(lstat.st_mtime)
+        except OSError:
+            kind = "other"
+            size = 0
+            mtime = None
+        entries.append({
+            "name": item.name,
+            "type": kind,
+            "size": size,
+            "mtime": mtime,
+        })
+
+    return {
+        "path": real,
+        "entries": entries,
+        "truncated": truncated,
+    }
+
+
+def op_terminal_tail(args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    lines = args.get("lines", 80)
+    if not isinstance(lines, int) or isinstance(lines, bool) or lines < 1:
+        raise AgentError("invalid_args", "lines must be an integer >= 1")
+
+    tdir = _term_dir(home_dir)
+    candidates = glob.glob(os.path.join(tdir, "*.log"))
+    if not candidates:
+        return {"log": None, "text": "", "updated_at": None}
+
+    latest: str | None = None
+    latest_mtime = -1.0
+    for cand in candidates:
+        try:
+            mt = os.path.getmtime(cand)
+        except OSError:
+            continue
+        if mt > latest_mtime:
+            latest_mtime = mt
+            latest = cand
+
+    if latest is None:
+        return {"log": None, "text": "", "updated_at": None}
+
+    try:
+        with open(latest, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - TERM_READ_TAIL_BYTES))
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError as exc:
+        raise AgentError("read_failed", str(exc)) from exc
+
+    cleaned = clean_terminal_output(raw)
+    tail_lines = cleaned.splitlines()[-lines:] if cleaned else []
+    return {
+        "log": latest,
+        "text": "\n".join(tail_lines),
+        "updated_at": _utc_iso(latest_mtime),
+    }
+
+
+def _cdp_exchange(
+    sock: socket.socket,
+    buf: bytearray,
+    msg_id: int,
+    method: str,
+    params: dict[str, Any] | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": msg_id, "method": method}
+    if params is not None:
+        payload["params"] = params
+    if session_id is not None:
+        payload["sessionId"] = session_id
+
+    sock.sendall(json.dumps(payload).encode("utf-8") + b"\x00")
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        idx = buf.find(0)
+        if idx >= 0:
+            raw_msg = bytes(buf[:idx])
+            del buf[: idx + 1]
+            if not raw_msg:
+                continue
+            try:
+                parsed = json.loads(raw_msg.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("id") == msg_id:
+                if "error" in parsed:
+                    raise AgentError("browser_unavailable", f"CDP error: {parsed['error']}")
+                return parsed.get("result") if isinstance(parsed.get("result"), dict) else {}
+            continue
+        remaining = max(0.1, deadline - time.monotonic())
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout as exc:
+            raise AgentError("browser_unavailable", "Timed out waiting for Chromium CDP") from exc
+        except OSError as exc:
+            raise AgentError("browser_unavailable", f"CDP socket error: {exc}") from exc
+        if not chunk:
+            raise AgentError("browser_unavailable", "Chromium CDP socket closed")
+        buf.extend(chunk)
+    raise AgentError("browser_unavailable", "Timed out waiting for Chromium CDP response")
+
+
+_CHROMIUM_TITLE_SUFFIXES = (" - Chromium", " - Google Chrome", " — Chromium", " — Google Chrome")
+_MAX_BROWSER_PROBES = 32
+
+
+def _strip_chromium_title_suffix(title: str) -> str:
+    cleaned = title.strip()
+    for suffix in _CHROMIUM_TITLE_SUFFIXES:
+        if cleaned.endswith(suffix):
+            return cleaned[: -len(suffix)].strip()
+    return cleaned
+
+
+def _is_chromium_window(win: dict[str, Any] | None) -> bool:
+    if not isinstance(win, dict):
+        return False
+    app = str(win.get("app") or "").lower()
+    title = str(win.get("title") or "")
+    if "chromium" in app or "chrome" in app:
+        return True
+    return any(title.endswith(suffix) for suffix in _CHROMIUM_TITLE_SUFFIXES)
+
+
+def _match_probe_to_window_title(probes: list[dict[str, Any]], window_title: str | None) -> dict[str, Any] | None:
+    if not window_title:
+        return None
+    clean_win = _strip_chromium_title_suffix(window_title)
+    if not clean_win:
+        return None
+    # Exact match first
+    for probe in probes:
+        probe_title = str(probe.get("title") or "").strip()
+        if probe_title and probe_title == clean_win:
+            return probe
+    # Prefix / containment fallback (Chromium may truncate very long tab titles in WM_NAME)
+    for probe in probes:
+        probe_title = str(probe.get("title") or "").strip()
+        if probe_title and (clean_win.startswith(probe_title) or probe_title.startswith(clean_win)):
+            return probe
+    return None
+
+
+def select_active_browser_target(
+    probes: list[dict[str, Any]],
+    active_window_title: str | None = None,
+) -> dict[str, Any] | None:
+    """Pick the visible, focused Chromium tab; tie-break with the active Chromium window title (M4/B8).
+
+    When multiple visible tabs exist and no window title matches, prefers the tab with ``hasFocus()``;
+    if still tied, returns ``None`` instead of arbitrarily falling back to ``candidates[0]``.
+    """
+    if not probes:
+        return None
+
+    visible = [p for p in probes if str(p.get("visibility_state") or "") == "visible"]
+    focused_visible = [p for p in visible if bool(p.get("has_focus"))]
+
+    candidates = focused_visible or visible
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        matched = _match_probe_to_window_title(candidates, active_window_title)
+        if matched is not None:
+            return matched
+        return None
+
+    # No tab reported visibilityState === "visible" (e.g. minimized window): try matching window title.
+    matched_any = _match_probe_to_window_title(probes, active_window_title)
+    if matched_any is not None:
+        return matched_any
+
+    if len(probes) == 1:
+        return probes[0]
+
+    return None
+
+
+def _collect_chromium_window_title(home_dir: str | None = None) -> str | None:
+    env = _display_env(home_dir)
+    active = _collect_active_window(env)
+    if _is_chromium_window(active):
+        return str(active.get("title") or "").strip() or None
+    try:
+        wm_proc = _run_cmd(["wmctrl", "-lpx"], env=env, timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if wm_proc.returncode != 0:
+        return None
+    active_id = active.get("id") if isinstance(active, dict) else None
+    windows = parse_wmctrl_windows(wm_proc.stdout.decode(errors="replace"), active_id=active_id)
+    chromium_wins = [w for w in windows if _is_chromium_window(w)]
+    if len(chromium_wins) == 1:
+        return str(chromium_wins[0].get("title") or "").strip() or None
+    for win in chromium_wins:
+        if win.get("active"):
+            return str(win.get("title") or "").strip() or None
+    return None
+
+
+def _probe_cdp_target(
+    sock: socket.socket,
+    buf: bytearray,
+    next_id: Any,
+    target: dict[str, Any],
+) -> dict[str, Any] | None:
+    target_id = str(target.get("targetId", ""))
+    if not target_id:
+        return None
+    sid: str | None = None
+    try:
+        attach_res = _cdp_exchange(
+            sock,
+            buf,
+            next(next_id),
+            "Target.attachToTarget",
+            {"targetId": target_id, "flatten": True},
+        )
+        sid = str(attach_res.get("sessionId") or "")
+        if not sid:
+            return None
+        probe_expr = (
+            "(() => ({"
+            "visibilityState: document.visibilityState || '', "
+            "hasFocus: Boolean(document.hasFocus && document.hasFocus()), "
+            "title: document.title || '', "
+            "url: location.href || ''"
+            "}))()"
+        )
+        eval_res = _cdp_exchange(
+            sock,
+            buf,
+            next(next_id),
+            "Runtime.evaluate",
+            {"expression": probe_expr, "returnByValue": True, "awaitPromise": False},
+            session_id=sid,
+        )
+        val = (eval_res.get("result") or {}).get("value")
+        if not isinstance(val, dict):
+            return {
+                "target": target,
+                "visibility_state": "",
+                "has_focus": False,
+                "title": str(target.get("title") or ""),
+                "url": str(target.get("url") or ""),
+            }
+        return {
+            "target": target,
+            "visibility_state": str(val.get("visibilityState") or ""),
+            "has_focus": bool(val.get("hasFocus", False)),
+            "title": str(val.get("title") or target.get("title") or ""),
+            "url": str(val.get("url") or target.get("url") or ""),
+        }
+    except AgentError:
+        return None
+    finally:
+        if sid:
+            try:
+                _cdp_exchange(
+                    sock,
+                    buf,
+                    next(next_id),
+                    "Target.detachFromTarget",
+                    {"sessionId": sid},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def op_browser_page(args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    mode = str(args.get("mode", "summary"))
+    if mode not in {"summary", "text", "selection"}:
+        raise AgentError("invalid_args", f"Unsupported mode: {mode}")
+    max_chars = args.get("max_chars", 8000)
+    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 0:
+        raise AgentError("invalid_args", "max_chars must be an integer >= 0")
+
+    sock_path = _cdp_socket_path(home_dir)
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None or not _is_unix_socket(sock_path):
+        raise AgentError("browser_unavailable", "Chromium CDP bridge is not running")
+
+    sock = socket.socket(af_unix, socket.SOCK_STREAM)
+    sock.settimeout(3.0)
+    try:
+        sock.connect(sock_path)
+    except OSError as exc:
+        sock.close()
+        raise AgentError("browser_unavailable", f"Cannot connect to CDP bridge: {exc}") from exc
+
+    buf = bytearray()
+    session_id: str | None = None
+    next_id = iter(range(1, 100000))
+    try:
+        targets_res = _cdp_exchange(sock, buf, next(next_id), "Target.getTargets")
+        infos = targets_res.get("targetInfos") or []
+        pages = [t for t in infos if isinstance(t, dict) and t.get("type") == "page"]
+        regular_pages = [
+            t
+            for t in pages
+            if not str(t.get("url", "")).startswith(("devtools://", "chrome-extension://"))
+        ]
+        chosen_list = (regular_pages or pages)[:_MAX_BROWSER_PROBES]
+        if not chosen_list:
+            raise AgentError("browser_unavailable", "No open browser page")
+
+        probes: list[dict[str, Any]] = []
+        for candidate in chosen_list:
+            probed = _probe_cdp_target(sock, buf, next_id, candidate)
+            if probed is not None:
+                probes.append(probed)
+
+        if not probes:
+            raise AgentError("browser_unavailable", "Could not inspect any open browser page")
+
+        visible_count = sum(1 for p in probes if p.get("visibility_state") == "visible")
+        focused_visible_count = sum(
+            1 for p in probes if p.get("visibility_state") == "visible" and p.get("has_focus")
+        )
+        need_window_title = (
+            focused_visible_count > 1
+            or (focused_visible_count == 0 and visible_count != 1)
+        )
+        active_win_title = _collect_chromium_window_title(home_dir) if need_window_title else None
+
+        selected = select_active_browser_target(probes, active_window_title=active_win_title)
+        if selected is None:
+            raise AgentError("browser_unavailable", "No active visible browser page")
+
+        target = selected["target"]
+        target_id = str(target.get("targetId", ""))
+        if not target_id:
+            raise AgentError("browser_unavailable", "Browser page has no targetId")
+
+        attach_res = _cdp_exchange(
+            sock,
+            buf,
+            next(next_id),
+            "Target.attachToTarget",
+            {"targetId": target_id, "flatten": True},
+        )
+        session_id = str(attach_res.get("sessionId") or "")
+        if not session_id:
+            raise AgentError("browser_unavailable", "Failed to attach to browser target")
+
+        include_text = "false" if mode == "selection" else "true"
+        js_expr = (
+            "(() => {"
+            "const sel = (window.getSelection && window.getSelection().toString()) || '';"
+            f"const body = ({include_text} && document.body && document.body.innerText) ? document.body.innerText : '';"
+            f"return {{url: location.href || '', title: document.title || '', selection: sel.slice(0, {max_chars}), text: body.slice(0, {max_chars})}};"
+            "})()"
+        )
+        eval_res = _cdp_exchange(
+            sock,
+            buf,
+            next(next_id),
+            "Runtime.evaluate",
+            {"expression": js_expr, "returnByValue": True, "awaitPromise": False},
+            session_id=session_id,
+        )
+        val = (eval_res.get("result") or {}).get("value")
+        if not isinstance(val, dict):
+            return {
+                "url": str(target.get("url") or ""),
+                "title": str(target.get("title") or ""),
+                "selection": "",
+                "text": "",
+            }
+        return {
+            "url": str(val.get("url") or target.get("url") or ""),
+            "title": str(val.get("title") or target.get("title") or ""),
+            "selection": str(val.get("selection") or "")[:max_chars],
+            "text": str(val.get("text") or "")[:max_chars],
+        }
+    finally:
+        if session_id:
+            try:
+                _cdp_exchange(
+                    sock,
+                    buf,
+                    next(next_id),
+                    "Target.detachFromTarget",
+                    {"sessionId": session_id},
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _read_vscode_editor(home_dir: str | None = None) -> dict[str, Any] | None:
+    path = _vscode_state_path(home_dir)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if (time.time() - st.st_mtime) >= VSCODE_MAX_AGE_SECONDS:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not data.get("file"):
+        return None
+    return {
+        "file": data.get("file"),
+        "language": data.get("language") or "",
+        "dirty": bool(data.get("dirty", False)),
+        "cursor": data.get("cursor"),
+        "selection": str(data.get("selection") or ""),
+        "visible_text": str(data.get("visible_text") or ""),
+        "diagnostics": data.get("diagnostics") if isinstance(data.get("diagnostics"), list) else [],
+    }
+
+
+def _collect_active_window(env: dict[str, str]) -> dict[str, Any] | None:
+    try:
+        wid_proc = _run_cmd(["xdotool", "getactivewindow"], env=env, timeout=2.0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if wid_proc.returncode != 0:
+        return None
+    wid_raw = wid_proc.stdout.decode(errors="replace").strip()
+    wid_norm = normalize_window_id(wid_raw)
+    if not wid_norm:
+        return None
+
+    title = ""
+    pid: int | None = None
+    app = ""
+
+    try:
+        t_proc = _run_cmd(["xdotool", "getwindowname", wid_raw], env=env, timeout=2.0)
+        if t_proc.returncode == 0:
+            title = t_proc.stdout.decode(errors="replace").strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    try:
+        p_proc = _run_cmd(["xdotool", "getwindowpid", wid_raw], env=env, timeout=2.0)
+        p_str = p_proc.stdout.decode(errors="replace").strip()
+        if p_proc.returncode == 0 and p_str.isdigit():
+            pid = int(p_str)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    try:
+        c_proc = _run_cmd(["xprop", "-id", wid_raw, "WM_CLASS"], env=env, timeout=2.0)
+        if c_proc.returncode == 0:
+            app = parse_xprop_wm_class(c_proc.stdout.decode(errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    return {"id": wid_norm, "title": title, "app": app, "pid": pid}
+
+
+def _collect_primary_selection(env: dict[str, str]) -> str:
+    # Contract: ONLY read X11 PRIMARY selection, NEVER CLIPBOARD.
+    try:
+        proc = _run_cmd(["xclip", "-o", "-selection", "primary"], env=env, timeout=1.5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout[: MAX_SELECTION_CHARS * 4].decode("utf-8", errors="replace")[:MAX_SELECTION_CHARS]
+
+
+def op_snapshot(args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    max_chars = args.get("max_chars", 6000)
+    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 0:
+        raise AgentError("invalid_args", "max_chars must be an integer >= 0")
+
+    env = _session_env(home_dir)
+    dims = _query_geometry(env)
+    screen = {"width": dims[0], "height": dims[1]} if dims else None
+
+    active = _collect_active_window(env)
+    active_id = active["id"] if active else None
+
+    windows: list[dict[str, Any]] = []
+    try:
+        w_proc = _run_cmd(["wmctrl", "-lpx"], env=env, timeout=2.0)
+        if w_proc.returncode == 0:
+            windows = parse_wmctrl_windows(
+                w_proc.stdout.decode(errors="replace"),
+                active_id=active_id,
+            )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    cursor: dict[str, int] | None = None
+    try:
+        m_proc = _run_cmd(["xdotool", "getmouselocation", "--shell"], env=env, timeout=2.0)
+        if m_proc.returncode == 0:
+            cursor = parse_xdotool_mouse(m_proc.stdout.decode(errors="replace"))
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    selection = _collect_primary_selection(env)
+    editor = _read_vscode_editor(home_dir)
+
+    terminal: dict[str, Any] | None = None
+    try:
+        term_res = op_terminal_tail({"lines": 80}, home_dir=home_dir)
+        if term_res.get("log"):
+            terminal = {"log": term_res["log"], "tail": term_res["text"]}
+    except AgentError:
+        terminal = None
+
+    browser: dict[str, Any] | None = None
+    try:
+        browser = op_browser_page({"mode": "summary", "max_chars": max_chars}, home_dir=home_dir)
+    except AgentError:
+        browser = None
+
+    snap: dict[str, Any] = {
+        "captured_at": _utc_iso(),
+        "screen": screen,
+        "active_window": active,
+        "windows": windows,
+        "cursor": cursor,
+        "selection": selection,
+        "editor": editor,
+        "terminal": terminal,
+        "browser": browser,
+    }
+    return trim_snapshot(snap, max_chars)
+
+
+def op_health(_args: dict[str, Any], *, home_dir: str | None = None) -> dict[str, Any]:
+    xvnc_ok = bool(_pgrep_exact("Xvnc") and _is_unix_socket(_vnc_socket_path(home_dir)))
+    xfce_ok = bool(_pgrep_exact("xfce4-session"))
+    cdp_ok = _socket_connectable(_cdp_socket_path(home_dir))
+
+    vscode_age: float | None = None
+    try:
+        st = os.stat(_vscode_state_path(home_dir))
+        vscode_age = round(max(0.0, time.time() - st.st_mtime), 2)
+    except OSError:
+        vscode_age = None
+
+    return {
+        "xvnc": xvnc_ok,
+        "xfce": xfce_ok,
+        "cdp": cdp_ok,
+        "vscode_state_age_s": vscode_age,
+    }
+
+
+OPS: dict[str, Any] = {
+    "hello": op_hello,
+    "session_start": op_session_start,
+    "session_status": op_session_status,
+    "session_stop": op_session_stop,
+    "set_resolution": op_set_resolution,
+    "snapshot": op_snapshot,
+    "screenshot": op_screenshot,
+    "read_file": op_read_file,
+    "list_dir": op_list_dir,
+    "terminal_tail": op_terminal_tail,
+    "browser_page": op_browser_page,
+    "health": op_health,
+}
+
+
+# ---------------------------------------------------------------------------
+# Protocol dispatch (`serve` and `call`)
+# ---------------------------------------------------------------------------
+
+
+def dispatch_op(op: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Execute one operation and return response without 'id'."""
+    if not isinstance(op, str) or not op:
+        return {"ok": False, "error": {"code": "invalid_request", "message": "Missing op"}}
+    if not isinstance(args, dict):
+        return {"ok": False, "error": {"code": "invalid_args", "message": "args must be an object"}}
+    handler = OPS.get(op)
+    if handler is None:
+        return {"ok": False, "error": {"code": "unknown_op", "message": f"Unknown op: {op}"}}
+    try:
+        result = handler(args)
+    except AgentError as exc:
+        return {"ok": False, "error": {"code": exc.code, "message": exc.message}}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": {"code": "internal_error", "message": str(exc)}}
+    return {"ok": True, "result": result}
+
+
+def dispatch_request(req: Any) -> dict[str, Any]:
+    """Execute one `serve` request envelope and return response with 'id'."""
+    if not isinstance(req, dict):
+        return {
+            "id": None,
+            "ok": False,
+            "error": {"code": "invalid_request", "message": "Request must be a JSON object"},
+        }
+    req_id = req.get("id")
+    op = req.get("op")
+    args = req.get("args", {})
+    body = dispatch_op(op if isinstance(op, str) else "", args)
+    return {"id": req_id, **body}
+
+
+def run_serve(stdin: TextIO, stdout: TextIO, *, max_workers: int = 8) -> int:
+    write_lock = threading.Lock()
+
+    def _emit(payload: dict[str, Any]) -> None:
+        line = json.dumps(payload, ensure_ascii=False) + "\n"
+        with write_lock:
+            stdout.write(line)
+            stdout.flush()
+
+    def _handle_line(raw_line: str) -> None:
+        try:
+            req = json.loads(raw_line)
+        except json.JSONDecodeError as exc:
+            _emit({
+                "id": None,
+                "ok": False,
+                "error": {"code": "invalid_request", "message": f"Invalid JSON: {exc.msg}"},
+            })
+            return
+        resp = dispatch_request(req)
+        _emit(resp)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for line in stdin:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            pool.submit(_handle_line, stripped)
+    return 0
+
+
+def run_call(
+    op: str | None,
+    stdin: TextIO,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    if not op or not op.strip():
+        stderr.write("usage: orin-pc-agent call <op>\n")
+        stderr.flush()
+        return 2
+
+    raw_in = stdin.read()
+    stripped = raw_in.strip()
+    if not stripped:
+        args: Any = {}
+    else:
+        try:
+            args = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            stderr.write(f"invalid JSON on stdin: {exc.msg}\n")
+            stderr.flush()
+            return 2
+
+    if not isinstance(args, dict):
+        stderr.write("stdin JSON must be an object\n")
+        stderr.flush()
+        return 2
+
+    resp = dispatch_op(op.strip(), args)
+    stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+    stdout.flush()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        sys.stderr.write("usage: orin-pc-agent <serve|call|build-vsix> ...\n")
+        return 2
+
+    cmd = args[0]
+    if cmd == "serve":
+        if len(args) != 1:
+            sys.stderr.write("usage: orin-pc-agent serve\n")
+            return 2
+        return run_serve(sys.stdin, sys.stdout)
+
+    if cmd == "call":
+        if len(args) != 2:
+            sys.stderr.write("usage: orin-pc-agent call <op>\n")
+            return 2
+        return run_call(args[1], sys.stdin, sys.stdout, sys.stderr)
+
+    if cmd == "build-vsix":
+        if len(args) != 3:
+            sys.stderr.write("usage: orin-pc-agent build-vsix <ext_dir> <output_vsix>\n")
+            return 2
+        build_vsix(args[1], args[2])
+        return 0
+
+    sys.stderr.write(f"unknown subcommand: {cmd}\n")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

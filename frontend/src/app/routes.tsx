@@ -9,6 +9,8 @@ import { ExecutionRoute } from '../features/executions/ExecutionRoute'
 import { collaborationFixtureEvents, fixtureExecutions } from '../features/executions/fixtures'
 import { MemoryPage } from '../features/memory/MemoryPage'
 import { OnboardingWizard } from '../features/onboarding/OnboardingWizard'
+import { OrinPcPage } from '../features/orin-pc/OrinPcPage'
+import { OrinPcScreenPage } from '../features/orin-pc/OrinPcScreenPage'
 import { PipelineRunPage } from '../features/pipelines/PipelineRunView'
 import { PipelinesPage } from '../features/pipelines/PipelinesPage'
 import { ProjectPage } from '../features/projects/ProjectPage'
@@ -52,6 +54,7 @@ export const routes: RouteDefinition[] = [
       { path: '/', element: <Home /> },
       { path: '/pulse', element: <PulseWorkspacePage /> },
       { path: '/pulse/:pulseId', element: <PulseWorkspacePage /> },
+      { path: '/orin-pc', element: <OrinPcPage /> },
       { path: '/friend', element: <Navigate to="/pulse" replace /> },
       { path: '/projects', element: <ProjectsGalleryPage /> },
       { path: '/projects/:projectId/new', element: <Home /> },
@@ -76,7 +79,8 @@ export const routes: RouteDefinition[] = [
       { path: '/schedules', element: <SchedulesPage embedded /> },
     ],
   },
-  // Standalone routes outside WorkspaceShell (onboarding, 6 canonical Settings Hubs, legacy redirects, execution fixtures)
+  // Standalone routes outside WorkspaceShell (onboarding, Orin PC screen, 6 canonical Settings Hubs, legacy redirects, execution fixtures)
+  { path: '/orin-pc/screen', element: <OrinPcScreenPage /> },
   { path: '/onboarding', element: <OnboardingWizard /> },
 
   // 6 Canonical Settings Hubs (Orin 1.0.0)

@@ -24,7 +24,11 @@ export default defineConfig(({ mode }) => {
     server: {
       host: '127.0.0.1',
       port: 4173,
-      proxy: { '/v1': 'http://127.0.0.1:8000', '/healthz': 'http://127.0.0.1:8000', '/readyz': 'http://127.0.0.1:8000' },
+      proxy: {
+        '/v1': { target: 'http://127.0.0.1:8000', ws: true },
+        '/healthz': 'http://127.0.0.1:8000',
+        '/readyz': 'http://127.0.0.1:8000',
+      },
     },
   }
 })

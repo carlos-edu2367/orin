@@ -598,6 +598,7 @@ conversations = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False), Column("project_id", String(255), nullable=True),
     Column("mode", String(16), nullable=False, server_default="chat"),
     Column("permission_mode", String(32), nullable=False, server_default="ask_permissions"),
+    Column("orin_pc_linked", Boolean, nullable=False, server_default=false()),
 )
 Index("ix_conversations_user_updated", conversations.c.user_id, conversations.c.updated_at)
 Index("ix_conversations_project_updated", conversations.c.project_id, conversations.c.updated_at)
@@ -625,6 +626,7 @@ conversation_messages = Table(
     Column("user_id", String(255), nullable=False), Column("role", String(16), nullable=False), Column("content", String(16000), nullable=False),
     Column("sequence", Integer, nullable=False), Column("status", String(32), nullable=False), Column("retryable", Boolean, nullable=False, server_default="false"),
     Column("metadata_json", Text(), nullable=True),
+    Column("orin_pc_context", Text(), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False), Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("conversation_id", "sequence", name="uq_conversation_message_sequence"),
     CheckConstraint("role IN ('user', 'assistant')", name="ck_conversation_message_role"),

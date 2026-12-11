@@ -182,6 +182,8 @@ def required_scopes_for(action: str, purpose: str = "") -> frozenset[str]:
             return frozenset({"pulse:read", "pulse:interact", "code:full"})
         if purp == "ws.live_voice":
             return frozenset({"pulse:interact", "code:full"})
+        if purp in {"ws.browser", "ws.orin_pc"}:
+            return frozenset({"code:full"})
         return frozenset({"code:full"})
 
     if act == "auth.preferences.read":

@@ -36,6 +36,7 @@ function runMainScenario(fn) {
   let trayMenuTemplate = null
   const powerMonitorEmitter = new EventEmitter()
   let createdWindow = null
+  const createdWindows = []
   let appQuitCount = 0
   let loadURLHook = async () => {}
   let showMessageBoxHook = async () => ({ response: 0, checkboxChecked: false })
@@ -47,9 +48,11 @@ function runMainScenario(fn) {
     return { ok: false, json: async () => ({}) }
   }
 
+  let nextWebContentsId = 1
   class FakeWebContents extends EventEmitter {
     constructor() {
       super()
+      this.id = nextWebContentsId++
       this.sent = []
       this.currentUrl = SPLASH_URL
       this.windowOpenHandler = null
@@ -77,7 +80,8 @@ function runMainScenario(fn) {
       this.showCalls = 0
       this.restoreCalls = 0
       this.focusCalls = 0
-      createdWindow = this
+      if (!createdWindow) createdWindow = this
+      createdWindows.push(this)
     }
     isDestroyed() { return this._destroyed }
     isVisible() { return this._visible }
@@ -142,6 +146,9 @@ function runMainScenario(fn) {
   let permissionCheckHandler = null
   let permissionRequestHandler = null
   const clipboardWrites = []
+  const registeredShortcuts = new Map()
+  const shortcutEvents = []
+  let unregisterAllCalls = 0
   const appEmitter = new EventEmitter()
   const fakeElectron = {
     app: Object.assign(appEmitter, {
@@ -164,7 +171,22 @@ function runMainScenario(fn) {
         return showMessageBoxHook(win, opts, record)
       },
     },
-    globalShortcut: { register: () => true },
+    globalShortcut: {
+      register: (acc, handler) => {
+        shortcutEvents.push(['register', acc])
+        registeredShortcuts.set(acc, handler)
+        return true
+      },
+      unregister: (acc) => {
+        shortcutEvents.push(['unregister', acc])
+        registeredShortcuts.delete(acc)
+      },
+      unregisterAll: () => {
+        unregisterAllCalls += 1
+        shortcutEvents.push(['unregisterAll'])
+        registeredShortcuts.clear()
+      },
+    },
     ipcMain: {
       handle: (channel, handler) => ipcHandlers.set(channel, handler),
     },
@@ -200,9 +222,14 @@ function runMainScenario(fn) {
     openPathCalls,
     openExternalCalls,
     clipboardWrites,
+    registeredShortcuts,
+    shortcutEvents,
+    app: appEmitter,
+    getUnregisterAllCalls: () => unregisterAllCalls,
     getPermissionCheckHandler: () => permissionCheckHandler,
     getPermissionRequestHandler: () => permissionRequestHandler,
     getWindow: () => createdWindow,
+    getWindows: () => [...createdWindows],
     getQuitCount: () => appQuitCount,
     getFetchCalls: () => fetchCalls,
     getFetchUrls: () => [...fetchUrls],
@@ -233,7 +260,9 @@ function runMainScenario(fn) {
       process.argv = origArgv
       globalThis.fetch = origFetch
       delete require.cache[MAIN_CJS]
-      try { createdWindow?.destroy() } catch {}
+      for (const win of createdWindows) {
+        try { win.destroy() } catch {}
+      }
       fs.rmSync(tmpDir, { recursive: true, force: true })
     },
   }
@@ -468,5 +497,130 @@ test('Clipboard: allows clipboard permissions for local Orin origin and exposes 
       false,
     )
     assert.deepEqual(ctx.clipboardWrites, ['https://demo.trycloudflare.com'])
+  })
+})
+
+test('Orin PC window: opens single isolated BrowserWindow on /orin-pc/screen and closing it does not quit app', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const openOrinPc = ctx.ipcHandlers.get('desktop:open-orin-pc-window')
+    assert.equal(typeof openOrinPc, 'function')
+
+    // Rejects untrusted origin
+    assert.equal(await openOrinPc({ senderFrame: { url: 'https://evil.example/' } }), false)
+    assert.equal(ctx.getWindows().length, 1)
+
+    // Opens secondary window from trusted app origin
+    const appSender = { senderFrame: { url: 'http://127.0.0.1:49200/orin-pc' } }
+    assert.equal(await openOrinPc(appSender), true)
+    assert.equal(ctx.getWindows().length, 2)
+
+    const pcWin = ctx.getWindows()[1]
+    assert.equal(pcWin.opts.webPreferences.contextIsolation, true)
+    assert.equal(pcWin.opts.webPreferences.nodeIntegration, false)
+    assert.equal(pcWin.opts.webPreferences.sandbox, true)
+    assert.equal(pcWin.opts.webPreferences.preload, path.resolve(__dirname, '..', 'electron', 'preload.cjs'))
+    assert.equal(typeof pcWin.webContents.windowOpenHandler, 'function', 'protectNavigation attached')
+    assert.deepEqual(pcWin.loadURLCalls, ['http://127.0.0.1:49200/orin-pc/screen'])
+
+    // External navigation attempt on the secondary window is blocked and delegated to shell.openExternal
+    let prevented = false
+    pcWin.webContents.emit('will-navigate', { preventDefault: () => { prevented = true } }, 'https://external.example/')
+    assert.equal(prevented, true)
+    assert.deepEqual(ctx.openExternalCalls, ['https://external.example/'])
+
+    // Single-instance behavior: second IPC call focuses existing window without creating a third
+    const focusBefore = pcWin.focusCalls
+    assert.equal(await openOrinPc(appSender), true)
+    assert.equal(ctx.getWindows().length, 2)
+    assert.equal(pcWin.focusCalls, focusBefore + 1)
+
+    // Closing the Orin PC window does NOT show the quit confirmation dialog or quit the app
+    let closePrevented = false
+    pcWin.emit('close', { preventDefault: () => { closePrevented = true } })
+    pcWin.destroy()
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(closePrevented, false)
+    assert.equal(ctx.dialogs.length, 0)
+    assert.equal(ctx.getQuitCount(), 0)
+  })
+})
+
+test('Orin PC keyboard capture: suspends globalShortcut while main or standalone window holds focus and restores on release/blur/close', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const setCapture = ctx.ipcHandlers.get('desktop:set-pc-keyboard-capture')
+    const openOrinPc = ctx.ipcHandlers.get('desktop:open-orin-pc-window')
+    assert.equal(typeof setCapture, 'function')
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), true)
+
+    // Untrusted origin is rejected
+    assert.equal(
+      await setCapture({ senderFrame: { url: 'https://evil.example/' }, sender: { id: 999 } }, true),
+      false,
+    )
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), true)
+
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      senderFrame: { url: 'http://127.0.0.1:49200/orin-pc' },
+      sender: { id: mainWin.webContents.id },
+    }
+
+    // Main window captures PC keyboard -> CommandOrControl+Shift+L unregistered
+    assert.equal(await setCapture(mainEvent, true), true)
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), false)
+
+    // Open standalone Orin PC window and capture there too
+    assert.equal(await openOrinPc(mainEvent), true)
+    const pcWin = ctx.getWindows()[1]
+    const pcEvent = {
+      senderFrame: { url: 'http://127.0.0.1:49200/orin-pc/screen' },
+      sender: { id: pcWin.webContents.id },
+    }
+    assert.equal(await setCapture(pcEvent, true), true)
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), false)
+
+    // Main window blurs -> standalone still holds capture
+    mainWin.emit('blur')
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), false)
+
+    // Standalone window closes -> capture released and shortcut restored
+    pcWin.destroy()
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), true)
+  })
+})
+
+test('B4: will-quit disables keyboard capture controller and calls globalShortcut.unregisterAll()', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+
+    const setCapture = ctx.ipcHandlers.get('desktop:set-pc-keyboard-capture')
+    assert.equal(ctx.registeredShortcuts.has('CommandOrControl+Shift+L'), true)
+    assert.equal(ctx.getUnregisterAllCalls(), 0)
+
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      senderFrame: { url: 'http://127.0.0.1:49200/orin-pc' },
+      sender: { id: mainWin.webContents.id },
+    }
+
+    // Trigger will-quit while shortcut is active -> disables controller and unregisters all
+    ctx.app.emit('will-quit')
+    assert.equal(ctx.getUnregisterAllCalls(), 1)
+    assert.equal(ctx.registeredShortcuts.size, 0)
+
+    // Subsequent capture release or blur must NOT re-register globalShortcut because controller is disabled
+    await setCapture(mainEvent, false)
+    mainWin.emit('blur')
+    assert.equal(ctx.registeredShortcuts.size, 0)
   })
 })

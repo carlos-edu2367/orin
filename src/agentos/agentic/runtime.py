@@ -159,6 +159,7 @@ BROWSER_TOOL_NAMES: frozenset[str] = frozenset()
 from .tool_deferral import (
     ALWAYS_LOADED_CODE_TOOLS,
     GOAL_TOOL_NAMES,
+    ORIN_PC_TOOL_NAMES,
     CODE_MODE_CORE_TOOLS,
     resolve_provider_tool_cap,
     select_tools_for_request,
@@ -765,6 +766,10 @@ class AgenticTurnRuntime:
             decision = self._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=hook_prompt)
             if decision is not None and (decision.blocked or decision.stop):
                 reason = decision.reason or decision.stop_reason or "blocked by hook"
+                if queue_id:
+                    from agentos.orin_pc.capture import delete_queued_context
+
+                    delete_queued_context(ws_root, queue_id)
                 marker = getattr(self.store, "mark_queued_input_blocked", None)
                 if callable(marker):
                     try:
@@ -2214,7 +2219,8 @@ class AgenticTurnRuntime:
                     allowed = set(CODE_MODE_CORE_TOOLS)
                 if getattr(self.toolset, "_open_verification_findings", None):
                     allowed.add("resolve_findings")
-                allowed |= GOAL_TOOL_NAMES  # published by the toolset only while the conversation has a running goal
+                # Published by the toolset only while a goal runs / on a conversation linked to Orin PC.
+                allowed |= GOAL_TOOL_NAMES | ORIN_PC_TOOL_NAMES
                 if not self._browser_handoff_active():
                     allowed.discard("browser_request_help")
                     allowed.discard("browser_request_secret")
@@ -2250,7 +2256,7 @@ class AgenticTurnRuntime:
         ):
             allowed = allowed | frozenset({"recall_earlier_results"})
         if self.phases.current is not phases.Phase.RESPOND:
-            allowed = allowed | GOAL_TOOL_NAMES  # like the browser handoff: dynamic, so the static phase tables stay small
+            allowed = allowed | GOAL_TOOL_NAMES | ORIN_PC_TOOL_NAMES  # dynamic: published only when active on the toolset
         if (
             self.phases.current in (phases.Phase.ORIENT, phases.Phase.EXECUTE)
             and self._browser_handoff_active()
@@ -2305,7 +2311,7 @@ class AgenticTurnRuntime:
         kept, pruned = select_tools_for_request(
             schemas,
             cap=cap,
-            core_tools=ALWAYS_LOADED_CODE_TOOLS | GOAL_TOOL_NAMES,
+            core_tools=ALWAYS_LOADED_CODE_TOOLS | GOAL_TOOL_NAMES | ORIN_PC_TOOL_NAMES,
             active_tools=discovered | active_mcp,
             recent_tools=recent,
         )

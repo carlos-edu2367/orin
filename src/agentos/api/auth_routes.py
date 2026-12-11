@@ -149,7 +149,7 @@ class UpdatePreferencesRequest(_Model):
 
 
 class StreamTicketRequest(_Model):
-    purpose: str = Field(pattern="^(sse\\.global|sse\\.stream|sse\\.mobile|ws\\.live_voice|ws\\.browser)$")
+    purpose: str = Field(pattern="^(sse\\.global|sse\\.stream|sse\\.mobile|ws\\.live_voice|ws\\.browser|ws\\.orin_pc)$")
 
 
 def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., AuthenticatedPrincipal]) -> None:
@@ -418,7 +418,15 @@ def register_auth_routes(app: FastAPI, services, principal_for: Callable[..., Au
     @app.post("/v1/auth/stream-ticket", status_code=201)
     async def issue_stream_ticket(payload: StreamTicketRequest, request: Request) -> JSONResponse:
         def _issue_ticket() -> dict[str, object]:
-            bundle = accounts(request)
+            if payload.purpose == "ws.orin_pc":
+                if bool(request.scope.get("orin_remote_boundary", False)):
+                    raise AuthorizationError("Orin PC stream tickets are only available locally on the desktop")
+                services.capabilities.require("open_in_desktop_app")
+                if services.accounts is None:
+                    raise AuthorizationError("stream tickets unavailable")
+                bundle = services.accounts
+            else:
+                bundle = accounts(request)
             principal = principal_for(request, mutable=True)
             services.security.authorize(
                 principal,

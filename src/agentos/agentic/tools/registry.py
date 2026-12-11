@@ -39,6 +39,7 @@ from agentos.agentic.tools.orin.plugins_admin import SPECS as _orin_plugins_admi
 from agentos.agentic.tools.orin.projects import SPECS as _orin_projects
 from agentos.agentic.tools.orin.models_catalog import SPECS as _orin_models_catalog
 from agentos.agentic.tools.orin.media import SPECS as _orin_media
+from agentos.agentic.tools.orin.orin_pc import SPECS as _orin_pc
 from agentos.agentic.tools.scheduling.cron import SPECS as _scheduling_cron
 from agentos.agentic.tools.scheduling.wakeup import SPECS as _scheduling_wakeup
 from agentos.agentic.tools.scheduling.monitor import SPECS as _scheduling_monitor
@@ -86,6 +87,7 @@ def default_registry() -> ToolRegistry:
         *_orin_projects,
         *_orin_models_catalog,
         *_orin_media,
+        *_orin_pc,
         *_scheduling_cron,
         *_scheduling_wakeup,
         *_scheduling_monitor,

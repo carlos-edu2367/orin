@@ -21,6 +21,7 @@ type RequestOptions<T> = {
   path: string
   query?: Record<string, string | number | boolean | null | undefined>
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  headers?: Record<string, string>
   expectedStatus?: number
   body?: unknown
   intent?: MutationIntent
@@ -85,6 +86,11 @@ export class ApiClient {
     const url = this.safeUrl(options.path, options.query)
     const headers = new Headers({ Accept: 'application/json' })
     if (options.body !== undefined) headers.set('Content-Type', 'application/json')
+    if (options.headers) {
+      for (const [key, value] of Object.entries(options.headers)) {
+        headers.set(key, value)
+      }
+    }
     if (this.bearerToken) headers.set('Authorization', `Bearer ${this.bearerToken}`)
     const csrfToken = this.csrf()
     if (csrfToken && method !== 'GET') headers.set('X-CSRF-Token', csrfToken)

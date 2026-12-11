@@ -4,6 +4,7 @@ import type { CatalogCommand } from '../../api/sessionTools'
 import type { SkillSummary } from '../../api/skills'
 import type { BuiltinCommand } from '../commands/builtins'
 import { useKeybindingHandlers } from '../keybindings/engine'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export type CommandPickerProps = {
   commands: PluginCommand[]
@@ -121,6 +122,7 @@ export function CommandPicker({ commands, skills = [], builtins = [], catalog = 
   useEffect(() => {
     if (matches.length === 0) return
     function onKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       // W7-R10: the composer's Enter picks, and so does Enter with no control focused (the page itself); a
       // person's Enter on another control (a permission card's button, a dialog, another field) is theirs.
       // An IME's Enter confirms the composition.

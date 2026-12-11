@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import type { ApiClient } from '../../api/client'
 import { useSession } from '../../app/useSession'
 import type { StructuredPatchHunk } from './activityTypes'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export type WorkspaceFileReference = { conversationId: string; path: string; name?: string }
 export type WorkspaceFilePreviewHandler = (reference: WorkspaceFileReference) => void
@@ -223,6 +224,7 @@ export function WorkspaceFilePreview({
   useEffect(() => {
     const previous = document.activeElement
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') onClose()
     }
     document.addEventListener('keydown', handleKeyDown)

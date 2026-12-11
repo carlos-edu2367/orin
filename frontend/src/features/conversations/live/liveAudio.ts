@@ -8,6 +8,7 @@
  */
 
 import { detectBrowserUiLocale, readStoredUiLocale, translate, type UiLocale } from '../../../i18n'
+import { isKeyboardCaptureEvent } from '../../keybindings/keyboardCapture'
 
 export const LIVE_SAMPLE_RATE = 16000
 export const LIVE_FRAME_SAMPLES = 512
@@ -326,14 +327,15 @@ export class MicCapture {
       await this.context.resume().catch(() => {})
     }
     if (this.context.state === 'suspended' && typeof window !== 'undefined') {
-      const resumeOnGesture = () => {
+      const resumeOnGesture = (event: Event) => {
+        if (event.type === 'keydown' && isKeyboardCaptureEvent(event)) return
         if (!this.closed && this.context.state === 'suspended') {
           void this.context.resume().catch(() => {})
         }
         this.removeInteractionResume?.()
       }
       window.addEventListener('pointerdown', resumeOnGesture, { once: true, passive: true })
-      window.addEventListener('keydown', resumeOnGesture, { once: true, passive: true })
+      window.addEventListener('keydown', resumeOnGesture, { passive: true })
       this.removeInteractionResume = () => {
         window.removeEventListener('pointerdown', resumeOnGesture)
         window.removeEventListener('keydown', resumeOnGesture)

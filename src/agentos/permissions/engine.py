@@ -43,6 +43,9 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "list_plugins", "search_plugin", "list_projects", "read_project_conversation", "cron_list",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",
     "get_goal",
+    # Orin PC (Observer): reads of the person's Linux PC, gated per call by the PC's own pause and never able to act.
+    "orin_pc_screenshot", "orin_pc_context", "orin_pc_read_file", "orin_pc_list_dir", "orin_pc_terminal_output",
+    "orin_pc_browser_page",
 })
 # W4-R26: tools that never prompt but are not read-only (they ask the person, notify, run a skill, or schedule a
 # later run). They run unprompted in every mode except plan mode, which keeps only the first three: a wakeup
@@ -425,7 +428,9 @@ class PermissionEngine:
         policy_tags: tuple[str, ...],
     ) -> PermissionDecision:
         clean_policy = str(taint_policy or "audit").strip().lower()
-        if decision.behavior != "allow" or not turn_tainted or clean_policy == "off":
+        if decision.behavior == "deny" or not turn_tainted or clean_policy == "off":
+            return decision
+        if decision.behavior == "ask" and (decision.requires_human or clean_policy != "enforce"):
             return decision
         sensitive = (
             bool(set(policy_tags) & TAINT_SENSITIVE_TAGS)

@@ -16,6 +16,7 @@ import { PreferencesModal, type PreferencesTab } from '../features/settings/Pref
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { useSessionStore } from '../features/sessions/sessionStore'
 import { useI18n } from '../i18n'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 import {
   WorkspaceShellProvider,
   readStoredSidebarCollapsed,
@@ -99,6 +100,7 @@ function WorkspaceShellFrame({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key === ',') {
         event.preventDefault()
         setPreferencesOpen((current) => !current)

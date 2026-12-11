@@ -60,7 +60,7 @@ def test_0088_adds_person_authority_defaulting_to_false_and_downgrades(tmp_path:
         with engine.connect() as connection:
             assert connection.execute(sa.text("SELECT count(*) FROM conversation_input_queue")).scalar() == 2
 
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0088_queue_person_authority")
         assert "person_authority" in _columns(engine)
         with engine.connect() as connection:
             assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0088_queue_person_authority"

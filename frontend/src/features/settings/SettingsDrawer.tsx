@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 /** A non-modal detail panel: the room behind it remains visible. */
 export function SettingsDrawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -13,6 +14,7 @@ export function SettingsDrawer({ title, onClose, children }: { title: string; on
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key !== 'Escape') return
       event.stopPropagation()
       onClose()

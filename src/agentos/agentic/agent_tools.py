@@ -57,7 +57,7 @@ from .models import MAX_USER_QUESTION_ITEMS
 from .file_preview import media_type_for
 from .lifecycle import HookEvent, LifecycleBus, LifecycleDecision
 from .reminders import system_reminder
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, CODE_MODE_CORE_TOOLS, FOLLOW_UP_TOOLS
+from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, CODE_MODE_CORE_TOOLS, FOLLOW_UP_TOOLS, ORIN_PC_TOOL_NAMES
 from .tools.public_names import (
     PublicToolNames,
     arguments_in as _public_arguments_in,
@@ -95,6 +95,7 @@ from agentos.agentic.tools.web.search import WebSearchTools
 from agentos.agentic.tools.orin.audit import ToolAuditMixin
 from agentos.agentic.tools.orin.memory import MemoryTools
 from agentos.agentic.tools.orin.pulse import PulseAgentTools
+from agentos.agentic.tools.orin.orin_pc import OrinPcTools
 from agentos.agentic.tools.orin.recall_results import RecallEarlierResultsTools
 from agentos.agentic.tools.orin.skills_admin import SkillTools
 from agentos.agentic.tools.orin.disk_skills import DiskSkillTools
@@ -149,7 +150,7 @@ READ_ONLY_FILE_TOOLS: frozenset[str] = frozenset(
         "search_code",
         "project_map",
     }
-)
+) | ORIN_PC_TOOL_NAMES
 VALID_ACCESS_MODES: frozenset[str] = frozenset({"prompt_only", "read_only", "full"})
 
 
@@ -192,7 +193,7 @@ class AgentToolset(
     MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
     TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,
-    PulseAgentTools,
+    PulseAgentTools, OrinPcTools,
 ):
     """Builds the tool schemas and executes the model's calls.
 
@@ -296,6 +297,7 @@ class AgentToolset(
         initial_turn_tainted: bool = False,
         taint_policy: str = "audit",
         sandbox_runner: Any | None = None,
+        orin_pc_enabled: bool = False, orin_pc_client: Any | None = None, on_orin_pc_capture: Callable[[dict[str, object]], None] | None = None,
     ) -> None:
         from agentos.code_mode.checkpoints import FileCheckpointStore
         from agentos.code_mode.models import CodePermissionMode, normalize_permission_mode
@@ -365,6 +367,7 @@ class AgentToolset(
         self._on_session_watch = on_session_watch
         self._media_policy = media_policy
         self._media_client = media_client
+        self._orin_pc_enabled, self._orin_pc_client, self._on_orin_pc_capture = bool(orin_pc_enabled), orin_pc_client, on_orin_pc_capture
         self.memory = memory
         self.model_sees_images = bool(model_sees_images)
         self._visual_reader = visual_reader

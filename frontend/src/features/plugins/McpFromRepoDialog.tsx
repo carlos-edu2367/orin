@@ -4,6 +4,7 @@ import { inferMcpLaunch, type McpLaunchGuess } from '../../api/plugins'
 import { approveMcpServer, createMcpServer, deleteMcpServer, type McpServerDetail, type McpTransport } from '../../api/mcp'
 import { McpApprovalCard } from '../conversations/McpApprovalCard'
 import { useMcpOAuth } from '../mcp/useMcpOAuth'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export function McpFromRepoDialog({ client, sourceUrl, onClose, onAdded }: { client: ApiClient; sourceUrl: string; onClose: () => void; onAdded: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -23,7 +24,7 @@ export function McpFromRepoDialog({ client, sourceUrl, onClose, onAdded }: { cli
 
   useEffect(() => {
     dialogRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const onKeyDown = (event: KeyboardEvent) => { if (!isKeyboardCaptureEvent(event) && event.key === 'Escape') onClose() }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [onClose])

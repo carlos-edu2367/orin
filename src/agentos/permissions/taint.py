@@ -40,6 +40,13 @@ UNTRUSTED_EXTERNAL_TOOLS: frozenset[str] = frozenset({
     "ask_agents",
     "askagents",
     "mcp",
+    # Orin PC (Observer): screen, terminal, browser and filesystem reads from the user's Linux PC are untrusted data.
+    "orin_pc_screenshot",
+    "orin_pc_context",
+    "orin_pc_read_file",
+    "orin_pc_list_dir",
+    "orin_pc_terminal_output",
+    "orin_pc_browser_page",
 })
 
 TAINT_SENSITIVE_TAGS: frozenset[str] = frozenset({

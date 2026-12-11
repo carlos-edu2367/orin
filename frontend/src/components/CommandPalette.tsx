@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../app/useSession'
 import { visibleSettingsItems } from '../features/settings/sections'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 
 export type PaletteCommand = {
   id: string
@@ -15,7 +16,7 @@ export type PaletteCommand = {
 
 type CommandPaletteProps = {
   commands?: PaletteCommand[]
-  conversations?: Array<{ conversation_id: string; title: string; state: string }>
+  conversations?: Array<{ conversation_id: string; title: string; state: string; orin_pc_linked?: boolean }>
 }
 
 /**
@@ -46,7 +47,12 @@ export function CommandPalette({ commands = [], conversations = [] }: CommandPal
       label: item.title,
       hint: item.state,
       group: 'Conversas',
-      run: () => navigate(`/chats/${encodeURIComponent(item.conversation_id)}`),
+      run: () =>
+        navigate(
+          item.orin_pc_linked
+            ? `/orin-pc?conversation=${encodeURIComponent(item.conversation_id)}`
+            : `/chats/${encodeURIComponent(item.conversation_id)}`,
+        ),
     })),
   ], [commands, conversations, navigate, session])
 
@@ -68,6 +74,7 @@ export function CommandPalette({ commands = [], conversations = [] }: CommandPal
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setOpen((value) => !value)

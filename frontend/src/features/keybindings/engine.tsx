@@ -8,6 +8,9 @@ import { getKeybindingsFiles } from '../../api/settings'
 import { defaultKeymap, type Keymap, resolveKeymap, validateKeybindings, type Validation } from './bindings'
 import type { Environment, KeyContext } from './catalog'
 import { CHORD_TIMEOUT_MS, strokeFromEvent } from './keys'
+import { isInsideKeyboardCaptureSurface, isKeyboardCaptureEvent } from './keyboardCapture'
+
+export { isInsideKeyboardCaptureSurface, isKeyboardCaptureEvent }
 
 export const PENDING = '__chord_pending__'
 
@@ -69,6 +72,9 @@ function createDispatcher(initial: ReturnType<typeof createMatcher>) {
   let nextId = 1
   function onKeyDown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return
+    if (isKeyboardCaptureEvent(event)) {
+      return
+    }
     // The newest surface first (a dialog over the chat), Global last.
     const stack = [...registrations].reverse()
     const contexts = [...new Set([...stack.map((item) => item.context).filter((context) => context !== 'Global'), 'Global' as const])]

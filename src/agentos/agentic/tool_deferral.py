@@ -47,6 +47,18 @@ ALWAYS_LOADED_CODE_TOOLS: frozenset[str] = frozenset({
     "search_skills",
 })
 
+# Orin PC Observer tools are published only on conversations linked to Orin PC (``orin_pc_linked=True``). Like the
+# goal tools, they load upfront wherever they exist (``native_turn``, ``runtime``) without growing the static
+# always-loaded set that every other conversation pays for.
+ORIN_PC_TOOL_NAMES: frozenset[str] = frozenset({
+    "orin_pc_screenshot",
+    "orin_pc_context",
+    "orin_pc_read_file",
+    "orin_pc_list_dir",
+    "orin_pc_terminal_output",
+    "orin_pc_browser_page",
+})
+
 # ``GetGoal``/``UpdateGoal`` exist only on the lead's toolset while a /goal runs (``tools/orin/goal.py``). They are never
 # deferred behind ToolSearch and sit outside the static phase tables: the runtime adds them to what it publishes.
 GOAL_TOOL_NAMES: frozenset[str] = frozenset({"get_goal", "update_goal"})

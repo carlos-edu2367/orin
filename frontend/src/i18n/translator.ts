@@ -1,12 +1,14 @@
 import commonEn from './locales/en/common.json'
 import headerEn from './locales/en/header.json'
 import onboardingEn from './locales/en/onboarding.json'
+import orinPcEn from './locales/en/orinPc.json'
 import pulseEn from './locales/en/pulse.json'
 import settingsEn from './locales/en/settings.json'
 
 import commonPtBr from './locales/pt-BR/common.json'
 import headerPtBr from './locales/pt-BR/header.json'
 import onboardingPtBr from './locales/pt-BR/onboarding.json'
+import orinPcPtBr from './locales/pt-BR/orinPc.json'
 import pulsePtBr from './locales/pt-BR/pulse.json'
 import settingsPtBr from './locales/pt-BR/settings.json'
 
@@ -29,6 +31,7 @@ export const CATALOGS: Record<UiLocale, TranslationCatalog> = {
     settings: settingsEn,
     onboarding: onboardingEn,
     pulse: pulseEn,
+    orinPc: orinPcEn,
   },
   'pt-BR': {
     common: commonPtBr,
@@ -36,6 +39,7 @@ export const CATALOGS: Record<UiLocale, TranslationCatalog> = {
     settings: settingsPtBr,
     onboarding: onboardingPtBr,
     pulse: pulsePtBr,
+    orinPc: orinPcPtBr,
   },
 }
 

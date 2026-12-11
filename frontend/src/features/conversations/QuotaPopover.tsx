@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import {
   emptyProviderQuota,
   ensureAllSubscriptions,
@@ -209,6 +210,7 @@ export function QuotaPopover({
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

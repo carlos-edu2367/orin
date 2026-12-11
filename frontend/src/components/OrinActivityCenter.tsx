@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { createBrowserApiClient, type ApiClient } from '../api/client'
 import { ApiError } from '../api/errors'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 import {
   getConversation,
   listConversations,
@@ -1125,6 +1126,7 @@ export function OrinActivityCenter({
     if (!open) return
 
     function handleKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         setOpen(false)
       }

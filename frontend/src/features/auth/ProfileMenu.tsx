@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../../app/useSession'
 import { useI18n } from '../../i18n'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 const LOCAL_DISPLAY_NAME_KEY = 'orin.user.displayName'
 
@@ -30,6 +31,7 @@ export function ProfileMenu({ showLocalFallback = false, onOpenPreferences }: Pr
   useEffect(() => {
     if (!open) return
     function handleKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         setOpen(false)

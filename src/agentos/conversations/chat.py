@@ -626,6 +626,8 @@ def _ensure_conversation_mode_columns(engine: Engine) -> None:
         pass
     timestamp = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
     for table, column, ddl in (
+        ("conversations", "orin_pc_linked", "BOOLEAN NOT NULL DEFAULT false"),
+        ("conversation_messages", "orin_pc_context", "TEXT"),
         ("conversation_turns", "turn_kind", "VARCHAR(16)"),
         ("conversation_turns", "cli_options", "TEXT"),
         ("conversation_turns", "effort", "VARCHAR(16)"),
@@ -1355,7 +1357,8 @@ class PostgresChatStore:
         return content if isinstance(content, str) else ""
 
     def has_external_tool_calls(self, conversation_id: str) -> bool:
-        """Return True if any tool record in the conversation invoked an external or untrusted tool."""
+        """Return True if any tool record in the conversation invoked an external or untrusted tool,
+        or if the conversation is linked to Orin PC (screen context is untrusted external input)."""
         cid = (
             str(conversation_id.get("conversation_id") or "").strip()
             if isinstance(conversation_id, Mapping)
@@ -1381,7 +1384,14 @@ class PostgresChatStore:
         )
         with self._engine.connect() as connection:
             row = connection.execute(stmt).first()
-        return row is not None
+            if row is not None:
+                return True
+            linked = connection.execute(
+                select(conversations.c.orin_pc_linked).where(
+                    conversations.c.conversation_id == cid
+                )
+            ).scalar_one_or_none()
+        return bool(linked)
 
     def record_step(
         self,
@@ -1663,7 +1673,7 @@ class PostgresChatStore:
         # Stable across turns so the conversation-level graph keeps one root node.
         return f"agent:{turn['conversation_id']}:main"
 
-    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, initiator_kind: str | None = None, initial_turn_tainted: bool = False, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False) -> ChatReceipt:
+    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, initiator_kind: str | None = None, initial_turn_tainted: bool = False, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, orin_pc_linked: bool = False, orin_pc_context: str | None = None) -> ChatReceipt:
         message = message.strip()
         attachments = list(attachments)
         if turn_kind not in (None, "compact", "shell", "pipeline"):
@@ -1724,6 +1734,7 @@ class PostgresChatStore:
                     conversation_id=conversation_id, user_id=user_id, title=_title(title_source),
                     provider=provider, model_id=model_id, project_id=project_id,
                     mode=conv_mode, permission_mode=conv_perm,
+                    orin_pc_linked=bool(orin_pc_linked),
                     state="queued", created_at=now, updated_at=now,
                 ))
                 sequence = 1
@@ -1779,9 +1790,14 @@ class PostgresChatStore:
                     workspace_id = str(project_workspace) if project_workspace is not None else None
             turn_id, user_message_id, assistant_message_id = _id("turn"), _id("msg"), _id("msg")
             execution_id = self.execution_id_for(turn_id)
+            stored_orin_pc_context = orin_pc_context
+            if stored_orin_pc_context:
+                from agentos.orin_pc.capture import redact_context_for_storage
+
+                stored_orin_pc_context = redact_context_for_storage(stored_orin_pc_context)
             c.execute(insert(conversation_messages), [
-                {"message_id": user_message_id, "conversation_id": conversation_id, "turn_id": turn_id, "user_id": user_id, "role": "user", "content": message, "sequence": sequence, "status": "completed", "retryable": False, "created_at": now, "updated_at": now},
-                {"message_id": assistant_message_id, "conversation_id": conversation_id, "turn_id": turn_id, "user_id": user_id, "role": "assistant", "content": "", "sequence": sequence + 1, "status": "queued", "retryable": False, "created_at": now, "updated_at": now},
+                {"message_id": user_message_id, "conversation_id": conversation_id, "turn_id": turn_id, "user_id": user_id, "role": "user", "content": message, "sequence": sequence, "status": "completed", "retryable": False, "orin_pc_context": stored_orin_pc_context, "created_at": now, "updated_at": now},
+                {"message_id": assistant_message_id, "conversation_id": conversation_id, "turn_id": turn_id, "user_id": user_id, "role": "assistant", "content": "", "sequence": sequence + 1, "status": "queued", "retryable": False, "orin_pc_context": None, "created_at": now, "updated_at": now},
             ])
             if expansion is not None:
                 c.execute(insert(conversation_message_commands).values(
@@ -2617,13 +2633,100 @@ class PostgresChatStore:
             "updated_at": now.isoformat(),
         }
 
+    def create_orin_pc_conversation(
+        self,
+        user_id: str,
+        *,
+        title: str | None = None,
+        provider: str = "auto",
+        model_id: str = "auto",
+    ) -> dict[str, object]:
+        now = datetime.now(UTC)
+        resolved_title = str(title or "").strip()[:160] or "Orin PC"
+        conversation_id = _id("chat")
+        with self._engine.begin() as c:
+            c.execute(
+                insert(conversations).values(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    title=resolved_title,
+                    provider=provider,
+                    model_id=model_id,
+                    project_id=None,
+                    mode="chat",
+                    permission_mode="ask_permissions",
+                    orin_pc_linked=True,
+                    state="completed",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        return {
+            "conversation_id": conversation_id,
+            "title": resolved_title,
+            "state": "completed",
+            "mode": "chat",
+            "permission_mode": "ask_permissions",
+            "orin_pc_linked": True,
+            "updated_at": now.isoformat(),
+        }
+
+    def list_orin_pc_conversations(self, user_id: str) -> list[dict[str, object]]:
+        stmt = (
+            select(
+                conversations.c.conversation_id,
+                conversations.c.title,
+                conversations.c.updated_at,
+            )
+            .where(
+                conversations.c.user_id == user_id,
+                conversations.c.orin_pc_linked.is_(True),
+            )
+            .order_by(conversations.c.updated_at.desc())
+        )
+        with self._engine.connect() as c:
+            rows = c.execute(stmt).mappings().all()
+        return [
+            {
+                "id": str(r["conversation_id"]),
+                "title": str(r["title"]),
+                "updated_at": (
+                    r["updated_at"].isoformat()
+                    if isinstance(r.get("updated_at"), datetime)
+                    else str(r.get("updated_at") or "")
+                ),
+            }
+            for r in rows
+        ]
+
+    def is_orin_pc_linked(self, conversation_id: str, user_id: str | None = None) -> bool:
+        if not conversation_id:
+            return False
+        stmt = select(conversations.c.orin_pc_linked).where(conversations.c.conversation_id == conversation_id)
+        if user_id:
+            stmt = stmt.where(conversations.c.user_id == user_id)
+        with self._engine.connect() as c:
+            val = c.execute(stmt).scalar_one_or_none()
+        return bool(val)
+
+    def get_message_orin_pc_context(self, message_id: str) -> str | None:
+        if not message_id:
+            return None
+        with self._engine.connect() as c:
+            val = c.execute(
+                select(conversation_messages.c.orin_pc_context).where(
+                    conversation_messages.c.message_id == message_id
+                )
+            ).scalar_one_or_none()
+        return str(val) if isinstance(val, str) and val.strip() else None
+
     def list(self, user_id: str, *, mode: str | None = None) -> dict[str, object]:
         stmt = select(conversations).where(conversations.c.user_id == user_id, conversations.c.project_id.is_(None))
         if mode is not None and str(mode).strip():
             stmt = stmt.where(conversations.c.mode == str(mode).strip().lower())
         with self._engine.connect() as c:
             rows = c.execute(stmt.order_by(conversations.c.updated_at.desc())).mappings().all()
-        return {"items": [{"conversation_id": r["conversation_id"], "title": r["title"], "state": r["state"], "mode": str(r.get("mode") or "chat"), "permission_mode": str(r.get("permission_mode") or "ask_permissions"), "updated_at": r["updated_at"].isoformat()} for r in rows]}
+        return {"items": [{"conversation_id": r["conversation_id"], "title": r["title"], "state": r["state"], "mode": str(r.get("mode") or "chat"), "permission_mode": str(r.get("permission_mode") or "ask_permissions"), "orin_pc_linked": bool(r.get("orin_pc_linked")), "updated_at": r["updated_at"].isoformat()} for r in rows]}
 
     def get_header(self, conversation_id: str, user_id: str) -> dict[str, object]:
         return _query_conversation_header_impl(self._engine, conversation_id, user_id)
@@ -2760,7 +2863,7 @@ class PostgresChatStore:
             try:
                 ext_taint = bool(self.has_external_tool_calls(cid))
             except Exception:
-                ext_taint = False
+                ext_taint = True  # fail closed: an unknown history is consolidated as untrusted
             ts = turn.get("finished_at") or turn.get("created_at")
             results.append({
                 "conversation_id": cid,
@@ -5026,7 +5129,7 @@ class ChatApplication:
         if initial_turn_tainted:
             store_kwargs["initial_turn_tainted"] = True
         return self.store.create(user_id=resolved_user_id, message=message, provider=provider, model_id=model_id, idempotency_key=idempotency_key, project_id=project_id, workspace_id=workspace_id, attachments=attachments, new_conversation_id=new_conversation_id, code_mode=code_mode, permission_mode=permission_mode, cli_options=cli_options, **store_kwargs)
-    def send(self, user_id: str, conversation_id: str, message: str, idempotency_key: str, attachments=(), provider: str = "", model_id: str = "", code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, initiator_kind: str | None = None, initial_turn_tainted: bool = False):
+    def send(self, user_id: str, conversation_id: str, message: str, idempotency_key: str, attachments=(), provider: str = "", model_id: str = "", code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, initiator_kind: str | None = None, initial_turn_tainted: bool = False, orin_pc_context: str | None = None):
         waiting = self.store.waiting_execution_ids(conversation_id, user_id)
         store_kwargs: dict[str, object] = {}
         if live_mode:
@@ -5039,6 +5142,8 @@ class ChatApplication:
             store_kwargs["initiator_kind"] = initiator_kind
         if initial_turn_tainted:
             store_kwargs["initial_turn_tainted"] = True
+        if orin_pc_context is not None:
+            store_kwargs["orin_pc_context"] = orin_pc_context
         receipt = self.store.create(user_id=user_id, message=message, provider=provider, model_id=model_id, idempotency_key=idempotency_key, conversation_id=conversation_id, attachments=attachments, code_mode=code_mode, permission_mode=permission_mode, turn_kind=turn_kind, cli_options=cli_options, **store_kwargs)
         # A normal follow-up is the durable answer to an ask_user effect. The
         # old execution is resumed through its canonical input command before
@@ -5163,6 +5268,10 @@ class ChatApplication:
         return self.store.ensure_friend_conversation(user_id, **kwargs)
     def ensure_pulse_conversation(self, user_id: str, pulse_id: str, **kwargs):
         return self.store.ensure_pulse_conversation(user_id, pulse_id, **kwargs)
+    def create_orin_pc_conversation(self, user_id: str, *, title: str | None = None) -> dict[str, object]:
+        return self.store.create_orin_pc_conversation(user_id, title=title)
+    def list_orin_pc_conversations(self, user_id: str) -> list[dict[str, object]]:
+        return self.store.list_orin_pc_conversations(user_id)
     def list(self, user_id: str, *, mode: str | None = None):
         return self.store.list(user_id, mode=mode)
     def quality_summary(self, user_id: str, *, days: int = 30): return {"items": self.store.quality_summary(user_id, days=days), "window_days": days}
@@ -5313,6 +5422,7 @@ class ChatApplication:
         origin: str = "user",
         origin_conversation_id: str | None = None,
         attachments: Sequence[Mapping[str, object]] = (),
+        orin_pc_context: str | None = None,
     ) -> dict[str, object]:
         """Queue text (and optional promoted attachments) for the running turn, or send it now when idle."""
         text = str(message or "").strip()
@@ -5331,7 +5441,14 @@ class ChatApplication:
             if earlier is not None:
                 return {"queued": True, **_same_queued_text(earlier, text)}
         if not self._has_live_turn(conversation_id, user_id):
-            receipt = self.send(user_id, conversation_id, message, idempotency_key, attachments=norm_attachments)
+            receipt = self.send(
+                user_id,
+                conversation_id,
+                message,
+                idempotency_key,
+                attachments=norm_attachments,
+                orin_pc_context=orin_pc_context,
+            )
             return {"queued": False, "turn_id": receipt.turn_id, "message_id": receipt.message_id, "state": receipt.state}
         item = self.store.enqueue_input(
             user_id=user_id,
@@ -5779,6 +5896,8 @@ def _store_create_with_optional_live_mode(
     live_mode: bool | None = None,
     effort: str | None = None,
     boost: bool = False,
+    orin_pc_linked: bool = False,
+    orin_pc_context: str | None = None,
 ) -> ChatReceipt:
     receipt = _orig_store_create(
         self,
@@ -5802,6 +5921,8 @@ def _store_create_with_optional_live_mode(
         live_mode=bool(live_mode) if live_mode is not None else False,
         effort=effort,
         boost=boost,
+        orin_pc_linked=orin_pc_linked,
+        orin_pc_context=orin_pc_context,
     )
     if live_mode is False:
         self._live_mode_turns[receipt.turn_id] = False
@@ -5890,6 +6011,7 @@ def _app_send_with_optional_live_mode(
     boost: bool = False,
     initiator_kind: str | None = None,
     initial_turn_tainted: bool = False,
+    orin_pc_context: str | None = None,
 ):
     waiting = self.store.waiting_execution_ids(conversation_id, user_id)
     store_kwargs: dict[str, object] = {}
@@ -5903,6 +6025,8 @@ def _app_send_with_optional_live_mode(
         store_kwargs["initiator_kind"] = initiator_kind
     if initial_turn_tainted:
         store_kwargs["initial_turn_tainted"] = True
+    if orin_pc_context is not None:
+        store_kwargs["orin_pc_context"] = orin_pc_context
     receipt = self.store.create(
         user_id=user_id,
         message=message,
@@ -5970,6 +6094,8 @@ def _store_create_with_optional_live_mode_v2(
     live_mode: bool | None = None,
     effort: str | None = None,
     boost: bool = False,
+    orin_pc_linked: bool = False,
+    orin_pc_context: str | None = None,
 ) -> ChatReceipt:
     receipt = _orig_store_create(
         self,
@@ -5993,6 +6119,8 @@ def _store_create_with_optional_live_mode_v2(
         live_mode=bool(live_mode) if live_mode is not None else False,
         effort=effort,
         boost=boost,
+        orin_pc_linked=orin_pc_linked,
+        orin_pc_context=orin_pc_context,
     )
     if live_mode is False:
         self._live_mode_turns[receipt.turn_id] = False

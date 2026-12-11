@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { OPAQUE_LAUNCH_WARNING, type StructuredPatchHunk, type ToolPermissionRequest } from './activityTypes'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export type DockToolPermissionRequest = ToolPermissionRequest & {
   target?: string
@@ -262,6 +263,7 @@ export function CodePermissionDock({
     if (!current || busy) return
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
 
       const activeEl = document.activeElement as HTMLElement | null

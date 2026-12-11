@@ -5,6 +5,7 @@ import { useI18n } from '../../../i18n'
 import type { ContextUsage } from '../activityTypes'
 import { ContextIndicator } from '../ContextIndicator'
 import type { ChatHeaderMode } from './ChatHeaderLeft'
+import { isKeyboardCaptureEvent } from '../../keybindings/keyboardCapture'
 
 export type ChatHeaderOverflowMenuProps = {
   open: boolean
@@ -93,6 +94,7 @@ export function ChatHeaderOverflowMenu({
     if (!open) return
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

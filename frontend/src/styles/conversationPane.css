@@ -1,0 +1,120 @@
+/* frontend/src/styles/conversationPane.css
+   Embedded panel layout for ConversationPane (`variant="panel"`).
+   100% token-driven via var(--orin-*). */
+
+.chat.conversation-pane--panel,
+.canvas-stage > .chat.conversation-pane--panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
+  isolation: auto;
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+}
+
+.conversation-pane__header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+  background: var(--orin-surface-1);
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.conversation-pane__title {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--orin-font-sans);
+  font-size: 13px;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conversation-pane__header-extra {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat.conversation-pane--panel > .chat__body {
+  flex: 1 1 0%;
+  grid-column: auto;
+  grid-row: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat.conversation-pane--panel > .chat__body > .chat__scroll {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat.conversation-pane--panel .chat__thread {
+  width: 100%;
+  padding: 16px 14px 24px;
+  gap: 14px;
+}
+
+.chat.conversation-pane--panel .bubble--user {
+  max-width: 88%;
+}
+
+.chat.conversation-pane--panel > .chat__foot {
+  flex: 0 0 auto;
+  grid-column: auto;
+  grid-row: auto;
+  width: 100%;
+  padding: 10px 12px 12px;
+  background: var(--orin-surface-1);
+  border-top: 1px solid var(--orin-border-subtle);
+}
+
+.chat.conversation-pane--panel > .chat__foot > * {
+  width: 100%;
+  max-width: none;
+}
+
+.chat.conversation-pane--panel .composer__settings .model-picker {
+  max-width: 100%;
+}
+
+/* A side panel is narrow: the send/voice actions would squeeze the settings chips into one chip per row. Give the
+   chips the whole width and move the actions to their own line, right-aligned. */
+.chat.conversation-pane--panel .composer__bar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.chat.conversation-pane--panel .composer__settings {
+  flex: 1 1 100%;
+}
+
+.chat.conversation-pane--panel .composer__actions {
+  margin-left: auto;
+}
+
+.chat.conversation-pane--panel .picker-panel {
+  max-width: min(340px, calc(100vw - 32px));
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Icon=chromium
+Type=X-XFCE-Helper
+Name=Chromium (Orin PC)
+StartupNotify=true
+X-XFCE-Binaries=/usr/local/bin/chromium;
+X-XFCE-Category=WebBrowser
+X-XFCE-Commands=/usr/local/bin/chromium;
+X-XFCE-CommandsWithParameter=/usr/local/bin/chromium "%s";

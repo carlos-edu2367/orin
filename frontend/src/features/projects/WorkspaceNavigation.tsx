@@ -11,6 +11,7 @@ import { Brand } from '../../components/Brand'
 import { PulseAvatar, resolvePulseAvatarIdentity } from '../../components/PulseAvatar'
 import { DEFAULT_UI_LOCALE, translate, useI18n, type TranslateFn, type TranslationKey } from '../../i18n'
 import { ProfileMenu } from '../auth/ProfileMenu'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { usePulseLive } from '../pulse/PulseLiveContext'
 import { derivePulseSemanticState } from '../pulse/pulseNavigation'
 import { SessionActionsHost } from '../sessions/SessionActionsHost'
@@ -22,6 +23,7 @@ import { setVisibleInterval } from '../../lib/visibleInterval'
 export type WorkspaceNavigationConversationSummary = Pick<Conversation, 'conversation_id' | 'title' | 'state'> & {
   mode?: ConversationMode
   updated_at?: string | null
+  orin_pc_linked?: boolean
 }
 
 export type WorkspaceNavigationProps = {
@@ -222,6 +224,7 @@ export function WorkspaceNavigation({
   useEffect(() => {
     if (!mobileOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         setMobileOpen(false)
@@ -280,6 +283,7 @@ export function WorkspaceNavigation({
     location.pathname.startsWith('/settings/providers') ||
     location.pathname.startsWith('/settings/mcp') ||
     location.pathname.startsWith('/settings/vision')
+  const isOrinPcActive = location.pathname === '/orin-pc' || location.pathname.startsWith('/orin-pc/')
   const isSchedulesActive = location.pathname.startsWith('/schedules')
   const isPipelinesActive = location.pathname.startsWith('/pipelines') || /^\/projects\/[^/]+\/pipelines/.test(location.pathname)
   const isSettingsActive =
@@ -394,6 +398,7 @@ export function WorkspaceNavigation({
   useEffect(() => {
     if (!creatingProject) return
     function handleKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         setCreatingProject(false)
@@ -649,6 +654,24 @@ export function WorkspaceNavigation({
           </NavLink>
 
           <Link
+            to="/orin-pc"
+            onClick={() => setMobileOpen(false)}
+            data-testid="sidebar-orin-pc-link"
+            aria-current={isOrinPcActive ? 'page' : undefined}
+            aria-label={t('common.nav.orinPc')}
+            className={`project-navigation__hub-link${isOrinPcActive ? ' is-active' : ''}`}
+            title={t('common.nav.orinPc')}
+          >
+            <span className="project-navigation__hub-icon" aria-hidden="true">
+              <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                <rect x="2" y="2.75" width="12" height="8.5" rx="1.5" />
+                <path d="M5.75 13.25h4.5M8 11.25v2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <span className="project-navigation__hub-label">{t('common.nav.orinPc')}</span>
+          </Link>
+
+          <Link
             to="/schedules"
             onClick={() => setMobileOpen(false)}
             aria-current={isSchedulesActive ? 'page' : undefined}
@@ -768,8 +791,18 @@ export function WorkspaceNavigation({
                     <SessionNavRow
                       key={chat.conversation_id}
                       client={apiClient}
-                      session={{ id: chat.conversation_id, title: chat.title, mode: chat.mode, projectId: null }}
-                      to={`/chats/${encodeURIComponent(chat.conversation_id)}`}
+                      session={{
+                        id: chat.conversation_id,
+                        title: chat.title,
+                        mode: chat.mode,
+                        projectId: null,
+                        ...(chat.orin_pc_linked ? { orinPcLinked: true } : {}),
+                      }}
+                      to={
+                        chat.orin_pc_linked
+                          ? `/orin-pc?conversation=${encodeURIComponent(chat.conversation_id)}`
+                          : `/chats/${encodeURIComponent(chat.conversation_id)}`
+                      }
                       state={chat.state}
                       time={formatRelativeShort(chat.updated_at, t)}
                       badge={<ModeBadge mode={chat.mode} conversationId={chat.conversation_id} t={t} />}

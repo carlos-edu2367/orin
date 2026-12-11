@@ -22,6 +22,11 @@ const {
   updateReleaseFromStatus,
 } = require('./update_helpers.cjs')
 const { createVoiceOwnerTracker } = require('./voice_owners.cjs')
+const { buildOrinPcWindowOptions, createOrinPcWindowController } = require('./orin_pc_window.cjs')
+const {
+  LIVE_VOICE_ACCELERATOR,
+  createPcKeyboardCaptureController,
+} = require('./pc_keyboard_capture.cjs')
 
 const statusFile = argumentValue('--status-file')
 const devtools = process.argv.includes('--devtools')
@@ -30,6 +35,44 @@ const startHidden = process.argv.includes('--background')
 const iconPath = path.join(__dirname, 'assets', 'orin-logo.png')
 let mainWindow = null
 let appUrl = null
+const pcKeyboardCapture = createPcKeyboardCaptureController({
+  globalShortcut,
+  shortcuts: [
+    {
+      accelerator: LIVE_VOICE_ACCELERATOR,
+      handler: () => {
+        wakeWindowToForeground()
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('desktop:toggle-live-voice')
+        }
+      },
+    },
+  ],
+})
+const orinPcWindow = createOrinPcWindowController({
+  createWindow: () => {
+    const win = new BrowserWindow(
+      buildOrinPcWindowOptions({
+        preloadPath: path.join(__dirname, 'preload.cjs'),
+        iconPath,
+      }),
+    )
+    const senderId = win.webContents && typeof win.webContents.id === 'number'
+      ? win.webContents.id
+      : 'orin-pc-window'
+    if (typeof win.on === 'function') {
+      win.on('blur', () => {
+        pcKeyboardCapture.releaseWindow(senderId)
+      })
+      win.on('closed', () => {
+        pcKeyboardCapture.releaseWindow(senderId)
+      })
+    }
+    return win
+  },
+  protectNavigation: (win) => protectNavigation(win),
+  getAppUrl: () => appUrl,
+})
 let closing = false
 let retrying = false
 let updating = false
@@ -98,18 +141,7 @@ app.whenReady().then(async () => {
       callback(false)
     })
   }
-  if (globalShortcut && typeof globalShortcut.register === 'function') {
-    try {
-      globalShortcut.register('CommandOrControl+Shift+L', () => {
-        wakeWindowToForeground()
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('desktop:toggle-live-voice')
-        }
-      })
-    } catch {
-      // Shortcut registration is optional on restricted window managers
-    }
-  }
+  pcKeyboardCapture.enable()
   preferences = await loadPreferences()
   registerIpc()
   mainWindow = new BrowserWindow({
@@ -138,10 +170,19 @@ app.whenReady().then(async () => {
   })
   protectNavigation(mainWindow)
   attachRecoveryHandlers(mainWindow)
+  const mainWindowSenderId = mainWindow.webContents && typeof mainWindow.webContents.id === 'number'
+    ? mainWindow.webContents.id
+    : 'main-window'
   mainWindow.on('focus', () => {
     if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.flashFrame === 'function') {
       mainWindow.flashFrame(false)
     }
+  })
+  mainWindow.on('blur', () => {
+    pcKeyboardCapture.releaseWindow(mainWindowSenderId)
+  })
+  mainWindow.on('closed', () => {
+    pcKeyboardCapture.releaseWindow(mainWindowSenderId)
   })
   mainWindow.on('close', (event) => {
     if (closing) return
@@ -159,6 +200,17 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => app.quit())
+
+app.on('will-quit', () => {
+  pcKeyboardCapture.disable()
+  try {
+    if (globalShortcut && typeof globalShortcut.unregisterAll === 'function') {
+      globalShortcut.unregisterAll()
+    }
+  } catch {
+    // Ignore shortcut cleanup failures during quit.
+  }
+})
 
 function registerIpc() {
   ipcMain.handle('desktop:startup-status', async (event) => {
@@ -276,6 +328,23 @@ function registerIpc() {
     ) {
       mainWindow.webContents.setBackgroundThrottling(shouldThrottleBackground)
     }
+    return true
+  })
+  ipcMain.handle('desktop:open-orin-pc-window', async (event) => {
+    if (!fromApp(event)) return false
+    try {
+      return await orinPcWindow.open()
+    } catch (err) {
+      console.error('[orin-desktop] open-orin-pc-window failed:', err)
+      return false
+    }
+  })
+  ipcMain.handle('desktop:set-pc-keyboard-capture', (event, active) => {
+    if (!fromApp(event)) return false
+    const senderId = event && event.sender && typeof event.sender.id === 'number'
+      ? event.sender.id
+      : 'default'
+    pcKeyboardCapture.setCaptured(senderId, Boolean(active))
     return true
   })
 }
@@ -692,6 +761,7 @@ async function closeWindow() {
   stopUpdateScheduler()
   destroyTray()
   await requestShutdown()
+  orinPcWindow.destroyIfOpen()
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
   app.quit()
 }
@@ -900,6 +970,7 @@ function watchLauncherLifecycle() {
       clearUnresponsiveTimer()
       clearReloadTimer()
       destroyTray()
+      orinPcWindow.destroyIfOpen()
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
       app.quit()
     } catch (err) {

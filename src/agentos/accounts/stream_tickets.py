@@ -25,6 +25,7 @@ VALID_STREAM_PURPOSES: frozenset[str] = frozenset(
         "sse.mobile",
         "ws.live_voice",
         "ws.browser",
+        "ws.orin_pc",
     }
 )
 

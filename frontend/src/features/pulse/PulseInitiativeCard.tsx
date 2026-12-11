@@ -11,6 +11,7 @@ import type {
   PulseInitiativeUrgency,
 } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { useI18n, type TranslationKey } from '../../i18n'
 import { motionTransition, ORIN_SPRING_SNAPPY } from '../../styles/motion'
@@ -142,6 +143,7 @@ export function PulseInitiativeCard({
     if (!snoozeOpen) return
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

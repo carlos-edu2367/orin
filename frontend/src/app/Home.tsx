@@ -780,7 +780,13 @@ export function Home({ client, bootstrap }: HomeProps) {
                   key={chat.conversation_id}
                   type="button"
                   className="home__continue-card"
-                  onClick={() => navigate(`/chats/${encodeURIComponent(chat.conversation_id)}`)}
+                  onClick={() =>
+                    navigate(
+                      chat.orin_pc_linked
+                        ? `/orin-pc?conversation=${encodeURIComponent(chat.conversation_id)}`
+                        : `/chats/${encodeURIComponent(chat.conversation_id)}`,
+                    )
+                  }
                 >
                   <span className="home__continue-card-icon" aria-hidden="true">
                     {isSearchConversation(chat.title) ? (

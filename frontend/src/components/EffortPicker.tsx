@@ -6,6 +6,7 @@ import {
   type EffortLevel,
 } from '../features/conversations/useEffortSelection'
 import './EffortPicker.css'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 
 export type EffortPickerProps = {
   supportedEfforts: readonly string[]
@@ -91,6 +92,7 @@ export function EffortPicker({
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

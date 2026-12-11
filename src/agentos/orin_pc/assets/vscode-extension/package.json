@@ -1,0 +1,22 @@
+{
+  "name": "orin-pc-context",
+  "displayName": "Orin PC Context",
+  "description": "Exports active VS Code editor state for Orin PC Observer mode.",
+  "version": "0.1.0",
+  "publisher": "orin",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "main": "./extension.js"
+}

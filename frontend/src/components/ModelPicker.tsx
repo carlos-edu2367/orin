@@ -9,6 +9,7 @@ import {
   type SelectionProvider,
 } from '../api/providers'
 import { useI18n } from '../i18n'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 
 /**
  * Orin's loop is tool-driven, so a model that cannot call tools cannot run a
@@ -88,6 +89,7 @@ export function ModelPicker(props: ModelPickerProps) {
       if (!containerRef.current?.contains(event.target as Node)) setOpen(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Chromium wrapper for Orin PC: exposes CDP over a Unix socket via pipe fds 3/4."""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import itertools
+import json
+import os
+import signal
+import socket
+import stat
+import sys
+import threading
+from typing import Any
+
+REAL_CHROMIUM = "/usr/bin/chromium"
+
+
+def _home_dir() -> str:
+    return os.path.expanduser("~")
+
+
+def _run_dir() -> str:
+    return os.path.join(_home_dir(), ".orin-pc", "run")
+
+
+def _cdp_socket_path() -> str:
+    return os.path.join(_run_dir(), "cdp.sock")
+
+
+def _user_data_dir() -> str:
+    return os.path.join(_home_dir(), ".config", "chromium-orin")
+
+
+def _ensure_run_dir(run_dir: str) -> None:
+    base_dir = os.path.dirname(run_dir)
+    os.makedirs(base_dir, mode=0o700, exist_ok=True)
+    os.makedirs(run_dir, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(base_dir, 0o700)
+        os.chmod(run_dir, 0o700)
+    except OSError:
+        pass
+
+
+def _socket_alive(sock_path: str, timeout: float = 0.5) -> bool:
+    try:
+        st = os.stat(sock_path)
+    except OSError:
+        return False
+    if not stat.S_ISSOCK(st.st_mode):
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def _has_flag(args: list[str], prefix: str) -> bool:
+    return any(a == prefix or a.startswith(prefix + "=") for a in args)
+
+
+def _build_chromium_args(user_args: list[str], *, pipe_mode: bool) -> list[str]:
+    argv = [REAL_CHROMIUM]
+    if pipe_mode and not _has_flag(user_args, "--remote-debugging-pipe"):
+        argv.append("--remote-debugging-pipe")
+    if not _has_flag(user_args, "--user-data-dir"):
+        argv.append(f"--user-data-dir={_user_data_dir()}")
+    if pipe_mode:
+        if not _has_flag(user_args, "--no-first-run"):
+            argv.append("--no-first-run")
+        if not _has_flag(user_args, "--no-default-browser-check"):
+            argv.append("--no-default-browser-check")
+    argv.extend(user_args)
+    return argv
+
+
+def _spawn_chromium_with_pipes(argv: list[str]) -> tuple[int, int, int]:
+    """Fork and exec Chromium with fd 3 (commands in) and fd 4 (responses out)."""
+    cmd_r, cmd_w = os.pipe()
+    rsp_r, rsp_w = os.pipe()
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(cmd_w)
+            os.close(rsp_r)
+
+            # Move pipe ends to fds >= 5 first to avoid dup2 clobbering 3 and 4.
+            tmp_cmd_r = fcntl.fcntl(cmd_r, fcntl.F_DUPFD, 5)
+            os.close(cmd_r)
+            tmp_rsp_w = fcntl.fcntl(rsp_w, fcntl.F_DUPFD, 5)
+            os.close(rsp_w)
+
+            os.dup2(tmp_cmd_r, 3)
+            os.dup2(tmp_rsp_w, 4)
+            os.set_inheritable(3, True)
+            os.set_inheritable(4, True)
+
+            os.close(tmp_cmd_r)
+            os.close(tmp_rsp_w)
+
+            os.execv(REAL_CHROMIUM, argv)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                os.write(2, f"orin-pc-chromium: exec failed: {exc}\n".encode())
+            except OSError:
+                pass
+            os._exit(127)
+
+    os.close(cmd_r)
+    os.close(rsp_w)
+    return pid, cmd_w, rsp_r
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(errno.EPIPE, "broken pipe")
+        written += n
+
+
+class CdpPipeBridge:
+    """Bridges NUL-delimited CDP messages between fds 3/4 and a Unix socket."""
+
+    def __init__(self, sock_path: str, cmd_w: int, rsp_r: int) -> None:
+        self.sock_path = sock_path
+        self.cmd_w = cmd_w
+        self.rsp_r = rsp_r
+        self._stop = threading.Event()
+        self._client_lock = threading.Lock()
+        self._current_client: socket.socket | None = None
+        self._client_gen = 0
+        self._next_bridge_id = itertools.count(1)
+        self._pending_ids: dict[int, tuple[int, Any]] = {}
+        self._cmd_lock = threading.Lock()
+        self._server: socket.socket | None = None
+
+    def start(self) -> None:
+        try:
+            os.unlink(self.sock_path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(self.sock_path)
+        os.chmod(self.sock_path, 0o600)
+        srv.listen(8)
+        srv.settimeout(0.5)
+        self._server = srv
+
+        reader = threading.Thread(target=self._drain_chromium_responses, daemon=True)
+        reader.start()
+
+        acceptor = threading.Thread(target=self._accept_loop, daemon=True)
+        acceptor.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._client_lock:
+            client = self._current_client
+            self._current_client = None
+        if client is not None:
+            try:
+                client.close()
+            except OSError:
+                pass
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+            self._server = None
+        try:
+            os.unlink(self.sock_path)
+        except OSError:
+            pass
+        for fd in (self.cmd_w, self.rsp_r):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _drain_chromium_responses(self) -> None:
+        buf = bytearray()
+        while not self._stop.is_set():
+            try:
+                chunk = os.read(self.rsp_r, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+            while True:
+                idx = buf.find(0)
+                if idx < 0:
+                    break
+                frame = bytes(buf[: idx + 1])
+                del buf[: idx + 1]
+                self._forward_to_client(frame)
+        self._stop.set()
+
+    def _forward_to_client(self, frame: bytes) -> None:
+        raw_body = frame[:-1] if frame.endswith(b"\x00") else frame
+        parsed: dict[str, Any] | None = None
+        try:
+            obj = json.loads(raw_body.decode("utf-8", errors="replace"))
+            if isinstance(obj, dict):
+                parsed = obj
+        except (ValueError, UnicodeError):
+            parsed = None
+
+        with self._client_lock:
+            client = self._current_client
+            current_gen = self._client_gen
+            if parsed is not None and "id" in parsed:
+                bridge_id = parsed.get("id")
+                entry = self._pending_ids.pop(bridge_id, None) if isinstance(bridge_id, int) else None
+                if entry is None or entry[0] != current_gen:
+                    # Drop stale responses belonging to a disconnected previous client.
+                    return
+                parsed["id"] = entry[1]
+                out_frame = json.dumps(parsed, separators=(",", ":")).encode("utf-8") + b"\x00"
+            else:
+                out_frame = frame
+
+            if client is None:
+                return
+            try:
+                client.sendall(out_frame)
+            except OSError:
+                try:
+                    client.close()
+                except OSError:
+                    pass
+                self._current_client = None
+
+    def _accept_loop(self) -> None:
+        srv = self._server
+        if srv is None:
+            return
+        while not self._stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            self._handle_client(conn)
+
+    def _handle_client(self, conn: socket.socket) -> None:
+        conn.settimeout(15.0)
+        with self._client_lock:
+            self._client_gen += 1
+            my_gen = self._client_gen
+            self._current_client = conn
+            self._pending_ids.clear()
+        buf = bytearray()
+        try:
+            while not self._stop.is_set():
+                try:
+                    data = conn.recv(65536)
+                except socket.timeout:
+                    break
+                except OSError:
+                    break
+                if not data:
+                    break
+                buf.extend(data)
+                while True:
+                    idx = buf.find(0)
+                    if idx < 0:
+                        break
+                    frame = bytes(buf[: idx + 1])
+                    del buf[: idx + 1]
+                    if len(frame) <= 1:
+                        continue
+                    out_frame = frame
+                    try:
+                        obj = json.loads(frame[:-1].decode("utf-8", errors="replace"))
+                        if isinstance(obj, dict) and "id" in obj:
+                            orig_id = obj["id"]
+                            bridge_id = next(self._next_bridge_id)
+                            with self._client_lock:
+                                if self._client_gen != my_gen:
+                                    break
+                                self._pending_ids[bridge_id] = (my_gen, orig_id)
+                            obj["id"] = bridge_id
+                            out_frame = json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\x00"
+                    except (ValueError, UnicodeError):
+                        pass
+                    with self._cmd_lock:
+                        _write_all_fd(self.cmd_w, out_frame)
+        except OSError:
+            pass
+        finally:
+            with self._client_lock:
+                if self._current_client is conn:
+                    self._current_client = None
+                    self._pending_ids = {
+                        k: v for k, v in self._pending_ids.items() if v[0] != my_gen
+                    }
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    user_args = list(sys.argv[1:] if argv is None else argv)
+    run_dir = _run_dir()
+    _ensure_run_dir(run_dir)
+    sock_path = _cdp_socket_path()
+
+    if _socket_alive(sock_path):
+        os.execv(REAL_CHROMIUM, _build_chromium_args(user_args, pipe_mode=False))
+
+    chromium_argv = _build_chromium_args(user_args, pipe_mode=True)
+    child_pid, cmd_w, rsp_r = _spawn_chromium_with_pipes(chromium_argv)
+    bridge = CdpPipeBridge(sock_path, cmd_w, rsp_r)
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        try:
+            os.kill(child_pid, signum)
+        except OSError:
+            pass
+
+    signal.signal(signal.SIGTERM, _forward_signal)
+    signal.signal(signal.SIGINT, _forward_signal)
+
+    try:
+        bridge.start()
+        while True:
+            try:
+                _, status = os.waitpid(child_pid, 0)
+                break
+            except InterruptedError:
+                continue
+        if os.WIFEXITED(status):
+            return os.WEXITSTATUS(status)
+        if os.WIFSIGNALED(status):
+            return 128 + os.WTERMSIG(status)
+        return 0
+    finally:
+        bridge.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

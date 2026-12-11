@@ -31,4 +31,6 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
     ipcRenderer.on('desktop:toggle-live-voice', listener)
     return () => ipcRenderer.removeListener('desktop:toggle-live-voice', listener)
   },
+  openOrinPcWindow: () => ipcRenderer.invoke('desktop:open-orin-pc-window'),
+  setPcKeyboardCapture: (active) => ipcRenderer.invoke('desktop:set-pc-keyboard-capture', Boolean(active)),
 }))

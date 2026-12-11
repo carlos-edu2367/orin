@@ -1,0 +1,249 @@
+{
+  "title": "Orin PC",
+  "subtitle": "Computador Linux persistente com agente observador ao lado",
+  "mode": {
+    "observer": "Observador",
+    "observerTooltip": "No modo Observador o agente só lê a tela e responde no chat. Ele nunca clica nem digita. Outros modos chegam em versões futuras."
+  },
+  "state": {
+    "not_installed": "Não instalado",
+    "installing": "Instalando",
+    "stopped": "Desligado",
+    "starting": "Ligando",
+    "running": "Ligado",
+    "stopping": "Desligando",
+    "uninstalling": "Desinstalando",
+    "error": "Erro"
+  },
+  "controls": {
+    "start": "Ligar",
+    "stop": "Desligar",
+    "restart": "Reiniciar",
+    "resolution": "Resolução da tela",
+    "resolutionFit": "Ajustar ao painel",
+    "fullscreen": "Tela cheia",
+    "exitFullscreen": "Sair da tela cheia",
+    "openWindow": "Abrir em janela",
+    "settings": "Configurações do PC",
+    "inspectContext": "O que o Orin vê",
+    "retry": "Tentar novamente",
+    "refreshContext": "Atualizar leitura"
+  },
+  "contextSharing": {
+    "label": "Contexto visual",
+    "on": "O Orin vê a tela",
+    "off": "Tela pausada",
+    "onHint": "Captura tela e contexto a cada mensagem enviada no chat ao lado.",
+    "offHint": "Nenhuma captura de tela ou contexto é enviada enquanto estiver pausado.",
+    "toggleAria": "Alternar contexto visual do Orin PC"
+  },
+  "agentActivity": {
+    "working": "Agente observando e respondendo",
+    "idle": "Agente aguardando"
+  },
+  "reprovision": {
+    "title": "Atualização do Orin PC disponível",
+    "description": "A imagem instalada está na versão {{current}}, e a esperada é a versão {{expected}}. A atualização automática será liberada em breve."
+  },
+  "needsRestart": {
+    "title": "Reinício do Orin PC necessário",
+    "description": "Algumas alterações de ambiente precisam que o Orin PC seja reiniciado para entrar em vigor.",
+    "action": "Reiniciar o PC"
+  },
+  "wslWarning": {
+    "mirrored": "O WSL está em modo de rede mirrored: portas locais do Windows ficam visíveis dentro do Linux.",
+    "mirroredBlockedTitle": "Rede espelhada (mirrored) detectada no WSL",
+    "mirroredBlockedDescription": "Neste modo, o Linux enxerga serviços locais do Windows (localhost), o que reduz o isolamento do Orin PC. Deseja ligar mesmo assim?",
+    "mirroredStartAnyway": "Ligar mesmo assim",
+    "mirroredCancel": "Cancelar"
+  },
+  "unavailable": {
+    "title": "Orin PC indisponível neste ambiente",
+    "not_windows": {
+      "title": "Disponível apenas no Windows",
+      "description": "O Orin PC roda em uma distro WSL2 local e exige o aplicativo desktop do Orin no Windows."
+    },
+    "server_mode": {
+      "title": "Indisponível em modo servidor",
+      "description": "Por segurança, o Orin PC funciona apenas na instância local desktop do Orin."
+    },
+    "wsl_missing": {
+      "title": "WSL2 não instalado",
+      "description": "Instale o Subsistema do Windows para Linux (WSL) para executar o Orin PC nesta máquina.",
+      "step1": "Abra o PowerShell como administrador.",
+      "step2": "Execute o comando abaixo:",
+      "command": "wsl --install --no-distribution",
+      "step3": "Reinicie o computador e volte ao Orin PC."
+    },
+    "wsl_outdated": {
+      "title": "Atualize o WSL2 para continuar",
+      "description": "O Orin PC exige o WSL 2.4.4 ou superior.",
+      "step1": "Abra o PowerShell ou terminal no Windows.",
+      "step2": "Execute o comando abaixo:",
+      "command": "wsl --update",
+      "step3": "Quando terminar, tente novamente aqui."
+    },
+    "wsl_timeout": {
+      "title": "O WSL demorou para responder",
+      "description": "A verificação do WSL2 excedeu o tempo limite. Aguarde alguns instantes e tente novamente."
+    },
+    "wsl_unavailable": {
+      "title": "WSL2 indisponível no momento",
+      "description": "Não foi possível consultar ou inicializar o WSL2 nesta máquina. Verifique o serviço do WSL e tente novamente."
+    }
+  },
+  "unrecognizedDistro": {
+    "title": "Distro \"orin-pc\" não reconhecida no WSL",
+    "description": "Existe uma distro \"orin-pc\" no WSL que o Orin não reconhece. Se ela não contiver dados importantes, confirme abaixo para removê-la permanentemente.",
+    "confirmLabel": "Digite orin-pc para confirmar a remoção",
+    "confirmPlaceholder": "orin-pc",
+    "action": "Remover distro não reconhecida",
+    "removing": "Removendo distro...",
+    "cancel": "Cancelar"
+  },
+  "install": {
+    "title": "Instalar o Orin PC",
+    "lead": "Prepare um ambiente Linux completo e isolado para trabalhar junto com o Orin.",
+    "summaryTitle": "O que será instalado",
+    "summaryItems": {
+      "distro": "Debian 13 com desktop XFCE, Chromium, VS Code, terminal e gerenciador de arquivos.",
+      "disk": "Cerca de 3 GB em disco; a instalação leva alguns minutos conforme sua conexão.",
+      "isolation": "Isolado do Windows: o PC não acessa seus arquivos nem sua área de transferência do Windows.",
+      "observer": "Modo Observador: você controla o computador; o agente apenas enxerga a tela e orienta pelo chat."
+    },
+    "passwordLabel": "Senha do usuário Linux (orin)",
+    "passwordHint": "De 8 a 128 caracteres. Usada para instalar programas com sudo dentro do PC. O Orin não guarda esta senha.",
+    "confirmPasswordLabel": "Confirmar senha",
+    "passwordMismatch": "As senhas não conferem.",
+    "passwordTooShort": "A senha deve ter entre 8 e 128 caracteres.",
+    "passwordInvalidChars": "A senha não pode conter quebras de linha.",
+    "submit": "Instalar",
+    "submitting": "Iniciando instalação..."
+  },
+  "installing": {
+    "title": "Instalando o Orin PC",
+    "defaultMessage": "Preparando o ambiente Linux...",
+    "phaseLabel": "Etapa: {{phase}}",
+    "progressLabel": "{{percent}}%",
+    "cancel": "Cancelar instalação",
+    "cancelling": "Cancelando instalação..."
+  },
+  "stopped": {
+    "title": "O Orin PC está desligado",
+    "description": "Seus arquivos e programas instalados ficam salvos entre sessões. Ligue o PC para abrir a área de trabalho.",
+    "action": "Ligar Orin PC"
+  },
+  "transition": {
+    "startingTitle": "Ligando o Orin PC",
+    "startingDescription": "Iniciando o desktop Linux e a sessão gráfica...",
+    "stoppingTitle": "Desligando o Orin PC",
+    "stoppingDescription": "Encerrando a sessão gráfica com segurança...",
+    "uninstallingTitle": "Desinstalando o Orin PC",
+    "uninstallingDescription": "Removendo a distro Linux e o disco do Orin PC..."
+  },
+  "errorState": {
+    "title": "Não foi possível operar o Orin PC",
+    "codeLabel": "Código: {{code}}",
+    "fallbackMessage": "Ocorreu um erro inesperado no ambiente do Orin PC."
+  },
+  "errors": {
+    "networking_mirrored": "O WSL está em modo de rede espelhada (mirrored), permitindo que o Linux enxergue serviços locais do Windows.",
+    "csrf_required": "Ação recusada pela proteção contra requisições externas. Recarregue o Orin e tente novamente.",
+    "not_installed": "O Orin PC ainda não está instalado.",
+    "already_installed": "O Orin PC já está instalado.",
+    "already_installing": "A instalação do Orin PC já está em andamento.",
+    "not_running": "O Orin PC precisa estar ligado para esta operação.",
+    "installing": "A instalação do Orin PC ainda está em andamento.",
+    "starting": "O Orin PC já está ligando.",
+    "stopping": "O Orin PC está sendo desligado.",
+    "uninstalling": "O Orin PC está sendo desinstalado.",
+    "install_timeout": "A instalação expirou por tempo limite. Você pode iniciar a instalação novamente.",
+    "install_cancelled": "A instalação foi cancelada. Você pode instalar novamente quando quiser.",
+    "install_cancelling": "A instalação anterior ainda está sendo encerrada, tente em instantes.",
+    "install_incomplete": "Instalação interrompida antes do fim.",
+    "install_failed": "Não foi possível concluir a instalação do Orin PC.",
+    "provision_failed": "Falha ao provisionar os pacotes do ambiente Linux.",
+    "provision_version_failed": "Não foi possível gravar a versão de provisionamento do Orin PC.",
+    "wsl_install_failed": "Falha ao registrar a distribuição WSL2 do Orin PC.",
+    "wsl_exec_failed": "Falha ao executar comando dentro da distribuição WSL2.",
+    "wsl_conf_restore_failed": "Não foi possível restaurar a configuração do wsl.conf dentro da distribuição.",
+    "x11_dir_failed": "Não foi possível preparar o diretório gráfico (X11) dentro do Linux.",
+    "owner_marker_failed": "Não foi possível gravar o marcador de propriedade da distribuição do Orin PC.",
+    "staging_failed": "Não foi possível preparar os arquivos de instalação do Orin PC.",
+    "assets_missing": "Os arquivos internos de instalação do Orin PC não foram encontrados.",
+    "distro_unrecognized": "Existe uma distro \"orin-pc\" no WSL que o Orin não reconhece.",
+    "distro_not_owned": "A distribuição WSL existente não pertence a esta instalação do Orin.",
+    "invalid_password": "A senha informada é inválida.",
+    "password_too_short": "A senha deve ter entre 8 e 128 caracteres.",
+    "password_too_long": "A senha deve ter entre 8 e 128 caracteres.",
+    "password_update_failed": "Não foi possível atualizar a senha do usuário Linux.",
+    "invalid_confirmation": "Confirmação inválida. Digite orin-pc para continuar.",
+    "too_many_viewers": "Limite de visualizadores simultâneos atingido. Feche outra janela da tela e tente novamente.",
+    "orin_pc_unavailable": "O Orin PC não está disponível neste ambiente.",
+    "wsl_missing": "O WSL2 não está instalado nesta máquina.",
+    "wsl_outdated": "O WSL2 precisa ser atualizado para executar o Orin PC.",
+    "wsl_timeout": "O WSL demorou demais para responder. Tente novamente.",
+    "wsl_unavailable": "O WSL2 está indisponível no momento. Verifique o serviço do WSL e tente novamente.",
+    "start_failed": "Não foi possível ligar o Orin PC.",
+    "stop_failed": "Não foi possível desligar o Orin PC.",
+    "uninstall_failed": "Não foi possível desinstalar o Orin PC.",
+    "not_windows": "O Orin PC está disponível apenas no Windows.",
+    "server_mode": "O Orin PC não está disponível em modo servidor.",
+    "operation_in_progress": "Outra operação do Orin PC já está em andamento. Aguarde e tente novamente."
+  },
+  "screen": {
+    "ariaLabel": "Tela do Orin PC",
+    "connecting": "Conectando à tela...",
+    "connected": "Tela conectada",
+    "reconnecting": "Reconectando à tela...",
+    "pcStopped": "O Orin PC está desligado.",
+    "notInstalled": "O Orin PC não está instalado.",
+    "unauthorized": "Sem permissão para visualizar a tela do Orin PC.",
+    "tooManyViewers": "Limite de visualizadores simultâneos atingido. Feche outra janela da tela e tente novamente.",
+    "error": "Falha na conexão com a tela.",
+    "keyboardCaptured": "Teclado no PC",
+    "retry": "Reconectar"
+  },
+  "settingsModal": {
+    "title": "Configurações do Orin PC",
+    "keepRunningLabel": "Manter PC ligado ao fechar o Orin",
+    "keepRunningHint": "Quando ativo, seus programas continuam rodando em segundo plano mesmo após sair do Orin.",
+    "passwordSectionTitle": "Redefinir senha do Linux",
+    "passwordSectionHint": "Define uma nova senha para o usuário orin (sudo). O Orin não armazena a senha.",
+    "newPasswordLabel": "Nova senha",
+    "confirmNewPasswordLabel": "Confirmar nova senha",
+    "passwordSubmit": "Redefinir senha",
+    "passwordSuccess": "Senha do Linux atualizada.",
+    "dangerTitle": "Desinstalar Orin PC",
+    "dangerDescription": "Apaga permanentemente a distro Linux e todo o disco do Orin PC, incluindo arquivos e programas instalados.",
+    "confirmLabel": "Digite orin-pc para confirmar",
+    "confirmPlaceholder": "orin-pc",
+    "uninstallSubmit": "Desinstalar permanentemente"
+  },
+  "contextPanel": {
+    "title": "O que o Orin vê",
+    "empty": "Nenhum contexto capturado ainda.",
+    "pausedNotice": "O contexto visual está pausado. Retome para enviar tela e contexto no chat.",
+    "activeWindow": "Janela ativa",
+    "selection": "Seleção",
+    "editor": "Editor",
+    "terminal": "Terminal",
+    "browser": "Navegador",
+    "none": "Nenhum",
+    "capturedAt": "Capturado em {{time}}",
+    "loadError": "Não foi possível ler o contexto atual do PC."
+  },
+  "chat": {
+    "panelTitle": "Chat do Orin PC",
+    "newConversation": "Nova conversa",
+    "conversationSelectAria": "Selecionar conversa do Orin PC",
+    "placeholder": "Pergunte sobre o que está na tela do Orin PC...",
+    "splitterAria": "Redimensionar tela do Orin PC e painel de chat",
+    "loadingConversation": "Preparando conversa do Orin PC...",
+    "unavailableConversations": "As conversas vinculadas ao Orin PC ainda não responderam neste servidor."
+  },
+  "standalone": {
+    "title": "Orin PC — Tela",
+    "windowBadge": "Janela independente"
+  }
+}

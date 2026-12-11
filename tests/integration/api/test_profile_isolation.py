@@ -168,6 +168,7 @@ LISTING = {
     ("GET", "/v1/auth/devices"), ("GET", "/v1/auth/pats"),
     ("GET", "/v1/pulses"), ("GET", "/v1/pulses/feed"), ("GET", "/v1/pulses/objectives"),
     ("GET", "/v1/discord/pulse-routes"),
+    ("GET", "/v1/orin-pc/conversations"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -229,6 +230,7 @@ CREATE = {
     ("POST", "/v1/auth/pats"),
     ("POST", "/v1/pulses"),
     ("POST", "/v1/pulses/objectives"),
+    ("POST", "/v1/orin-pc/conversations"),
 }
 INSTANCE = {
     ("GET", "/v1/plugins/library"), ("GET", "/v1/mcp/catalog"), ("GET", "/v1/installation/status"), ("GET", "/v1/instance"),
@@ -251,6 +253,16 @@ INSTANCE = {
     ("POST", "/v1/remote-access/pairing-code"),
     ("GET", "/v1/remote-access/devices"),
     ("DELETE", "/v1/remote-access/devices/{device_id}"),
+    ("GET", "/v1/orin-pc"),
+    ("POST", "/v1/orin-pc/install"),
+    ("POST", "/v1/orin-pc/install/cancel"),
+    ("POST", "/v1/orin-pc/start"),
+    ("POST", "/v1/orin-pc/stop"),
+    ("POST", "/v1/orin-pc/restart"),
+    ("PATCH", "/v1/orin-pc/settings"),
+    ("POST", "/v1/orin-pc/password"),
+    ("POST", "/v1/orin-pc/uninstall"),
+    ("GET", "/v1/orin-pc/context"),
     ("POST", "/v1/providers/omniroute/test"), ("POST", "/v1/providers/omniroute/install"), ("GET", "/v1/providers/omniroute/install"),
     ("GET", "/v1/providers/omniroute/runtime"), ("PUT", "/v1/providers/omniroute/runtime"), ("POST", "/v1/providers/omniroute/runtime/actions"),
     # Whether a vendor CLI is installed and signed in is a fact about this machine, not about a profile.

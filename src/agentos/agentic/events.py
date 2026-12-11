@@ -126,6 +126,7 @@ class AgentActivityEventType(StrEnum):
     GOAL_RETRY_SCHEDULED = "goal.retry_scheduled"
     GOAL_IDLE_NUDGED = "goal.idle_nudged"
     SUBAGENT_BUDGET_EXCEEDED = "subagent.budget_exceeded"
+    ORIN_PC_CAPTURE = "orin_pc.capture"
 
 
 class ActivityVisibility(StrEnum):

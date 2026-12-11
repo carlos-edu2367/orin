@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 
 export type CustomSelectOption = {
   value: string
@@ -41,6 +42,7 @@ export function CustomSelect({
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

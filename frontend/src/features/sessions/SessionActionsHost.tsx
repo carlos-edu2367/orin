@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
 import { deleteConversation } from '../../api/conversations'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import {
   cancelDelete, cancelRename, commitRename, confirmDelete, dismissSessionToast, flushDeleteOnUnload, sessionPath, undoDelete,
   useSessionStore, type SessionRef,
@@ -74,6 +75,7 @@ export function SessionActionsHost({ client }: { client: ApiClient }) {
     if (!store.confirmDelete) return
     confirmRef.current?.focus()
     const onKey = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         cancelDelete()

@@ -74,7 +74,7 @@ from .context_overflow import (
     strip_synthetic_error_from_messages,
     strip_synthetic_error_from_parts,
 )
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, GOAL_TOOL_NAMES
+from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, GOAL_TOOL_NAMES, ORIN_PC_TOOL_NAMES
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
 from .reminders import VOLATILE_REMINDER_CHARS, render_reminders, system_reminder
@@ -1082,6 +1082,7 @@ class RuntimeToolExecutor(ToolExecutor):
                         not self.tool_search_dispatcher
                         or int_name in ALWAYS_LOADED_CODE_TOOLS
                         or int_name in GOAL_TOOL_NAMES
+                        or int_name in ORIN_PC_TOOL_NAMES
                         or int_name == "call_mcp_tool"
                     ),
                 )
@@ -1621,6 +1622,10 @@ class RuntimeToolExecutor(ToolExecutor):
             decision = self.runtime._emit(HookEvent.USER_PROMPT_SUBMIT, prompt=hook_prompt)
             if decision is not None and (decision.blocked or decision.stop):
                 reason = decision.reason or decision.stop_reason or "blocked by hook"
+                if queue_id:
+                    from agentos.orin_pc.capture import delete_queued_context
+
+                    delete_queued_context(ws_root, queue_id)
                 marker = getattr(self.runtime.store, "mark_queued_input_blocked", None)
                 if callable(marker):
                     try:

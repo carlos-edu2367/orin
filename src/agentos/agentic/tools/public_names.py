@@ -116,6 +116,13 @@ PUBLIC_NAMES: dict[str, str] = {
     "set_language_preference": "SetLanguagePreference",
     "declare_pulse_objective": "DeclarePulseObjective",
     "list_pulse_objectives": "ListPulseObjectives",
+    # Orin PC Observer tools
+    "orin_pc_screenshot": "PcScreenshot",
+    "orin_pc_context": "PcContext",
+    "orin_pc_read_file": "PcReadFile",
+    "orin_pc_list_dir": "PcListDir",
+    "orin_pc_terminal_output": "PcTerminalOutput",
+    "orin_pc_browser_page": "PcBrowserPage",
 }
 
 _INTERNAL_BY_PUBLIC: dict[str, str] = {public: internal for internal, public in PUBLIC_NAMES.items()}

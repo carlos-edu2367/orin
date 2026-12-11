@@ -1,0 +1,1090 @@
+/* frontend/src/styles/orinPc.css
+   Orin PC workspace, noVNC screen surface, controls, and dialogs.
+   100% token-driven via var(--orin-*). Zero raw hex colors or prefers-color-scheme. */
+
+.orin-pc-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--orin-surface-0);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-page.is-resizing {
+  user-select: none;
+}
+
+.orin-pc-fallback-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 14px;
+  background: var(--orin-surface-1);
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-header__left,
+.orin-pc-header__controls,
+.orin-pc-header__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.orin-pc-header__title {
+  font-family: var(--orin-font-sans);
+  font-size: 14px;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: -0.015em;
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+}
+
+.orin-pc-state-pill,
+.orin-pc-mode-badge,
+.orin-pc-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: var(--orin-font-weight-medium);
+  white-space: nowrap;
+  border: 1px solid var(--orin-border-subtle);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-state-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--orin-text-muted);
+}
+
+.orin-pc-state-pill--running {
+  color: var(--orin-success);
+  background: var(--orin-success-bg);
+  border-color: var(--orin-success-border);
+}
+
+.orin-pc-state-pill--running .orin-pc-state-pill__dot {
+  background: var(--orin-success);
+}
+
+.orin-pc-state-pill--installing,
+.orin-pc-state-pill--starting,
+.orin-pc-state-pill--stopping,
+.orin-pc-state-pill--uninstalling {
+  color: var(--orin-warn);
+  background: var(--orin-warn-bg);
+  border-color: var(--orin-warn-border);
+}
+
+.orin-pc-state-pill--installing .orin-pc-state-pill__dot,
+.orin-pc-state-pill--starting .orin-pc-state-pill__dot,
+.orin-pc-state-pill--stopping .orin-pc-state-pill__dot,
+.orin-pc-state-pill--uninstalling .orin-pc-state-pill__dot {
+  background: var(--orin-warn);
+}
+
+.orin-pc-state-pill--error {
+  color: var(--orin-danger);
+  background: var(--orin-danger-bg);
+  border-color: var(--orin-danger-border);
+}
+
+.orin-pc-state-pill--error .orin-pc-state-pill__dot {
+  background: var(--orin-danger);
+}
+
+.orin-pc-mode-badge {
+  color: var(--orin-accent-soft);
+  background: var(--orin-accent-bg);
+  border-color: var(--orin-accent-border);
+}
+
+.orin-pc-agent-pill {
+  color: var(--orin-accent-soft);
+  background: var(--orin-accent-bg);
+  border-color: var(--orin-accent-border);
+}
+
+.orin-pc-agent-pill__pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--orin-accent);
+  animation: orin-pc-pulse 1.4s ease-in-out infinite;
+}
+
+.orin-pc-context-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.orin-pc-context-toggle.is-on {
+  color: var(--orin-success);
+  background: var(--orin-success-bg);
+  border: 1px solid var(--orin-success-border);
+}
+
+.orin-pc-context-toggle.is-paused {
+  color: var(--orin-warn);
+  background: var(--orin-warn-bg);
+  border: 1px solid var(--orin-warn-border);
+}
+
+.orin-pc-context-toggle__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.orin-pc-select,
+.orin-pc-chat-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 12px;
+  outline: none;
+}
+
+.orin-pc-select:focus-visible,
+.orin-pc-chat-select:focus-visible,
+.orin-pc-btn:focus-visible,
+.orin-pc-icon-btn:focus-visible,
+.orin-pc-input:focus-visible,
+.orin-pc-switch:focus-visible {
+  box-shadow: var(--orin-focus-ring);
+}
+
+.orin-pc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 13px;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.orin-pc-btn--sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.orin-pc-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.orin-pc-btn--primary {
+  background: var(--orin-accent);
+  border-color: var(--orin-accent);
+  color: var(--orin-accent-ink);
+}
+
+.orin-pc-btn--primary:hover:not(:disabled) {
+  background: var(--orin-accent-hover);
+  border-color: var(--orin-accent-hover);
+}
+
+.orin-pc-btn--secondary {
+  background: var(--orin-surface-3);
+  border-color: var(--orin-border-strong);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-btn--secondary:hover:not(:disabled) {
+  background: var(--orin-surface-translucent-strong);
+}
+
+.orin-pc-btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-btn--ghost:hover:not(:disabled),
+.orin-pc-btn--ghost.is-active {
+  background: var(--orin-surface-hover);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-btn--danger {
+  background: var(--orin-danger-bg);
+  border-color: var(--orin-danger-border);
+  color: var(--orin-danger);
+}
+
+.orin-pc-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--orin-text-secondary);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.orin-pc-icon-btn:hover {
+  background: var(--orin-surface-hover);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Main workspace split: Desktop Stage (flex 1) + Splitter + Side Chat */
+.orin-pc-workspace {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.orin-pc-stage {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--orin-surface-0);
+}
+
+.orin-pc-stage__body {
+  flex: 1 1 0%;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.orin-pc-live-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Banners */
+.orin-pc-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-banner--warn {
+  background: var(--orin-warn-bg);
+  color: var(--orin-warn);
+  border-bottom-color: var(--orin-warn-border);
+}
+
+.orin-pc-banner--info {
+  background: var(--orin-info-bg);
+  color: var(--orin-info);
+}
+
+.orin-pc-banner--error {
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+  border-bottom-color: var(--orin-danger-border);
+}
+
+.orin-pc-banner--mirrored-conflict,
+.orin-pc-banner--actionable {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.orin-pc-banner__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 280px;
+  min-width: 0;
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-banner__copy strong {
+  color: var(--orin-warn);
+  font-size: 13px;
+}
+
+.orin-pc-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* noVNC Screen Surface */
+.orin-pc-screen {
+  position: relative;
+  flex: 1 1 0%;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--orin-ink);
+  outline: none;
+  border: 1px solid transparent;
+  transition: border-color 140ms ease;
+}
+
+.orin-pc-screen.is-focused {
+  border-color: var(--orin-accent-border);
+}
+
+.orin-pc-screen__viewport {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.orin-pc-screen__viewport > div,
+.orin-pc-screen__viewport canvas {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.orin-pc-screen__pill {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--orin-text-primary);
+  pointer-events: none;
+}
+
+.orin-pc-screen__pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--orin-warn);
+}
+
+.orin-pc-screen__pill--connected .orin-pc-screen__pill-dot {
+  background: var(--orin-success);
+}
+
+.orin-pc-screen__pill--unauthorized .orin-pc-screen__pill-dot,
+.orin-pc-screen__pill--too_many_viewers .orin-pc-screen__pill-dot,
+.orin-pc-screen__pill--error .orin-pc-screen__pill-dot {
+  background: var(--orin-danger);
+}
+
+.orin-pc-screen__pill-kbd {
+  padding-left: 7px;
+  border-left: 1px solid var(--orin-border);
+  color: var(--orin-accent-soft);
+}
+
+.orin-pc-screen__overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--orin-surface-0);
+}
+
+.orin-pc-screen__overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 380px;
+  padding: 24px 28px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-2);
+  text-align: center;
+}
+
+.orin-pc-screen__overlay-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-screen__spinner {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid var(--orin-border-strong);
+  border-top-color: var(--orin-accent);
+  animation: orin-pc-spin 0.85s linear infinite;
+}
+
+/* Standalone /orin-pc/screen */
+.orin-pc-standalone {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  overflow: hidden;
+  background: var(--orin-ink);
+}
+
+/* Empty / Guided Install / Transition / Error Cards */
+.orin-pc-state-card,
+.orin-pc-install-card {
+  width: min(520px, calc(100% - 32px));
+  margin: 24px auto;
+  padding: 28px;
+  border-radius: 16px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.orin-pc-state-card {
+  align-items: center;
+  text-align: center;
+}
+
+.orin-pc-state-card--error {
+  border-color: var(--orin-danger-border);
+}
+
+.orin-pc-state-card__icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--orin-accent-bg);
+  color: var(--orin-accent);
+  flex-shrink: 0;
+}
+
+.orin-pc-state-card__icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.orin-pc-state-card__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: var(--orin-font-weight-semibold);
+  letter-spacing: -0.02em;
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-state-card__desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-error-code {
+  margin: 0;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-family: var(--orin-font-mono);
+  font-size: 12px;
+  background: var(--orin-danger-bg);
+  color: var(--orin-danger);
+}
+
+.orin-pc-state-card__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.orin-pc-install-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.orin-pc-install-error-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+}
+
+.orin-pc-unrecognized-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+}
+
+.orin-pc-unrecognized-box__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.orin-pc-unrecognized-box__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-warn);
+}
+
+.orin-pc-unrecognized-box__desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-install-summary {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--orin-surface-1);
+  border: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-install-summary__title {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-install-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-steps {
+  width: 100%;
+  margin: 0;
+  padding-left: 20px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-command-box {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orin-pc-command-box code {
+  font-family: var(--orin-font-mono);
+  font-size: 12.5px;
+  color: var(--orin-mono-readable);
+  user-select: all;
+}
+
+.orin-pc-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--orin-surface-1);
+  overflow: hidden;
+}
+
+.orin-pc-progress__bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--orin-accent);
+  transition: width 260ms ease;
+}
+
+.orin-pc-progress__meta {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--orin-text-muted);
+}
+
+/* Forms */
+.orin-pc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.orin-pc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-primary);
+}
+
+.orin-pc-field__hint {
+  font-size: 12px;
+  font-weight: var(--orin-font-weight-regular);
+  color: var(--orin-text-muted);
+  line-height: 1.45;
+}
+
+.orin-pc-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-3);
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 13px;
+  outline: none;
+}
+
+.orin-pc-field-error {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--orin-danger);
+}
+
+.orin-pc-field-success {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--orin-success);
+}
+
+.orin-pc-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Context Inspector Drawer */
+.orin-pc-context-drawer {
+  flex: 0 0 auto;
+  max-height: 40%;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--orin-border);
+  background: var(--orin-surface-1);
+}
+
+.orin-pc-context-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-context-drawer__heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.orin-pc-context-drawer__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.orin-pc-context-drawer__time {
+  font-size: 11.5px;
+  color: var(--orin-text-muted);
+}
+
+.orin-pc-context-drawer__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orin-pc-context-drawer__paused {
+  margin: 0;
+  padding: 7px 14px;
+  font-size: 12px;
+  color: var(--orin-warn);
+  background: var(--orin-warn-bg);
+  border-bottom: 1px solid var(--orin-warn-border);
+}
+
+.orin-pc-context-drawer__body {
+  padding: 12px 14px;
+  overflow-y: auto;
+}
+
+.orin-pc-context-drawer__empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--orin-text-muted);
+}
+
+.orin-pc-context-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.orin-pc-context-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.orin-pc-context-item--full {
+  grid-column: 1 / -1;
+}
+
+.orin-pc-context-item dt {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--orin-text-muted);
+}
+
+.orin-pc-context-item dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--orin-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orin-pc-context-mono {
+  font-family: var(--orin-font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.orin-pc-context-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--orin-surface-0);
+  border: 1px solid var(--orin-border-subtle);
+  font-family: var(--orin-font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  max-height: 110px;
+  overflow: auto;
+  color: var(--orin-mono-readable);
+}
+
+/* Right Side Chat Pane */
+.orin-pc-chat-pane {
+  flex: 0 0 var(--orin-pc-chat-width, 380px);
+  width: var(--orin-pc-chat-width, 380px);
+  min-width: 300px;
+  max-width: 65vw;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--orin-surface-1);
+  border-left: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-chat-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.orin-pc-chat-select {
+  max-width: 165px;
+  text-overflow: ellipsis;
+}
+
+.orin-pc-chat-placeholder {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.orin-pc-chat-placeholder__body {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--orin-text-secondary);
+}
+
+/* Settings Modal */
+.orin-pc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(var(--orin-ink-rgb) / 0.72);
+  backdrop-filter: blur(8px);
+}
+
+.orin-pc-modal {
+  width: min(500px, 100%);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--orin-border-strong);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+  overflow: hidden;
+}
+
+.orin-pc-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-modal__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.orin-pc-modal__body {
+  padding: 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.orin-pc-modal__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--orin-border-subtle);
+}
+
+.orin-pc-modal__section:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.orin-pc-modal__section--danger {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--orin-danger-border);
+  background: var(--orin-danger-bg);
+}
+
+.orin-pc-modal__section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.orin-pc-modal__section-title--danger {
+  color: var(--orin-danger);
+}
+
+.orin-pc-modal__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.orin-pc-modal__row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.orin-pc-modal__label {
+  font-size: 13px;
+  font-weight: var(--orin-font-weight-medium);
+}
+
+.orin-pc-modal__hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--orin-text-secondary);
+}
+
+.orin-pc-switch {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--orin-border-strong);
+  background: var(--orin-surface-3);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.orin-pc-switch.is-on {
+  background: var(--orin-accent);
+  border-color: var(--orin-accent);
+}
+
+.orin-pc-switch__thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--orin-text-primary);
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+
+.orin-pc-switch.is-on .orin-pc-switch__thumb {
+  background: var(--orin-accent-ink);
+  transform: translateX(18px);
+}
+
+@keyframes orin-pc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes orin-pc-pulse {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orin-pc-screen__spinner,
+  .orin-pc-agent-pill__pulse {
+    animation: none;
+  }
+  .orin-pc-progress__bar,
+  .orin-pc-switch,
+  .orin-pc-switch__thumb {
+    transition: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .orin-pc-workspace {
+    flex-direction: column;
+  }
+  .orin-pc-chat-pane {
+    flex: 0 0 42%;
+    width: 100%;
+    max-width: none;
+    border-left: none;
+    border-top: 1px solid var(--orin-border-subtle);
+  }
+}

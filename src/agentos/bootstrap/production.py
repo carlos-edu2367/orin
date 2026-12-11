@@ -353,6 +353,7 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         pass
     accounts: AccountServices | None = None
     remote_access: object | None = None
+    orin_pc: object | None = None
     if mode is RuntimeMode.SERVER:
         if not public_origin:
             raise ValueError("server mode requires the public origin")
@@ -418,6 +419,10 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
             security = LoopbackSecurityService(remote_security=local_sessions)
         else:
             security = PostgresSecurityService(engine)
+        if sys.platform == "win32":
+            from agentos.orin_pc import OrinPcManager
+
+            orin_pc = OrinPcManager()
     plugin_service = PluginService(engine, plugin_root=orin_paths().data / "plugins", fetcher=PluginFetcher(orin_paths().data / "plugins", remote_only=not capabilities.host_folders), skill_library=skill_library, mcp_service=mcp_service, search_client=GithubRepositorySearchClient(), manifest_probe=GithubManifestProbe(), command_library=command_library, hook_engine=hook_engine)
     # W5: plugin commands survive a restart: each person's index is rebuilt from the installed plugins on first use.
     command_library.set_rehydrator(lambda user_id: rehydrate_commands(plugin_service, command_library, user_id=user_id))
@@ -530,6 +535,7 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         presence_store=presence_store,
         mobile_push_dispatcher=mobile_push_dispatcher,
         remote_access=remote_access,
+        orin_pc=orin_pc,
     )
     services.sandbox_manager = active_sandbox_manager
     services.sandbox_self_test = sandbox_self_test

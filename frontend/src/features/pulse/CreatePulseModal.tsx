@@ -10,6 +10,7 @@ import {
   type PulseTemplate,
 } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import {
   PulseAvatar,
   resolvePulseAvatarIdentity,
@@ -93,6 +94,7 @@ export function CreatePulseModal({
       })
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()

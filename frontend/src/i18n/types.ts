@@ -1,13 +1,14 @@
 import type commonEn from './locales/en/common.json'
 import type headerEn from './locales/en/header.json'
 import type onboardingEn from './locales/en/onboarding.json'
+import type orinPcEn from './locales/en/orinPc.json'
 import type pulseEn from './locales/en/pulse.json'
 import type settingsEn from './locales/en/settings.json'
 
 export const SUPPORTED_UI_LOCALES = ['en', 'pt-BR'] as const
 export type UiLocale = (typeof SUPPORTED_UI_LOCALES)[number]
 
-export const I18N_NAMESPACES = ['common', 'header', 'settings', 'onboarding', 'pulse'] as const
+export const I18N_NAMESPACES = ['common', 'header', 'settings', 'onboarding', 'pulse', 'orinPc'] as const
 export type I18nNamespace = (typeof I18N_NAMESPACES)[number]
 
 export type TranslationCatalog = {
@@ -16,6 +17,7 @@ export type TranslationCatalog = {
   settings: typeof settingsEn
   onboarding: typeof onboardingEn
   pulse: typeof pulseEn
+  orinPc: typeof orinPcEn
 }
 
 type NestedKeyOf<T, Prefix extends string = ''> = T extends string

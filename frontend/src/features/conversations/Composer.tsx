@@ -5,6 +5,7 @@ import type { PluginCommand } from '../../api/plugins'
 import type { CatalogCommand } from '../../api/sessionTools'
 import type { BuiltinCommand } from '../commands/builtins'
 import { PENDING, useKeybindingHandlers, useKeybindings } from '../keybindings/engine'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { SkillSummary } from '../../api/skills'
 import type { CodeModeChoice, ConversationMode } from '../../api/conversations'
 import type { TodoItem } from './activityTypes'
@@ -184,6 +185,7 @@ export function Composer({
   useEffect(() => {
     if (!onToggleLiveVoice) return
     function handleGlobalAltL(event: globalThis.KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'l') {
         event.preventDefault()
         onToggleLiveVoice?.()

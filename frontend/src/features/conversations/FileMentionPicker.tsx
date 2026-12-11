@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export type ActiveFileMention = {
   query: string
@@ -94,6 +95,7 @@ export function FileMentionPicker({
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onDismiss()

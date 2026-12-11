@@ -44,6 +44,8 @@ datas += [
     # Voice engine workers run as plain scripts inside their own isolated
     # environments (see agentos.live_voice.local_runtime), so they ship as files.
     (str(ROOT / "src" / "agentos" / "live_voice" / "workers"), "agentos/live_voice/workers"),
+    # Orin PC provisioning scripts, wsl.conf, agent, Chromium wrapper, VS Code extension, and XFCE defaults.
+    (str(ROOT / "src" / "agentos" / "orin_pc" / "assets"), "agentos/orin_pc/assets"),
 ]
 binaries = collect_dynamic_libs("pypdfium2")
 # ripgrep for Grep: required in packaged builds (see packaging/vendor/ripgrep/README.md).

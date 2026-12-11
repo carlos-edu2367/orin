@@ -188,6 +188,30 @@ class LoopbackSecurityService(InMemorySecurityService):
     def authenticate_stream_ticket(self, ticket: str, *, expected_purpose: str) -> AuthenticatedPrincipal:
         if self._remote_security is None:
             raise AuthenticationError("stream ticket authentication unavailable")
+        if expected_purpose == "ws.orin_pc":
+            stream_tickets = getattr(self._remote_security, "stream_tickets", None) or getattr(
+                self._remote_security, "_stream_tickets", None
+            )
+            if stream_tickets is None:
+                raise AuthenticationError("stream ticket authentication unavailable")
+            from agentos.accounts.errors import InvalidStreamTicket
+
+            try:
+                consumed = stream_tickets.consume(ticket, expected_purpose=expected_purpose)
+            except InvalidStreamTicket as exc:
+                raise AuthenticationError("stream ticket is invalid") from exc
+            if (
+                consumed.user_id == self._principal.user_id
+                and consumed.credential_ref in {"loopback-local", "loopback-cli"}
+            ):
+                return AuthenticatedPrincipal(
+                    user_id=consumed.user_id,
+                    credential_ref=consumed.credential_ref,
+                    scopes=consumed.scopes,
+                    credential_kind="loopback",
+                    revoked=False,
+                )
+            raise AuthenticationError("stream ticket is invalid")
         return self._remote_security.authenticate_stream_ticket(ticket, expected_purpose=expected_purpose)  # type: ignore[attr-defined]
 
     def validate_csrf(self, principal: AuthenticatedPrincipal, token: str | None, origin: str | None) -> None:

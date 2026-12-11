@@ -12,6 +12,7 @@ import {
 import { DEFAULT_UI_LOCALE, translate, useI18n, type UiLocale } from '../../i18n'
 import { motionTransition, ORIN_SPRING_SNAPPY } from '../../styles/motion'
 import type { DelegatedCodeSessionInfo, LiveVoicePhase, TodoItem } from './activityTypes'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LevelMeter } from './live/LevelMeter'
 import {
@@ -646,6 +647,7 @@ export function LiveVoiceStage({
       target instanceof HTMLElement &&
       (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
     function handleKeyDown(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (settingsOpen || typing(event.target)) return
       if (event.key === 'Escape') onClose()
       else if (event.code === 'Space' && pushToTalk) {
@@ -656,6 +658,7 @@ export function LiveVoiceStage({
       }
     }
     function handleKeyUp(event: KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.code === 'Space' && pushToTalk) setPushToTalkHeld(false)
     }
     window.addEventListener('keydown', handleKeyDown)

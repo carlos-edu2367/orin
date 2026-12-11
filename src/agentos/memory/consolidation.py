@@ -786,10 +786,13 @@ class MemoryConsolidator:
         existing_skills: Sequence[Mapping[str, Any]] | None = None,
     ) -> int:
         self.last_skills_proposed = 0
+        effective_taint = bool(had_untrusted_external_input) or bool(
+            _has_untrusted_external_input(history, tool_ledger)
+        )
         digest = build_verified_consolidation_digest(
             history,
             tool_ledger,
-            had_untrusted_external_input=bool(had_untrusted_external_input),
+            had_untrusted_external_input=effective_taint,
         )
         if not digest:
             return 0
@@ -874,7 +877,7 @@ class MemoryConsolidator:
                     kind=kind,
                     scope=scope,
                     is_legacy=is_legacy,
-                    tainted=bool(had_untrusted_external_input),
+                    tainted=effective_taint,
                 )
             except Exception:  # noqa: BLE001 - one bad fact never stops the rest
                 continue
@@ -912,7 +915,7 @@ class MemoryConsolidator:
                     pass
 
         supersede_fn = getattr(self.memory_store, "supersede_memory", None)
-        if callable(supersede_fn) and not bool(had_untrusted_external_input):
+        if callable(supersede_fn) and not effective_taint:
             for sup in parsed["supersedes"]:
                 old_id = str(sup.get("old_memory_id") or "").strip()
                 new_idx = sup.get("new_fact_index")
@@ -1001,7 +1004,7 @@ class MemoryConsolidator:
                     continue
                 tool_ledger_raw = item.get("tool_ledger")
                 tool_ledger = tuple(tool_ledger_raw) if isinstance(tool_ledger_raw, Sequence) else ()
-                explicit_taint = bool(item.get("had_untrusted_external_input"))
+                explicit_taint = bool(item.get("had_untrusted_external_input")) or bool(item.get("orin_pc_linked"))
                 is_tainted = explicit_taint or bool(_has_untrusted_external_input(history, tool_ledger))
                 if is_tainted:
                     tainted_count += 1

@@ -92,12 +92,14 @@ export type Conversation = {
   oldest_turn_cursor?: string | null
   workspace: WorkspaceState
   context_usage: ContextUsage | null
+  orin_pc_linked?: boolean
 }
 export type ConversationDetail = Conversation
 export type ConversationSummary = Pick<Conversation, 'conversation_id' | 'title' | 'state'> & {
   mode?: ConversationMode
   permission_mode?: PermissionMode
   updated_at?: string | null
+  orin_pc_linked?: boolean
 }
 export type ConversationMessage = { message_id: string; sequence?: number; role: 'user' | 'assistant'; content: string; status: string; retryable: boolean; attachments: MessageAttachment[]; command: MessageCommand | null; turn_id?: string | null; internal?: boolean }
 export type ConversationTurn = { turn_id: string; state: string; created_at: string; started_at: string | null; finished_at: string | null; scheduled_by_schedule_id: string | null; code_mode: 'code' | null }
@@ -333,7 +335,7 @@ export function listOlderConversationActivities(
   })
 }
 
-export function parseConversationSummary(value: unknown): Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null } {
+export function parseConversationSummary(value: unknown): Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null; orin_pc_linked: boolean } {
   const data = record(value)
   const { mode, permission_mode } = parseModeAndPermission(data)
   return {
@@ -343,10 +345,11 @@ export function parseConversationSummary(value: unknown): Required<Pick<Conversa
     mode,
     permission_mode,
     updated_at: typeof data.updated_at === 'string' ? data.updated_at : null,
+    orin_pc_linked: data.orin_pc_linked === true,
   }
 }
 
-export function listConversations(client: ApiClient, signal?: AbortSignal): Promise<{ items: Array<Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null }> }> {
+export function listConversations(client: ApiClient, signal?: AbortSignal): Promise<{ items: Array<Required<Pick<ConversationSummary, 'conversation_id' | 'title' | 'state' | 'mode' | 'permission_mode'>> & { updated_at: string | null; orin_pc_linked: boolean }> }> {
   return client.request({ path: '/v1/conversations', ...(signal ? { signal } : {}), parse: (value) => {
     if (typeof value !== 'object' || value === null || !Array.isArray((value as { items?: unknown }).items)) throw invalidResponseError()
     return { items: (value as { items: unknown[] }).items.map(parseConversationSummary) }
@@ -2111,6 +2114,7 @@ export function parseConversation(value: unknown): Conversation {
           : null,
     workspace: parsedWorkspace,
     context_usage: parseContextUsage(data.context_usage),
+    orin_pc_linked: data.orin_pc_linked === true,
     messages: parseConversationMessagesList(data.messages),
     turns,
   }

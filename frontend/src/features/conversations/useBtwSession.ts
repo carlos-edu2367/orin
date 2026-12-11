@@ -3,6 +3,7 @@ import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
 import { forkConversation, streamBtwQuestion, type BtwStreamEvent, type BtwUsage } from '../../api/sessionTools'
 import { useKeybindings } from '../keybindings/engine'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { conversationDraftKey, writeDraft } from './useComposerDraft'
 
 export type BtwStatus =
@@ -432,6 +433,7 @@ export function useBtwChatControls(options: {
 
   useEffect(() => {
     const onBtwShortcut = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.defaultPrevented || event.isComposing) return
       if (isOtherEditableTarget(event.target)) return
       if (document.querySelector('[role="dialog"], [role="listbox"], [role="search"]')) return
@@ -446,6 +448,7 @@ export function useBtwChatControls(options: {
   useEffect(() => {
     if (!btw.isOpen) return
     const onEscapeBtw = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (escapeBlocked) return
       if (document.querySelector('[role="dialog"], [role="listbox"], [role="search"]')) return

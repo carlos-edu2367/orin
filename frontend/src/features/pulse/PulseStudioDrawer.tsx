@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { motion } from 'motion/react'
 import { Link, useInRouterContext } from 'react-router-dom'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { ApiClient } from '../../api/client'
 import { listProjects, type Project } from '../../api/projects'
 import {
@@ -521,6 +522,7 @@ function PulseStudioSheet({
   // Close on Escape (stopPropagation so parent overlays do not react simultaneously)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()

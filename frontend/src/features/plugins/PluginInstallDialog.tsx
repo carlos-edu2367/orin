@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { approvePlugin, inspectPlugin, type PluginInspectionResult } from '../../api/plugins'
 import { ApiError } from '../../api/errors'
 import type { ApiClient } from '../../api/client'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 /** W7: every contribution by name, and the commands its hooks and language servers would run on this computer. */
 function PluginContents({ inspection }: { inspection: PluginInspectionResult }) {
@@ -39,7 +40,7 @@ export function PluginInstallDialog({ client, onClose, onInstalled, initialRefer
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     dialogRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const onKeyDown = (event: KeyboardEvent) => { if (!isKeyboardCaptureEvent(event) && event.key === 'Escape') onClose() }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [onClose])

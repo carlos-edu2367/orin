@@ -11,6 +11,7 @@ export type SessionRef = {
   title: string
   mode?: ConversationMode
   projectId?: string | null
+  orinPcLinked?: boolean
 }
 
 export type SessionLiveInfo = SessionRef & { state?: string }
@@ -51,6 +52,7 @@ function readPinned(): SessionRef[] {
         title: typeof raw.title === 'string' && raw.title ? raw.title : 'Conversa',
         mode: raw.mode === 'code' || raw.mode === 'friend' || raw.mode === 'pulse' ? raw.mode : 'chat',
         projectId: typeof raw.projectId === 'string' && raw.projectId ? raw.projectId : null,
+        ...(raw.orinPcLinked === true ? { orinPcLinked: true } : {}),
       })
     }
     return out
@@ -104,8 +106,9 @@ export function resetSessionStore(): void {
   for (const listener of listeners) listener()
 }
 
-export function sessionPath(ref: Pick<SessionRef, 'id' | 'projectId'>): string {
+export function sessionPath(ref: Pick<SessionRef, 'id' | 'projectId' | 'orinPcLinked'>): string {
   const id = encodeURIComponent(ref.id)
+  if (ref.orinPcLinked) return `/orin-pc?conversation=${id}`
   return ref.projectId ? `/projects/${encodeURIComponent(ref.projectId)}/chats/${id}` : `/chats/${id}`
 }
 

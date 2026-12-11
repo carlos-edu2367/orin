@@ -28,8 +28,46 @@ interface OrinDesktopBridge {
   writeClipboard?: (text: string) => Promise<boolean>
   setVoiceActive?: (active: boolean) => Promise<boolean>
   onToggleLiveVoice?: (callback: () => void) => () => void
+  /** Opens or focuses the standalone Orin PC screen window (`/orin-pc/screen`). */
+  openOrinPcWindow?: () => Promise<boolean>
+  /** Notifies Electron when an Orin PC screen surface captures/releases keyboard focus. */
+  setPcKeyboardCapture?: (active: boolean) => Promise<boolean>
 }
 
 interface Window {
   orinDesktop?: OrinDesktopBridge
+}
+
+declare module '@novnc/novnc' {
+  export interface NoVncRfbOptions {
+    shared?: boolean
+    credentials?: Record<string, string>
+    repeaterID?: string
+    wsProtocols?: string[]
+  }
+
+  export interface NoVncRfbInstance extends EventTarget {
+    scaleViewport: boolean
+    resizeSession: boolean
+    focusOnClick: boolean
+    clipViewport: boolean
+    dragViewport: boolean
+    viewOnly: boolean
+    disconnect(): void
+    focus(options?: { preventScroll?: boolean }): void
+    blur(): void
+  }
+
+  export default class RFB extends EventTarget implements NoVncRfbInstance {
+    constructor(target: HTMLElement, urlOrChannel: string | WebSocket, options?: NoVncRfbOptions)
+    scaleViewport: boolean
+    resizeSession: boolean
+    focusOnClick: boolean
+    clipViewport: boolean
+    dragViewport: boolean
+    viewOnly: boolean
+    disconnect(): void
+    focus(options?: { preventScroll?: boolean }): void
+    blur(): void
+  }
 }

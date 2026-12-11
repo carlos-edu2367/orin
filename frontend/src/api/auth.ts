@@ -18,7 +18,7 @@ export type SessionUser = {
 
 export type SessionState = { user: SessionUser; csrfToken: string | null; capabilities: Capabilities }
 export type CreatedUser = { user: SessionUser; temporaryPassword: string }
-export type StreamTicketPurpose = 'sse.global' | 'sse.stream' | 'ws.live_voice' | 'ws.browser'
+export type StreamTicketPurpose = 'sse.global' | 'sse.stream' | 'ws.live_voice' | 'ws.browser' | 'ws.orin_pc'
 export type StreamTicket = { ticket: string; purpose: StreamTicketPurpose; expiresAt: string }
 
 function record(value: unknown): Record<string, unknown> {
@@ -231,7 +231,7 @@ export function updatePreferences(client: ApiClient, input: UpdatePreferencesInp
   })
 }
 
-const STREAM_PURPOSES = new Set<StreamTicketPurpose>(['sse.global', 'sse.stream', 'ws.live_voice', 'ws.browser'])
+const STREAM_PURPOSES = new Set<StreamTicketPurpose>(['sse.global', 'sse.stream', 'ws.live_voice', 'ws.browser', 'ws.orin_pc'])
 
 export function parseStreamTicket(value: unknown): StreamTicket {
   const data = record(value)

@@ -551,6 +551,7 @@ def build_system_prompt(
     friend_memories: Sequence[Mapping[str, object]] = (),
     effective_response_language: str = "auto",
     response_language_auto_match: bool | None = None,
+    orin_pc_linked: bool = False,
     **_extra_kwargs: object,
 ) -> tuple[str, str]:
     from agentos.agentic.tools.public_names import public_name
@@ -624,6 +625,7 @@ def build_system_prompt(
     from .prompts import (
         FRIEND_SYSTEM_PROMPT_SECTION,
         LIVE_MODE_SPEAK_GUIDANCE,
+        ORIN_PC_OBSERVER_GUIDANCE,
         extension_guidance_lines,
     )
     lines += extension_guidance_lines(tool_names)
@@ -634,6 +636,8 @@ def build_system_prompt(
             lines += ["", str(friend_rubric).strip()]
     if effective_live_mode:
         lines += ["", LIVE_MODE_SPEAK_GUIDANCE]
+    if orin_pc_linked:
+        lines += ["", ORIN_PC_OBSERVER_GUIDANCE]
     lines += [
         "",
         "## Workspace",
@@ -4289,6 +4293,10 @@ class TurnSession:
                         decision = None
                 if decision is not None and (decision.blocked or decision.stop):
                     reason = decision.reason or decision.stop_reason or "blocked by hook"
+                    if queue_id:
+                        from agentos.orin_pc.capture import delete_queued_context
+
+                        delete_queued_context(ws_root, queue_id)
                     marker = getattr(candidate, "mark_queued_input_blocked", None)
                     if callable(marker):
                         try:
@@ -4305,6 +4313,8 @@ class TurnSession:
                         except Exception:  # noqa: BLE001
                             pass
                     continue
+                if queue_id and self._resolve_orin_pc_linked():
+                    self._inject_queued_orin_pc_context(queue_id, ws_root)
                 extra = [
                     entry
                     for entry in (decision.additional_context if decision is not None else [])
@@ -5177,7 +5187,8 @@ class TurnSession:
                 caller, sub_permission_mode, read_only=read_only_subagent, pipeline_step=pipeline_run_id is not None,
             )
             from agentos.settings.registry import resolve as resolve_setting
-            parent_tainted = bool(self.turn.get("initial_turn_tainted")) or any(
+            orin_pc_linked = bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)())
+            parent_tainted = orin_pc_linked or bool(self.turn.get("initial_turn_tainted")) or any(
                 bool(getattr(ts, "_turn_tainted", False))
                 for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
             )
@@ -5187,7 +5198,7 @@ class TurnSession:
             _sub_non_person = not turn_acts_for_person(self.turn)
             _sub_taint_policy = (
                 "enforce"
-                if (_sub_initiator == "pulse" or (_sub_non_person and parent_tainted))
+                if (orin_pc_linked or _sub_initiator == "pulse" or (_sub_non_person and parent_tainted))
                 else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
             )
             subagent_tools = self._toolset(
@@ -7264,10 +7275,17 @@ class TurnSession:
             return partial(method, caller=caller) if caller is not None else method
 
         from agentos.settings.registry import resolve as resolve_setting
+        # getattr: _toolset is also driven with lightweight stand-ins for ``self`` (subagent/redteam paths).
+        orin_pc_linked = bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)())
+        eff_initial_tainted = bool(initial_turn_tainted) or orin_pc_linked
         eff_taint_policy = (
-            str(taint_policy)
-            if taint_policy is not None
-            else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
+            "enforce"
+            if orin_pc_linked
+            else (
+                str(taint_policy)
+                if taint_policy is not None
+                else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
+            )
         )
         is_main_toolset = subagents and caller is None
         # The turn's own agent acts for the turn's initiator even when it cannot delegate (``enable_subagents`` off);
@@ -7369,6 +7387,8 @@ class TurnSession:
             on_notification=self._push_notification if code_mode_active and not read_only_mode else None,
             notification_budget=self._notification_budget,
             tool_activity_sink=getattr(self, "tool_activity_sink", None),
+            orin_pc_enabled=orin_pc_linked,
+            on_orin_pc_capture=getattr(self, "_record_orin_pc_capture_event", None),
             execution_id=str(self.turn.get("execution_id") or self.turn.get("turn_id") or "") or None,
             agent_id=str(actor_id or self.main_agent_id or "main"),
             correlation_id=str(self.turn.get("correlation_id") or self.turn.get("turn_id") or "") or None,
@@ -7376,9 +7396,9 @@ class TurnSession:
             authority_inherited=bool(authority_inherited),
             # A schedule the person made with "Rodar com autonomia total" (the worker sets the flag from its policies);
             # a contaminated turn never counts, and a subagent only inherits through ``authority_inherited``.
-            schedule_full_autonomy=bool(acts_for_initiator and self.turn.get("schedule_full_autonomy") and not initial_turn_tainted),
+            schedule_full_autonomy=bool(acts_for_initiator and self.turn.get("schedule_full_autonomy") and not eff_initial_tainted),
             browser_handoff_store=getattr(self, "browser_handoff_store", None),
-            initial_turn_tainted=bool(initial_turn_tainted),
+            initial_turn_tainted=eff_initial_tainted,
             taint_policy=eff_taint_policy,
             sandbox_runner=getattr(self, "_sandbox_runner", None),
         )
@@ -8139,6 +8159,150 @@ class TurnSession:
             )
         return answer
 
+    def _resolve_orin_pc_linked(self) -> bool:
+        """Read ``conversations.orin_pc_linked`` from the database (never from model input)."""
+        cached = getattr(self, "_orin_pc_linked_cached", None)
+        if isinstance(cached, bool):
+            return cached
+        conv_id = str(self.turn.get("conversation_id") or "").strip()
+        user_id = str(self.turn.get("user_id") or "").strip() or None
+        linked = False
+        if conv_id:
+            for candidate in (getattr(self, "chat_store", None), getattr(self, "store", None)):
+                if candidate is None:
+                    continue
+                checker = getattr(candidate, "is_orin_pc_linked", None)
+                if callable(checker):
+                    try:
+                        linked = bool(checker(conv_id, user_id))
+                        break
+                    except TypeError:
+                        try:
+                            linked = bool(checker(conv_id))
+                            break
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+                engine = getattr(candidate, "_engine", None)
+                if engine is not None:
+                    try:
+                        from sqlalchemy import select as _sa_select
+                        from agentos.persistence.postgres.schema import conversations as _conv_table
+
+                        with engine.connect() as conn:
+                            stmt = _sa_select(_conv_table.c.orin_pc_linked).where(
+                                _conv_table.c.conversation_id == conv_id
+                            )
+                            if user_id:
+                                stmt = stmt.where(_conv_table.c.user_id == user_id)
+                            val = conn.execute(stmt).scalar_one_or_none()
+                        linked = bool(val)
+                        break
+                    except Exception:
+                        pass
+        self._orin_pc_linked_cached = linked
+        return linked
+
+    def _load_message_orin_pc_context(self, message_id: str | None) -> str | None:
+        if message_id:
+            for candidate in (getattr(self, "chat_store", None), getattr(self, "store", None)):
+                if candidate is None:
+                    continue
+                getter = getattr(candidate, "get_message_orin_pc_context", None)
+                if callable(getter):
+                    try:
+                        ctx = getter(message_id)
+                        if isinstance(ctx, str) and ctx.strip():
+                            return ctx
+                    except Exception:
+                        pass
+                engine = getattr(candidate, "_engine", None)
+                if engine is not None:
+                    try:
+                        from sqlalchemy import select as _sa_select
+                        from agentos.persistence.postgres.schema import conversation_messages as _msg_table
+
+                        with engine.connect() as conn:
+                            val = conn.execute(
+                                _sa_select(_msg_table.c.orin_pc_context).where(
+                                    _msg_table.c.message_id == message_id
+                                )
+                            ).scalar_one_or_none()
+                        if isinstance(val, str) and val.strip():
+                            return val
+                    except Exception:
+                        pass
+        # Fallback for a queued input that was promoted or deferred into a new turn after the previous turn ended.
+        idem = str(self.turn.get("idempotency_key") or "").strip()
+        for prefix in ("queue:", "defer:"):
+            if idem.startswith(prefix):
+                queue_id = idem[len(prefix):].strip()
+                if queue_id:
+                    from agentos.orin_pc.capture import consume_queued_context
+
+                    ws_root = self.turn.get("workspace_root_path") or getattr(
+                        getattr(self, "workspace", None), "root", None
+                    )
+                    return consume_queued_context(ws_root, queue_id)
+                break
+        return None
+
+    def _record_orin_pc_capture_event(self, payload: Mapping[str, object]) -> None:
+        clean_payload: dict[str, object] = {}
+        if "skipped" in payload:
+            clean_payload["skipped"] = str(payload.get("skipped") or "unavailable")
+            summary = f"Captura do Orin PC ignorada ({clean_payload['skipped']})"
+        else:
+            source = str(payload.get("source") or "message")
+            active_window = str(payload.get("active_window") or "")
+            geometry = str(payload.get("geometry") or "")
+            clean_payload = {
+                "source": source,
+                "active_window": active_window,
+                "geometry": geometry,
+            }
+            summary = (
+                f"Contexto do Orin PC capturado ({active_window})"
+                if active_window
+                else "Contexto do Orin PC capturado"
+            )
+        self._record(AgentActivityEventType.ORIN_PC_CAPTURE, summary[:240], clean_payload)
+
+    def _apply_orin_pc_context(self) -> None:
+        if not self._resolve_orin_pc_linked():
+            return
+        message_id = str(self.turn.get("user_message_id") or "").strip()
+        context_text = self._load_message_orin_pc_context(message_id)
+        if not context_text:
+            return
+        from agentos.agentic.reminders import ORIN_PC_KIND
+        from agentos.orin_pc.capture import parse_context_metadata
+
+        key = f"orin-pc:{message_id or self.turn.get('turn_id') or 'turn'}"
+        self._reminders.add(ORIN_PC_KIND, context_text, key=key)
+        active_window, geometry = parse_context_metadata(context_text)
+        self._record_orin_pc_capture_event({
+            "source": "message",
+            "active_window": active_window,
+            "geometry": geometry,
+        })
+
+    def _inject_queued_orin_pc_context(self, queue_id: str, ws_root: object) -> None:
+        from agentos.agentic.reminders import ORIN_PC_KIND
+        from agentos.orin_pc.capture import consume_queued_context, parse_context_metadata
+
+        context_text = consume_queued_context(ws_root, queue_id)
+        if not context_text:
+            return
+        self._reminders.add(ORIN_PC_KIND, context_text, key=f"orin-pc:queue:{queue_id}")
+        active_window, geometry = parse_context_metadata(context_text)
+        self._record_orin_pc_capture_event({
+            "source": "message",
+            "active_window": active_window,
+            "geometry": geometry,
+        })
+
     def _apply_user_command(self, task: str, toolset: AgentToolset) -> None:
         """``/name args`` typed by the person runs that disk skill or command: its instructions join the turn (W5)."""
         from agentos.agentic.reminders import COMMAND_KIND
@@ -8759,6 +8923,7 @@ class TurnSession:
             external_taint = _has_untrusted_external_input(history, tool_ledger)
         if not external_taint and _has_untrusted_external_input(history, tool_ledger):
             external_taint = True
+        external_taint = external_taint or bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)())
         provider_factory, memory = self.provider_factory, self.memory
         provider_name, model_id = str(self.turn.get("provider") or ""), str(self.turn.get("model_id") or "")
         project_id = str(self.turn.get("project_id") or "") or None
@@ -8837,6 +9002,10 @@ class TurnSession:
                         "tool_ledger": tool_ledger,
                         "had_untrusted_external_input": bool(external_taint),
                     }]
+                elif external_taint and conversation_id:
+                    for entry in batch_conversations:
+                        if isinstance(entry, dict) and str(entry.get("conversation_id") or "") == conversation_id:
+                            entry["had_untrusted_external_input"] = True
                 batch_summary = consolidator.run_batch(user_id, batch_conversations)
                 state.complete_run(
                     user_id,
@@ -9082,10 +9251,11 @@ class TurnSession:
             self._load_file_mcp_servers(trusted_workspace)
         from agentos.permissions.taint import is_turn_tainted
         from agentos.settings.registry import resolve as resolve_setting
-        initial_tainted = bool(self.turn.get("initial_turn_tainted"))
+        orin_pc_linked = bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)())
+        initial_tainted = orin_pc_linked or bool(self.turn.get("initial_turn_tainted"))
         effective_taint_policy = (
             "enforce"
-            if (turn_initiator_kind == "pulse" or (is_non_person and initial_tainted))
+            if (orin_pc_linked or turn_initiator_kind == "pulse" or (is_non_person and initial_tainted))
             else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
         )
         toolset = self._toolset(
@@ -9120,7 +9290,14 @@ class TurnSession:
             code_mode_work_kind=str(self.turn.get("code_mode_work_kind") or "implementation"),
             permission_broker=permission_broker,
             permission_mode=self.permission_mode,
-            interactive_permissions=bool(self.turn.get("interactive_permissions")),
+            # A person's turn in a conversation linked to Orin PC is interactive even in Chat mode: the screen is untrusted
+            # data, so the taint policy makes network/shell/edits/MCP ask a person, and the side panel shows that card.
+            # An explicit False (``orin code --permission-prompts none``) stays non-interactive and refuses (W1-R9).
+            interactive_permissions=bool(self.turn.get("interactive_permissions")) or (
+                self.turn.get("interactive_permissions") is not False
+                and not is_non_person
+                and bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)())
+            ),
             reminders=self._reminders,
         )
         # This turn's reminders now receive the conversation's running monitors' output (W4).
@@ -9160,13 +9337,15 @@ class TurnSession:
         workspace_guidance = self._memory.render() if self._memory is not None else _workspace_guidance(self.workspace.root)
         toolset.memory_tracker = self._memory
         history = self.store.history_for_turn(self.turn)
-        toolset.set_turn_tainted(bool(self.turn.get("initial_turn_tainted")) or is_turn_tainted(history, ledger))
+        toolset.set_turn_tainted(initial_tainted or is_turn_tainted(history, ledger))
         task = next((str(item.get("content") or "") for item in reversed(history) if item.get("role") == "user"), "")
         turn_start = self._emit_turn_start_events(history, task)
         # W2-R6: a prompt a UserPromptSubmit hook refused is not used for anything else in this turn: no @-mention
         # reads, no memory ranking, no plan scaffold, no skill catalog. The runtime only reports the block.
         prompt_blocked = bool(turn_start["blocked"])
         self._settings_session_context = list(turn_start["session_context"])
+        if not prompt_blocked:
+            self._apply_orin_pc_context()
         if task and not prompt_blocked:
             self._apply_user_command(task, toolset)
             self._apply_mcp_mentions(task)
@@ -9302,6 +9481,7 @@ class TurnSession:
             friend_memories=friend_memories,
             effective_response_language=self.effective_response_language,
             response_language_auto_match=self.response_language_auto_match,
+            orin_pc_linked=bool(getattr(self, "_resolve_orin_pc_linked", lambda: False)()),
         )
         self._built_system_prompt = prompt
         self._built_volatile_prompt = volatile_prompt
