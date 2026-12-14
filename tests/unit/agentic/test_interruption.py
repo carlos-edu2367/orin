@@ -126,6 +126,12 @@ def test_a_cancel_stops_the_running_command(tmp_path: Path) -> None:
 
     assert outcome.error_code == "INTERRUPTED_BY_USER"
     assert elapsed < 3, f"the command ran {elapsed:.1f} s after the stop"
-    assert not agent_tools._process_is_running(int(pid_file.read_text(encoding="utf-8")))
+    # On Linux the command is a grandchild (shell -> python): once killed it stays a zombie until init reaps it, and
+    # kill(pid, 0) still answers "alive" for a moment. Give the reaper a bounded moment instead of racing it.
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 3
+    while agent_tools._process_is_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not agent_tools._process_is_running(pid)
     # The check reads the database, so the command polls it at most every half second.
     assert all(later - earlier >= 0.45 for earlier, later in zip(checks, checks[1:]))

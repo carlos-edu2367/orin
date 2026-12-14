@@ -485,6 +485,17 @@ def test_manager_adopts_finished_install_without_state_json(tmp_path: Path) -> N
     assert status["provision_version"] == 1
 
 
+def _wait_for_reattach(manager: OrinPcManager, timeout: float = 5.0) -> None:
+    """Wait until the background reattach finished: RUNNING and the operation lock released.
+
+    The reattach thread sets RUNNING before it releases ``_op_lock``; an operation called in between gets 409
+    ``operation_in_progress`` (raced under pytest -n auto and on the slower Linux CI runner).
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and (manager.status()["state"] != "running" or manager._op_lock.locked()):
+        time.sleep(0.02)
+
+
 def test_manager_b3_preserves_live_running_state_json_and_reattach_sets_needs_restart(tmp_path: Path) -> None:
     """B3 + M8: __init__ preserves state.json='running' when WSL distro is Running; reattach restores wsl.conf without terminate."""
     assets_dir = _make_assets(tmp_path / "assets")
@@ -512,9 +523,7 @@ def test_manager_b3_preserves_live_running_state_json_and_reattach_sets_needs_re
 
     # Calling status() triggers one-time background reattach.
     manager.status()
-    deadline = time.monotonic() + 5.0
-    while manager.status()["state"] != "running" and time.monotonic() < deadline:
-        time.sleep(0.02)
+    _wait_for_reattach(manager)
 
     st = manager.status()
     assert st["state"] == "running"
@@ -712,18 +721,11 @@ def test_manager_reattaches_once_to_a_desktop_left_running(tmp_path: Path) -> No
     )
 
     manager.status()
-    deadline = time.monotonic() + 5
-    while manager.status()["state"] != "running" and time.monotonic() < deadline:
-        time.sleep(0.02)
+    _wait_for_reattach(manager)
     assert manager.status()["state"] == "running"
     assert len(agents) == 1
     assert manager.is_running() is True
     assert manager.settings().context_sharing is True
-
-    # The reattach thread sets RUNNING before it releases the operation lock; wait for it (raced under pytest -n auto).
-    deadline = time.monotonic() + 5
-    while manager._op_lock.locked() and time.monotonic() < deadline:
-        time.sleep(0.02)
 
     # A stopped distro is never started behind the person's back.
     manager.stop()
