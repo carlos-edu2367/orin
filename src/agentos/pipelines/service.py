@@ -769,9 +769,23 @@ class PipelineService:
         status = self.goals(root).status(conversation_id, user_id)
         return {"goal": status.to_dict() if status else None}
 
-    def goal_start(self, user_id: str, conversation_id: str, root: Path | None, objective: str, max_tokens: int | None = None) -> dict[str, Any]:
+    def goal_start(
+        self,
+        user_id: str,
+        conversation_id: str,
+        root: Path | None,
+        objective: str,
+        max_tokens: int | None = None,
+        *,
+        message: str | None = None,
+    ) -> dict[str, Any]:
         started = self.goals(root).start(
-            user_id=user_id, conversation_id=conversation_id, objective=objective, max_tokens=max_tokens, workspace_root=str(root) if root else ""
+            user_id=user_id,
+            conversation_id=conversation_id,
+            objective=objective,
+            max_tokens=max_tokens,
+            workspace_root=str(root) if root else "",
+            message=message,
         )
         return {"run_id": started.run_id, "turn_id": started.turn_id, "max_tokens": started.max_tokens}
 

@@ -12,6 +12,7 @@ import { chooseOutputStyle } from '../../api/settings'
 import type { ThemeAccent } from '../../app/ThemeContext'
 import { moreCommandHandlers, type EffortCommandController } from './moreCommands'
 import { BUILTIN_COMMANDS, type BuiltinCommand, findBuiltin, isExcludedCommand, parseSlash } from './builtins'
+import { extractTrailingGoal, parseGoalArgs, pipelineCommandHandlers } from '../pipelines/pipelineCommands'
 import { sanitizeAssistantText } from '../conversations/residualToolBlocks'
 import { writeTextToClipboard } from '../../utils/clipboard'
 
@@ -268,7 +269,26 @@ export function useChatCommands(deps: ChatCommandDeps) {
   const offered = useMemo<BuiltinCommand[]>(() => BUILTIN_COMMANDS.filter((command) => command.name in handlers), [handlers])
   async function run(text: string): Promise<SlashOutcome> {
     const parsed = parseSlash(text)
-    if (!parsed) return { kind: 'message' }
+    if (!parsed) {
+      const trailingGoal = extractTrailingGoal(text)
+      if (trailingGoal) {
+        const goalCmd = parseGoalArgs(trailingGoal.args)
+        if (goalCmd.kind === 'error') {
+          deps.notify(goalCmd.message)
+          return { kind: 'blocked' }
+        }
+        await pipelineCommandHandlers({
+          client: deps.client,
+          conversationId: deps.conversationId,
+          navigate: deps.navigate,
+          notify: deps.notify,
+          openInfo: deps.openInfo,
+          goalPromptPrefix: trailingGoal.promptPrefix,
+        }).goal(trailingGoal.args)
+        return { kind: 'handled' }
+      }
+      return { kind: 'message' }
+    }
     const builtin = findBuiltin(parsed.name)
     if (builtin && handlers[builtin.name]) {
       const result = await handlers[builtin.name](parsed.args)

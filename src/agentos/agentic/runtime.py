@@ -198,7 +198,9 @@ CLOSING_INSTRUCTION = (
 
 MAX_VERIFY_REPAIR_ROUNDS = 3
 MAX_STOP_CONTINUATIONS = 5
-MAX_BACKGROUND_CONTINUATIONS = 12
+# Multi-agent turns wake once per finishing subagent or auto-backgrounded command;
+# 12 was easily exhausted mid-turn in multi-phase runs, ending the turn while jobs were still running.
+MAX_BACKGROUND_CONTINUATIONS = 100
 MAX_OUTPUT_RECOVERIES = 3
 MAX_ESCALATED_OUTPUT_TOKENS = 32_000
 MAX_STREAM_RESUMES = 2
@@ -2122,6 +2124,19 @@ class AgenticTurnRuntime:
                         self._inject_queued_inputs(turn, messages)
                         self._life(turn, "running")
                         continue
+                elif (
+                    not is_subagent
+                    and not bool(turn.get("is_subagent"))
+                    and not final_iteration
+                    and conv_id
+                    and has_pending_background_work(conv_id, self.toolset, since_monotonic=since_mono)
+                ):
+                    _LOGGER.warning(
+                        "turn %s reached MAX_BACKGROUND_CONTINUATIONS=%d with pending background work: %s",
+                        turn_id,
+                        MAX_BACKGROUND_CONTINUATIONS,
+                        waiting_labels(conv_id, self.toolset),
+                    )
                 self._effect_finished(
                     turn, provider_effect_id, state="APPLIED",
                     result_ref=f"conversation-message:{turn['assistant_message_id']}",

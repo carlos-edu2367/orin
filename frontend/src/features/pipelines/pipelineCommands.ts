@@ -70,6 +70,75 @@ export function parseGoalArgs(args: string): GoalCommand {
   return { kind: 'start', objective: rest, maxTokens }
 }
 
+const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/
+const GOAL_LINE_RE = /^[ \t]*\/goal(?:\s|$)/i
+const GOAL_LINE_WITH_ARGS_RE = /^[ \t]*\/goal[ \t]+(.+)$/i
+
+/**
+ * Recognizes a `/goal <objective>` directive written on the final non-empty line of a multi-line prompt
+ * (e.g. context/paths followed by `\n/goal <objective>`). Returns `null` when the message already starts
+ * with `/` (handled by `parseSlash`), when `/goal` is inside a fenced code block, when multiple `/goal`
+ * lines appear (documentation/examples), or when the trailing line is a sub-command (`status`/`clear`/`resume`).
+ */
+export function extractTrailingGoal(text: string): { args: string; promptPrefix: string } | null {
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.startsWith('/')) return null
+  const lines = text.split(/\r?\n/)
+  let lastNonEmptyIdx = -1
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].trim().length > 0) {
+      lastNonEmptyIdx = i
+      break
+    }
+  }
+  if (lastNonEmptyIdx <= 0) return null
+
+  let fenceChar: '`' | '~' | null = null
+  let fenceLen = 0
+  let goalLinesOutsideFence = 0
+  let lastLineInFence = false
+  for (let i = 0; i <= lastNonEmptyIdx; i += 1) {
+    const line = lines[i]
+    const fence = FENCE_RE.exec(line)
+    if (fence) {
+      const marker = fence[1]
+      const ch = marker[0] as '`' | '~'
+      if (fenceChar === null) {
+        fenceChar = ch
+        fenceLen = marker.length
+      } else if (fenceChar === ch && marker.length >= fenceLen && line.slice(fence[0].length).trim() === '') {
+        fenceChar = null
+        fenceLen = 0
+      }
+      if (i === lastNonEmptyIdx) lastLineInFence = true
+      continue
+    }
+    if (fenceChar !== null) {
+      if (i === lastNonEmptyIdx) lastLineInFence = true
+      continue
+    }
+    if (GOAL_LINE_RE.test(line)) goalLinesOutsideFence += 1
+  }
+  if (lastLineInFence || goalLinesOutsideFence !== 1) return null
+
+  const match = GOAL_LINE_WITH_ARGS_RE.exec(lines[lastNonEmptyIdx])
+  if (!match) return null
+  const args = match[1].trim()
+  const parsed = parseGoalArgs(args)
+  if (parsed.kind !== 'start' && parsed.kind !== 'error') return null
+  const promptPrefix = lines.slice(0, lastNonEmptyIdx).join('\n').trim()
+  if (!promptPrefix) return null
+  return { args, promptPrefix }
+}
+
+/** Combine the prompt written before a trailing `/goal` line with the cleaned objective text. */
+export function composeGoalFirstMessage(promptPrefix: string, objective: string): string {
+  const prefix = promptPrefix.trim()
+  const obj = objective.trim()
+  if (!prefix) return obj
+  return obj ? `${prefix}\n\n${obj}` : prefix
+}
+
 export type PipelineCommand =
   | { kind: 'open'; pipelineId: string; inputs: Record<string, string> }
   | { kind: 'error'; message: string }
@@ -184,6 +253,11 @@ export type PipelineCommandDeps = {
    * goal in one action (same model, mode and folder as a normal message) and opens it. Without it, `/goal` asks for a conversation.
    */
   startGoalConversation?: (goal: { objective: string; maxTokens: number | null }) => Promise<void>
+  /**
+   * Optional prompt text written before a trailing `/goal <objetivo>` line in an existing chat;
+   * preserved as the first message sent to the model while `objective` stays the goal's declared objective.
+   */
+  goalPromptPrefix?: string
 }
 
 type Handler = (args: string) => Promise<void> | void
@@ -208,7 +282,10 @@ export function pipelineCommandHandlers(deps: PipelineCommandDeps): Record<strin
       }
       try {
         if (command.kind === 'start') {
-          const started = await startGoal(deps.client, conversationId, command.objective, command.maxTokens)
+          const firstMessage = deps.goalPromptPrefix
+            ? composeGoalFirstMessage(deps.goalPromptPrefix, command.objective)
+            : undefined
+          const started = await startGoal(deps.client, conversationId, command.objective, command.maxTokens, firstMessage)
           deps.notify(goalStartedText(started.maxTokens))
         } else if (command.kind === 'status') {
           const goal = await getGoal(deps.client, conversationId)

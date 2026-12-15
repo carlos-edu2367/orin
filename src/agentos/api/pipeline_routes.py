@@ -66,6 +66,7 @@ class ResumeBody(_Body):
 class GoalStartBody(_Body):
     objective: str = Field(min_length=1, max_length=100_000)
     max_tokens: int | None = None
+    message: str | None = Field(default=None, max_length=100_000)
 
 
 class GoalResumeBody(_Body):
@@ -276,7 +277,9 @@ def register_pipeline_routes(
     async def goal_start(conversation_id: str, body: GoalStartBody, request: Request) -> JSONResponse:
         def work() -> Any:
             principal = guard(request, action="pipeline.run", purpose="goal.start", mutable=True, resource_id=conversation_id, disk=False, rate_limited=True)
-            return service_for().goal_start(principal.user_id, conversation_id, root_of(principal, conversation_id), body.objective, body.max_tokens)
+            return service_for().goal_start(
+                principal.user_id, conversation_id, root_of(principal, conversation_id), body.objective, body.max_tokens, message=body.message
+            )
 
         return await answer(work, status=202)
 

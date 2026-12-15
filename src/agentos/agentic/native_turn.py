@@ -4526,6 +4526,19 @@ class NativeTurnRunner:
                             self.runtime._life(self.turn, "running")
                             next_process = True
                             break
+                    elif (
+                        not closing_sent
+                        and not turns_used
+                        and not is_subagent_turn
+                        and conv_id
+                        and has_pending_background_work(conv_id, bg_toolset, since_monotonic=since_mono)
+                    ):
+                        _LOGGER.warning(
+                            "turn %s reached MAX_BACKGROUND_CONTINUATIONS=%d with pending background work: %s",
+                            self.turn.get("turn_id"),
+                            MAX_BACKGROUND_CONTINUATIONS,
+                            waiting_labels(conv_id, bg_toolset),
+                        )
 
                     # R-48: Empty-turn guard for native runtime (up to 2 reminders, then explicit error; subagents exempt)
                     settled_reply = (sink.settled_assistant_text() or "").strip()

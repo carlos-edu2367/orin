@@ -38,7 +38,7 @@ import { inspectNewWorkspaceFolder, type WorkspaceState } from '../api/workspace
 import { WorkspaceNavigation, type WorkspaceNavigationConversationSummary } from '../features/projects/WorkspaceNavigation'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { openPulseConversation } from '../features/pulse/pulseNavigation'
-import { goalErrorText, pipelineCommandHandlers } from '../features/pipelines/pipelineCommands'
+import { composeGoalFirstMessage, extractTrailingGoal, goalErrorText, pipelineCommandHandlers } from '../features/pipelines/pipelineCommands'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
 import { PreferencesModal } from '../features/settings/PreferencesModal'
 import { useTheme } from './ThemeContext'
@@ -321,15 +321,20 @@ export function Home({ client, bootstrap }: HomeProps) {
     const readyUploads = readyUploadIds()
     if ((!text && readyUploads.length === 0) || !modelId || submitting || !sessionReady) return
     const slash = parseSlash(text)
-    if (slash && slash.name.toLowerCase() === 'goal') {
+    const trailingGoal = !slash ? extractTrailingGoal(text) : null
+    if ((slash && slash.name.toLowerCase() === 'goal') || trailingGoal) {
       setError(null)
       await pipelineCommandHandlers({
         client: apiClient,
         navigate,
         notify: (notice) => { setError(notice); setFocusSignal((value) => value + 1) },
         openInfo: () => undefined,
-        startGoalConversation: (goal) => createAndOpen(text, readyUploads, goal),
-      }).goal(slash.args)
+        startGoalConversation: (goal) => createAndOpen(
+          trailingGoal ? composeGoalFirstMessage(trailingGoal.promptPrefix, goal.objective) : goal.objective,
+          readyUploads,
+          goal,
+        ),
+      }).goal(trailingGoal ? trailingGoal.args : slash!.args)
       return
     }
     await createAndOpen(text, readyUploads, null)
@@ -357,9 +362,9 @@ export function Home({ client, bootstrap }: HomeProps) {
           notification_sound: codeNotificationSound,
         }).catch(() => undefined)
       }
-      // With a goal the first turn is the objective itself, so the message is the objective and nothing else. A text longer
-      // than one message (plain or a goal's objective) goes whole as prompt.txt with a short message pointing to it.
-      const firstText = goal ? goal.objective : text
+      // With `/goal <objetivo>` the caller passes the objective; with a trailing `/goal` line it passes the full prompt
+      // (context + objective). Anything longer than one message goes whole as prompt.txt with a short pointer.
+      const firstText = text
       let effectiveMessage = firstText
       let effectiveAttachments = readyUploads
       if (firstText.length > MAX_MESSAGE_CHARACTERS) {

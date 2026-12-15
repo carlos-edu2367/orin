@@ -768,18 +768,22 @@ class GoalController:
         workspace_root: str = "",
         effort: str | None = None,
         locale: str | None = None,
+        message: str | None = None,
     ) -> GoalStart:
         """``/goal <objective> [--max-tokens N]``: create the run and send the objective as an ordinary first message.
 
         The directive (the rules of the goal) is not part of that message: the turn reads it as context
         (``TurnSession._apply_goal_directive``), so the person's bubble is only what they typed.
+        When ``message`` is given (e.g. a multi-line prompt ending with a ``/goal`` line), it is sent as the first
+        message while ``objective`` stays the goal's declared objective.
         """
         text = str(objective or "").strip()
         run_id, cap = self.open_run(
             user_id=user_id, conversation_id=conversation_id, objective=text, max_tokens=max_tokens,
             workspace_root=workspace_root, locale=locale,
         )
-        first_message = first_message_for(text, locale=locale or self._user_language_prefs(user_id).ui_locale)
+        first_body = str(message or "").strip() or text
+        first_message = first_message_for(first_body, locale=locale or self._user_language_prefs(user_id).ui_locale)
         try:
             receipt = self.deps.send(user_id, conversation_id, first_message, f"goal:{run_id}:0", effort=effort)
         except Exception:

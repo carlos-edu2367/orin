@@ -147,4 +147,41 @@ describe('/goal on the home screen', () => {
     expect(created[0].message).toBe('Oi, tudo bem?')
     expect(created[0]).not.toHaveProperty('goal')
   })
+
+  it('starts the goal and preserves the full prompt when /goal is on the final line of a multi-line message', async () => {
+    const { created, other } = renderHome(() => json({ ...RECEIPT, goal: { run_id: 'run-1', max_tokens: null } }, 201))
+    const prompt = [
+      'C:\\Users\\carlos\\Documents\\projetos\\kinoby\\docs\\qualidade-producoes\\README.md',
+      '',
+      'leia e vamos implementar as 3 fases com loops de implementador - red team.',
+      '/goal sua meta é finalizar as 3 fases com aprovação de red team.',
+    ].join('\n')
+    await send(prompt)
+    await waitFor(() => expect(screen.getByTestId('navigated-chat')).toBeInTheDocument())
+    expect(created).toHaveLength(1)
+    expect(created[0].goal).toEqual({
+      objective: 'sua meta é finalizar as 3 fases com aprovação de red team.',
+      max_tokens: null,
+    })
+    expect(String(created[0].message)).toContain('README.md')
+    expect(String(created[0].message)).toContain('implementar as 3 fases')
+    expect(String(created[0].message)).toContain('sua meta é finalizar as 3 fases com aprovação de red team.')
+    expect(String(created[0].message)).not.toContain('/goal')
+    expect(other.filter((entry) => entry.includes('/goal'))).toEqual([])
+  })
+
+  it('surfaces validation error and creates nothing when a trailing /goal line has an invalid ceiling', async () => {
+    const { created } = renderHome(() => json(RECEIPT, 201))
+    await send('Implemente as 3 fases.\n/goal finalizar tudo --budget 10')
+    expect(await screen.findByText(/pelo menos 1\.000/)).toBeInTheDocument()
+    expect(created).toHaveLength(0)
+  })
+
+  it('does not trigger a goal when /goal is mentioned inline or inside a code block', async () => {
+    const { created } = renderHome(() => json({ ...RECEIPT, goal: undefined }, 201))
+    await send('Investigue por que `/goal fazer X` parou no meio:\n```\n/goal fazer X\n```')
+    await waitFor(() => expect(screen.getByTestId('navigated-chat')).toBeInTheDocument())
+    expect(created).toHaveLength(1)
+    expect(created[0]).not.toHaveProperty('goal')
+  })
 })

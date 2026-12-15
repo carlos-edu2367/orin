@@ -6,7 +6,8 @@ import { chatCommandHandlers } from '../../commands/useChatCommands'
 import type { GoalStatus } from '../../../api/pipelines'
 import { STOP_REASON_LABEL, stopReasonText } from '../format'
 import {
-  goalStartedText, goalSummaryLines, parseGoalArgs, parsePipelineArgs, parseTokenAmount, pipelineCommandHandlers, pipelineFormPath,
+  composeGoalFirstMessage, extractTrailingGoal, goalStartedText, goalSummaryLines, parseGoalArgs, parsePipelineArgs,
+  parseTokenAmount, pipelineCommandHandlers, pipelineFormPath,
 } from '../pipelineCommands'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -325,5 +326,77 @@ describe('/goal on the home screen (no conversation open)', () => {
     await handlers.goal('algo --max-tokens 10')
     expect(start).not.toHaveBeenCalled()
     expect(String(notify.mock.calls[0][0])).toMatch(/pelo menos 1\.000/)
+  })
+})
+
+describe('trailing /goal extraction in multi-line prompts', () => {
+  it('extracts a trailing /goal line while preserving all prior prompt lines', () => {
+    const prompt = [
+      'C:\\Users\\carlos\\Documents\\projetos\\kinoby\\docs\\qualidade-producoes\\README.md',
+      '',
+      'leia e vamos implementar as 3 fases com loops de implementador - red team.',
+      '',
+      'quando finalizar, pode dar push pra main tanto dos docs quanto das atualizações que fizer.',
+      '/goal sua meta é finalizar as 3 fases com aprovação de red team.',
+    ].join('\n')
+    const extracted = extractTrailingGoal(prompt)
+    expect(extracted).toEqual({
+      args: 'sua meta é finalizar as 3 fases com aprovação de red team.',
+      promptPrefix: [
+        'C:\\Users\\carlos\\Documents\\projetos\\kinoby\\docs\\qualidade-producoes\\README.md',
+        '',
+        'leia e vamos implementar as 3 fases com loops de implementador - red team.',
+        '',
+        'quando finalizar, pode dar push pra main tanto dos docs quanto das atualizações que fizer.',
+      ].join('\n'),
+    })
+    expect(composeGoalFirstMessage(extracted!.promptPrefix, extracted!.args)).toContain('README.md')
+    expect(composeGoalFirstMessage(extracted!.promptPrefix, extracted!.args)).toContain('sua meta é finalizar as 3 fases')
+  })
+
+  it('supports flags and trailing blank lines on the final /goal line', () => {
+    const extracted = extractTrailingGoal('Implemente o módulo X.\n  /goal terminar X --budget 500k\n\n')
+    expect(extracted).toEqual({ args: 'terminar X --budget 500k', promptPrefix: 'Implemente o módulo X.' })
+    expect(parseGoalArgs(extracted!.args)).toEqual({ kind: 'start', objective: 'terminar X', maxTokens: 500_000 })
+  })
+
+  it('extracts an invalid ceiling on a trailing /goal line so the error is surfaced instead of silently dropped', () => {
+    const extracted = extractTrailingGoal('Leia o plano.\n/goal terminar tudo --budget 10')
+    expect(extracted).toEqual({ args: 'terminar tudo --budget 10', promptPrefix: 'Leia o plano.' })
+    expect(parseGoalArgs(extracted!.args).kind).toBe('error')
+  })
+
+  it('ignores leading /goal, fenced code blocks, mid-text /goal, multiple /goal lines, inline mentions and sub-commands', () => {
+    expect(extractTrailingGoal('/goal só no início')).toBeNull()
+    expect(extractTrailingGoal('Veja a conversa usando /goal fazer algo')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n```\n/goal dentro do bloco\n```')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n~~~\n/goal dentro de til\n~~~')).toBeNull()
+    expect(extractTrailingGoal('O usuário rodou:\n/goal fazer X\nmas parou no meio.')).toBeNull()
+    expect(extractTrailingGoal('Exemplos:\n/goal fazer A\n/goal fazer B')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n/goal status')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n/goal clear')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n/goal resume')).toBeNull()
+    expect(extractTrailingGoal('Contexto\n/goal')).toBeNull()
+  })
+
+  it('posts both objective and full first message when goalPromptPrefix is provided in a chat', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(202, { run_id: 'r1', turn_id: 't1', max_tokens: null }))
+    const notify = vi.fn()
+    const client = new ApiClient({ baseUrl: 'http://localhost', fetchImpl: fetchImpl as unknown as typeof fetch })
+    const handlers = pipelineCommandHandlers({
+      client,
+      conversationId: 'conv-1',
+      navigate: vi.fn(),
+      notify,
+      openInfo: vi.fn(),
+      goalPromptPrefix: 'Leia docs/README.md e implemente tudo.',
+    })
+    await handlers.goal('finalizar as 3 fases --budget 2M')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({
+      objective: 'finalizar as 3 fases',
+      max_tokens: 2_000_000,
+      message: 'Leia docs/README.md e implemente tudo.\n\nfinalizar as 3 fases',
+    })
   })
 })

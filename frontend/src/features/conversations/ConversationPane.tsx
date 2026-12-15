@@ -55,6 +55,7 @@ import { normalizeWorkbenchPath } from './workbenchTreeModel'
 import { deriveFileChangeToken, derivePreviewFromEvents } from './workbenchPreview'
 import { CommandInfoDialog } from '../commands/CommandInfoDialog'
 import { useChatCommands, type InfoPanel } from '../commands/useChatCommands'
+import { extractTrailingGoal } from '../pipelines/pipelineCommands'
 import { OverviewPanel } from '../overview/OverviewPanel'
 import { WorkspaceNavigation } from '../projects/WorkspaceNavigation'
 import { PreferencesModal } from '../settings/PreferencesModal'
@@ -1475,7 +1476,9 @@ function ConversationPaneInner({
       return
     }
     // W7: a built-in slash command runs here (even while a turn runs); a skill or plugin command is sent as before.
-    if (!preserveComposer && text.startsWith('/') && readyUploads.length === 0 && !(stopping && !afterStop)) {
+    // A multi-line prompt ending with `/goal <objetivo>` also starts the goal when the chat is idle.
+    const hasTrailingGoal = !preserveComposer && !text.startsWith('/') && !turnBusy && readyUploads.length === 0 && !(stopping && !afterStop) && extractTrailingGoal(text) !== null
+    if ((!preserveComposer && text.startsWith('/') && readyUploads.length === 0 && !(stopping && !afterStop)) || hasTrailingGoal) {
       if (/^\/btw\s*$/i.test(text)) {
         if (btw.state?.minimized) {
           btw.setMinimized(false)

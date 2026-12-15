@@ -824,12 +824,18 @@ export function startGoal(
   conversationId: string,
   objective: string,
   maxTokens?: number | null,
+  message?: string | null,
 ): Promise<{ runId: string; turnId: string; maxTokens: number | null }> {
+  const cleanMessage = message?.trim() || ''
   return client.request({
     path: `/v1/conversations/${encodeURIComponent(conversationId)}/goal`,
     method: 'POST',
     // `null` / absent is "no ceiling"; the server never invents one.
-    body: { objective, ...(maxTokens ? { max_tokens: maxTokens } : {}) },
+    body: {
+      objective,
+      ...(maxTokens ? { max_tokens: maxTokens } : {}),
+      ...(cleanMessage ? { message: cleanMessage } : {}),
+    },
     parse: (raw) => {
       const data = rec(raw)
       return { runId: str(data.run_id), turnId: str(data.turn_id), maxTokens: optNum(data.max_tokens) }
