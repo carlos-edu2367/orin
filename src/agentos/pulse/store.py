@@ -17,7 +17,6 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from agentos.i18n.language import normalize_response_language
-from agentos.memory.friend_persona import bond_stage_for_affinity
 from agentos.persistence.postgres.schema import (
     conversation_turns,
     projects,
@@ -58,6 +57,7 @@ from .persona import (
     DEFAULT_TRAITS,
     MAX_STYLE_NOTES,
     VALID_BOND_STAGES,
+    bond_stage_for_affinity,
     clamp_traits,
     compile_persona_rubric,
     validate_display_name,
