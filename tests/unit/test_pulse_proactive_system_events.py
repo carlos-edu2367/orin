@@ -61,7 +61,7 @@ def test_pulse_engine_creates_deterministic_update_initiative_without_llm(tmp_pa
     initiatives, _ = store.list_feed(FIRST_USER_ID, pulse_id=pulse.pulse_id)
     assert len(initiatives) == 1
     assert "1.0.2" in initiatives[0].title
-    assert initiatives[0].urgency == "immediate"
+    assert initiatives[0].urgency == "normal"
     assert router.dispatch_initiative.call_count == 1
 
     # Event emitted includes rich title/summary/pulse_name for Desktop & Mobile SSE notifications

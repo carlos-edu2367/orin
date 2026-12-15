@@ -1898,7 +1898,54 @@ class PostgresChatStore:
         )
         if created_new and created_cid is not None and created_turn_id is not None and created_execution_id is not None:
             self._activity({"conversation_id": created_cid, "turn_id": created_turn_id, "execution_id": created_execution_id, "user_id": user_id}, AgentActivityEventType.TURN_STARTED, "Execução agendada na fila" if scheduled_by_schedule_id else "Turn queued", {"scheduled_by_schedule_id": scheduled_by_schedule_id} if scheduled_by_schedule_id else None)
+            if (
+                receipt.mode in {"pulse", "friend"}
+                and resolved_initiator_kind == "person"
+                and not scheduled_by_schedule_id
+                and turn_kind is None
+            ):
+                self._record_pulse_human_interaction(
+                    user_id=user_id,
+                    conversation_id=created_cid,
+                    mode=receipt.mode,
+                    text=message,
+                    initiator_kind=resolved_initiator_kind,
+                    now=now,
+                )
         return receipt
+
+    def _record_pulse_human_interaction(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        mode: str,
+        text: str,
+        initiator_kind: str = "person",
+        now: datetime | None = None,
+    ) -> None:
+        """Best-effort hook advancing Pulse bond metrics on real human messages."""
+        if mode not in {"pulse", "friend"} or initiator_kind != "person":
+            return
+        try:
+            from agentos.conversations.internal_messages import is_internal_system_user_message
+            from agentos.pulse.store import PulseStore
+
+            if is_internal_system_user_message("user", text, initiator_kind=initiator_kind):
+                return
+            pulse_store = PulseStore(self._engine)
+            target_pulse = pulse_store.get_pulse_by_conversation(user_id, conversation_id)
+            if target_pulse is None and mode == "friend":
+                target_pulse = pulse_store.get_primary(user_id)
+            if target_pulse is not None:
+                pulse_store.record_human_interaction(user_id, target_pulse.pulse_id, now=now)
+        except Exception:
+            _LOGGER.warning(
+                "could not record pulse human interaction for user=%s conversation=%s",
+                user_id,
+                conversation_id,
+                exc_info=True,
+            )
 
     def fork(self, conversation_id: str, user_id: str, *, before_message_id: str | None = None, title: str | None = None) -> dict[str, object]:
         """W7: a new conversation holding this one's messages — all of them, or those before ``before_message_id`` (a
@@ -3310,8 +3357,17 @@ class PostgresChatStore:
         now = datetime.now(UTC)
         queue_id = _id("queue")
         norm_attachments = _normalize_queue_attachments(attachments)
+        conv_mode = ""
         with self._engine.begin() as c:
-            self._owned(c, conversation_id, user_id)
+            conv_row = c.execute(
+                select(conversations.c.conversation_id, conversations.c.mode).where(
+                    conversations.c.conversation_id == conversation_id,
+                    conversations.c.user_id == user_id,
+                )
+            ).mappings().first()
+            if conv_row is None:
+                raise ApplicationNotFoundError(conversation_id)
+            conv_mode = str(conv_row.get("mode") or "")
             pending = int(c.execute(select(func.count()).select_from(conversation_input_queue).where(
                 conversation_input_queue.c.conversation_id == conversation_id,
                 conversation_input_queue.c.state == "pending",
@@ -3326,6 +3382,15 @@ class PostgresChatStore:
                 person_authority=bool(person_authority),
                 created_at=now, updated_at=now,
             ))
+        if origin == "user" and conv_mode in {"pulse", "friend"}:
+            self._record_pulse_human_interaction(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                mode=conv_mode,
+                text=text,
+                initiator_kind="person",
+                now=now,
+            )
         return {
             "queue_id": queue_id,
             "state": "pending",

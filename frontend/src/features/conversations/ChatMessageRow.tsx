@@ -18,6 +18,7 @@ import type { MergeResolveDetails } from './MergeConflictCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
 import { MessageCommandChip } from './MessageCommandChip'
+import { PulseProactiveMessageExtras } from './PulseProactiveMessageExtras'
 import { isInternalSystemMessage } from './internalMessages'
 import { TurnTimeline } from './TurnTimeline'
 import type { TurnTimelineItem } from './turnTimelineFold'
@@ -92,6 +93,8 @@ export type ChatMessageRowProps = {
   browserHumanHandoffEnabled?: boolean
   isScheduled?: boolean
   isPulseMode?: boolean
+  pulseId?: string | null
+  onProactiveActionResolved?: () => void
   hideWorkDuration?: boolean
   pulseAvatar?: {
     family: PulseMascotFamily
@@ -152,6 +155,8 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   browserHumanHandoffEnabled = false,
   isScheduled = false,
   isPulseMode = false,
+  pulseId = null,
+  onProactiveActionResolved,
   hideWorkDuration = false,
   pulseAvatar,
 }: ChatMessageRowProps) {
@@ -327,6 +332,15 @@ export const ChatMessageRow = memo(function ChatMessageRow({
         </div>
       )}
       {bodyContent}
+      {isPulseMode && item.role === 'assistant' && item.metadata ? (
+        <PulseProactiveMessageExtras
+          message={item}
+          pulseId={pulseId}
+          client={client}
+          onActionResolved={() => onProactiveActionResolved?.()}
+          onConflictReload={() => onProactiveActionResolved?.()}
+        />
+      ) : null}
       {item.role === 'assistant' && item.content.trim().length > 0 && item.status === 'completed' && (
         <div className="bubble__actions" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }}>
           <button

@@ -5,8 +5,33 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from agentos.scheduler.cron import local_timezone_name
+
 from .models import PulseTemplate, PulseValidationError
 from .persona import clamp_traits
+
+DEFAULT_QUIET_HOURS: dict[str, object] = {
+    "enabled": True,
+    "start": "22:00",
+    "end": "08:00",
+}
+
+
+def _resolve_local_timezone_name() -> str:
+    try:
+        return local_timezone_name()
+    except Exception:
+        return "UTC"
+
+
+def default_quiet_hours() -> dict[str, object]:
+    """Return default quiet hours bound to the host's local IANA timezone (fallback UTC)."""
+    return {
+        "enabled": True,
+        "start": "22:00",
+        "end": "08:00",
+        "timezone": _resolve_local_timezone_name(),
+    }
 
 _TEMPLATES: dict[str, PulseTemplate] = {
     "personal": PulseTemplate(
@@ -427,7 +452,9 @@ def parse_pulse_from_prompt(prompt: str) -> ParsedPulsePrompt:
 
 
 __all__ = [
+    "DEFAULT_QUIET_HOURS",
     "ParsedPulsePrompt",
+    "default_quiet_hours",
     "get_template",
     "list_templates",
     "parse_pulse_from_prompt",

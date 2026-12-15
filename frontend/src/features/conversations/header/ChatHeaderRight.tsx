@@ -194,6 +194,40 @@ export function ChatHeaderRight({
         </div>
       )}
 
+      {isPulseConversation && (
+        <button
+          type="button"
+          className={`orin-glass-pill chat-header-pulse-settings-btn${friendSoulOpen ? ' is-active' : ''}`}
+          data-testid="chat-pulse-settings-button"
+          aria-expanded={friendSoulOpen}
+          aria-label={t('header.overflow.customizePulse')}
+          title={t('header.overflow.customizePulse')}
+          onClick={onToggleFriendSoul}
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2.5 4.2h4" />
+            <path d="M10.5 4.2h3" />
+            <circle cx="8.5" cy="4.2" r="1.6" />
+            <path d="M2.5 8h1.5" />
+            <path d="M8 8h5.5" />
+            <circle cx="6" cy="8" r="1.6" />
+            <path d="M2.5 11.8h6" />
+            <path d="M12.5 11.8h1" />
+            <circle cx="10.5" cy="11.8" r="1.6" />
+          </svg>
+        </button>
+      )}
+
       <button
         ref={triggerRef}
         type="button"

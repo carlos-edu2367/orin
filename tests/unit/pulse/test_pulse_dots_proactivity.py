@@ -85,7 +85,7 @@ def _seed_memory(
     memory_id: str,
     user_id: str,
     fact: str,
-    kind: str = "fact",
+    kind: str = "milestone",
     project_id: str | None = None,
     salience: float = 0.8,
     trust: int = 1,
@@ -423,7 +423,7 @@ def test_dots_proactive_heartbeat_delivers_chat_message_sse_and_multichannel_wit
     ]
     assert "cooldown_active" in skipped_reasons
 
-    # After cooldown expires (70 min later), a distinct opportunity IS delivered!
+    # After cooldown expires (250 min later, past the 240-min Dot-style cooldown), a distinct opportunity IS delivered!
     _seed_conversation_turn(
         engine,
         user_id="alice",
@@ -432,9 +432,9 @@ def test_dots_proactive_heartbeat_delivers_chat_message_sse_and_multichannel_wit
         title="Migração banco",
         user_text="Cria migração do índice",
         state="completed",
-        now=now + timedelta(minutes=68),
+        now=now + timedelta(minutes=248),
     )
-    res_after = pe2.run_cycle("alice", pulse.pulse_id, now=now + timedelta(minutes=70))
+    res_after = pe2.run_cycle("alice", pulse.pulse_id, now=now + timedelta(minutes=250))
     assert len(res_after.initiatives_created) == 1
 
 

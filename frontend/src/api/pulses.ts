@@ -50,6 +50,7 @@ export type PulseInitiativeKind =
   | 'blocked_followup'
   | 'objective_suggestion'
   | 'daily_digest'
+  | 'feed_item'
 
 export type PulseInitiativeState =
   | 'evaluating'
@@ -372,6 +373,57 @@ export type DeletePulseMemoryResult = {
   deleted: boolean
 }
 
+export type ProactiveActionDecision = 'approve' | 'reject' | 'snooze'
+export type ProactiveActionStyle = 'primary' | 'secondary'
+
+export type ProactiveActionOption = {
+  id: string
+  label: string
+  decision?: ProactiveActionDecision
+  action_type?: string
+  style?: ProactiveActionStyle
+  payload?: Record<string, unknown>
+}
+
+export type ProactiveActionGroup = {
+  action_group_id: string
+  initiative_id?: string | null
+  objective_id?: string | null
+  prompt?: string | null
+  options: ProactiveActionOption[]
+  resolved_option_id?: string | null
+  resolved_at?: string | null
+  resolved_via?: string | null
+  resolved_by_message_id?: string | null
+  execution_status?: 'approved' | 'queued' | 'running' | 'failed' | null
+}
+
+export type PulseLinkPreviewItem = {
+  url: string
+  domain: string
+  title: string
+  description?: string | null
+  thumbnail_library_item_id?: string | null
+}
+
+export type ResolveProactiveActionInput = {
+  message_id: string
+  group_id: string
+  option_id: string
+  resolved_via?: 'web' | 'desktop' | 'android' | 'mobile' | 'discord' | 'api'
+}
+
+export type ResolveProactiveActionResponse = {
+  resolution_id: string
+  status?: string
+  execution_status?: 'approved' | 'queued' | 'running' | 'failed' | null
+  dispatched?: boolean
+  idempotent_replay?: boolean
+  messages?: Array<Record<string, unknown>>
+  initiative?: PulseInitiative | null
+  objective?: PulseObjective | null
+}
+
 const VALID_INITIATIVE_KINDS = new Set<PulseInitiativeKind>([
   'discovery',
   'proposal',
@@ -380,6 +432,7 @@ const VALID_INITIATIVE_KINDS = new Set<PulseInitiativeKind>([
   'blocked_followup',
   'objective_suggestion',
   'daily_digest',
+  'feed_item',
 ])
 
 const VALID_INITIATIVE_STATES = new Set<PulseInitiativeState>([
@@ -1069,6 +1122,45 @@ export function deletePulseMemory(
         pulse_id: typeof data.pulse_id === 'string' ? data.pulse_id : pulseId,
         memory_id: typeof data.memory_id === 'string' ? data.memory_id : memoryId,
         deleted: data.deleted === true,
+      }
+    },
+  })
+}
+
+export function resolvePulseProactiveAction(
+  client: ApiClient,
+  pulseId: string,
+  input: ResolveProactiveActionInput,
+): Promise<ResolveProactiveActionResponse> {
+  return client.request({
+    path: `/v1/pulses/${encodeURIComponent(pulseId)}/actions/resolve`,
+    method: 'POST',
+    body: {
+      message_id: input.message_id,
+      group_id: input.group_id,
+      option_id: input.option_id,
+      resolved_via: input.resolved_via ?? 'web',
+    },
+    parse: (value) => {
+      const data = asRecord(value)
+      const rawExecStatus = data.execution_status
+      const executionStatus =
+        rawExecStatus === 'approved' ||
+        rawExecStatus === 'queued' ||
+        rawExecStatus === 'running' ||
+        rawExecStatus === 'failed'
+          ? rawExecStatus
+          : null
+      return {
+        resolution_id: typeof data.resolution_id === 'string' ? data.resolution_id : '',
+        status: typeof data.status === 'string' ? data.status : undefined,
+        execution_status: executionStatus,
+        dispatched: typeof data.dispatched === 'boolean' ? data.dispatched : undefined,
+        idempotent_replay:
+          typeof data.idempotent_replay === 'boolean' ? data.idempotent_replay : undefined,
+        messages: Array.isArray(data.messages) ? asRecordArray(data.messages) : undefined,
+        initiative: data.initiative ? parsePulseInitiative(data.initiative) : null,
+        objective: data.objective ? parsePulseObjective(data.objective) : null,
       }
     },
   })

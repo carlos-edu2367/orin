@@ -24,6 +24,7 @@ export {
   type PulseStudioDrawerProps,
   type PulseStudioTab,
 } from './PulseStudioDrawer'
+export { PulseManagePage, type PulseManagePageProps } from './PulseManagePage'
 export { PulseWorkspacePage, type PulseWorkspacePageProps } from './PulseWorkspacePage'
 export {
   PULSE_UPDATED_EVENT,

@@ -32,6 +32,7 @@ export type UseChatVoiceAndSceneOptions = {
   location: Location
   navigate: NavigateFunction
   wakeWordEnabled?: boolean
+  pulseIdOverride?: string | null
 }
 
 export function useChatVoiceAndScene({
@@ -46,6 +47,7 @@ export function useChatVoiceAndScene({
   location,
   navigate,
   wakeWordEnabled = false,
+  pulseIdOverride = null,
 }: UseChatVoiceAndSceneOptions) {
   const { pulses, primaryPulse, upsertPulseLocal } = usePulseLive()
   const [pulseStudioOpen, setPulseStudioOpen] = useState(false)
@@ -59,6 +61,22 @@ export function useChatVoiceAndScene({
   const isPulseConversation = isPulseOrFriendMode(conversationMode)
 
   const activePulse: PulseInstance | null = useMemo(() => {
+    if (pulseIdOverride) {
+      const matchedFromContext =
+        pulses.find((p) => p.pulse_id === pulseIdOverride) ?? null
+      if (
+        localPulseOverride &&
+        localPulseOverride.pulse_id === pulseIdOverride
+      ) {
+        return localPulseOverride
+      }
+      if (matchedFromContext) return matchedFromContext
+      if (fetchedPulse && fetchedPulse.pulse_id === pulseIdOverride) {
+        return fetchedPulse
+      }
+      return null
+    }
+
     const fromContext =
       pulses.find((p) => p.primary_conversation_id === conversationId) ??
       primaryPulse ??
@@ -70,7 +88,7 @@ export function useChatVoiceAndScene({
       return localPulseOverride
     }
     return fromContext ?? fetchedPulse
-  }, [conversationId, fetchedPulse, localPulseOverride, primaryPulse, pulses])
+  }, [conversationId, fetchedPulse, localPulseOverride, primaryPulse, pulseIdOverride, pulses])
 
   const setActivePulse = useCallback(
     (pulse: PulseInstance | null) => {
@@ -171,27 +189,32 @@ export function useChatVoiceAndScene({
     listPulses(client, { signal: controller.signal })
       .then((res) => {
         if (!active || controller.signal.aborted) return
-        const matched =
-          res.items.find((p) => p.primary_conversation_id === conversationId) ??
-          res.items.find((p) => p.is_primary) ??
-          res.items[0] ??
-          null
+        const matched = pulseIdOverride
+          ? (res.items.find((p) => p.pulse_id === pulseIdOverride) ?? null)
+          : (res.items.find((p) => p.primary_conversation_id === conversationId) ??
+              res.items.find((p) => p.is_primary) ??
+              res.items[0] ??
+              null)
         if (matched) {
           setFetchedPulse(matched)
           return
         }
-        fallbackToFriendPersona()
+        if (!pulseIdOverride) {
+          fallbackToFriendPersona()
+        }
       })
       .catch(() => {
         if (!active || controller.signal.aborted) return
-        fallbackToFriendPersona()
+        if (!pulseIdOverride) {
+          fallbackToFriendPersona()
+        }
       })
 
     return () => {
       active = false
       controller.abort()
     }
-  }, [client, conversationId, isPulseConversation, liveVoiceOpen, pulseStudioOpen, pulses.length])
+  }, [client, conversationId, isPulseConversation, liveVoiceOpen, pulseIdOverride, pulseStudioOpen, pulses.length])
 
   const liveVoiceTranscriptItems = useMemo<LiveVoiceTranscriptItem[]>(() => {
     const turnMap = new Map((conversation?.turns ?? []).map((t) => [t.turn_id, t]))

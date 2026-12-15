@@ -37,6 +37,7 @@ const KIND_LABEL_KEYS: Record<PulseInitiativeKind, TranslationKey> = {
   blocked_followup: 'pulse.initiatives.kinds.blocked_followup',
   objective_suggestion: 'pulse.initiatives.kinds.objective_suggestion',
   daily_digest: 'pulse.initiatives.kinds.daily_digest',
+  feed_item: 'pulse.initiatives.kinds.feed_item',
 }
 
 const STATE_LABEL_KEYS: Record<PulseInitiativeState, TranslationKey> = {
@@ -82,10 +83,20 @@ function stateBadgeClass(state: PulseInitiativeState): string {
 function sanitizeHref(href: string | undefined): string | undefined {
   if (!href) return undefined
   const trimmed = href.trim()
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
-    return trimmed
+  if (!trimmed) return undefined
+  if (!/^https?:\/\//i.test(trimmed)) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return undefined
+    }
+    if (parsed.username !== '' || parsed.password !== '') {
+      return undefined
+    }
+    return parsed.toString()
+  } catch {
+    return undefined
   }
-  return undefined
 }
 
 function resolveDecisionErrorKey(error: unknown): TranslationKey {

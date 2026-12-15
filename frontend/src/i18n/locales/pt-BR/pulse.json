@@ -227,7 +227,12 @@
     "statusActive": "Ativo",
     "statusPaused": "Pausado",
     "statusSleeping": "Horário de silêncio",
-    "statusQuotaLimited": "Limite diário atingido"
+    "statusQuotaLimited": "Limite diário atingido",
+    "backToChat": "Voltar para conversa",
+    "manageTitle": "Atividades e iniciativas do Pulse",
+    "openingChat": "Abrindo conversa...",
+    "openChatError": "Não foi possível abrir a conversa deste Pulse agora.",
+    "retryOpenChat": "Tentar novamente"
   },
   "initiatives": {
     "kinds": {
@@ -237,7 +242,8 @@
       "code_preparation": "Alteração preparada",
       "blocked_followup": "Pendência bloqueada",
       "objective_suggestion": "Objetivo sugerido",
-      "daily_digest": "Resumo diário"
+      "daily_digest": "Resumo diário",
+      "feed_item": "Destaque do feed"
     },
     "states": {
       "evaluating": "Avaliando",
@@ -294,7 +300,13 @@
     "subtitle": "Ajuste como {{name}} aparece, conversa e trabalha com você.",
     "tabIdentity": "Identidade",
     "tabPersonality": "Personalidade",
+    "tabObjectives": "Objetivos",
     "tabSoul": "SOUL.md e Memória",
+    "companionsTitle": "Seus Pulses",
+    "manageHistoryLink": "Histórico de iniciativas",
+    "manageHistoryHint": "Revise verificações anteriores, descobertas e tarefas em segundo plano.",
+    "quickStatusLabel": "Status",
+    "quickAutonomyLabel": "Proatividade",
     "displayNameLabel": "Nome do companheiro",
     "nicknameLabel": "Como o Pulse chama você",
     "roleSummaryLabel": "Papel e foco",
@@ -457,6 +469,23 @@
   "chat": {
     "inputPlaceholder": "Envie uma mensagem para {{name}}",
     "today": "Hoje",
-    "yesterday": "Ontem"
+    "yesterday": "Ontem",
+    "linkPreviewsLabel": "Links relacionados",
+    "openLinkExternal": "Abrir {{title}} em uma nova aba",
+    "proactiveActionsLabel": "Ações rápidas",
+    "actionChosen": "Escolhido: {{label}}",
+    "actionResolvedFallback": "Escolha registrada",
+    "actionInProgress": "Esta ação já está sendo processada.",
+    "actionAlreadyResolved": "Esta ação já foi respondida.",
+    "actionConflict": "Esta ação não pode mais ser concluída no estado atual.",
+    "actionFailed": "Não foi possível concluir esta ação. Tente novamente.",
+    "actionStatusRunning": "Em andamento",
+    "actionStatusQueued": "Na fila",
+    "actionStatusFailed": "Falha na execução",
+    "feedbackHelpful": "Útil",
+    "feedbackNotRelevant": "Não relevante",
+    "feedbackThanks": "Obrigado",
+    "feedbackNoted": "Anotado",
+    "feedbackError": "Não foi possível salvar o feedback."
   }
 }

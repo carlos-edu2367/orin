@@ -437,11 +437,11 @@ class ReflectionProposal:
 class ProactivePacingConfig:
     """Anti-spam and pacing limits for periodic Pulse proactive outreach."""
 
-    cooldown_minutes: int = 60
-    max_daily_proactive: int = 4
+    cooldown_minutes: int = 240
+    max_daily_proactive: int = 2
     max_per_cycle: int = 1
-    similar_topic_hours: int = 12
-    active_chat_grace_minutes: int = 5
+    similar_topic_hours: int = 48
+    active_chat_grace_minutes: int = 10
     proactive_chat_enabled: bool = True
 
     @classmethod
@@ -460,11 +460,11 @@ class ProactivePacingConfig:
         raw_chat = raw.get("proactive_chat_enabled")
         chat_enabled = True if raw_chat is None else bool(raw_chat)
         return cls(
-            cooldown_minutes=_int_opt("cooldown_minutes", 60, low=0, high=1440),
-            max_daily_proactive=_int_opt("max_daily_proactive", 4, low=1, high=24),
+            cooldown_minutes=_int_opt("cooldown_minutes", 240, low=0, high=1440),
+            max_daily_proactive=_int_opt("max_daily_proactive", 2, low=1, high=24),
             max_per_cycle=_int_opt("max_per_cycle", 1, low=1, high=5),
-            similar_topic_hours=_int_opt("similar_topic_hours", 12, low=0, high=168),
-            active_chat_grace_minutes=_int_opt("active_chat_grace_minutes", 5, low=0, high=120),
+            similar_topic_hours=_int_opt("similar_topic_hours", 48, low=0, high=168),
+            active_chat_grace_minutes=_int_opt("active_chat_grace_minutes", 10, low=0, high=120),
             proactive_chat_enabled=chat_enabled,
         )
 

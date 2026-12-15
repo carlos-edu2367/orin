@@ -54,7 +54,11 @@ export function filterPulseInitiatives(
   switch (filter) {
     case 'needs_attention':
       return items.filter(
-        (item) => item.state === 'awaiting_approval' || item.state === 'ready',
+        (item) =>
+          item.state === 'awaiting_approval' ||
+          (item.state === 'ready' &&
+            item.kind !== 'feed_item' &&
+            item.kind !== 'daily_digest'),
       )
     case 'in_progress':
       return items.filter(
@@ -62,7 +66,10 @@ export function filterPulseInitiatives(
       )
     case 'discoveries':
       return items.filter(
-        (item) => item.kind === 'discovery' || item.kind === 'daily_digest',
+        (item) =>
+          item.kind === 'feed_item' ||
+          item.kind === 'discovery' ||
+          item.kind === 'daily_digest',
       )
     case 'completed':
       return items.filter(

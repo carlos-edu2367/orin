@@ -99,8 +99,27 @@ function MarkdownCodeBlock({ children }: { children?: ReactNode }) {
 
 const REMARK_PLUGINS = [remarkGfm]
 
-function markdownUrlTransform(url: string): string {
-  return url.startsWith('workspace://') ? url : defaultUrlTransform(url)
+export function markdownUrlTransform(url: string): string {
+  if (url.startsWith('workspace://')) {
+    return url
+  }
+  const transformed = defaultUrlTransform(url)
+  if (!transformed) {
+    return ''
+  }
+  if (/^\s*https?:/i.test(transformed)) {
+    try {
+      const parsed = new URL(transformed)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        if (parsed.username !== '' || parsed.password !== '') {
+          return ''
+        }
+      }
+    } catch {
+      return ''
+    }
+  }
+  return transformed
 }
 
 const MarkdownSegmentView = memo(function MarkdownSegmentView({

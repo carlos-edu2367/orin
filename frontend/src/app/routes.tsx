@@ -15,6 +15,7 @@ import { PipelineRunPage } from '../features/pipelines/PipelineRunView'
 import { PipelinesPage } from '../features/pipelines/PipelinesPage'
 import { ProjectPage } from '../features/projects/ProjectPage'
 import { ProjectsGalleryPage } from '../features/projects/ProjectsGalleryPage'
+import { PulseManagePage } from '../features/pulse/PulseManagePage'
 import { PulseWorkspacePage } from '../features/pulse/PulseWorkspacePage'
 import { ProviderDetail } from '../features/providers/ProviderDetail'
 import { ProvidersSection } from '../features/providers/ProvidersSection'
@@ -53,7 +54,9 @@ export const routes: RouteDefinition[] = [
     children: [
       { path: '/', element: <Home /> },
       { path: '/pulse', element: <PulseWorkspacePage /> },
+      { path: '/pulse/manage', element: <PulseManagePage /> },
       { path: '/pulse/:pulseId', element: <PulseWorkspacePage /> },
+      { path: '/pulse/:pulseId/manage', element: <PulseManagePage /> },
       { path: '/orin-pc', element: <OrinPcPage /> },
       { path: '/friend', element: <Navigate to="/pulse" replace /> },
       { path: '/projects', element: <ProjectsGalleryPage /> },

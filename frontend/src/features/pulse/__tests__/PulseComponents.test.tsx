@@ -18,7 +18,7 @@ import { I18nProvider, type UiLocale } from '../../../i18n'
 import { CreatePulseModal } from '../CreatePulseModal'
 import { PulseHeroBanner } from '../PulseHeroBanner'
 import { PulseInitiativeCard } from '../PulseInitiativeCard'
-import { PulseInitiativeFeed } from '../PulseInitiativeFeed'
+import { PulseInitiativeFeed, filterPulseInitiatives } from '../PulseInitiativeFeed'
 import { PulseLiveProvider, usePulseLive } from '../PulseLiveContext'
 import { PulseObjectivesPanel } from '../PulseObjectivesPanel'
 import { PulseSelectorBar } from '../PulseSelectorBar'
@@ -940,5 +940,105 @@ describe('CreatePulseModal', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(onClosePt).toHaveBeenCalled()
     window.removeEventListener('orin:pulse-updated', updatedSpy)
+  })
+
+  it('filterPulseInitiatives separates feed_item and daily_digest from needs_attention and includes feed_item in discoveries', () => {
+    const items: PulseInitiative[] = [
+      makeInitiative({
+        initiative_id: 'i-approval',
+        kind: 'proposal',
+        state: 'awaiting_approval',
+      }),
+      makeInitiative({
+        initiative_id: 'i-ready-proposal',
+        kind: 'code_preparation',
+        state: 'ready',
+      }),
+      makeInitiative({
+        initiative_id: 'i-feed-ready',
+        kind: 'feed_item',
+        state: 'ready',
+      }),
+      makeInitiative({
+        initiative_id: 'i-digest-ready',
+        kind: 'daily_digest',
+        state: 'ready',
+      }),
+      makeInitiative({
+        initiative_id: 'i-discovery',
+        kind: 'discovery',
+        state: 'approved',
+      }),
+    ]
+
+    const needsAttention = filterPulseInitiatives(items, 'needs_attention')
+    expect(needsAttention.map((item) => item.initiative_id)).toEqual([
+      'i-approval',
+      'i-ready-proposal',
+    ])
+
+    const discoveries = filterPulseInitiatives(items, 'discoveries')
+    expect(discoveries.map((item) => item.initiative_id)).toEqual([
+      'i-feed-ready',
+      'i-digest-ready',
+      'i-discovery',
+    ])
+  })
+
+  it('renders localized feed_item badge in PulseInitiativeCard for en and pt-BR', () => {
+    const feedInitiative = makeInitiative({
+      initiative_id: 'init-feed-badge',
+      kind: 'feed_item',
+      state: 'ready',
+      title: 'Weekly industry highlight',
+    })
+
+    const { unmount } = renderWithProviders(
+      <PulseInitiativeCard
+        initiative={feedInitiative}
+        onDecide={vi.fn()}
+        onTalkAbout={vi.fn()}
+      />,
+      { locale: 'en' },
+    )
+    expect(screen.getByTestId('pulse-initiative-card-init-feed-badge')).toHaveTextContent(
+      'Feed highlight',
+    )
+    unmount()
+
+    renderWithProviders(
+      <PulseInitiativeCard
+        initiative={feedInitiative}
+        onDecide={vi.fn()}
+        onTalkAbout={vi.fn()}
+      />,
+      { locale: 'pt-BR' },
+    )
+    expect(screen.getByTestId('pulse-initiative-card-init-feed-badge')).toHaveTextContent(
+      'Destaque do feed',
+    )
+  })
+
+  it('blocks userinfo URLs while keeping safe HTTP(S) links in PulseInitiativeCard markdown', () => {
+    const initiative = makeInitiative({
+      initiative_id: 'init-link-guard',
+      summary_markdown:
+        "Safe [SQLite](https://sqlite.org) and smuggled https://sqlite.org'@evil.museum and [Creds](https://user:pass@evil.museum/login).",
+    })
+
+    renderWithProviders(
+      <PulseInitiativeCard
+        initiative={initiative}
+        onDecide={vi.fn()}
+        onTalkAbout={vi.fn()}
+      />,
+      { locale: 'en' },
+    )
+
+    const card = screen.getByTestId('pulse-initiative-card-init-link-guard')
+    const anchors = Array.from(card.querySelectorAll('a'))
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0]).toHaveAttribute('href', 'https://sqlite.org/')
+    expect(anchors[0]).toHaveTextContent('SQLite')
   })
 })

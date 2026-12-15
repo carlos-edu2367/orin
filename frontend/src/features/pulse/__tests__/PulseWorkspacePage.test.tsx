@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, matchRoutes, useLocation, useNavigate } from 'react-router-dom'
 import { ApiClient } from '../../../api/client'
 import type {
   PulseInitiative,
@@ -8,6 +8,7 @@ import type {
   PulseObjective,
   PulseTemplate,
 } from '../../../api/pulses'
+import { routes } from '../../../app/routes'
 import { ThemeProvider } from '../../../app/ThemeContext'
 import {
   UserPreferencesContext,
@@ -16,7 +17,8 @@ import {
 } from '../../../app/UserPreferencesContext'
 import { WorkspaceShell } from '../../../app/WorkspaceShell'
 import { I18nProvider, type UiLocale } from '../../../i18n'
-import { PulseLiveProvider } from '../PulseLiveContext'
+import { PulseLiveProvider, usePulseLive } from '../PulseLiveContext'
+import { PulseManagePage } from '../PulseManagePage'
 import { PulseWorkspacePage } from '../PulseWorkspacePage'
 import { emitPulseUpdatedEvent } from '../pulseNavigation'
 
@@ -172,6 +174,15 @@ type MockBackendState = {
   feedCallCounts: Record<string, number>
   pulsesGetCount?: number
   objectivesGetCount?: number
+  ensureConvCallCount?: number
+  ensureConvCalls?: string[]
+  ensureConvHandler?: (pulseId: string) => Promise<Response | null> | Response | null
+  ensureFriendCallCount?: number
+  conversationGetCounts?: Record<string, number>
+  conversationsById?: Record<string, Record<string, unknown>>
+  actionResolvePayloads?: Array<{ pulseId: string; body: Record<string, unknown> }>
+  onActionResolve?: (pulseId: string, body: Record<string, unknown>) => Response
+  deletedPulseIds?: string[]
   lastDecisionPayloads: Array<{ id: string; body: Record<string, unknown> }>
   lastCreatePulsePayloads: Array<Record<string, unknown>>
 }
@@ -347,16 +358,108 @@ function createWorkspaceApiClient(state: MockBackendState): ApiClient {
 
     const ensureConvMatch = path.match(/^\/v1\/pulses\/([^/]+)\/conversation\/ensure$/)
     if (ensureConvMatch && method === 'POST') {
+      state.ensureConvCallCount = (state.ensureConvCallCount ?? 0) + 1
       const pulseId = decodeURIComponent(ensureConvMatch[1])
-      const pulse = state.pulses.find((item) => item.pulse_id === pulseId) ?? state.pulses[0]
-      const convId = pulse?.primary_conversation_id ?? `conv-${pulseId}`
+      state.ensureConvCalls = [...(state.ensureConvCalls ?? []), pulseId]
+      if (state.ensureConvHandler) {
+        const handled = await state.ensureConvHandler(pulseId)
+        if (handled) return handled
+      }
+      const pulse = state.pulses.find((item) => item.pulse_id === pulseId)
+      if (!pulse) {
+        return jsonResponse(
+          {
+            error: {
+              code: 'resource_not_found',
+              category: 'NOT_FOUND',
+              message: `Pulse ${pulseId} not found`,
+              message_key: 'resource_not_found',
+            },
+          },
+          404,
+        )
+      }
+      const convId = pulse.primary_conversation_id ?? `conv-${pulseId}`
+      const updatedPulse = { ...pulse, primary_conversation_id: convId }
+      state.pulses = state.pulses.map((item) =>
+        item.pulse_id === updatedPulse.pulse_id ? updatedPulse : item,
+      )
       return jsonResponse({
         conversation_id: convId,
-        title: pulse?.display_name ?? 'Pulse',
+        title: updatedPulse.display_name,
         mode: 'pulse',
-        pulse,
-        conversation: { conversation_id: convId, title: pulse?.display_name ?? 'Pulse', mode: 'pulse' },
+        pulse: updatedPulse,
+        conversation: { conversation_id: convId, title: updatedPulse.display_name, mode: 'pulse' },
       })
+    }
+
+    if (path === '/v1/conversations/friend/ensure' && method === 'POST') {
+      state.ensureFriendCallCount = (state.ensureFriendCallCount ?? 0) + 1
+      return jsonResponse({
+        conversation_id: 'conv-friend-fallback',
+        title: 'Orin Friend',
+        mode: 'friend',
+      })
+    }
+
+    const actionResolveMatch = path.match(/^\/v1\/pulses\/([^/]+)\/actions\/resolve$/)
+    if (actionResolveMatch && method === 'POST') {
+      const pulseId = decodeURIComponent(actionResolveMatch[1])
+      state.actionResolvePayloads = [...(state.actionResolvePayloads ?? []), { pulseId, body }]
+      if (state.onActionResolve) {
+        return state.onActionResolve(pulseId, body)
+      }
+      return jsonResponse({
+        resolution_id: 'res-default',
+        status: 'completed',
+        execution_status: 'queued',
+        dispatched: true,
+      })
+    }
+
+    if (path.includes('/events')) {
+      return new Response('event: heartbeat\ndata: {"cursor":"a.1"}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    }
+
+    const convGetMatch = path.match(/^\/v1\/conversations\/([^/]+)$/)
+    if (convGetMatch && method === 'GET') {
+      const convId = decodeURIComponent(convGetMatch[1])
+      state.conversationGetCounts = {
+        ...(state.conversationGetCounts ?? {}),
+        [convId]: (state.conversationGetCounts?.[convId] ?? 0) + 1,
+      }
+      const matchedPulse = state.pulses.find((item) => item.primary_conversation_id === convId)
+      const custom = state.conversationsById?.[convId]
+      return jsonResponse(
+        custom ?? {
+          conversation_id: convId,
+          title: matchedPulse?.display_name ?? 'Orin Pulse',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: `msg-welcome-${convId}`,
+              sequence: 1,
+              role: 'assistant',
+              content: 'Good morning! Everything is calm and ready.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      )
     }
 
     const soulMatch = path.match(/^\/v1\/pulses\/([^/]+)\/soul$/)
@@ -380,7 +483,19 @@ function createWorkspaceApiClient(state: MockBackendState): ApiClient {
     if (pulseItemMatch) {
       const pulseId = decodeURIComponent(pulseItemMatch[1])
       const idx = state.pulses.findIndex((item) => item.pulse_id === pulseId)
-      if (idx < 0) return jsonResponse({ error: 'not_found' }, 404)
+      if (idx < 0) {
+        return jsonResponse(
+          {
+            error: {
+              code: 'resource_not_found',
+              category: 'NOT_FOUND',
+              message: `Pulse ${pulseId} not found`,
+              message_key: 'resource_not_found',
+            },
+          },
+          404,
+        )
+      }
       if (method === 'GET') {
         return jsonResponse({
           pulse: state.pulses[idx],
@@ -399,6 +514,7 @@ function createWorkspaceApiClient(state: MockBackendState): ApiClient {
         return jsonResponse({ pulse: updated })
       }
       if (method === 'DELETE') {
+        state.deletedPulseIds = [...(state.deletedPulseIds ?? []), pulseId]
         state.pulses = state.pulses.filter((item) => item.pulse_id !== pulseId)
         return jsonResponse({ pulse_id: pulseId, deleted: true })
       }
@@ -426,7 +542,7 @@ function createWorkspaceApiClient(state: MockBackendState): ApiClient {
 
 function renderPulseWorkspace({
   client,
-  initialEntry = '/pulse',
+  initialEntry = '/pulse/manage',
   locale = 'en',
   experienceMode = 'standard',
   markDeveloperSignal = vi.fn(),
@@ -458,7 +574,9 @@ function renderPulseWorkspace({
               <Routes>
                 <Route element={<WorkspaceShell client={client} />}>
                   <Route path="/pulse" element={<PulseWorkspacePage client={client} />} />
+                  <Route path="/pulse/manage" element={<PulseManagePage client={client} />} />
                   <Route path="/pulse/:pulseId" element={<PulseWorkspacePage client={client} />} />
+                  <Route path="/pulse/:pulseId/manage" element={<PulseManagePage client={client} />} />
                   <Route path="/chats/:conversationId" element={<LocationProbe />} />
                   <Route path="/projects/:projectId/chats/:conversationId" element={<LocationProbe />} />
                 </Route>
@@ -854,5 +972,963 @@ describe('PulseWorkspacePage inside WorkspaceShell + PulseLiveProvider', () => {
     expect((state.pulsesGetCount ?? 0) - beforeCreatePulsesGets).toBe(1)
     expect((state.feedCallCounts['pulse-primary'] ?? 0) - initialFeedGets).toBe(0)
     expect((state.objectivesGetCount ?? 0) - initialObjectivesGets).toBe(0)
+  })
+
+  it('excludes feed_item and daily_digest from urgent pendingCount in PulseManagePage', async () => {
+    const state: MockBackendState = {
+      pulses: [makePulse({ pending_initiatives_count: 0 })],
+      initiativesByPulse: {
+        'pulse-primary': [
+          makeInitiative({
+            initiative_id: 'init-feed',
+            kind: 'feed_item',
+            state: 'ready',
+            title: 'Feed highlight',
+          }),
+          makeInitiative({
+            initiative_id: 'init-digest',
+            kind: 'daily_digest',
+            state: 'ready',
+            title: 'Morning digest',
+          }),
+        ],
+      },
+      objectivesByPulse: { 'pulse-primary': [] },
+      templates: [],
+      feedCallCounts: {},
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    renderPulseWorkspace({ client, initialEntry: '/pulse/manage' })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pulse-hero-banner')).toHaveTextContent(
+        'Everything is calm and up to date.',
+      )
+    })
+  })
+})
+
+describe('PulseWorkspacePage Chat-First Dot UX (/pulse)', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('opens the primary Pulse conversation directly at /pulse and opens PulseStudioDrawer with Objectives tab and manage link', async () => {
+    const state: MockBackendState = {
+      pulses: [makePulse({ display_name: 'Nova', primary_conversation_id: 'conv-pulse-nova' })],
+      initiativesByPulse: { 'pulse-primary': [] },
+      objectivesByPulse: {
+        'pulse-primary': [
+          makeObjective({
+            objective_id: 'obj-drawer-1',
+            title: 'Ship Chat-First Pulse',
+          }),
+        ],
+      },
+      templates: [],
+      feedCallCounts: {},
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    renderPulseWorkspace({ client, initialEntry: '/pulse', locale: 'en' })
+
+    // Lands straight in the Pulse chat without the heavy dashboard hero/selector
+    expect(
+      await screen.findByText('Good morning! Everything is calm and ready.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('pulse-hero-banner')).toBeNull()
+    expect(screen.queryByTestId('pulse-selector-bar')).toBeNull()
+    expect(await screen.findByPlaceholderText('Message Nova')).toBeInTheDocument()
+    expect(screen.getByTestId('sidebar-pulse-link')).toHaveClass('is-active')
+
+    // Direct settings icon button in chat header opens PulseStudioDrawer
+    fireEvent.click(screen.getByTestId('chat-pulse-settings-button'))
+    await waitFor(() => {
+      expect(screen.getByTestId('pulse-studio-drawer')).toBeInTheDocument()
+    })
+
+    // Objectives tab inside PulseStudioDrawer renders PulseObjectivesPanel
+    fireEvent.click(screen.getByTestId('pulse-studio-tab-objectives'))
+    expect(await screen.findByText('Ship Chat-First Pulse')).toBeInTheDocument()
+
+    // Discreet Initiative history link navigates to /pulse/manage
+    fireEvent.click(screen.getByTestId('pulse-studio-manage-link'))
+    await waitFor(() => {
+      expect(screen.getByTestId('pulse-hero-banner')).toBeInTheDocument()
+    })
+  })
+
+  it('calls ensurePulseConversation when primary_conversation_id is null on /pulse', async () => {
+    const state: MockBackendState = {
+      pulses: [makePulse({ display_name: 'Aura', primary_conversation_id: null })],
+      initiativesByPulse: { 'pulse-primary': [] },
+      objectivesByPulse: { 'pulse-primary': [] },
+      templates: [],
+      feedCallCounts: {},
+      ensureConvCallCount: 0,
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    renderPulseWorkspace({ client, initialEntry: '/pulse', locale: 'en' })
+
+    expect(
+      await screen.findByText('Good morning! Everything is calm and ready.'),
+    ).toBeInTheDocument()
+    expect(state.ensureConvCallCount).toBe(1)
+  })
+
+  it('opens a non-primary specialist Pulse at /pulse/:pulseId without ever falling back to primary', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Primary Aura',
+      primary_conversation_id: 'conv-primary',
+    })
+    const specialist = makePulse({
+      pulse_id: 'pulse-specialist',
+      slug: 'research',
+      is_primary: false,
+      display_name: 'Research Sentinel',
+      primary_conversation_id: 'conv-specialist',
+    })
+
+    const state: MockBackendState = {
+      pulses: [primary, specialist],
+      initiativesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      objectivesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      templates: [],
+      feedCallCounts: {},
+      conversationsById: {
+        'conv-primary': {
+          conversation_id: 'conv-primary',
+          title: 'Primary Aura',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-primary-1',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Primary greeting should not appear.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+        'conv-specialist': {
+          conversation_id: 'conv-specialist',
+          title: 'Research Sentinel',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-spec-1',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Specialist research brief ready.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    renderPulseWorkspace({ client, initialEntry: '/pulse/pulse-specialist', locale: 'en' })
+
+    expect(await screen.findByText('Specialist research brief ready.')).toBeInTheDocument()
+    expect(await screen.findByPlaceholderText('Message Research Sentinel')).toBeInTheDocument()
+    expect(screen.queryByText('Primary greeting should not appear.')).not.toBeInTheDocument()
+    expect(state.conversationGetCounts?.['conv-primary'] ?? 0).toBe(0)
+  })
+
+  it('prevents race conditions on rapid A -> B Pulse switch so delayed response from A never overwrites B', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Primary',
+      primary_conversation_id: 'conv-primary',
+    })
+    const pulseA = makePulse({
+      pulse_id: 'pulse-a',
+      slug: 'pulse-a',
+      is_primary: false,
+      display_name: 'Pulse A',
+      primary_conversation_id: null,
+    })
+    const pulseB = makePulse({
+      pulse_id: 'pulse-b',
+      slug: 'pulse-b',
+      is_primary: false,
+      display_name: 'Pulse B',
+      primary_conversation_id: null,
+    })
+
+    let resolveEnsureA: ((value: Response) => void) | null = null
+    const ensureAPromise = new Promise<Response>((resolve) => {
+      resolveEnsureA = resolve
+    })
+
+    const state: MockBackendState = {
+      pulses: [primary, pulseA, pulseB],
+      initiativesByPulse: { 'pulse-primary': [], 'pulse-a': [], 'pulse-b': [] },
+      objectivesByPulse: { 'pulse-primary': [], 'pulse-a': [], 'pulse-b': [] },
+      templates: [],
+      feedCallCounts: {},
+      ensureConvHandler: async (pulseId) => {
+        if (pulseId === 'pulse-a') {
+          return ensureAPromise
+        }
+        return null
+      },
+      conversationsById: {
+        'conv-pulse-a': {
+          conversation_id: 'conv-pulse-a',
+          title: 'Pulse A',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-a',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Delayed message from Pulse A.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+        'conv-pulse-b': {
+          conversation_id: 'conv-pulse-b',
+          title: 'Pulse B',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-b',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Fresh message from Pulse B.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    function NavControls() {
+      const navigate = useNavigate()
+      return (
+        <button
+          type="button"
+          data-testid="switch-to-pulse-b"
+          onClick={() => navigate('/pulse/pulse-b')}
+        >
+          Switch B
+        </button>
+      )
+    }
+
+    const prefsValue: UserPreferencesContextValue = {
+      uiLocale: 'en',
+      preferredLanguage: 'auto',
+      experienceMode: 'standard',
+      resolvedExperienceMode: 'standard',
+      hasDeveloperSignal: false,
+      displayName: 'Carlos',
+      loading: false,
+      updateUserPreferences: async () => undefined,
+      markDeveloperSignal: vi.fn(),
+    }
+
+    render(
+      <I18nProvider initialLocale="en">
+        <ThemeProvider>
+          <UserPreferencesContext.Provider value={prefsValue}>
+            <PulseLiveProvider client={client}>
+              <MemoryRouter initialEntries={['/pulse/pulse-a']}>
+                <NavControls />
+                <Routes>
+                  <Route path="/pulse/:pulseId" element={<PulseWorkspacePage client={client} />} />
+                </Routes>
+              </MemoryRouter>
+            </PulseLiveProvider>
+          </UserPreferencesContext.Provider>
+        </ThemeProvider>
+      </I18nProvider>,
+    )
+
+    // Wait until Pulse A's ensure request is in flight
+    await waitFor(() => {
+      expect(state.ensureConvCalls).toContain('pulse-a')
+    })
+
+    // Rapidly switch to Pulse B before A resolves
+    fireEvent.click(screen.getByTestId('switch-to-pulse-b'))
+
+    expect(await screen.findByText('Fresh message from Pulse B.')).toBeInTheDocument()
+
+    // Now resolve A's delayed response
+    await act(async () => {
+      resolveEnsureA?.(
+        new Response(
+          JSON.stringify({
+            conversation_id: 'conv-pulse-a',
+            title: 'Pulse A',
+            mode: 'pulse',
+            pulse: { ...pulseA, primary_conversation_id: 'conv-pulse-a' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      await Promise.resolve()
+    })
+
+    // Pulse B MUST remain active and uncorrupted
+    expect(screen.getByText('Fresh message from Pulse B.')).toBeInTheDocument()
+    expect(screen.queryByText('Delayed message from Pulse A.')).not.toBeInTheDocument()
+  })
+
+  it('calls ensurePulseConversation for unknown routePulseId and redirects to /pulse on 404 (and /pulse/manage on 404 in PulseManagePage)', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Primary Aura',
+      primary_conversation_id: 'conv-primary',
+    })
+    const state: MockBackendState = {
+      pulses: [primary],
+      initiativesByPulse: { 'pulse-primary': [] },
+      objectivesByPulse: { 'pulse-primary': [] },
+      templates: [],
+      feedCallCounts: {},
+      conversationsById: {
+        'conv-primary': {
+          conversation_id: 'conv-primary',
+          title: 'Primary Aura',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-primary-redirect',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Primary Aura after 404 redirect.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    function PathProbe() {
+      const location = useLocation()
+      return <span data-testid="current-path">{location.pathname}</span>
+    }
+
+    const prefsValue: UserPreferencesContextValue = {
+      uiLocale: 'en',
+      preferredLanguage: 'auto',
+      experienceMode: 'standard',
+      resolvedExperienceMode: 'standard',
+      hasDeveloperSignal: false,
+      displayName: 'Carlos',
+      loading: false,
+      updateUserPreferences: async () => undefined,
+      markDeveloperSignal: vi.fn(),
+    }
+
+    const first = render(
+      <I18nProvider initialLocale="en">
+        <ThemeProvider>
+          <UserPreferencesContext.Provider value={prefsValue}>
+            <PulseLiveProvider client={client}>
+              <MemoryRouter initialEntries={['/pulse/pulse-ghost']}>
+                <PathProbe />
+                <Routes>
+                  <Route path="/pulse" element={<PulseWorkspacePage client={client} />} />
+                  <Route path="/pulse/:pulseId" element={<PulseWorkspacePage client={client} />} />
+                </Routes>
+              </MemoryRouter>
+            </PulseLiveProvider>
+          </UserPreferencesContext.Provider>
+        </ThemeProvider>
+      </I18nProvider>,
+    )
+
+    await waitFor(() => {
+      expect(state.ensureConvCalls).toContain('pulse-ghost')
+      expect(screen.getByTestId('current-path')).toHaveTextContent('/pulse')
+    })
+    expect(await screen.findByText('Primary Aura after 404 redirect.')).toBeInTheDocument()
+    expect(state.ensureFriendCallCount ?? 0).toBe(0)
+    first.unmount()
+
+    // Also verify PulseManagePage redirects unknown /pulse/:pulseId/manage on 404
+    render(
+      <I18nProvider initialLocale="en">
+        <ThemeProvider>
+          <UserPreferencesContext.Provider value={prefsValue}>
+            <PulseLiveProvider client={client}>
+              <MemoryRouter initialEntries={['/pulse/pulse-ghost/manage']}>
+                <PathProbe />
+                <Routes>
+                  <Route path="/pulse/manage" element={<PulseManagePage client={client} />} />
+                  <Route path="/pulse/:pulseId/manage" element={<PulseManagePage client={client} />} />
+                </Routes>
+              </MemoryRouter>
+            </PulseLiveProvider>
+          </UserPreferencesContext.Provider>
+        </ThemeProvider>
+      </I18nProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('current-path')).toHaveTextContent('/pulse/manage')
+    })
+  })
+
+  it('does NOT open ensureFriendConversation on ensure failure for non-primary Pulse, shows error + retry, and never leaks primary fallback', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Primary Aura',
+      primary_conversation_id: null,
+    })
+    const specialist = makePulse({
+      pulse_id: 'pulse-specialist',
+      slug: 'specialist',
+      is_primary: false,
+      display_name: 'Finance Bot',
+      primary_conversation_id: null,
+    })
+
+    let specialistAttempts = 0
+    const state: MockBackendState = {
+      pulses: [primary, specialist],
+      initiativesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      objectivesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      templates: [],
+      feedCallCounts: {},
+      ensureConvHandler: (pulseId) => {
+        if (pulseId === 'pulse-primary') {
+          return new Response(JSON.stringify({ detail: 'primary ensure unavailable' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (pulseId === 'pulse-specialist') {
+          specialistAttempts += 1
+          if (specialistAttempts === 1) {
+            return new Response(JSON.stringify({ detail: 'specialist ensure failed' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+        }
+        return null
+      },
+      conversationsById: {
+        'conv-friend-fallback': {
+          conversation_id: 'conv-friend-fallback',
+          title: 'Orin Friend',
+          state: 'completed',
+          mode: 'friend',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-friend-fallback',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Primary friend fallback conversation.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+        'conv-pulse-specialist': {
+          conversation_id: 'conv-pulse-specialist',
+          title: 'Finance Bot',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-spec-retry-ok',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Finance Bot recovered after retry.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    function NavControls() {
+      const navigate = useNavigate()
+      return (
+        <button
+          type="button"
+          data-testid="goto-specialist"
+          onClick={() => navigate('/pulse/pulse-specialist')}
+        >
+          Go Specialist
+        </button>
+      )
+    }
+
+    const prefsValue: UserPreferencesContextValue = {
+      uiLocale: 'en',
+      preferredLanguage: 'auto',
+      experienceMode: 'standard',
+      resolvedExperienceMode: 'standard',
+      hasDeveloperSignal: false,
+      displayName: 'Carlos',
+      loading: false,
+      updateUserPreferences: async () => undefined,
+      markDeveloperSignal: vi.fn(),
+    }
+
+    render(
+      <I18nProvider initialLocale="en">
+        <ThemeProvider>
+          <UserPreferencesContext.Provider value={prefsValue}>
+            <PulseLiveProvider client={client}>
+              <MemoryRouter initialEntries={['/pulse']}>
+                <NavControls />
+                <Routes>
+                  <Route path="/pulse" element={<PulseWorkspacePage client={client} />} />
+                  <Route path="/pulse/:pulseId" element={<PulseWorkspacePage client={client} />} />
+                </Routes>
+              </MemoryRouter>
+            </PulseLiveProvider>
+          </UserPreferencesContext.Provider>
+        </ThemeProvider>
+      </I18nProvider>,
+    )
+
+    // Primary falls back to friend conversation when ensurePulseConversation fails
+    expect(await screen.findByText('Primary friend fallback conversation.')).toBeInTheDocument()
+    expect(state.ensureFriendCallCount).toBe(1)
+
+    // Switch to non-primary specialist: must NOT leak friend fallback or call ensureFriendConversation again
+    fireEvent.click(screen.getByTestId('goto-specialist'))
+
+    expect(await screen.findByTestId('pulse-chat-retry-button')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByText('Primary friend fallback conversation.')).not.toBeInTheDocument()
+    expect(state.ensureFriendCallCount).toBe(1)
+
+    // Retry succeeds and opens specialist conversation
+    fireEvent.click(screen.getByTestId('pulse-chat-retry-button'))
+    expect(await screen.findByText('Finance Bot recovered after retry.')).toBeInTheDocument()
+    expect(state.ensureFriendCallCount).toBe(1)
+  })
+
+  it('deletes a non-primary Pulse from PulseStudioDrawer inside chat, removes it locally via removePulseLocal, and redirects to /pulse', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Primary Aura',
+      primary_conversation_id: 'conv-primary',
+    })
+    const specialist = makePulse({
+      pulse_id: 'pulse-specialist',
+      slug: 'specialist',
+      is_primary: false,
+      display_name: 'Temp Specialist',
+      primary_conversation_id: 'conv-specialist',
+    })
+
+    const state: MockBackendState = {
+      pulses: [primary, specialist],
+      initiativesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      objectivesByPulse: { 'pulse-primary': [], 'pulse-specialist': [] },
+      templates: [],
+      feedCallCounts: {},
+      conversationsById: {
+        'conv-primary': {
+          conversation_id: 'conv-primary',
+          title: 'Primary Aura',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-p-1',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Back to Primary Aura.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+        'conv-specialist': {
+          conversation_id: 'conv-specialist',
+          title: 'Temp Specialist',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-s-1',
+              sequence: 1,
+              role: 'assistant',
+              content: 'Temp Specialist ready.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    function LivePulseIdsProbe() {
+      const { pulses } = usePulseLive()
+      const location = useLocation()
+      return (
+        <div>
+          <span data-testid="live-pulse-ids">{pulses.map((p) => p.pulse_id).join(',')}</span>
+          <span data-testid="live-pathname">{location.pathname}</span>
+        </div>
+      )
+    }
+
+    const prefsValue: UserPreferencesContextValue = {
+      uiLocale: 'en',
+      preferredLanguage: 'auto',
+      experienceMode: 'standard',
+      resolvedExperienceMode: 'standard',
+      hasDeveloperSignal: false,
+      displayName: 'Carlos',
+      loading: false,
+      updateUserPreferences: async () => undefined,
+      markDeveloperSignal: vi.fn(),
+    }
+
+    render(
+      <I18nProvider initialLocale="en">
+        <ThemeProvider>
+          <UserPreferencesContext.Provider value={prefsValue}>
+            <PulseLiveProvider client={client}>
+              <MemoryRouter initialEntries={['/pulse/pulse-specialist']}>
+                <LivePulseIdsProbe />
+                <Routes>
+                  <Route element={<WorkspaceShell client={client} />}>
+                    <Route path="/pulse" element={<PulseWorkspacePage client={client} />} />
+                    <Route path="/pulse/:pulseId" element={<PulseWorkspacePage client={client} />} />
+                  </Route>
+                </Routes>
+              </MemoryRouter>
+            </PulseLiveProvider>
+          </UserPreferencesContext.Provider>
+        </ThemeProvider>
+      </I18nProvider>,
+    )
+
+    expect(await screen.findByText('Temp Specialist ready.')).toBeInTheDocument()
+    expect(screen.getByTestId('live-pulse-ids')).toHaveTextContent('pulse-primary,pulse-specialist')
+
+    // Open PulseStudioDrawer from header and delete the specialist Pulse
+    fireEvent.click(screen.getByTestId('chat-pulse-settings-button'))
+    expect(await screen.findByTestId('pulse-studio-drawer')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('pulse-studio-delete-button'))
+    fireEvent.click(screen.getByTestId('pulse-studio-delete-confirm'))
+
+    await waitFor(() => {
+      expect(state.deletedPulseIds).toContain('pulse-specialist')
+      expect(screen.getByTestId('live-pathname')).toHaveTextContent('/pulse')
+      expect(screen.getByTestId('live-pulse-ids')).toHaveTextContent('pulse-primary')
+      expect(screen.getByTestId('live-pulse-ids')).not.toHaveTextContent('pulse-specialist')
+    })
+    expect(await screen.findByText('Back to Primary Aura.')).toBeInTheDocument()
+  })
+
+  it('executes proactive quick action end-to-end inside ConversationPane/ChatMessageRow and reloads snapshot', async () => {
+    const primary = makePulse({
+      pulse_id: 'pulse-primary',
+      is_primary: true,
+      display_name: 'Nova',
+      primary_conversation_id: 'conv-proactive-e2e',
+    })
+
+    const state: MockBackendState = {
+      pulses: [primary],
+      initiativesByPulse: { 'pulse-primary': [] },
+      objectivesByPulse: { 'pulse-primary': [] },
+      templates: [],
+      feedCallCounts: {},
+      conversationsById: {
+        'conv-proactive-e2e': {
+          conversation_id: 'conv-proactive-e2e',
+          title: 'Nova',
+          state: 'completed',
+          mode: 'pulse',
+          permission_mode: 'ask_permissions',
+          provider: 'anthropic',
+          model_id: 'claude-sonnet-4-6',
+          messages: [
+            {
+              message_id: 'msg-proactive-e2e',
+              sequence: 1,
+              role: 'assistant',
+              content: 'I spotted a login regression. Should I prepare a fix?',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+              metadata: {
+                proactive_actions: {
+                  action_group_id: 'grp_e2e_1',
+                  prompt: 'Choose next step',
+                  options: [
+                    { id: 'opt_approve', label: 'Yes, prepare fix', decision: 'approve', style: 'primary' },
+                    { id: 'opt_skip', label: 'Not now', decision: 'reject', style: 'secondary' },
+                  ],
+                },
+              },
+            },
+          ],
+          turns: [],
+          activities: [],
+          activity_cursor: '0',
+          workspace: {},
+        },
+      },
+      onActionResolve: (_pulseId, body) => {
+        // Mutate the conversation snapshot so reload reflects resolved state + follow-up message
+        state.conversationsById!['conv-proactive-e2e'] = {
+          ...state.conversationsById!['conv-proactive-e2e'],
+          messages: [
+            {
+              message_id: 'msg-proactive-e2e',
+              sequence: 1,
+              role: 'assistant',
+              content: 'I spotted a login regression. Should I prepare a fix?',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+              metadata: {
+                proactive_actions: {
+                  action_group_id: 'grp_e2e_1',
+                  prompt: 'Choose next step',
+                  resolved_option_id: body.option_id,
+                  execution_status: 'queued',
+                  options: [
+                    { id: 'opt_approve', label: 'Yes, prepare fix', decision: 'approve', style: 'primary' },
+                    { id: 'opt_skip', label: 'Not now', decision: 'reject', style: 'secondary' },
+                  ],
+                },
+              },
+            },
+            {
+              message_id: 'msg-proactive-ack',
+              sequence: 2,
+              role: 'assistant',
+              content: 'Queued the login regression fix.',
+              status: 'completed',
+              retryable: false,
+              attachments: [],
+              command: null,
+              turn_id: null,
+            },
+          ],
+        }
+        return new Response(
+          JSON.stringify({
+            resolution_id: 'res_e2e_1',
+            status: 'completed',
+            execution_status: 'queued',
+            dispatched: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      },
+      lastDecisionPayloads: [],
+      lastCreatePulsePayloads: [],
+    }
+    const client = createWorkspaceApiClient(state)
+
+    renderPulseWorkspace({ client, initialEntry: '/pulse', locale: 'en' })
+
+    const chip = await screen.findByTestId('proactive-action-chip-opt_approve')
+    const getsBeforeClick = state.conversationGetCounts?.['conv-proactive-e2e'] ?? 0
+
+    fireEvent.click(chip)
+
+    await waitFor(() => {
+      expect(state.actionResolvePayloads).toEqual([
+        {
+          pulseId: 'pulse-primary',
+          body: {
+            message_id: 'msg-proactive-e2e',
+            group_id: 'grp_e2e_1',
+            option_id: 'opt_approve',
+            resolved_via: 'web',
+          },
+        },
+      ])
+    })
+
+    // Snapshot reload occurred and updated thread is visible
+    await waitFor(() => {
+      expect(state.conversationGetCounts?.['conv-proactive-e2e'] ?? 0).toBeGreaterThan(
+        getsBeforeClick,
+      )
+      expect(screen.getByText('Queued the login regression fix.')).toBeInTheDocument()
+      expect(screen.getByTestId('proactive-action-resolved-pill')).toHaveTextContent(
+        'Chosen: Yes, prepare fix',
+      )
+    })
+  })
+
+  it('preserves real route precedence in frontend/src/app/routes.tsx (/pulse/manage -> PulseManagePage, /pulse/:pulseId -> PulseWorkspacePage)', () => {
+    const manageMatch = matchRoutes(routes, '/pulse/manage')
+    expect(manageMatch).not.toBeNull()
+    const manageLeaf = manageMatch![manageMatch!.length - 1]
+    expect(manageLeaf.route.path).toBe('/pulse/manage')
+    expect((manageLeaf.route.element as { type?: unknown })?.type).toBe(PulseManagePage)
+
+    const specialistMatch = matchRoutes(routes, '/pulse/pulse-specialist')
+    expect(specialistMatch).not.toBeNull()
+    const specialistLeaf = specialistMatch![specialistMatch!.length - 1]
+    expect(specialistLeaf.route.path).toBe('/pulse/:pulseId')
+    expect(specialistLeaf.params.pulseId).toBe('pulse-specialist')
+    expect((specialistLeaf.route.element as { type?: unknown })?.type).toBe(PulseWorkspacePage)
+
+    const specialistManageMatch = matchRoutes(routes, '/pulse/pulse-specialist/manage')
+    expect(specialistManageMatch).not.toBeNull()
+    const specialistManageLeaf = specialistManageMatch![specialistManageMatch!.length - 1]
+    expect(specialistManageLeaf.route.path).toBe('/pulse/:pulseId/manage')
+    expect(specialistManageLeaf.params.pulseId).toBe('pulse-specialist')
+    expect((specialistManageLeaf.route.element as { type?: unknown })?.type).toBe(PulseManagePage)
+
+    const rootMatch = matchRoutes(routes, '/pulse')
+    expect(rootMatch).not.toBeNull()
+    const rootLeaf = rootMatch![rootMatch!.length - 1]
+    expect(rootLeaf.route.path).toBe('/pulse')
+    expect((rootLeaf.route.element as { type?: unknown })?.type).toBe(PulseWorkspacePage)
   })
 })

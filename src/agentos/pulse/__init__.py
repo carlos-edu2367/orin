@@ -15,6 +15,12 @@ from .collectors import (
     build_recent_context_snapshot,
     collect_all_deltas,
 )
+from .curation import (
+    CurationResult,
+    PulseActiveCurator,
+    plan_curation_queries,
+    sanitize_search_query,
+)
 from .decision import (
     DEFAULT_DECISION_THRESHOLD,
     DecisionOutcome,
@@ -25,6 +31,7 @@ from .decision import (
     is_in_quiet_hours,
     resolve_adaptive_pacing,
 )
+from .dossier import UserDossier, build_user_dossier
 from .engine import (
     PulseEngine,
     ReflectionOutput,
@@ -103,6 +110,7 @@ from .templates import (
 
 __all__ = [
     "ConversationsCollector",
+    "CurationResult",
     "DEFAULT_DECISION_THRESHOLD",
     "DEFAULT_DISPLAY_NAME",
     "DEFAULT_MOOD",
@@ -123,6 +131,7 @@ __all__ = [
     "PULSE_REFLECTION_INSTRUCTION",
     "ParsedPulsePrompt",
     "ProactivePacingConfig",
+    "PulseActiveCurator",
     "PulseConflictError",
     "PulseContextSnapshot",
     "PulseCycleResult",
@@ -150,6 +159,7 @@ __all__ = [
     "SystemEventsCollector",
     "TRACKED_FILE_EXTENSIONS",
     "TRAIT_BOUNDS",
+    "UserDossier",
     "VALID_BOND_STAGES",
     "VALID_FEEDBACK_SIGNALS",
     "VALID_INITIATIVE_KINDS",
@@ -168,6 +178,7 @@ __all__ = [
     "build_pulse_worktree_branch",
     "build_recent_context_snapshot",
     "build_reflection_prompt",
+    "build_user_dossier",
     "clamp_traits",
     "collect_all_deltas",
     "compile_persona_rubric",
@@ -181,7 +192,9 @@ __all__ = [
     "list_templates",
     "parse_pulse_from_prompt",
     "parse_soul_markdown",
+    "plan_curation_queries",
     "render_soul_markdown",
     "resolve_adaptive_pacing",
+    "sanitize_search_query",
     "validate_pulse_slug",
 ]

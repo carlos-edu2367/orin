@@ -449,12 +449,8 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     await expect(pulseSidebarLink).toBeVisible()
     await pulseSidebarLink.click()
     await expect(page).toHaveURL(/\/pulse$/)
-    await expect(page.getByTestId('pulse-workspace-page')).toBeVisible()
 
-    // Abre a conversa principal do Pulse a partir do hero
-    await page.getByTestId('pulse-hero-chat-button').click()
-    await expect(page).toHaveURL(new RegExp(`/chats/${FRIEND_CONVERSATION_ID}$`))
-
+    // /pulse abre diretamente a conversa principal do Pulse (UX Chat-First)
     // Verifica o CodeSessionLiveCard embutido na conversa do Pulse
     const codeLiveCard = page.getByTestId('code-session-live-card')
     await expect(codeLiveCard).toBeVisible()
@@ -530,7 +526,6 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     await page.goto('/')
     await page.getByTestId('sidebar-pulse-link').click()
     await expect(page).toHaveURL(/\/pulse$/)
-    await page.getByTestId('pulse-hero-chat-button').click()
     const sent = page.waitForRequest((request) => request.method() === 'POST' && /\/v1\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname))
     await page.getByTestId('composer-live-voice-toggle').click()
     await expect(page.getByTestId('live-voice-stage')).toBeVisible()
@@ -634,7 +629,6 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
     await page.goto('/')
     await page.getByTestId('sidebar-pulse-link').click()
     await expect(page).toHaveURL(/\/pulse$/)
-    await page.getByTestId('pulse-hero-chat-button').click()
     await page.getByTestId('composer-live-voice-toggle').click()
     await expect(page.getByTestId('live-voice-pulse-avatar')).toBeVisible()
     await expect(page.getByTestId('live-voice-active-profile-pill')).toContainText('OpenRouter · Bella')

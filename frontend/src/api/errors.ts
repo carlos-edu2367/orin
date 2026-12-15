@@ -92,6 +92,16 @@ export function parseApiError(status: number, value: unknown): ApiError {
   const envelope = isRecord(value) && isRecord(value.error) ? value.error : null
   if (!envelope) return fallbackError(status)
 
+  const rawDetails: Record<string, unknown> = isRecord(envelope.details)
+    ? { ...envelope.details }
+    : {}
+  const resolvedOptionId =
+    safeString(envelope.resolved_option_id) ??
+    (isRecord(value) ? safeString(value.resolved_option_id) : null)
+  if (resolvedOptionId && !('resolved_option_id' in rawDetails)) {
+    rawDetails.resolved_option_id = resolvedOptionId
+  }
+
   return new ApiError({
     status,
     code: safeString(envelope.code) ?? 'request_failed',
@@ -102,7 +112,7 @@ export function parseApiError(status: number, value: unknown): ApiError {
     retryAfter: safeRetryAfter(envelope.retry_after),
     problems: isRecord(envelope.details) ? envelope.details.problems : undefined,
     files: isRecord(envelope.details) ? envelope.details.files : undefined,
-    details: envelope.details,
+    details: Object.keys(rawDetails).length > 0 ? rawDetails : envelope.details,
     serverMessage: envelope.message,
   })
 }

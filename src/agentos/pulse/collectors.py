@@ -123,6 +123,12 @@ _MAX_PREVIEW_CHARS = 180
 _OBJECTIVE_DEADLINE_WINDOW = timedelta(hours=72)
 _OBJECTIVE_STALE_AFTER = timedelta(days=14)
 _WAITING_TURN_THRESHOLD = timedelta(minutes=10)
+_WAITING_TURN_MAX_AGE = timedelta(hours=24)
+_HIGH_SIGNAL_MEMORY_KINDS: frozenset[str] = frozenset({"preference", "milestone"})
+_EXPLICIT_GOAL_MEMORY_KINDS: frozenset[str] = frozenset({"goal", "objective", "instruction", "rule"})
+_EXPLICIT_GOAL_MEMORY_TAGS: frozenset[str] = frozenset(
+    {"goal", "meta", "objective", "objetivo", "instruction", "instrucao", "instrução", "pulse_goal"}
+)
 
 UpdateStatusProvider = Callable[[], Mapping[str, Any] | None]
 _SAFE_GIT_FLAGS: tuple[str, ...] = (
@@ -1162,8 +1168,20 @@ class SystemEventsCollector:
                             )
                         )
 
-        # 2) Turns stuck in waiting_user for >= 10 minutes + 3) Recently failed/auto-paused schedules.
+        # 2) Turns stuck in waiting_user for >= 10 minutes (and <= 24h to ignore stale zombies)
+        # + 3) Recently failed/auto-paused schedules.
         waiting_cutoff = utc_now - _WAITING_TURN_THRESHOLD
+        waiting_max_age_cutoff = utc_now - _WAITING_TURN_MAX_AGE
+        waiting_cutoff_db = (
+            waiting_cutoff.replace(tzinfo=None)
+            if engine.dialect.name == "sqlite"
+            else waiting_cutoff
+        )
+        min_updated_db = (
+            waiting_max_age_cutoff.replace(tzinfo=None)
+            if engine.dialect.name == "sqlite"
+            else waiting_max_age_cutoff
+        )
         scoped_projects = tuple(pulse.scoped_project_ids)
         with engine.connect() as conn:
             waiting_stmt = (
@@ -1183,8 +1201,10 @@ class SystemEventsCollector:
                     conversation_turns.c.user_id == pulse.user_id,
                     conversation_turns.c.state == "waiting_user",
                     conversation_turns.c.initiator_kind != "pulse",
+                    conversation_turns.c.updated_at >= min_updated_db,
+                    conversation_turns.c.updated_at <= waiting_cutoff_db,
                 )
-                .order_by(conversation_turns.c.updated_at.asc())
+                .order_by(conversation_turns.c.updated_at.desc())
                 .limit(10)
             )
             if scoped_projects:
@@ -1214,7 +1234,7 @@ class SystemEventsCollector:
 
         for row in waiting_rows:
             updated = _ensure_utc(row.get("updated_at"))
-            if updated is None or updated > waiting_cutoff:
+            if updated is None or updated > waiting_cutoff or updated < waiting_max_age_cutoff:
                 continue
             turn_id = str(row["turn_id"])
             if turn_id in notified_waiting_turns:
@@ -1321,6 +1341,7 @@ class MemoriesCollector:
                     agent_memories.c.project_id,
                     agent_memories.c.salience,
                     agent_memories.c.trust,
+                    agent_memories.c.source,
                     agent_memories.c.source_kind,
                     agent_memories.c.updated_at,
                 )
@@ -1354,7 +1375,21 @@ class MemoriesCollector:
                 continue
             salience = float(row.get("salience") if row.get("salience") is not None else 0.5)
             kind = str(row.get("kind") or "fact").strip().lower()
-            if salience < 0.40 and kind not in {"preference", "milestone", "operational"}:
+            raw_tags = row.get("tags")
+            extra_tags: list[str] = []
+            if isinstance(raw_tags, list):
+                extra_tags = [str(t).strip().lower() for t in raw_tags[:5] if str(t).strip()]
+            source_name = str(row.get("source") or "").strip().lower()
+            is_high_signal = kind in _HIGH_SIGNAL_MEMORY_KINDS and salience >= 0.70
+            is_explicit_goal_or_instruction = (
+                (kind in _EXPLICIT_GOAL_MEMORY_KINDS and salience >= 0.60)
+                or (
+                    source_name == "user_explicit"
+                    and bool(set(extra_tags) & _EXPLICIT_GOAL_MEMORY_TAGS)
+                    and salience >= 0.70
+                )
+            )
+            if not (is_high_signal or is_explicit_goal_or_instruction):
                 continue
 
             project_id = str(row["project_id"]) if row.get("project_id") else None
@@ -1362,10 +1397,6 @@ class MemoriesCollector:
             source_kind = str(row.get("source_kind") or "agent").strip().lower()
             is_tainted = trust_val <= 0 or source_kind in {"web", "external", "mcp", "untrusted"}
 
-            raw_tags = row.get("tags")
-            extra_tags: list[str] = []
-            if isinstance(raw_tags, list):
-                extra_tags = [str(t).strip().lower() for t in raw_tags[:5] if str(t).strip()]
             topic_tags = tuple(dict.fromkeys(("memory", kind, *extra_tags)))
 
             deltas.append(
@@ -1745,6 +1776,7 @@ def build_recent_context_snapshot(
                 .where(
                     pulse_initiatives.c.user_id == pulse.user_id,
                     pulse_initiatives.c.pulse_id == pulse.pulse_id,
+                    pulse_initiatives.c.tainted.is_(False),
                     pulse_initiatives.c.created_at >= _db_cutoff(init_cutoff),
                 )
                 .order_by(pulse_initiatives.c.created_at.desc())

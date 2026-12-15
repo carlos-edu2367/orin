@@ -7,15 +7,19 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 import json
 import re
+import time
 from typing import Any
+import unicodedata
 import uuid
 
-from sqlalchemy import and_, delete, desc, func, insert, or_, select, update
+from sqlalchemy import and_, case, delete, desc, func, insert, or_, select, update
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from agentos.i18n.language import normalize_response_language
+from agentos.memory.friend_persona import bond_stage_for_affinity
 from agentos.persistence.postgres.schema import (
+    conversation_turns,
     projects,
     pulse_events,
     pulse_feedback_signals,
@@ -60,11 +64,171 @@ from .persona import (
     validate_style_note,
 )
 from .soul_sync import validate_pulse_slug
-from .templates import get_template, parse_pulse_from_prompt
+from .templates import (
+    DEFAULT_QUIET_HOURS,
+    _resolve_local_timezone_name,
+    default_quiet_hours,
+    get_template,
+    parse_pulse_from_prompt,
+)
 
 _UNSET: Any = object()
 _NON_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 _PENDING_INITIATIVE_STATES = ("evaluating", "running", "awaiting_approval", "ready")
+_ACTIVE_ORCHESTRATION_TURN_STATES = (
+    "queued",
+    "starting",
+    "running",
+    "streaming",
+    "waiting_user",
+    "pending",
+    "paused",
+)
+_SQLITE_LOCK_RETRY_BACKOFFS: tuple[float, ...] = (0.05, 0.15, 0.35)
+
+
+def _is_transient_sqlite_lock(exc: OperationalError) -> bool:
+    """Detect transient SQLite lock/busy errors strictly from the driver exception ``exc.orig``."""
+    orig = getattr(exc, "orig", None)
+    if orig is None:
+        return False
+    code = getattr(orig, "sqlite_errorcode", None)
+    if code in (5, 6):  # SQLITE_BUSY=5, SQLITE_LOCKED=6
+        return True
+    orig_msg = str(orig).lower()
+    return ("locked" in orig_msg) or ("busy" in orig_msg)
+
+_PRIORITY_ALIASES: dict[str, str] = {
+    "critica": "critical",
+    "critico": "critical",
+    "urgente": "critical",
+    "urgent": "critical",
+    "maxima": "critical",
+    "maximo": "critical",
+    "alta": "high",
+    "alto": "high",
+    "media": "normal",
+    "medio": "normal",
+    "padrao": "normal",
+    "estandar": "normal",
+    "standard": "normal",
+    "medium": "normal",
+    "moderate": "normal",
+    "moderada": "normal",
+    "moderado": "normal",
+    "baixa": "low",
+    "baixo": "low",
+    "baja": "low",
+    "bajo": "low",
+}
+
+_HORIZON_ALIASES: dict[str, str] = {
+    "curto": "short_term",
+    "curto_prazo": "short_term",
+    "corto": "short_term",
+    "corto_prazo": "short_term",
+    "corto_plazo": "short_term",
+    "short": "short_term",
+    "short_term": "short_term",
+    "medio": "mid_term",
+    "medio_prazo": "mid_term",
+    "medio_plazo": "mid_term",
+    "medium": "mid_term",
+    "medium_term": "mid_term",
+    "mid": "mid_term",
+    "mid_term": "mid_term",
+    "longo": "long_term",
+    "longo_prazo": "long_term",
+    "largo": "long_term",
+    "largo_prazo": "long_term",
+    "largo_plazo": "long_term",
+    "long": "long_term",
+    "long_term": "long_term",
+    "continuo": "ongoing",
+    "continua": "ongoing",
+    "continuo_prazo": "ongoing",
+    "permanente": "ongoing",
+    "continuous": "ongoing",
+    "indefinido": "ongoing",
+    "ongoing": "ongoing",
+}
+
+_CATEGORY_ALIASES: dict[str, str] = {
+    "saude": "health",
+    "salud": "health",
+    "relacionamentos": "relationships",
+    "relacionamento": "relationships",
+    "relaciones": "relationships",
+    "relacion": "relationships",
+    "social": "relationships",
+    "financas": "finance",
+    "financeiro": "finance",
+    "financeira": "finance",
+    "finanzas": "finance",
+    "dinheiro": "finance",
+    "dinero": "finance",
+    "carreira": "career",
+    "trabalho": "career",
+    "carrera": "career",
+    "trabajo": "career",
+    "work": "career",
+    "profissional": "career",
+    "profesional": "career",
+    "interesses": "interests",
+    "interesse": "interests",
+    "intereses": "interests",
+    "interes": "interests",
+    "hobbies": "interests",
+    "hobby": "interests",
+    "lazer": "interests",
+    "produtividade": "productivity",
+    "productividad": "productivity",
+    "personalizado": "custom",
+    "personalizada": "custom",
+    "outro": "custom",
+    "outros": "custom",
+    "otro": "custom",
+    "otros": "custom",
+    "geral": "custom",
+    "general": "custom",
+    "other": "custom",
+}
+
+
+def _normalize_enum_token(raw: str | None) -> str:
+    text = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
+    ascii_text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"[\s\-]+", "_", ascii_text).strip("_")
+
+
+def normalize_objective_priority(raw: str | None, *, default: str = "normal") -> str:
+    token = _normalize_enum_token(raw)
+    if not token:
+        return default
+    resolved = _PRIORITY_ALIASES.get(token, token)
+    if resolved not in VALID_OBJECTIVE_PRIORITIES:
+        raise PulseValidationError(f"Invalid priority: {raw!r}")
+    return resolved
+
+
+def normalize_objective_horizon(raw: str | None, *, default: str = "mid_term") -> str:
+    token = _normalize_enum_token(raw)
+    if not token:
+        return default
+    resolved = _HORIZON_ALIASES.get(token, token)
+    if resolved not in VALID_OBJECTIVE_HORIZONS:
+        raise PulseValidationError(f"Invalid horizon: {raw!r}")
+    return resolved
+
+
+def normalize_objective_category(raw: str | None, *, default: str = "custom") -> str:
+    token = _normalize_enum_token(raw)
+    if not token:
+        return default
+    resolved = _CATEGORY_ALIASES.get(token, token)
+    if resolved not in VALID_OBJECTIVE_CATEGORIES:
+        raise PulseValidationError(f"Invalid category: {raw!r}")
+    return resolved
 
 
 def _utcnow(now: datetime | None = None) -> datetime:
@@ -494,7 +658,7 @@ class PulseStore:
                         tokens_usage_date=now.strftime("%Y-%m-%d"),
                         check_interval_minutes=template.check_interval_minutes,
                         deep_reflect_hours=template.deep_reflect_hours,
-                        quiet_hours_json=None,
+                        quiet_hours_json=_dumps_json(default_quiet_hours()),
                         primary_conversation_id=None,
                         cycle_lease_owner=None,
                         cycle_lease_until=None,
@@ -540,7 +704,13 @@ class PulseStore:
                     .where(
                         pulse_initiatives.c.user_id == uid,
                         pulse_initiatives.c.pulse_id.in_(pulse_ids),
-                        pulse_initiatives.c.state.in_(_PENDING_INITIATIVE_STATES),
+                        or_(
+                            pulse_initiatives.c.state.in_(("evaluating", "running", "awaiting_approval")),
+                            and_(
+                                pulse_initiatives.c.state == "ready",
+                                pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
+                            ),
+                        ),
                     )
                     .group_by(pulse_initiatives.c.pulse_id)
                 ).all()
@@ -731,7 +901,9 @@ class PulseStore:
                     tokens_usage_date=now.strftime("%Y-%m-%d"),
                     check_interval_minutes=resolved_interval,
                     deep_reflect_hours=resolved_deep,
-                    quiet_hours_json=_dumps_json(dict(quiet_hours)) if isinstance(quiet_hours, Mapping) else None,
+                    quiet_hours_json=_dumps_json(
+                        dict(quiet_hours) if isinstance(quiet_hours, Mapping) else default_quiet_hours()
+                    ),
                     primary_conversation_id=None,
                     cycle_lease_owner=None,
                     cycle_lease_until=None,
@@ -947,7 +1119,18 @@ class PulseStore:
                 values["deep_reflect_hours"] = hours
 
             if quiet_hours is not _UNSET:
-                values["quiet_hours_json"] = _dumps_json(dict(quiet_hours)) if isinstance(quiet_hours, Mapping) else None
+                if isinstance(quiet_hours, Mapping):
+                    qh_payload = dict(quiet_hours)
+                    has_tz = bool(str(qh_payload.get("timezone") or qh_payload.get("tz") or "").strip())
+                    if not has_tz and (
+                        qh_payload.get("start") is not None or qh_payload.get("end") is not None
+                    ):
+                        existing_qh = current.quiet_hours if isinstance(current.quiet_hours, Mapping) else {}
+                        existing_tz = str(existing_qh.get("timezone") or existing_qh.get("tz") or "").strip()
+                        qh_payload["timezone"] = existing_tz or _resolve_local_timezone_name()
+                    values["quiet_hours_json"] = _dumps_json(qh_payload)
+                else:
+                    values["quiet_hours_json"] = None
 
             if feed_instructions is not _UNSET:
                 if feed_instructions is None or not str(feed_instructions).strip():
@@ -999,6 +1182,207 @@ class PulseStore:
             )
 
         return self.get_pulse(uid, pulse_id)
+
+    def record_human_interaction(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> PulseInstance:
+        """Atomically increment human interaction count, advance affinity (+1.5), and update bond_stage."""
+        uid = self._validate_user_id(user_id)
+        ts = _utcnow(now)
+        now_db = _db_dt(self._engine, ts)
+        next_affinity_raw = func.coalesce(pulse_instances.c.affinity_score, 25.0) + 1.5
+        clamped_affinity_expr = case(
+            (next_affinity_raw > 100.0, 100.0),
+            (next_affinity_raw < 0.0, 0.0),
+            else_=next_affinity_raw,
+        )
+
+        with self._engine.begin() as conn:
+            self._require_pulse_row(conn, uid, pulse_id)
+            conn.execute(
+                update(pulse_instances)
+                .where(pulse_instances.c.pulse_id == pulse_id, pulse_instances.c.user_id == uid)
+                .values(
+                    interaction_count=pulse_instances.c.interaction_count + 1,
+                    affinity_score=clamped_affinity_expr,
+                    updated_at=now_db,
+                )
+            )
+            row = self._require_pulse_row(conn, uid, pulse_id)
+            updated_affinity = round(
+                max(0.0, min(100.0, float(row.get("affinity_score") if row.get("affinity_score") is not None else 25.0))),
+                2,
+            )
+            old_stage = str(row.get("bond_stage") or "buddy")
+            new_stage = bond_stage_for_affinity(updated_affinity, old_stage)
+            if new_stage != old_stage:
+                traits = clamp_traits(_loads_json_dict(row.get("traits_json")))
+                notes = tuple(str(n) for n in _loads_json_list(row.get("style_notes_json")) if str(n).strip())
+                compiled = compile_persona_rubric(
+                    traits,
+                    new_stage,
+                    notes,
+                    display_name=str(row.get("display_name") or DEFAULT_DISPLAY_NAME),
+                    user_nickname=str(row.get("user_nickname") or ""),
+                    response_language=str(row.get("response_language") or "auto"),
+                    role_summary=row.get("role_summary"),
+                )
+                conn.execute(
+                    update(pulse_instances)
+                    .where(pulse_instances.c.pulse_id == pulse_id, pulse_instances.c.user_id == uid)
+                    .values(
+                        bond_stage=new_stage,
+                        compiled_rubric=compiled,
+                        updated_at=now_db,
+                    )
+                )
+        return self.get_pulse(uid, pulse_id)
+
+    def list_recent_rejected_titles(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        limit: int = 15,
+        within_days: int = 30,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """Return recent trusted titles of rejected/cancelled initiatives so reflection avoids repeating them."""
+        uid = self._validate_user_id(user_id)
+        cutoff = _db_dt(self._engine, _utcnow(now) - timedelta(days=max(1, int(within_days))))
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                select(pulse_initiatives.c.title)
+                .where(
+                    pulse_initiatives.c.user_id == uid,
+                    pulse_initiatives.c.pulse_id == pulse_id,
+                    pulse_initiatives.c.state.in_(("rejected", "cancelled")),
+                    pulse_initiatives.c.tainted.is_(False),
+                    pulse_initiatives.c.updated_at >= cutoff,
+                )
+                .order_by(pulse_initiatives.c.updated_at.desc())
+                .limit(max(1, min(50, int(limit))))
+            ).scalars().all()
+        seen: set[str] = set()
+        titles: list[str] = []
+        for raw in rows:
+            sanitized = str(raw or "").replace("\r", " ").replace("\n", " ").replace("`", "'")
+            clean = " ".join(sanitized.split()).strip()[:120].strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                titles.append(clean)
+        return titles
+
+    def reconcile_stale_running_initiatives(
+        self,
+        user_id: str,
+        pulse_id: str,
+        *,
+        max_age_minutes: int = 120,
+        now: datetime | None = None,
+    ) -> list[dict[str, str]]:
+        """Move stale ``running``/``evaluating`` initiatives with no active turn to ``ready`` or ``failed``."""
+        uid = self._validate_user_id(user_id)
+        utc_now = _utcnow(now)
+        cutoff = utc_now - timedelta(minutes=max(1, int(max_age_minutes)))
+        now_db = _db_dt(self._engine, utc_now)
+
+        reconciled: list[dict[str, str]] = []
+        with self._engine.begin() as conn:
+            rows = (
+                conn.execute(
+                    select(
+                        pulse_initiatives.c.initiative_id,
+                        pulse_initiatives.c.state,
+                        pulse_initiatives.c.orchestrated_conversation_id,
+                        pulse_initiatives.c.updated_at,
+                        pulse_initiatives.c.created_at,
+                        pulse_initiatives.c.metadata_json,
+                    ).where(
+                        pulse_initiatives.c.user_id == uid,
+                        pulse_initiatives.c.pulse_id == pulse_id,
+                        pulse_initiatives.c.state.in_(("running", "evaluating")),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for row in rows:
+                ref_ts = _ensure_utc(row.get("updated_at") or row.get("created_at"))
+                if ref_ts is None or ref_ts > cutoff:
+                    continue
+                init_id = str(row["initiative_id"])
+                old_state = str(row["state"])
+                orch_cid = str(row.get("orchestrated_conversation_id") or "").strip()
+
+                new_state = "failed"
+                if orch_cid:
+                    active_turn = conn.execute(
+                        select(conversation_turns.c.turn_id)
+                        .where(
+                            conversation_turns.c.conversation_id == orch_cid,
+                            conversation_turns.c.user_id == uid,
+                            conversation_turns.c.state.in_(_ACTIVE_ORCHESTRATION_TURN_STATES),
+                        )
+                        .limit(1)
+                    ).first()
+                    if active_turn is not None:
+                        continue
+                    latest_turn_state = conn.execute(
+                        select(conversation_turns.c.state)
+                        .where(
+                            conversation_turns.c.conversation_id == orch_cid,
+                            conversation_turns.c.user_id == uid,
+                        )
+                        .order_by(conversation_turns.c.created_at.desc())
+                        .limit(1)
+                    ).scalar()
+                    if str(latest_turn_state or "").strip().lower() == "completed":
+                        new_state = "ready"
+
+                meta = _loads_json_dict(row.get("metadata_json"))
+                meta["reconciled_from_state"] = old_state
+                meta["reconciled_at"] = utc_now.isoformat()
+                res = conn.execute(
+                    update(pulse_initiatives)
+                    .where(
+                        pulse_initiatives.c.initiative_id == init_id,
+                        pulse_initiatives.c.user_id == uid,
+                        pulse_initiatives.c.state == old_state,
+                    )
+                    .values(
+                        state=new_state,
+                        metadata_json=_dumps_json(meta),
+                        updated_at=now_db,
+                    )
+                )
+                if int(res.rowcount or 0) > 0:
+                    reconciled.append(
+                        {
+                            "initiative_id": init_id,
+                            "from_state": old_state,
+                            "to_state": new_state,
+                        }
+                    )
+
+        for item in reconciled:
+            self.emit_event(
+                uid,
+                pulse_id,
+                "pulse.initiative.updated",
+                {
+                    "initiative_id": item["initiative_id"],
+                    "from": item["from_state"],
+                    "state": item["to_state"],
+                    "reason": "stale_running_reconciled",
+                },
+                created_at=utc_now,
+            )
+        return reconciled
 
     def delete_pulse(self, user_id: str, pulse_id: str) -> None:
         """Delete an Extra Pulse instance. Raises ``PulsePrimaryDeleteError`` for the primary Pulse."""
@@ -1220,17 +1604,9 @@ class PulseStore:
         if clean_status not in VALID_OBJECTIVE_STATUSES:
             raise PulseValidationError(f"Invalid objective status: {status!r}")
 
-        clean_priority = str(priority or "normal").strip().lower()
-        if clean_priority not in VALID_OBJECTIVE_PRIORITIES:
-            raise PulseValidationError(f"Invalid priority: {priority!r}")
-
-        clean_horizon = str(horizon or "mid_term").strip().lower()
-        if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
-            raise PulseValidationError(f"Invalid horizon: {horizon!r}")
-
-        clean_category = str(category or "custom").strip().lower()
-        if clean_category not in VALID_OBJECTIVE_CATEGORIES:
-            raise PulseValidationError(f"Invalid category: {category!r}")
+        clean_priority = normalize_objective_priority(priority)
+        clean_horizon = normalize_objective_horizon(horizon)
+        clean_category = normalize_objective_category(category)
 
         clean_cadence: int | None = None
         if cadence_minutes is not None:
@@ -1365,20 +1741,11 @@ class PulseStore:
                 values["status"] = clean_status
                 effective_status = clean_status
             if priority is not _UNSET:
-                clean_priority = str(priority).strip().lower()
-                if clean_priority not in VALID_OBJECTIVE_PRIORITIES:
-                    raise PulseValidationError(f"Invalid priority: {priority!r}")
-                values["priority"] = clean_priority
+                values["priority"] = normalize_objective_priority(priority)
             if horizon is not _UNSET:
-                clean_horizon = str(horizon).strip().lower()
-                if clean_horizon not in VALID_OBJECTIVE_HORIZONS:
-                    raise PulseValidationError(f"Invalid horizon: {horizon!r}")
-                values["horizon"] = clean_horizon
+                values["horizon"] = normalize_objective_horizon(horizon)
             if category is not _UNSET:
-                clean_category = str(category or "custom").strip().lower()
-                if clean_category not in VALID_OBJECTIVE_CATEGORIES:
-                    raise PulseValidationError(f"Invalid category: {category!r}")
-                values["category"] = clean_category
+                values["category"] = normalize_objective_category(category)
             effective_cadence = (
                 int(existing["cadence_minutes"]) if existing.get("cadence_minutes") is not None else None
             )
@@ -2312,32 +2679,40 @@ class PulseStore:
         payload = dict(cursor_dict or {})
         now_db = _db_dt(self._engine, _utcnow())
 
-        with self._engine.begin() as conn:
-            self._require_pulse_row(conn, uid, pulse_id)
-            res = conn.execute(
-                update(pulse_observation_cursors)
-                .where(
-                    pulse_observation_cursors.c.pulse_id == pulse_id,
-                    pulse_observation_cursors.c.collector_name == clean_collector,
-                )
-                .values(
-                    user_id=uid,
-                    cursor_json=_dumps_json(payload),
-                    last_delta_count=max(0, int(last_delta_count)),
-                    updated_at=now_db,
-                )
-            )
-            if int(res.rowcount or 0) == 0:
-                conn.execute(
-                    insert(pulse_observation_cursors).values(
-                        pulse_id=pulse_id,
-                        collector_name=clean_collector,
-                        user_id=uid,
-                        cursor_json=_dumps_json(payload),
-                        last_delta_count=max(0, int(last_delta_count)),
-                        updated_at=now_db,
+        max_attempts = len(_SQLITE_LOCK_RETRY_BACKOFFS) + 1
+        for attempt in range(max_attempts):
+            try:
+                with self._engine.begin() as conn:
+                    self._require_pulse_row(conn, uid, pulse_id)
+                    res = conn.execute(
+                        update(pulse_observation_cursors)
+                        .where(
+                            pulse_observation_cursors.c.pulse_id == pulse_id,
+                            pulse_observation_cursors.c.collector_name == clean_collector,
+                        )
+                        .values(
+                            user_id=uid,
+                            cursor_json=_dumps_json(payload),
+                            last_delta_count=max(0, int(last_delta_count)),
+                            updated_at=now_db,
+                        )
                     )
-                )
+                    if int(res.rowcount or 0) == 0:
+                        conn.execute(
+                            insert(pulse_observation_cursors).values(
+                                pulse_id=pulse_id,
+                                collector_name=clean_collector,
+                                user_id=uid,
+                                cursor_json=_dumps_json(payload),
+                                last_delta_count=max(0, int(last_delta_count)),
+                                updated_at=now_db,
+                            )
+                        )
+                return payload
+            except OperationalError as exc:
+                if not _is_transient_sqlite_lock(exc) or attempt >= len(_SQLITE_LOCK_RETRY_BACKOFFS):
+                    raise
+                time.sleep(_SQLITE_LOCK_RETRY_BACKOFFS[attempt])
         return payload
 
     # ------------------------------------------------------------------
@@ -2447,4 +2822,11 @@ class PulseStore:
         return removed
 
 
-__all__ = ["PulseStore"]
+__all__ = [
+    "DEFAULT_QUIET_HOURS",
+    "PulseStore",
+    "default_quiet_hours",
+    "normalize_objective_category",
+    "normalize_objective_horizon",
+    "normalize_objective_priority",
+]

@@ -17,7 +17,9 @@ import {
   listPulseObjectives,
   listPulses,
   listPulseTemplates,
+  parsePulseInitiative,
   reflectPulseNow,
+  resolvePulseProactiveAction,
   syncPulseSoul,
   updatePulse,
   updatePulseObjective,
@@ -345,5 +347,42 @@ describe('pulses API contracts and constants', () => {
     expect(deletedMem).toEqual({ pulse_id: 'pls_main', memory_id: 'mem_1', deleted: true })
     expect(fetchImpl.mock.calls[6][1]?.method).toBe('DELETE')
     expect(String(fetchImpl.mock.calls[6][0])).toContain('/v1/pulses/pls_main/memories/mem_1')
+  })
+
+  it('supports feed_item initiative kind and resolvePulseProactiveAction', async () => {
+    const parsedFeedItem = parsePulseInitiative({
+      ...SAMPLE_INITIATIVE,
+      initiative_id: 'init_feed_1',
+      kind: 'feed_item',
+      state: 'ready',
+    })
+    expect(parsedFeedItem.kind).toBe('feed_item')
+
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({
+        resolution_id: 'res_1',
+        status: 'resolved',
+        execution_status: 'queued',
+        dispatched: true,
+        idempotent_replay: false,
+      }),
+    )
+    const client = new ApiClient({ fetchImpl, maxAttempts: 1 })
+    const res = await resolvePulseProactiveAction(client, 'pls_main', {
+      message_id: 'msg_1',
+      group_id: 'grp_1',
+      option_id: 'opt_1',
+    })
+
+    expect(res.resolution_id).toBe('res_1')
+    expect(res.execution_status).toBe('queued')
+    expect(res.dispatched).toBe(true)
+    expect(String(fetchImpl.mock.calls[0][0])).toContain('/v1/pulses/pls_main/actions/resolve')
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
+      message_id: 'msg_1',
+      group_id: 'grp_1',
+      option_id: 'opt_1',
+      resolved_via: 'web',
+    })
   })
 })

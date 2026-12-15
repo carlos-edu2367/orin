@@ -227,7 +227,12 @@
     "statusActive": "Active",
     "statusPaused": "Paused",
     "statusSleeping": "Quiet hours",
-    "statusQuotaLimited": "Daily budget reached"
+    "statusQuotaLimited": "Daily budget reached",
+    "backToChat": "Back to chat",
+    "manageTitle": "Pulse activity & initiatives",
+    "openingChat": "Opening conversation...",
+    "openChatError": "Could not open this Pulse conversation right now.",
+    "retryOpenChat": "Try again"
   },
   "initiatives": {
     "kinds": {
@@ -237,7 +242,8 @@
       "code_preparation": "Prepared change",
       "blocked_followup": "Blocked follow-up",
       "objective_suggestion": "Suggested goal",
-      "daily_digest": "Daily digest"
+      "daily_digest": "Daily digest",
+      "feed_item": "Feed highlight"
     },
     "states": {
       "evaluating": "Evaluating",
@@ -294,7 +300,13 @@
     "subtitle": "Shape how {{name}} looks, communicates, and works with you.",
     "tabIdentity": "Identity",
     "tabPersonality": "Personality",
+    "tabObjectives": "Goals",
     "tabSoul": "SOUL.md & Memory",
+    "companionsTitle": "Your Pulses",
+    "manageHistoryLink": "Initiative history",
+    "manageHistoryHint": "Review past check-ins, discoveries, and background runs.",
+    "quickStatusLabel": "Status",
+    "quickAutonomyLabel": "Proactivity",
     "displayNameLabel": "Companion name",
     "nicknameLabel": "What Pulse calls you",
     "roleSummaryLabel": "Role & focus",
@@ -457,6 +469,23 @@
   "chat": {
     "inputPlaceholder": "Message {{name}}",
     "today": "Today",
-    "yesterday": "Yesterday"
+    "yesterday": "Yesterday",
+    "linkPreviewsLabel": "Related links",
+    "openLinkExternal": "Open {{title}} in a new tab",
+    "proactiveActionsLabel": "Quick actions",
+    "actionChosen": "Chosen: {{label}}",
+    "actionResolvedFallback": "Action recorded",
+    "actionInProgress": "This action is already being processed.",
+    "actionAlreadyResolved": "This action was already handled.",
+    "actionConflict": "This action can no longer be completed in its current state.",
+    "actionFailed": "Could not complete this action. Please try again.",
+    "actionStatusRunning": "In progress",
+    "actionStatusQueued": "Queued",
+    "actionStatusFailed": "Execution failed",
+    "feedbackHelpful": "Helpful",
+    "feedbackNotRelevant": "Not relevant",
+    "feedbackThanks": "Thanks",
+    "feedbackNoted": "Noted",
+    "feedbackError": "Could not save feedback."
   }
 }

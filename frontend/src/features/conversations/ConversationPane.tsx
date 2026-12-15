@@ -68,8 +68,13 @@ import {
 } from './CodePermissionDock'
 import { Composer } from './Composer'
 import type { MentionAgent } from './FileMentionPicker'
+import { usePulseLive } from '../pulse/PulseLiveContext'
 import { PulseStudioDrawer } from '../pulse/PulseStudioDrawer'
-import { derivePulseSemanticState, pulseAvatarLayoutId } from '../pulse/pulseNavigation'
+import {
+  derivePulseSemanticState,
+  emitPulseUpdatedEvent,
+  pulseAvatarLayoutId,
+} from '../pulse/pulseNavigation'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LiveVoiceStage } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
@@ -189,6 +194,8 @@ export type ConversationPaneProps = {
   onTitleChange?: (title: string) => void
   onRunningChange?: (running: boolean) => void
   placeholder?: string
+  conversationPathOverride?: string
+  pulseIdOverride?: string | null
 }
 
 export function ConversationPane(props: ConversationPaneProps) {
@@ -213,6 +220,8 @@ function ConversationPaneInner({
   onTitleChange,
   onRunningChange,
   placeholder: placeholderProp,
+  conversationPathOverride,
+  pulseIdOverride,
 }: ConversationPaneProps) {
   const projectId = projectIdProp ?? undefined
   const isPanel = variant === 'panel'
@@ -393,9 +402,10 @@ function ConversationPaneInner({
   }, [conversationId])
 
   const showOverview = !isPanel && location.pathname.endsWith('/overview')
-  const conversationPath = projectId === undefined
+  const defaultConversationPath = projectId === undefined
     ? `/chats/${encodeURIComponent(conversationId)}`
     : `/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(conversationId)}`
+  const conversationPath = conversationPathOverride ?? defaultConversationPath
 
   const {
     loading,
@@ -995,6 +1005,7 @@ function ConversationPaneInner({
     running,
     location,
     navigate,
+    pulseIdOverride,
   })
   const resolvedStudioPulse = useMemo<PulseInstance | null>(() => {
     if (activePulse) return activePulse
@@ -2256,6 +2267,16 @@ function ConversationPaneInner({
     />
   )
 
+  const { removePulseLocal } = usePulseLive()
+  const resolvedPulseId = pulseIdOverride ?? activePulse?.pulse_id ?? null
+  const handleProactiveActionResolved = useCallback(() => {
+    void loadSnapshot(false)
+    emitPulseUpdatedEvent({
+      reason: 'proactive_action_resolved',
+      pulseId: resolvedPulseId,
+    })
+  }, [loadSnapshot, resolvedPulseId])
+
   const chatHeaderCenter = (
     <ChatHeaderCenterPill
       conversationMode={conversationMode}
@@ -2296,7 +2317,7 @@ function ConversationPaneInner({
       onSelectChatView={() => setSceneOpen(false)}
       onSelectSceneView={openSceneFromHeader}
       showOverview={showOverview}
-      onToggleOverview={() => navigate(showOverview ? conversationPath : `${conversationPath}/overview`)}
+      onToggleOverview={() => navigate(showOverview ? conversationPath : `${defaultConversationPath}/overview`)}
       onOpenInCode={() => navigate(activeConvProjectId ? `/projects/${encodeURIComponent(activeConvProjectId)}/new?mode=code` : '/?mode=code')}
       onOpenHistory={() => { void openRewind() }}
       workspaceDrawerOpen={workspaceDrawerOpen}
@@ -2784,6 +2805,8 @@ function ConversationPaneInner({
                       browserHumanHandoffEnabled={browserHumanHandoffEnabled}
                       isScheduled={Boolean(item.turn_id && scheduledTurnIds.has(item.turn_id))}
                       isPulseMode={isPulseConversation}
+                      pulseId={resolvedPulseId}
+                      onProactiveActionResolved={isPulseConversation ? handleProactiveActionResolved : undefined}
                       hideWorkDuration={isPulseStandardMode}
                       pulseAvatar={pulseRowAvatar}
                     />
@@ -3310,6 +3333,15 @@ function ConversationPaneInner({
                 : current,
             )
           }
+        }}
+        onPulseDeleted={(deletedId) => {
+          removePulseLocal(deletedId)
+          setPulseStudioOpen(false)
+          navigate('/pulse')
+        }}
+        onSelectPulse={(nextPulseId) => {
+          setPulseStudioOpen(false)
+          navigate(`/pulse/${encodeURIComponent(nextPulseId)}`)
         }}
         onStartVoice={() => {
           setPulseStudioOpen(false)

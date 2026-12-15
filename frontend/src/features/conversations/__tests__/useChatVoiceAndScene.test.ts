@@ -1,8 +1,11 @@
+import { createElement, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 import type { Location } from 'react-router-dom'
 import type { ApiClient } from '../../../api/client'
+import type { PulseInstance } from '../../../api/pulses'
 import { resetVoiceKeepAwakeForTests, setVoiceKeepAwake } from '../../../lib/voiceKeepAwake'
+import { PulseLiveContext, type PulseLiveContextValue } from '../../pulse/PulseLiveContext'
 import { useChatVoiceAndScene } from '../hooks/useChatVoiceAndScene'
 
 afterEach(() => {
@@ -101,5 +104,108 @@ describe('useChatVoiceAndScene (Etapa 3.17)', () => {
     setVoiceKeepAwake('global-wake-word', false)
     expect(setVoiceActive).toHaveBeenLastCalledWith(false)
     delete (window as { orinDesktop?: unknown }).orinDesktop
+  })
+
+  it('M3: resolves activePulse strictly by pulseIdOverride without falling back to primaryPulse', () => {
+    const primaryPulse = {
+      pulse_id: 'pulse-primary',
+      user_id: 'u1',
+      slug: 'primary',
+      is_primary: true,
+      display_name: 'Primary Pulse',
+      user_nickname: null,
+      response_language: null,
+      template_id: null,
+      role_summary: null,
+      status: 'active',
+      autonomy_level: 2,
+      mascot_family: 'orb',
+      mascot_preset: 'aura',
+      mascot_config: {},
+      traits: { warmth: 0.7, humor: 0.5, sarcasm: 0.2, formality: 0.3, verbosity: 0.5, candor: 0.7, energy: 0.6 },
+      bond_stage: 'buddy',
+      affinity_score: 0.5,
+      current_mood: 'calm',
+      style_notes: [],
+      interaction_count: 1,
+      scoped_project_ids: [],
+      reflection_provider: null,
+      reflection_model_id: null,
+      daily_token_budget: 10000,
+      tokens_used_today: 0,
+      check_interval_minutes: 30,
+      deep_reflect_hours: 6,
+      quiet_hours: null,
+      primary_conversation_id: 'conv-primary',
+      pending_initiatives_count: 0,
+      active_objectives_count: 0,
+      suggested_objectives_count: 0,
+      created_at: null,
+      updated_at: null,
+    } as PulseInstance
+
+    const specialistPulse: PulseInstance = {
+      ...primaryPulse,
+      pulse_id: 'pulse-specialist',
+      slug: 'specialist',
+      is_primary: false,
+      display_name: 'Research Specialist',
+      primary_conversation_id: 'conv-specialist',
+    }
+
+    const client = {
+      request: vi.fn(async ({ parse }: { parse: (v: unknown) => unknown }) => parse({ items: [primaryPulse] })),
+    } as unknown as ApiClient
+    const location = {
+      pathname: '/pulse/pulse-specialist',
+      search: '',
+      hash: '',
+      state: null,
+      key: 'k3',
+    } as Location
+
+    let contextValue: PulseLiveContextValue = {
+      pulses: [primaryPulse],
+      primaryPulse,
+      totalPendingCount: 0,
+      loading: false,
+      hasLoaded: true,
+      refreshPulses: async () => undefined,
+      upsertPulseLocal: () => undefined,
+      removePulseLocal: () => undefined,
+    }
+
+    const Wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(PulseLiveContext.Provider, { value: contextValue }, children)
+
+    const { result, rerender } = renderHook(
+      () =>
+        useChatVoiceAndScene({
+          client,
+          conversationId: 'conv-specialist',
+          conversationPath: '/pulse/pulse-specialist',
+          conversationMode: 'pulse',
+          conversation: null,
+          messages: [],
+          events: [],
+          running: false,
+          location,
+          navigate: vi.fn(),
+          pulseIdOverride: 'pulse-specialist',
+        }),
+      { wrapper: Wrapper },
+    )
+
+    // Must NOT fall back to primaryPulse when pulseIdOverride is not in pulses yet
+    expect(result.current.activePulse).toBeNull()
+
+    // Once specialistPulse arrives in pulses, activePulse resolves strictly to it
+    contextValue = {
+      ...contextValue,
+      pulses: [primaryPulse, specialistPulse],
+    }
+    rerender()
+    expect(result.current.activePulse?.pulse_id).toBe('pulse-specialist')
+    expect(result.current.pulseDisplayName).toBe('Research Specialist')
   })
 })

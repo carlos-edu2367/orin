@@ -19,6 +19,7 @@ export type PulseLiveContextValue = {
   primaryPulse: PulseInstance | null
   totalPendingCount: number
   loading: boolean
+  hasLoaded?: boolean
   refreshPulses: () => Promise<void>
   upsertPulseLocal: (pulse: PulseInstance) => void
   removePulseLocal: (pulseId: string) => void
@@ -29,6 +30,7 @@ const DEFAULT_PULSE_LIVE_CONTEXT: PulseLiveContextValue = {
   primaryPulse: null,
   totalPendingCount: 0,
   loading: false,
+  hasLoaded: true,
   refreshPulses: async () => undefined,
   upsertPulseLocal: () => undefined,
   removePulseLocal: () => undefined,
@@ -46,12 +48,18 @@ export type PulseLiveProviderProps = {
 export function PulseLiveProvider({ client, children }: PulseLiveProviderProps) {
   const [pulses, setPulses] = useState<PulseInstance[]>([])
   const [loading, setLoading] = useState<boolean>(false)
+  const [hasLoaded, setHasLoaded] = useState<boolean>(!client)
   const mountedRef = useRef<boolean>(true)
   const abortRef = useRef<AbortController | null>(null)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refreshPulses = useCallback(async () => {
-    if (!client) return
+    if (!client) {
+      if (mountedRef.current) {
+        setHasLoaded(true)
+      }
+      return
+    }
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -69,6 +77,7 @@ export function PulseLiveProvider({ client, children }: PulseLiveProviderProps) 
     } finally {
       if (mountedRef.current && abortRef.current === controller) {
         setLoading(false)
+        setHasLoaded(true)
       }
     }
   }, [client])
@@ -162,6 +171,7 @@ export function PulseLiveProvider({ client, children }: PulseLiveProviderProps) 
       primaryPulse,
       totalPendingCount,
       loading,
+      hasLoaded,
       refreshPulses,
       upsertPulseLocal,
       removePulseLocal,
@@ -171,6 +181,7 @@ export function PulseLiveProvider({ client, children }: PulseLiveProviderProps) 
       primaryPulse,
       totalPendingCount,
       loading,
+      hasLoaded,
       refreshPulses,
       upsertPulseLocal,
       removePulseLocal,

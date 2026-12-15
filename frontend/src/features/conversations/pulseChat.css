@@ -157,3 +157,345 @@
   background: var(--orin-accent-bg);
   color: var(--orin-text-primary);
 }
+
+.chat-header-pulse-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--orin-text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    border-color 160ms var(--orin-spring-snappy),
+    color 160ms var(--orin-spring-snappy),
+    background-color 160ms var(--orin-spring-snappy);
+}
+
+.chat-header-pulse-settings-btn:hover,
+.chat-header-pulse-settings-btn.is-active {
+  border-color: var(--orin-accent-border);
+  color: var(--orin-text-primary);
+  background: var(--orin-accent-bg);
+}
+
+.chat-header-pulse-settings-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+/* ==========================================================================
+   5. Proactive Message Extras — Link Previews, Action Chips & Subtle Feedback
+   ========================================================================== */
+
+.pulse-proactive-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.pulse-link-previews {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.pulse-link-preview-item {
+  display: flex;
+  min-width: 0;
+}
+
+.pulse-link-preview-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-subtle);
+  text-decoration: none;
+  color: var(--orin-text-primary);
+  min-width: 0;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    transform 160ms ease;
+}
+
+.pulse-link-preview-card:hover {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-surface-hover);
+  transform: translateY(-1px);
+}
+
+.pulse-link-preview-card:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-link-preview-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-muted);
+  min-width: 0;
+}
+
+.pulse-link-preview-card__domain {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-link-preview-card__arrow {
+  margin-left: auto;
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+
+.pulse-link-preview-card__title {
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-semibold);
+  color: var(--orin-text-primary);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-link-preview-card__desc {
+  font-size: 0.78rem;
+  color: var(--orin-text-secondary);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pulse-proactive-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pulse-proactive-actions__prompt {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-secondary);
+  line-height: 1.4;
+}
+
+.pulse-proactive-actions__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pulse-proactive-actions__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 14px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-pill);
+  color: var(--orin-text-primary);
+  font-size: 0.82rem;
+  font-weight: var(--orin-font-weight-medium);
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease,
+    transform 150ms ease;
+}
+
+.pulse-proactive-actions__chip:hover:not(:disabled) {
+  border-color: var(--orin-border-strong);
+  background: var(--orin-surface-hover);
+  transform: translateY(-1px);
+}
+
+.pulse-proactive-actions__chip--primary {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-weight: var(--orin-font-weight-semibold);
+}
+
+.pulse-proactive-actions__chip--primary:hover:not(:disabled) {
+  border-color: var(--orin-accent);
+  background: var(--orin-accent-bg);
+}
+
+.pulse-proactive-actions__chip:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.pulse-proactive-actions__chip:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-proactive-actions__spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--orin-radius-pill);
+  border: 1.5px solid var(--orin-border-strong);
+  border-top-color: var(--orin-accent);
+  animation: pulse-proactive-spin 0.7s linear infinite;
+}
+
+@keyframes pulse-proactive-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pulse-proactive-actions__resolved-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-border-subtle);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-secondary);
+  font-size: 0.78rem;
+  font-weight: var(--orin-font-weight-medium);
+}
+
+.pulse-proactive-actions__resolved-pill.is-failed {
+  border-color: var(--orin-danger-border);
+  color: var(--orin-danger);
+}
+
+.pulse-proactive-actions__exec-status {
+  padding-left: 6px;
+  border-left: 1px solid var(--orin-border-subtle);
+  color: var(--orin-text-muted);
+  font-size: 0.74rem;
+}
+
+.pulse-proactive-actions__notice {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-proactive-actions__notice.is-error {
+  color: var(--orin-danger);
+}
+
+.pulse-proactive-feedback {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.chat--pulse-friendly .bubble:hover .pulse-proactive-feedback,
+.chat--pulse-friendly .bubble:focus-within .pulse-proactive-feedback,
+.pulse-proactive-feedback.is-visible {
+  opacity: 1;
+}
+
+.pulse-proactive-feedback__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--orin-text-muted);
+  font-size: 0.72rem;
+  font-weight: var(--orin-font-weight-medium);
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.pulse-proactive-feedback__btn:hover:not(:disabled) {
+  color: var(--orin-text-primary);
+  border-color: var(--orin-glass-border);
+  background: var(--orin-surface-translucent);
+}
+
+.pulse-proactive-feedback__btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-proactive-feedback__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pulse-proactive-feedback__ack {
+  font-size: 0.74rem;
+  font-weight: var(--orin-font-weight-medium);
+  color: var(--orin-text-muted);
+}
+
+.pulse-proactive-feedback__error {
+  font-size: 0.74rem;
+  color: var(--orin-danger);
+}
+
+/* ==========================================================================
+   6. Chat-First Pulse Entry Loading / Error States
+   ========================================================================== */
+
+.pulse-chat-entry-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 56vh;
+  padding: 32px 20px;
+  text-align: center;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-chat-entry-state__copy {
+  margin: 0;
+  max-width: 420px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--orin-text-secondary);
+}
+
+.pulse-chat-entry-state__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-link-preview-card,
+  .pulse-proactive-actions__chip {
+    transition: none;
+  }
+  .pulse-proactive-actions__spinner {
+    animation: none;
+  }
+}

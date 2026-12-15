@@ -101,7 +101,7 @@ export type ConversationSummary = Pick<Conversation, 'conversation_id' | 'title'
   updated_at?: string | null
   orin_pc_linked?: boolean
 }
-export type ConversationMessage = { message_id: string; sequence?: number; role: 'user' | 'assistant'; content: string; status: string; retryable: boolean; attachments: MessageAttachment[]; command: MessageCommand | null; turn_id?: string | null; internal?: boolean }
+export type ConversationMessage = { message_id: string; sequence?: number; role: 'user' | 'assistant'; content: string; status: string; retryable: boolean; attachments: MessageAttachment[]; command: MessageCommand | null; turn_id?: string | null; internal?: boolean; metadata?: Record<string, unknown> | null }
 export type ConversationTurn = { turn_id: string; state: string; created_at: string; started_at: string | null; finished_at: string | null; scheduled_by_schedule_id: string | null; code_mode: 'code' | null }
 
 export type SendMessageInput = {
@@ -2056,11 +2056,29 @@ function parseConversationTurnsList(rawTurns: unknown[]): ConversationTurn[] {
   })
 }
 
-function parseConversationMessagesList(rawMessages: unknown[]): ConversationMessage[] {
+function parseMessageMetadata(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(value) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+export function parseConversationMessagesList(rawMessages: unknown[]): ConversationMessage[] {
   return rawMessages.map((item) => {
     const m = item as Record<string, unknown>
     const role = string(m.role)
     if (role !== 'user' && role !== 'assistant') throw invalidResponseError()
+    const metadata = parseMessageMetadata(m.metadata ?? m.metadata_json)
     return {
       message_id: string(m.message_id),
       ...(typeof m.sequence === 'number' && Number.isFinite(m.sequence) ? { sequence: m.sequence } : {}),
@@ -2072,6 +2090,7 @@ function parseConversationMessagesList(rawMessages: unknown[]): ConversationMess
       command: parseMessageCommand(m.command),
       turn_id: typeof m.turn_id === 'string' && m.turn_id ? m.turn_id : null,
       ...(m.internal === true ? { internal: true } : {}),
+      ...(metadata ? { metadata } : {}),
     }
   })
 }

@@ -6,10 +6,13 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
+import os
 import re
 from typing import Any
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from agentos.scheduler.cron import local_timezone_name
 
 from .models import (
     DecisionScores,
@@ -21,11 +24,13 @@ from .models import (
 )
 from .store import PulseStore
 
-DEFAULT_DECISION_THRESHOLD = 0.55
-FEED_SCORE_THRESHOLD = 0.50
-MAX_FEED_ITEMS_PER_DAY = 6
-MAX_FEED_ITEMS_PER_CYCLE = 3
+DEFAULT_DECISION_THRESHOLD = 0.65
+FEED_SCORE_THRESHOLD = 0.68
+MAX_FEED_ITEMS_PER_DAY = 2
+MAX_FEED_ITEMS_PER_CYCLE = 1
 MAX_TOPIC_MODULATION = 0.25
+TOPIC_SUPPRESSION_WEIGHT_THRESHOLD = -0.45
+_INFORMATIONAL_SYSTEM_TAGS = frozenset({"system", "update"})
 
 _SCORE_WEIGHTS: dict[str, float] = {
     "relevance": 0.24,
@@ -119,9 +124,13 @@ def _proposal_covered_by_active_or_recent_session(
     now: datetime,
 ) -> str | None:
     """Return a skip reason when a proposal duplicates work already running or just handled."""
-    tags_lower = {str(t).strip().lower() for t in proposal.topic_tags if str(t).strip()}
-    if "system" in tags_lower or proposal.kind == "daily_digest" or str(proposal.urgency or "").lower() == "immediate":
+    if (
+        _is_deterministic_system_proposal(proposal)
+        or proposal.kind == "daily_digest"
+        or str(proposal.urgency or "").lower() == "immediate"
+    ):
         return None
+    tags_lower = {str(t).strip().lower() for t in proposal.topic_tags if str(t).strip()}
 
     title_tokens = _extract_meaningful_tokens(proposal.title)
     body_tokens = _extract_meaningful_tokens(f"{proposal.title} {proposal.summary_markdown[:200]}") | {
@@ -286,11 +295,22 @@ def is_in_quiet_hours(quiet_hours: Mapping[str, Any] | None, now: datetime | Non
     if start_min is None or end_min is None or start_min == end_min:
         return False
 
-    tz_name = str(quiet_hours.get("timezone") or quiet_hours.get("tz") or "UTC").strip() or "UTC"
-    try:
-        tz = ZoneInfo(tz_name)
-    except (ZoneInfoNotFoundError, ValueError):
-        tz = UTC
+    raw_tz = str(quiet_hours.get("timezone") or quiet_hours.get("tz") or "").strip()
+    tz: Any
+    if raw_tz:
+        try:
+            tz = ZoneInfo(raw_tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = UTC
+    else:
+        local_tz_name = local_timezone_name()
+        try:
+            if local_tz_name == "UTC" and not str(os.environ.get("TZ") or "").strip():
+                tz = datetime.now().astimezone().tzinfo or UTC
+            else:
+                tz = ZoneInfo(local_tz_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            tz = datetime.now().astimezone().tzinfo or UTC
 
     local_now = _utcnow(now).astimezone(tz)
     cur_min = local_now.hour * 60 + local_now.minute
@@ -330,6 +350,54 @@ def _proposal_action_flags(
     return is_mutating, is_network_or_mcp
 
 
+def _normalize_topic_tag(raw: Any) -> str:
+    normalized = unicodedata.normalize("NFKD", str(raw or "").strip().lower())
+    ascii_text = "".join(ch for ch in normalized if not unicodedata.combining(ch))
+    cleaned = re.sub(r"[\s\-_]+", " ", ascii_text).strip()
+    return cleaned[:80].strip()
+
+
+def _is_deterministic_system_proposal(proposal: ReflectionProposal) -> bool:
+    """Return True exclusively for deterministic system proposals marked in metadata."""
+    return isinstance(proposal.metadata, Mapping) and proposal.metadata.get("deterministic_system") is True
+
+
+def _has_suppressed_topic(
+    proposal: ReflectionProposal,
+    topic_weights: Mapping[str, float],
+) -> bool:
+    """Return True when any normalized proposal topic tag is strongly suppressed by negative feedback."""
+    if not topic_weights:
+        return False
+    normalized_weights = {
+        _normalize_topic_tag(k): float(v)
+        for k, v in topic_weights.items()
+        if _normalize_topic_tag(k)
+    }
+    if not normalized_weights:
+        return False
+    for tag in proposal.topic_tags:
+        clean = _normalize_topic_tag(tag)
+        if clean and clean in normalized_weights and normalized_weights[clean] <= TOPIC_SUPPRESSION_WEIGHT_THRESHOLD:
+            return True
+    if proposal.topic_slug:
+        slug_norm = _normalize_topic_tag(proposal.topic_slug)
+        if slug_norm and slug_norm in normalized_weights and normalized_weights[slug_norm] <= TOPIC_SUPPRESSION_WEIGHT_THRESHOLD:
+            return True
+    return False
+
+
+def _is_informational_only_proposal(proposal: ReflectionProposal) -> bool:
+    """Return True for purely informational notices that must NEVER orchestrate specialist sessions."""
+    if isinstance(proposal.metadata, Mapping) and proposal.metadata.get("informational_only") is True:
+        return True
+    if proposal.kind == "discovery" and not proposal.actions_schema:
+        tags = {_normalize_topic_tag(t) for t in proposal.topic_tags if _normalize_topic_tag(t)}
+        if tags & _INFORMATIONAL_SYSTEM_TAGS:
+            return True
+    return False
+
+
 def _compute_scores(
     proposal: ReflectionProposal,
     topic_weights: Mapping[str, float],
@@ -344,13 +412,19 @@ def _compute_scores(
         cost_efficiency=0.70,
     )
 
-    # Bounded topic-weight modulation ONLY adjusts relevance (clamped to [-0.25, +0.25]),
-    # NEVER modifying autonomy_level or permissions.
+    # Bounded topic-weight modulation adjusts relevance and applies a real composite
+    # penalty for negative feedback, NEVER modifying autonomy_level or permissions.
+    normalized_weights = {
+        _normalize_topic_tag(k): float(v)
+        for k, v in topic_weights.items()
+        if _normalize_topic_tag(k)
+    }
     matched = [
-        float(topic_weights[tag.strip().lower()])
+        normalized_weights[_normalize_topic_tag(tag)]
         for tag in proposal.topic_tags
-        if tag.strip().lower() in topic_weights
+        if _normalize_topic_tag(tag) in normalized_weights
     ]
+    avg_weight = 0.0
     modulation = 0.0
     if matched:
         avg_weight = sum(matched) / len(matched)
@@ -364,16 +438,20 @@ def _compute_scores(
     user_receptivity = _clamp01(raw.user_receptivity)
     novelty = _clamp01(raw.novelty)
 
-    composite = round(
+    base_composite = (
         relevance * _SCORE_WEIGHTS["relevance"]
         + impact * _SCORE_WEIGHTS["impact"]
         + urgency * _SCORE_WEIGHTS["urgency"]
         + confidence * _SCORE_WEIGHTS["confidence"]
         + cost_efficiency * _SCORE_WEIGHTS["cost_efficiency"]
         + user_receptivity * _SCORE_WEIGHTS["user_receptivity"]
-        + novelty * _SCORE_WEIGHTS["novelty"],
-        4,
+        + novelty * _SCORE_WEIGHTS["novelty"]
     )
+    if matched and avg_weight < 0.0:
+        negative_penalty = max(-0.35, avg_weight * 0.35)
+        composite = _clamp01(base_composite + negative_penalty)
+    else:
+        composite = _clamp01(base_composite)
     return DecisionScores(
         relevance=relevance,
         urgency=urgency,
@@ -518,6 +596,11 @@ def evaluate_proposal(
     if is_in_quiet_hours(pulse.quiet_hours, utc_now) and effective_urgency != "immediate":
         effective_urgency = "digest"
 
+    # 3b) Hard topic veto for strongly disliked topics (only deterministic system immediate alerts bypass).
+    is_deterministic_immediate = effective_urgency == "immediate" and _is_deterministic_system_proposal(proposal)
+    if not is_deterministic_immediate and _has_suppressed_topic(proposal, weights):
+        return _skip("topic_suppressed_by_feedback")
+
     effective_threshold = float(threshold)
     eff_cooldown = 0
     eff_daily_cap = 0
@@ -579,8 +662,35 @@ def evaluate_proposal(
         mutates=mutates,
     )
 
-    # 6) Strict Taint Gate: tainted inputs NEVER auto-execute network/mcp/mutating actions
-    #    (even at Level 2) and NEVER auto-execute at Level 3/4.
+    # 6) Strictly informational external discovery (e.g., verified web curation):
+    #    Zero mutation, zero executable network/MCP actions, empty actions_schema,
+    #    explicitly produced by web_curation with informational_only=True & curated_external=True.
+    #    Delivered naturally as "ready" without orchestration or bureaucratic approval buttons.
+    is_curated_external_discovery = (
+        is_tainted
+        and not is_mutating
+        and not is_network_or_mcp
+        and len(proposal.actions_schema) == 0
+        and proposal.kind == "discovery"
+        and proposal.source_kind == "web_curation"
+        and isinstance(proposal.metadata, Mapping)
+        and proposal.metadata.get("informational_only") is True
+        and proposal.metadata.get("curated_external") is True
+    )
+    if is_curated_external_discovery:
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=False,
+            target_state="ready",
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=True,
+        )
+
+    # 6b) Strict Taint Gate: tainted inputs NEVER auto-execute network/mcp/mutating actions
+    #     (even at Level 2) and NEVER auto-execute at Level 3/4.
     if is_tainted and (autonomy >= 3 or is_mutating or is_network_or_mcp):
         return DecisionOutcome(
             accepted=True,
@@ -633,6 +743,17 @@ def evaluate_proposal(
                 composite_score=composite,
                 tainted=True,
             )
+        if _is_informational_only_proposal(proposal):
+            return DecisionOutcome(
+                accepted=True,
+                should_orchestrate=False,
+                target_state="ready",
+                urgency=effective_urgency,
+                dedupe_key=dedupe_key,
+                scores=scores,
+                composite_score=composite,
+                tainted=False,
+            )
         can_auto_read = (
             proposal.kind in {"discovery", "investigation", "blocked_followup"}
             and effective_urgency != "digest"
@@ -649,6 +770,17 @@ def evaluate_proposal(
         )
 
     # Autonomy >= 3 and guaranteed not tainted here.
+    if _is_informational_only_proposal(proposal):
+        return DecisionOutcome(
+            accepted=True,
+            should_orchestrate=False,
+            target_state="ready",
+            urgency=effective_urgency,
+            dedupe_key=dedupe_key,
+            scores=scores,
+            composite_score=composite,
+            tainted=False,
+        )
     if proposal.kind == "code_preparation":
         if effective_urgency == "digest":
             return DecisionOutcome(
@@ -747,6 +879,8 @@ def evaluate_feed_item(
         return _skip("autonomy_reactive")
     if quota_constrained:
         return _skip("quota_constrained")
+    if _has_suppressed_topic(proposal, topic_weights or {}):
+        return _skip("topic_suppressed_by_feedback")
     if composite < float(threshold):
         return _skip("below_threshold")
     if int(cycle_feed_count) >= MAX_FEED_ITEMS_PER_CYCLE:
@@ -803,6 +937,7 @@ __all__ = [
     "MAX_FEED_ITEMS_PER_CYCLE",
     "MAX_FEED_ITEMS_PER_DAY",
     "MAX_TOPIC_MODULATION",
+    "TOPIC_SUPPRESSION_WEIGHT_THRESHOLD",
     "build_pulse_worktree_branch",
     "compute_canonical_dedupe_key",
     "compute_content_hash",

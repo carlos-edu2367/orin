@@ -19,6 +19,7 @@ import {
   getPulse,
   getPulseSoul,
   listPulseMemories,
+  listPulseObjectives,
   syncPulseSoul,
   updatePulse,
   updatePulseSoul,
@@ -26,9 +27,13 @@ import {
   type PulseInstance,
   type PulseMascotFamily,
   type PulseMemoryEntry,
+  type PulseObjective,
   type PulseTraitKey,
   type UpdatePulseInput,
 } from '../../api/pulses'
+import { CreatePulseModal } from './CreatePulseModal'
+import { usePulseLive } from './PulseLiveContext'
+import { PulseObjectivesPanel } from './PulseObjectivesPanel'
 import { useTheme, type ThemeAccent } from '../../app/ThemeContext'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import {
@@ -68,7 +73,7 @@ import {
 import { ORIN_SPRING_SHEET, motionTransition } from '../../styles/motion'
 import './pulseStudio.css'
 
-export type PulseStudioTab = 'identity' | 'personality' | 'soul'
+export type PulseStudioTab = 'identity' | 'personality' | 'objectives' | 'soul'
 type CustomizerTab = 'shape' | 'eyes' | 'eyewear' | 'accessory'
 
 export type PulseStudioDrawerProps = {
@@ -79,6 +84,7 @@ export type PulseStudioDrawerProps = {
   onClose: () => void
   onPulseUpdated?: (updated: PulseInstance) => void
   onPulseDeleted?: (pulseId: string) => void
+  onSelectPulse?: (pulseId: string) => void
   onStartVoice?: (pulse: PulseInstance) => void
 }
 
@@ -403,6 +409,87 @@ function DiscordShortcutLink({ onNavigate }: { onNavigate: () => void }) {
   )
 }
 
+function PulseManageHistoryLink({
+  pulseId,
+  isPrimary,
+  onNavigate,
+}: {
+  pulseId: string
+  isPrimary: boolean
+  onNavigate: () => void
+}) {
+  const { t } = useI18n()
+  const inRouter = useInRouterContext()
+  const target = isPrimary ? '/pulse/manage' : `/pulse/${encodeURIComponent(pulseId)}/manage`
+
+  if (inRouter) {
+    return (
+      <Link
+        to={target}
+        className="pulse-studio__manage-link"
+        data-testid="pulse-studio-manage-link"
+        onClick={onNavigate}
+      >
+        <span className="pulse-studio__manage-link-copy">
+          <span className="pulse-studio__manage-link-title">
+            {t('pulse.studio.manageHistoryLink')}
+          </span>
+          <span className="pulse-studio__manage-link-hint">
+            {t('pulse.studio.manageHistoryHint')}
+          </span>
+        </span>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M6 3.5 10.5 8 6 12.5" />
+        </svg>
+      </Link>
+    )
+  }
+
+  return (
+    <a
+      href={target}
+      className="pulse-studio__manage-link"
+      data-testid="pulse-studio-manage-link"
+      onClick={(event) => {
+        event.preventDefault()
+        onNavigate()
+      }}
+    >
+      <span className="pulse-studio__manage-link-copy">
+        <span className="pulse-studio__manage-link-title">
+          {t('pulse.studio.manageHistoryLink')}
+        </span>
+        <span className="pulse-studio__manage-link-hint">
+          {t('pulse.studio.manageHistoryHint')}
+        </span>
+      </span>
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M6 3.5 10.5 8 6 12.5" />
+      </svg>
+    </a>
+  )
+}
+
 type PulseStudioSheetProps = {
   client: ApiClient
   pulse: PulseInstance
@@ -410,6 +497,7 @@ type PulseStudioSheetProps = {
   onClose: () => void
   onPulseUpdated?: (updated: PulseInstance) => void
   onPulseDeleted?: (pulseId: string) => void
+  onSelectPulse?: (pulseId: string) => void
   onStartVoice?: (pulse: PulseInstance) => void
 }
 
@@ -420,11 +508,13 @@ function PulseStudioSheet({
   onClose,
   onPulseUpdated,
   onPulseDeleted,
+  onSelectPulse,
   onStartVoice,
 }: PulseStudioSheetProps) {
   const { t } = useI18n()
   const { reduceMotion } = useTheme()
   const { resolvedExperienceMode } = useUserPreferences()
+  const { pulses: livePulses, upsertPulseLocal } = usePulseLive()
   const isDeveloper = resolvedExperienceMode === 'developer'
 
   const panelRef = useRef<HTMLElement | null>(null)
@@ -474,6 +564,15 @@ function PulseStudioSheet({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState<boolean>(false)
   const [isDeleting, setIsDeleting] = useState<boolean>(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [statusUpdating, setStatusUpdating] = useState<boolean>(false)
+  const [currentStatus, setCurrentStatus] = useState<PulseInstance['status']>(pulse.status)
+  const [createModalOpen, setCreateModalOpen] = useState<boolean>(false)
+
+  // Objectives tab state (loaded lazily)
+  const [objectives, setObjectives] = useState<PulseObjective[]>([])
+  const [objectivesLoadedPulseId, setObjectivesLoadedPulseId] = useState<string | null>(null)
+  const isObjectivesLoading =
+    activeTab === 'objectives' && objectivesLoadedPulseId !== pulse.pulse_id
 
   // SOUL.md, Memories & Audit states
   const [soulLoadedKey, setSoulLoadedKey] = useState<string | null>(null)
@@ -840,6 +939,70 @@ function PulseStudioSheet({
     }
   }
 
+  useEffect(() => {
+    if (activeTab !== 'objectives') return
+    if (objectivesLoadedPulseId === pulse.pulse_id) return
+    const controller = new AbortController()
+    let active = true
+
+    listPulseObjectives(client, { pulseId: pulse.pulse_id, signal: controller.signal })
+      .then((items) => {
+        if (!active || controller.signal.aborted) return
+        setObjectives(items)
+        setObjectivesLoadedPulseId(pulse.pulse_id)
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return
+        setObjectives([])
+        setObjectivesLoadedPulseId(pulse.pulse_id)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeTab, client, objectivesLoadedPulseId, pulse.pulse_id])
+
+  async function handleTogglePulseStatus() {
+    if (statusUpdating) return
+    const nextStatus = currentStatus === 'paused' ? 'active' : 'paused'
+    setStatusUpdating(true)
+    setSaveFeedback({ kind: 'idle' })
+    try {
+      const updated = await updatePulse(client, pulse.pulse_id, { status: nextStatus })
+      setCurrentStatus(updated.status)
+      upsertPulseLocal(updated)
+      onPulseUpdated?.(updated)
+      dispatchPulseUpdated(updated.pulse_id)
+    } catch {
+      setSaveFeedback({ kind: 'error', message: t('settings.pulse.saveFailed') })
+    } finally {
+      setStatusUpdating(false)
+    }
+  }
+
+  async function handleQuickAutonomyChange(nextLevel: number) {
+    if (nextLevel === draftAutonomy) return
+    const previous = draftAutonomy
+    setDraftAutonomy(nextLevel)
+    setSaveFeedback({ kind: 'idle' })
+    try {
+      const updated = await updatePulse(client, pulse.pulse_id, { autonomy_level: nextLevel })
+      upsertPulseLocal(updated)
+      onPulseUpdated?.(updated)
+      dispatchPulseUpdated(updated.pulse_id)
+    } catch {
+      setDraftAutonomy(previous)
+      setSaveFeedback({ kind: 'error', message: t('settings.pulse.saveFailed') })
+    }
+  }
+
+  function handlePulseCreated(created: PulseInstance) {
+    upsertPulseLocal(created)
+    setCreateModalOpen(false)
+    onSelectPulse?.(created.pulse_id)
+  }
+
   function handleBackdropClick(event: ReactMouseEvent<HTMLDivElement>) {
     if (event.target === event.currentTarget) {
       handleClose()
@@ -978,6 +1141,18 @@ function PulseStudioSheet({
           <button
             type="button"
             role="tab"
+            id="pulse-studio-tab-btn-objectives"
+            aria-selected={activeTab === 'objectives'}
+            aria-controls="pulse-studio-panel-objectives"
+            data-testid="pulse-studio-tab-objectives"
+            className={`pulse-studio__tab${activeTab === 'objectives' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('objectives')}
+          >
+            {t('pulse.studio.tabObjectives')}
+          </button>
+          <button
+            type="button"
+            role="tab"
             id="pulse-studio-tab-btn-soul"
             aria-selected={activeTab === 'soul'}
             aria-controls="pulse-studio-panel-soul"
@@ -998,6 +1173,109 @@ function PulseStudioSheet({
               data-testid="pulse-studio-panel-identity"
               className="pulse-studio__body-inner"
             >
+              <section
+                className="pulse-studio__section pulse-studio__quick-controls"
+                data-testid="pulse-studio-quick-controls"
+              >
+                <div className="pulse-studio__quick-row">
+                  <div className="pulse-studio__quick-item">
+                    <span className="pulse-studio__label">{t('pulse.studio.quickStatusLabel')}</span>
+                    <button
+                      type="button"
+                      className="orin-glass-button pulse-studio__small-btn"
+                      data-testid="pulse-studio-toggle-status"
+                      disabled={statusUpdating}
+                      onClick={() => void handleTogglePulseStatus()}
+                    >
+                      {currentStatus === 'paused'
+                        ? t('pulse.workspace.resume')
+                        : t('pulse.workspace.pause')}
+                    </button>
+                  </div>
+                  <div className="pulse-studio__quick-item pulse-studio__quick-item--grow">
+                    <label
+                      htmlFor="pulse-studio-quick-autonomy"
+                      className="pulse-studio__label"
+                    >
+                      {t('pulse.studio.quickAutonomyLabel')}
+                    </label>
+                    <select
+                      id="pulse-studio-quick-autonomy"
+                      className="pulse-studio__select"
+                      data-testid="pulse-studio-quick-autonomy"
+                      value={draftAutonomy}
+                      onChange={(event) => {
+                        const next = Number.parseInt(event.target.value, 10)
+                        if (Number.isFinite(next)) {
+                          void handleQuickAutonomyChange(next)
+                        }
+                      }}
+                    >
+                      {AUTONOMY_LEVELS.map((item) => (
+                        <option key={item.level} value={item.level}>
+                          {t(item.nameKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {(livePulses.length > 0 || onSelectPulse) && (
+                  <div className="pulse-studio__switcher" data-testid="pulse-studio-switcher">
+                    <div className="pulse-studio__switcher-head">
+                      <span className="pulse-studio__label">
+                        {t('pulse.studio.companionsTitle')}
+                      </span>
+                      <button
+                        type="button"
+                        className="orin-glass-button pulse-studio__small-btn"
+                        data-testid="pulse-studio-new-pulse-button"
+                        onClick={() => setCreateModalOpen(true)}
+                      >
+                        {t('pulse.workspace.newPulse')}
+                      </button>
+                    </div>
+                    {livePulses.length > 1 && (
+                      <div className="pulse-studio__switcher-pills" role="list">
+                        {livePulses.map((item) => {
+                          const isCurrent = item.pulse_id === pulse.pulse_id
+                          const itemIdentity = resolvePulseAvatarIdentity(
+                            item.mascot_family,
+                            item.mascot_preset,
+                          )
+                          return (
+                            <button
+                              key={item.pulse_id}
+                              type="button"
+                              role="listitem"
+                              data-testid={`pulse-studio-switch-${item.pulse_id}`}
+                              aria-current={isCurrent ? 'true' : undefined}
+                              className={`pulse-studio__switcher-pill${
+                                isCurrent ? ' is-active' : ''
+                              }`}
+                              onClick={() => {
+                                if (!isCurrent) {
+                                  onSelectPulse?.(item.pulse_id)
+                                }
+                              }}
+                            >
+                              <PulseAvatar
+                                family={itemIdentity.family}
+                                preset={itemIdentity.preset}
+                                config={item.mascot_config}
+                                size={20}
+                                reducedMotion
+                                decorative
+                              />
+                              <span>{item.display_name}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
               <section className="pulse-studio__section">
                 <div className="pulse-studio__preview-stage">
                   <PulseAvatar
@@ -2001,9 +2279,42 @@ function PulseStudioSheet({
               )}
             </div>
           )}
+
+          {activeTab === 'objectives' && (
+            <div
+              id="pulse-studio-panel-objectives"
+              role="tabpanel"
+              aria-labelledby="pulse-studio-tab-btn-objectives"
+              data-testid="pulse-studio-panel-objectives"
+              className="pulse-studio__body-inner"
+            >
+              {isObjectivesLoading ? (
+                <p className="pulse-studio__hint" role="status">
+                  {t('common.status.loading')}
+                </p>
+              ) : (
+                <PulseObjectivesPanel
+                  key={pulse.pulse_id}
+                  client={client}
+                  pulseId={pulse.pulse_id}
+                  objectives={objectives}
+                  onObjectivesChange={setObjectives}
+                  className="pulse-studio__objectives-panel"
+                />
+              )}
+            </div>
+          )}
         </div>
 
-        {activeTab !== 'soul' && (
+        <div className="pulse-studio__manage-strip">
+          <PulseManageHistoryLink
+            pulseId={pulse.pulse_id}
+            isPrimary={pulse.is_primary}
+            onNavigate={handleClose}
+          />
+        </div>
+
+        {activeTab !== 'soul' && activeTab !== 'objectives' && (
           <footer className="pulse-studio__footer">
             <div className="pulse-studio__status-slot">
               {saveFeedback.kind === 'saved' && (
@@ -2037,6 +2348,12 @@ function PulseStudioSheet({
           </footer>
         )}
       </motion.aside>
+      <CreatePulseModal
+        isOpen={createModalOpen}
+        client={client}
+        onClose={() => setCreateModalOpen(false)}
+        onCreated={handlePulseCreated}
+      />
     </div>
   )
 }
@@ -2049,6 +2366,7 @@ export function PulseStudioDrawer({
   onClose,
   onPulseUpdated,
   onPulseDeleted,
+  onSelectPulse,
   onStartVoice,
 }: PulseStudioDrawerProps) {
   if (!isOpen || !pulse) {
@@ -2064,6 +2382,7 @@ export function PulseStudioDrawer({
       onClose={onClose}
       onPulseUpdated={onPulseUpdated}
       onPulseDeleted={onPulseDeleted}
+      onSelectPulse={onSelectPulse}
       onStartVoice={onStartVoice}
     />
   )
