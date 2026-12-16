@@ -5192,13 +5192,24 @@ class TurnSession:
                 bool(getattr(ts, "_turn_tainted", False))
                 for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
             )
+            parent_enforced = any(
+                str(getattr(ts, "_taint_policy", "") or "").strip().lower() == "enforce"
+                for ts in (getattr(caller, "toolset", None), getattr(self, "toolset", None), getattr(self, "_main_toolset_ref", None))
+            )
             _sub_initiator = str(self.turn.get("initiator_kind") or "person").strip().lower()
             from agentos.permissions.wake_origin import turn_acts_for_person
 
             _sub_non_person = not turn_acts_for_person(self.turn)
+            _turn_initial_tainted = orin_pc_linked or bool(self.turn.get("initial_turn_tainted"))
+            _sub_has_authority = bool(grants.get("authority_inherited"))
             _sub_taint_policy = (
                 "enforce"
-                if (orin_pc_linked or _sub_initiator == "pulse" or (_sub_non_person and parent_tainted))
+                if (
+                    orin_pc_linked
+                    or _sub_initiator == "pulse"
+                    or parent_enforced
+                    or (_sub_non_person and not _sub_has_authority and _turn_initial_tainted)
+                )
                 else str(resolve_setting(self.effective_settings, "permissions.taintPolicy").value)
             )
             subagent_tools = self._toolset(
