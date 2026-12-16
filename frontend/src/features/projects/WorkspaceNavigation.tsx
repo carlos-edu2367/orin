@@ -17,7 +17,7 @@ import { derivePulseSemanticState } from '../pulse/pulseNavigation'
 import { SessionActionsHost } from '../sessions/SessionActionsHost'
 import { SessionContextMenu, useSessionMenu } from '../sessions/SessionContextMenu'
 import { SessionNavRow } from '../sessions/SessionNavRow'
-import { syncSessions, useSessionStore, type SessionLiveInfo } from '../sessions/sessionStore'
+import { ACTIVE_SESSION_STATES, syncSessions, useSessionStore, type SessionLiveInfo } from '../sessions/sessionStore'
 import { setVisibleInterval } from '../../lib/visibleInterval'
 
 export type WorkspaceNavigationConversationSummary = Pick<Conversation, 'conversation_id' | 'title' | 'state'> & {
@@ -339,16 +339,15 @@ export function WorkspaceNavigation({
   }, [apiClient])
 
   const activeSessionCount = useMemo(() => {
-    const activeStates = new Set(['queued', 'starting', 'running', 'streaming', 'cancelling'])
     const activeIds = new Set<string>()
     for (const chat of chats) {
-      if (activeStates.has(chat.state)) {
+      if (ACTIVE_SESSION_STATES.has(chat.state)) {
         activeIds.add(chat.conversation_id)
       }
     }
     for (const project of projects) {
       for (const chat of project.chats) {
-        if (activeStates.has(chat.state)) {
+        if (ACTIVE_SESSION_STATES.has(chat.state)) {
           activeIds.add(chat.conversation_id)
         }
       }
@@ -389,7 +388,16 @@ export function WorkspaceNavigation({
   }, [reload])
 
   useEffect(() => {
-    if (activeSessionCount === 0) return
+    if (activeSessionCount === 0) {
+      if (typeof document === 'undefined') return
+      const onVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          void reload().catch(() => undefined)
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
     return setVisibleInterval(() => {
       void reload().catch(() => undefined)
     }, 3000)

@@ -34,6 +34,13 @@ export type SessionStoreSnapshot = {
 export const PINNED_STORAGE_KEY = 'orin.pinned-sessions'
 export const DELETE_UNDO_MS = 6000
 export const SESSION_DRAG_TYPE = 'application/x-orin-session'
+export const ACTIVE_SESSION_STATES: ReadonlySet<string> = new Set([
+  'queued',
+  'starting',
+  'running',
+  'streaming',
+  'cancelling',
+])
 
 function readPinned(): SessionRef[] {
   try {
@@ -72,6 +79,7 @@ function writePinned(pinned: SessionRef[]): void {
 let state: SessionStoreSnapshot = {
   pinned: readPinned(), states: {}, titles: {}, hidden: [], renaming: null, confirmDelete: null, toast: null,
 }
+let syncedStates: Record<string, string> = {}
 const listeners = new Set<() => void>()
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let toastKey = 0
@@ -102,8 +110,19 @@ export function resetSessionStore(): void {
   if (pendingDelete) clearTimeout(pendingDelete.timer)
   toastTimer = null
   pendingDelete = null
+  syncedStates = {}
   state = { pinned: readPinned(), states: {}, titles: {}, hidden: [], renaming: null, confirmDelete: null, toast: null }
   for (const listener of listeners) listener()
+}
+
+export function getSyncedSessionState(id: string): string | undefined {
+  return syncedStates[id]
+}
+
+export function updateSessionState(id: string, nextState: string): void {
+  if (!id || !nextState) return
+  if (state.states[id] === nextState) return
+  set({ states: { ...state.states, [id]: nextState } })
 }
 
 export function sessionPath(ref: Pick<SessionRef, 'id' | 'projectId' | 'orinPcLinked'>): string {
@@ -157,11 +176,15 @@ export function isPinned(id: string): boolean {
   return state.pinned.some((item) => item.id === id)
 }
 
-export function pinSession(ref: SessionRef, index?: number): void {
+export function pinSession(ref: SessionLiveInfo, index?: number): void {
   const rest = state.pinned.filter((item) => item.id !== ref.id)
   const entry: SessionRef = { id: ref.id, title: ref.title, mode: ref.mode ?? 'chat', projectId: ref.projectId ?? null }
   const at = index === undefined ? rest.length : Math.max(0, Math.min(index, rest.length))
-  set({ pinned: [...rest.slice(0, at), entry, ...rest.slice(at)] })
+  const patch: Partial<SessionStoreSnapshot> = { pinned: [...rest.slice(0, at), entry, ...rest.slice(at)] }
+  if (ref.state && state.states[ref.id] !== ref.state) {
+    patch.states = { ...state.states, [ref.id]: ref.state }
+  }
+  set(patch)
 }
 
 export function unpinSession(id: string): void {
@@ -197,14 +220,19 @@ export function syncSessions(sessions: readonly SessionLiveInfo[], { complete = 
     if (next.title !== item.title || next.mode !== item.mode || next.projectId !== (item.projectId ?? null)) changed = true
     pinned.push(next)
   }
+  const nextSyncedStates: Record<string, string> = complete ? {} : { ...syncedStates }
   const states: Record<string, string> = { ...state.states }
   let statesChanged = false
   for (const item of sessions) {
-    if (item.state && states[item.id] !== item.state) {
-      states[item.id] = item.state
-      statesChanged = true
+    if (item.state) {
+      nextSyncedStates[item.id] = item.state
+      if (states[item.id] !== item.state) {
+        states[item.id] = item.state
+        statesChanged = true
+      }
     }
   }
+  syncedStates = nextSyncedStates
   // A title override is dropped once the server already reports the new title.
   const titles: Record<string, string> = {}
   let titlesChanged = false

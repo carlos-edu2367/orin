@@ -40,6 +40,7 @@ import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { openPulseConversation } from '../features/pulse/pulseNavigation'
 import { composeGoalFirstMessage, extractTrailingGoal, goalErrorText, pipelineCommandHandlers } from '../features/pipelines/pipelineCommands'
 import { PinnedSessionTabs } from '../features/sessions/PinnedSessionTabs'
+import { notifyConversationsUpdated, updateSessionState } from '../features/sessions/sessionStore'
 import { PreferencesModal } from '../features/settings/PreferencesModal'
 import { useTheme } from './ThemeContext'
 
@@ -397,6 +398,8 @@ export function Home({ client, bootstrap }: HomeProps) {
       writeStored(MODEL_STORAGE_KEY, modelId)
       resetAttachments()
       clearDraft()
+      updateSessionState(receipt.conversation_id, receipt.state || 'queued')
+      notifyConversationsUpdated()
       navigate(projectId
         ? `/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(receipt.conversation_id)}`
         : `/chats/${encodeURIComponent(receipt.conversation_id)}`)

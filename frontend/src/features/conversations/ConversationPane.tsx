@@ -127,7 +127,14 @@ import { useEffortSelection } from './useEffortSelection'
 import { useSubscriptionQuota } from './useSubscriptionQuota'
 import { StickyUserMessage } from './StickyUserMessage'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
-import { plainTitle, useSessionStore } from '../sessions/sessionStore'
+import {
+  ACTIVE_SESSION_STATES,
+  getSyncedSessionState,
+  notifyConversationsUpdated,
+  plainTitle,
+  updateSessionState,
+  useSessionStore,
+} from '../sessions/sessionStore'
 
 const TOOL_CAPABILITY_NAMES = new Set(['tools', 'tool_use', 'function_calling'])
 const MAX_MESSAGE_CHARACTERS = 16000
@@ -834,6 +841,8 @@ function ConversationPaneInner({
         Boolean(liveModeOverride ?? liveVoiceOpenRef.current), effortPayload,
       )
       if (effortPayload.boost) effortSelection.consumeBoost()
+      updateSessionState(conversationId, receipt.state || 'queued')
+      notifyConversationsUpdated()
       return receipt
     },
     [chatSelection, client, conversationId, conversationMode, effortSelection],
@@ -974,6 +983,35 @@ function ConversationPaneInner({
     return null
   }, [activity.events, closedQuestionEventIds, isLiveTurn, openQuestionTurnIds, stopping])
   const liveTurnAwaitingAnswer = liveQuestionTurnId !== null
+
+  const conversationState = conversation?.state ?? null
+  const effectiveSessionState = stopping
+    ? 'cancelling'
+    : liveTurnAwaitingAnswer
+      ? 'waiting_user'
+      : running
+        ? (conversationState && ACTIVE_SESSION_STATES.has(conversationState) ? conversationState : 'running')
+        : conversationState
+
+  const lastSyncedSidebarSignalRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!conversationId || !effectiveSessionState) return
+    updateSessionState(conversationId, effectiveSessionState)
+    const serverKnownState = getSyncedSessionState(conversationId)
+    const needsSidebarSync =
+      serverKnownState === undefined
+        ? ACTIVE_SESSION_STATES.has(effectiveSessionState)
+        : serverKnownState !== effectiveSessionState
+    if (needsSidebarSync) {
+      const signalKey = `${conversationId}:${effectiveSessionState}`
+      if (lastSyncedSidebarSignalRef.current !== signalKey) {
+        lastSyncedSidebarSignalRef.current = signalKey
+        notifyConversationsUpdated()
+      }
+    } else {
+      lastSyncedSidebarSignalRef.current = null
+    }
+  }, [conversationId, effectiveSessionState])
 
   const {
     activePulse,
@@ -1222,7 +1260,11 @@ function ConversationPaneInner({
     fork: async (prompt) => {
       const fork = await forkConversation(client, conversationId)
       window.dispatchEvent(new Event('orin:conversations-updated'))
-      if (prompt) await sendConversationMessage(client, fork.conversationId, prompt, [], chatSelection, 'code')
+      if (prompt) {
+        const receipt = await sendConversationMessage(client, fork.conversationId, prompt, [], chatSelection, 'code')
+        updateSessionState(fork.conversationId, receipt.state || 'queued')
+        notifyConversationsUpdated()
+      }
       setCommandNotice(`Cópia criada: ${fork.title}${prompt ? ' (o pedido roda lá)' : ''}`)
     },
     askBtw: async (question) => {
@@ -2348,7 +2390,11 @@ function ConversationPaneInner({
     <PinnedSessionTabs
       client={client}
       current={conversation && conversationId ? {
-        id: conversationId, title: conversation.title, mode: conversationMode, projectId: activeConvProjectId,
+        id: conversationId,
+        title: conversation.title,
+        mode: conversationMode,
+        projectId: activeConvProjectId,
+        state: effectiveSessionState ?? undefined,
       } : null}
       fallback={null}
     />

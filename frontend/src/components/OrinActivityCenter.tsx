@@ -654,6 +654,7 @@ export function OrinActivityCenter({
   const locallyResolvedRef = useRef<Set<string>>(new Set())
   const activeBackgroundIdsRef = useRef<Set<string>>(new Set())
   const hasSeededInitialRef = useRef<boolean>(false)
+  const lastCatalogSignatureRef = useRef<string | null>(null)
   const lastApiClientRef = useRef<ApiClient>(apiClient)
   const latestCatalogRef = useRef<
     Array<{
@@ -666,10 +667,11 @@ export function OrinActivityCenter({
     }>
   >([])
 
-  const refreshActivityCenter = useCallback(async () => {
+  const refreshActivityCenter = useCallback(async (options?: { fromExternalRefreshEvent?: boolean }) => {
     if (lastApiClientRef.current !== apiClient) {
       lastApiClientRef.current = apiClient
       detailCacheRef.current.clear()
+      lastCatalogSignatureRef.current = null
     }
     abortControllerRef.current?.abort()
     const controller = new AbortController()
@@ -746,6 +748,26 @@ export function OrinActivityCenter({
     const currentActiveId = activeConversationIdRef.current
     const catalog = Array.from(catalogMap.values())
     latestCatalogRef.current = catalog
+
+    const catalogSignature = `${catalog.length}|${catalog
+      .filter((entry) => ACTIVE_SESSION_STATES.has(entry.state) || entry.state === 'waiting_user')
+      .map((entry) => `${entry.conversationId}:${entry.state}`)
+      .sort()
+      .join(',')}`
+    const prevCatalogSignature = lastCatalogSignatureRef.current
+    lastCatalogSignatureRef.current = catalogSignature
+    if (
+      prevCatalogSignature !== null &&
+      prevCatalogSignature !== catalogSignature &&
+      !options?.fromExternalRefreshEvent
+    ) {
+      suppressSelfRefreshEventRef.current = true
+      try {
+        window.dispatchEvent(new Event('orin:conversations-updated'))
+      } finally {
+        suppressSelfRefreshEventRef.current = false
+      }
+    }
 
     for (const cachedId of detailCacheRef.current.keys()) {
       if (!catalogMap.has(cachedId) && cachedId !== currentActiveId) {
@@ -1098,7 +1120,7 @@ export function OrinActivityCenter({
     const handleRefreshEvent = () => {
       if (suppressSelfRefreshEventRef.current) return
       clearScheduledRefresh()
-      void refreshActivityCenter()
+      void refreshActivityCenter({ fromExternalRefreshEvent: true })
     }
 
     window.addEventListener('orin:conversations-updated', handleRefreshEvent)

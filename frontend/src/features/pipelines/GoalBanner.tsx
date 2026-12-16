@@ -4,6 +4,7 @@ import { clearGoal, getGoal, resumeGoal, startGoal, type GoalStatus } from '../.
 import { nextAttemptText, stopReasonText } from './format'
 import { GOAL_MIN_TOKENS, goalErrorText, goalTokensText } from './pipelineCommands'
 import { setVisibleInterval } from '../../lib/visibleInterval'
+import { notifyConversationsUpdated } from '../sessions/sessionStore'
 import './pipelines.css'
 
 const POLL_MS = 10_000
@@ -84,6 +85,7 @@ export function GoalBanner({ client, conversationId, refreshKey }: { client: Api
       if (!alive.current) return
       if (result === undefined) await load()
       else setGoal(result)
+      notifyConversationsUpdated()
     } catch (caught: unknown) {
       if (alive.current) setError(goalErrorText(caught))
     } finally {

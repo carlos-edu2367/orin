@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useEffect, useId, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { resumeConversationTurn } from '../../api/conversations'
+import { notifyConversationsUpdated, updateSessionState } from '../sessions/sessionStore'
 import { humanizeToolName } from '../../lib/toolHumanizer'
 import type { ActivityGroup, ConversationActivityEvent } from './activityTypes'
 import { activityStateLabel, formatActivityCount, formatElapsed, isFriendQueuedInputEvent, isWaitingModelEvent, splitActionSummary, toolBatchOverview, toolCalls } from './activitySummary'
@@ -98,7 +99,11 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
       onResumeTurn ??
       ((cid: string, tid: string) => resumeConversationTurn(client ?? createBrowserApiClient(), cid, tid))
     runResume(conversationId, resumableTurnId)
-      .then(() => setResumeState('resumed'))
+      .then(() => {
+        setResumeState('resumed')
+        updateSessionState(conversationId, 'queued')
+        notifyConversationsUpdated()
+      })
       .catch(() => setResumeState('failed'))
   }
   const isSubagentGroup = Boolean(

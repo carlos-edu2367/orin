@@ -6,7 +6,7 @@ import { SessionContextMenu, PinIcon, handleSessionKeys, useSessionMenu } from '
 import { SessionRenameInput } from './SessionActionsHost'
 import {
   SESSION_DRAG_TYPE, displayTitle, isRenaming, pinSession, sessionPath, showSessionToast, startRename, unpinSession,
-  useSessionStore, type SessionRef,
+  useSessionStore, type SessionLiveInfo, type SessionRef,
 } from './sessionStore'
 
 export function readDraggedSession(event: DragEvent): SessionRef | null {
@@ -49,7 +49,7 @@ function ModeTag({ mode }: { mode?: SessionRef['mode'] }) {
 export type PinnedSessionTabsProps = {
   client: ApiClient
   /** The conversation open on this page, if any. */
-  current?: SessionRef | null
+  current?: SessionLiveInfo | null
   /** Shown when nothing is pinned (the chat page passes its title). */
   fallback?: ReactNode
 }
@@ -187,7 +187,11 @@ export function PinnedSessionTabs({ client, current = null, fallback = null }: P
               {renaming
                 ? <SessionRenameInput client={client} session={ref} className="session-tab__rename" />
                 : <span className="session-tab__title">{title}</span>}
-              <span className="session-tab__state" data-state={store.states[tab.id] ?? 'idle'} aria-hidden="true" />
+              <span
+                className="session-tab__state"
+                data-state={store.states[tab.id] ?? (current?.id === tab.id ? current.state : undefined) ?? 'idle'}
+                aria-hidden="true"
+              />
               <button
                 type="button"
                 className="session-tab__close"

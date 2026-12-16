@@ -26,6 +26,7 @@ import { pendingMessageId } from '../pendingMessageId'
 import { collectDurableSettledPermissions } from '../permissionState'
 import { QUESTION_ANSWERS_HEADER } from './useTurnProjection'
 import { hasPendingAttentionInUi, setActiveScreenPendingAttention } from '../../notifications/pendingAttention'
+import { notifyConversationsUpdated, updateSessionState } from '../../sessions/sessionStore'
 
 export type UseChatApprovalsOptions = {
   client: ApiClient
@@ -406,6 +407,8 @@ export function useChatApprovals({
         const nextUrl = targetProjectId
           ? `/projects/${encodeURIComponent(targetProjectId)}/chats/${encodeURIComponent(receipt.conversation_id)}`
           : `/chats/${encodeURIComponent(receipt.conversation_id)}`
+        updateSessionState(receipt.conversation_id, receipt.state || 'queued')
+        notifyConversationsUpdated()
         navigate(nextUrl)
       } catch (caught) {
         setError('Não foi possível iniciar a sessão no Orin Code. Tente novamente.')

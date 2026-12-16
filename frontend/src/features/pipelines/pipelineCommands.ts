@@ -5,6 +5,7 @@
 import type { ApiClient } from '../../api/client'
 import { ApiError } from '../../api/errors'
 import { clearGoal, getGoal, resumeGoal, startGoal, type GoalStatus } from '../../api/pipelines'
+import { notifyConversationsUpdated } from '../sessions/sessionStore'
 import { formatTokens, nextAttemptText, stopReasonText } from './format'
 
 /** The smallest ceiling the server accepts. There is no largest one: by default a goal has no ceiling at all. */
@@ -286,6 +287,7 @@ export function pipelineCommandHandlers(deps: PipelineCommandDeps): Record<strin
             ? composeGoalFirstMessage(deps.goalPromptPrefix, command.objective)
             : undefined
           const started = await startGoal(deps.client, conversationId, command.objective, command.maxTokens, firstMessage)
+          notifyConversationsUpdated()
           deps.notify(goalStartedText(started.maxTokens))
         } else if (command.kind === 'status') {
           const goal = await getGoal(deps.client, conversationId)
@@ -293,9 +295,11 @@ export function pipelineCommandHandlers(deps: PipelineCommandDeps): Record<strin
           deps.openInfo({ kind: 'text', title: 'Objetivo (/goal)', lines: goalSummaryLines(goal) })
         } else if (command.kind === 'clear') {
           await clearGoal(deps.client, conversationId, false)
+          notifyConversationsUpdated()
           deps.notify('Objetivo encerrado. O turno em andamento, se houver, termina normalmente.')
         } else {
           await resumeGoal(deps.client, conversationId, command.maxTokens)
+          notifyConversationsUpdated()
           deps.notify('Objetivo retomado.')
         }
       } catch (error) {
