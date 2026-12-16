@@ -27,14 +27,42 @@ const {
   LIVE_VOICE_ACCELERATOR,
   createPcKeyboardCaptureController,
 } = require('./pc_keyboard_capture.cjs')
+const {
+  argumentValueFrom,
+  buildReadySnapshot,
+  discoverRunningServer,
+  ensureStatusServices,
+  findBundledLauncherCommand,
+  isLoopbackOrinUrl,
+  isSplashFrameUrl,
+  normalizeOrigin,
+  probeOrinServer,
+  readJsonFile,
+  resolveStatusFilePath,
+  shouldLifecycleActOnStatus,
+  shouldProbeExistingServer,
+} = require('./startup_probe.cjs')
 
-const statusFile = argumentValue('--status-file')
+const splashHtmlPath = path.join(__dirname, 'splash.html')
+const initialStatusTarget = resolveStatusFilePath(argumentValue('--status-file'), {
+  appDir: __dirname,
+  isPackaged: Boolean(app && app.isPackaged),
+})
+let statusFile = initialStatusTarget.path
+let statusRunDir = initialStatusTarget.runDir
+let hasExplicitStatusFile = initialStatusTarget.explicit
+const processStartedAtMs = Date.now()
 const devtools = process.argv.includes('--devtools')
 // Started at sign-in: no window, only the tray icon. The launcher keeps running either way.
 const startHidden = process.argv.includes('--background')
 const iconPath = path.join(__dirname, 'assets', 'orin-logo.png')
 let mainWindow = null
 let appUrl = null
+let attachedToExistingServer = false
+let baselineStatusUpdatedAt = null
+let lastLoadAppFailedAt = 0
+let bootstrappedLauncher = false
+let lastStartupStatus = null
 const pcKeyboardCapture = createPcKeyboardCaptureController({
   globalShortcut,
   shortcuts: [
@@ -98,7 +126,8 @@ if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function')
   app.setAppUserModelId('dev.orin.desktop')
 }
 
-if (!app.requestSingleInstanceLock()) {
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+if (!hasSingleInstanceLock) {
   app.quit()
 }
 
@@ -108,9 +137,17 @@ try {
   // Ignore in test environments where commandLine may not be stubbed.
 }
 
-app.on('second-instance', () => showWindow())
+app.on('second-instance', (_event, commandLine) => {
+  showWindow()
+  void recoverFromSplashOnWake(commandLine).catch((err) => {
+    console.error('[orin-desktop] second-instance recovery failed:', err)
+  })
+})
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) {
+    return
+  }
   if (process.argv.includes('--focus-only')) {
     app.quit()
     return
@@ -215,7 +252,7 @@ app.on('will-quit', () => {
 function registerIpc() {
   ipcMain.handle('desktop:startup-status', async (event) => {
     if (!fromSplash(event)) return null
-    const status = await readStatus()
+    const status = await resolveStartupStatus()
     // A hidden start must not hide a failure: nobody would ever learn why Orin is not running.
     if (status && status.mode === 'error' && startHidden) showWindow()
     return status
@@ -229,16 +266,7 @@ function registerIpc() {
   })
   ipcMain.handle('desktop:load-app', async (event, url) => {
     if (!fromSplash(event)) return false
-    if (!isLocalOrinUrl(url)) return false
-    appUrl = url
-    try {
-      await mainWindow.loadURL(url)
-      startPostLoadServicesOnce()
-      return true
-    } catch (err) {
-      console.error('[orin-desktop] initial loadURL failed:', err)
-      return false
-    }
+    return loadAppUrl(url)
   })
   ipcMain.handle('desktop:open-logs', async (event) => {
     if (!fromSplash(event) && !fromApp(event)) return ''
@@ -696,21 +724,166 @@ function updateOverlayIcon() {
 
 async function readStatus() {
   if (!statusFile) return null
+  return readJsonFile(statusFile, fs)
+}
+
+async function readInstanceState() {
+  if (!statusRunDir) return null
+  return readJsonFile(path.join(statusRunDir, 'instance.json'), fs)
+}
+
+async function loadAppUrl(url) {
+  if (!isLoopbackOrinUrl(url)) return false
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  clearReloadTimer()
+  appUrl = url
   try {
-    return JSON.parse(await fs.readFile(statusFile, 'utf8'))
-  } catch {
-    return null
+    await mainWindow.loadURL(url)
+    lastLoadAppFailedAt = 0
+    retrying = false
+    startPostLoadServicesOnce()
+    return true
+  } catch (err) {
+    lastLoadAppFailedAt = Date.now()
+    console.error('[orin-desktop] initial loadURL failed:', err)
+    return false
   }
+}
+
+async function resolveStartupStatus(options = {}) {
+  const forceProbe = Boolean(options && options.forceProbe)
+  const rawStatus = await readStatus()
+  const nowMs = Date.now()
+  const loadFailedRecently = lastLoadAppFailedAt > 0 && (nowMs - lastLoadAppFailedAt) < 15_000
+
+  if (retrying && rawStatus && (rawStatus.mode === 'error' || rawStatus.mode === 'stopped' || rawStatus.mode === 'ready')) {
+    retrying = false
+  }
+
+  const probeNeeded = forceProbe || shouldProbeExistingServer({
+    status: rawStatus,
+    hasExplicitStatusFile,
+    bootstrappedLauncher,
+    loadFailedRecently,
+    nowMs,
+    processStartedAtMs,
+  })
+
+  if (probeNeeded) {
+    const instance = await readInstanceState()
+    const discoveredUrl = await discoverRunningServer({
+      status: rawStatus,
+      instance,
+      includeDefaultPort: !hasExplicitStatusFile || !rawStatus || rawStatus.mode !== 'ready' || loadFailedRecently,
+    })
+    if (discoveredUrl) {
+      const matchesExplicitReady = Boolean(
+        hasExplicitStatusFile &&
+        rawStatus &&
+        rawStatus.mode === 'ready' &&
+        normalizeOrigin(rawStatus.url) === normalizeOrigin(discoveredUrl),
+      )
+      attachedToExistingServer = !matchesExplicitReady
+      baselineStatusUpdatedAt = rawStatus && typeof rawStatus.updated_at === 'string'
+        ? rawStatus.updated_at
+        : null
+      const readySnapshot = buildReadySnapshot(discoveredUrl, {
+        baseStatus: rawStatus,
+        runDir: statusRunDir,
+        restartCommand: findBundledLauncherCommand({ status: rawStatus }) || [],
+        attachedExisting: attachedToExistingServer,
+      })
+      lastStartupStatus = readySnapshot
+      return readySnapshot
+    }
+
+    if (!hasExplicitStatusFile && !bootstrappedLauncher) {
+      const command = findBundledLauncherCommand({ status: rawStatus })
+      if (command) {
+        bootstrappedLauncher = true
+        try {
+          const [executable, ...baseArgs] = command
+          const child = spawn(executable, [...baseArgs, '--desktop', '--desktop-reuse'], {
+            cwd: path.dirname(executable),
+            detached: process.platform !== 'win32',
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+          child.unref()
+          const startingSnapshot = ensureStatusServices({
+            version: 1,
+            mode: 'starting',
+            message: 'Iniciando o Orin…',
+            updated_at: new Date().toISOString(),
+            url: null,
+            logs_dir: (rawStatus && rawStatus.logs_dir) || path.join(path.dirname(statusRunDir), 'logs'),
+            shutdown_file: (rawStatus && rawStatus.shutdown_file) || path.join(statusRunDir, 'stop.request'),
+            restart_command: command,
+          })
+          lastStartupStatus = startingSnapshot
+          return startingSnapshot
+        } catch {
+          bootstrappedLauncher = false
+        }
+      } else if (!rawStatus || rawStatus.mode === 'stopped') {
+        const missingSnapshot = ensureStatusServices({
+          version: 1,
+          mode: 'error',
+          message: 'Nenhum servidor Orin ativo foi encontrado. Inicie pelo atalho do Orin ou tente novamente.',
+          updated_at: new Date().toISOString(),
+          url: null,
+          logs_dir: (rawStatus && rawStatus.logs_dir) || path.join(path.dirname(statusRunDir), 'logs'),
+          shutdown_file: (rawStatus && rawStatus.shutdown_file) || path.join(statusRunDir, 'stop.request'),
+          restart_command: [],
+        })
+        lastStartupStatus = missingSnapshot
+        return missingSnapshot
+      }
+    }
+  }
+
+  if (rawStatus && rawStatus.mode === 'ready') {
+    attachedToExistingServer = false
+    baselineStatusUpdatedAt = typeof rawStatus.updated_at === 'string' ? rawStatus.updated_at : null
+  }
+  const normalized = ensureStatusServices(rawStatus)
+  if (normalized) lastStartupStatus = normalized
+  return normalized
+}
+
+async function recoverFromSplashOnWake(commandLine) {
+  if (closing || !mainWindow || mainWindow.isDestroyed()) return false
+  const nextStatusFile = argumentValueFrom(commandLine, '--status-file')
+  if (nextStatusFile) {
+    const target = resolveStatusFilePath(nextStatusFile, {
+      appDir: __dirname,
+      isPackaged: Boolean(app && app.isPackaged),
+    })
+    statusFile = target.path
+    statusRunDir = target.runDir
+    hasExplicitStatusFile = target.explicit
+  }
+  const currentUrl = typeof mainWindow.webContents.getURL === 'function'
+    ? mainWindow.webContents.getURL()
+    : ''
+  if (appUrl && !isSplashFrameUrl(currentUrl, splashHtmlPath)) {
+    return false
+  }
+  const status = await resolveStartupStatus({ forceProbe: true })
+  if (status && status.mode === 'ready' && status.url) {
+    return loadAppUrl(status.url)
+  }
+  return false
 }
 
 async function retryStartup() {
   if (retrying) return false
-  const status = await readStatus()
-  if (!status || !Array.isArray(status.restart_command) || status.restart_command.length === 0) return false
-  if (!status.restart_command.every((part) => typeof part === 'string' && part.length > 0)) return false
+  const status = (await readStatus()) || lastStartupStatus
+  const command = findBundledLauncherCommand({ status })
+  if (!command) return false
   retrying = true
   try {
-    const [executable, ...arguments] = status.restart_command
+    const [executable, ...arguments] = command
     const child = spawn(executable, [...arguments, '--desktop', '--desktop-reuse'], {
       cwd: path.dirname(executable),
       detached: process.platform !== 'win32',
@@ -722,7 +895,6 @@ async function retryStartup() {
   } catch {
     retrying = false
     return false
-
   }
 }
 
@@ -951,18 +1123,31 @@ function watchLauncherLifecycle() {
     try {
       const status = await readStatus()
       if (!status || closing) return
+      const action = shouldLifecycleActOnStatus(status, {
+        attachedToExistingServer,
+        baselineStatusUpdatedAt,
+        hasExplicitStatusFile,
+      })
+      if (action === 'ignore') {
+        if (status.mode !== 'error') showedErrorSplash = false
+        return
+      }
       if (status.mode === 'error') {
         if (!showedErrorSplash && mainWindow && !mainWindow.isDestroyed()) {
           showedErrorSplash = true
           appUrl = null
           showWindow()
-          await mainWindow.loadFile(path.join(__dirname, 'splash.html'))
+          await mainWindow.loadFile(splashHtmlPath)
         }
         return
       }
       if (status.mode !== 'stopped') {
         showedErrorSplash = false
         return
+      }
+      if (attachedToExistingServer && !hasExplicitStatusFile && appUrl) {
+        const stillAlive = await probeOrinServer(appUrl)
+        if (stillAlive) return
       }
       closing = true
       stopLauncherLifecycle()
@@ -980,10 +1165,12 @@ function watchLauncherLifecycle() {
 }
 
 async function requestShutdown() {
-  const status = await readStatus()
-  if (status && typeof status.shutdown_file === 'string') {
+  const status = (await readStatus()) || lastStartupStatus
+  const shutdownPath = (status && typeof status.shutdown_file === 'string' && status.shutdown_file)
+    || (statusRunDir ? path.join(statusRunDir, 'stop.request') : null)
+  if (shutdownPath) {
     try {
-      await fs.writeFile(status.shutdown_file, `${process.pid} ${new Date().toISOString()}\n`, 'utf8')
+      await fs.writeFile(shutdownPath, `${process.pid} ${new Date().toISOString()}\n`, 'utf8')
     } catch {
       // The launcher may already have exited. Its normal logs remain the source
       // of diagnostic detail; closing a window must never be blocked by it.
@@ -992,14 +1179,13 @@ async function requestShutdown() {
 }
 
 function fromSplash(event) {
-  return event.senderFrame.url === pathToFileURL(path.join(__dirname, 'splash.html')).href
+  return Boolean(event && event.senderFrame && isSplashFrameUrl(event.senderFrame.url, splashHtmlPath))
 }
 
 function fromApp(event) {
-  return isLocalOrinUrl(event.senderFrame.url)
+  return Boolean(event && event.senderFrame && isLocalOrinUrl(event.senderFrame.url))
 }
 
 function argumentValue(name) {
-  const index = process.argv.indexOf(name)
-  return index >= 0 ? process.argv[index + 1] : null
+  return argumentValueFrom(process.argv, name)
 }

@@ -24,6 +24,7 @@ function runMainScenario(fn) {
   )
 
   const origArgv = process.argv
+  const origEnvRunDir = process.env.ORIN_RUN_DIR
   const origLoad = Module._load
   const origFetch = globalThis.fetch
   const ipcHandlers = new Map()
@@ -41,10 +42,15 @@ function runMainScenario(fn) {
   let loadURLHook = async () => {}
   let showMessageBoxHook = async () => ({ response: 0, checkboxChecked: false })
   let startHiddenArg = false
+  let omitStatusFileArg = false
+  let customFetchImpl = null
 
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     fetchCalls += 1
     fetchUrls.push(String(url))
+    if (typeof customFetchImpl === 'function') {
+      return customFetchImpl(url, init)
+    }
     return { ok: false, json: async () => ({}) }
   }
 
@@ -214,6 +220,7 @@ function runMainScenario(fn) {
   }
 
   const ctx = {
+    tmpDir,
     statusFile,
     logsDir,
     ipcHandlers,
@@ -238,8 +245,15 @@ function runMainScenario(fn) {
     setLoadURLHook: (h) => { loadURLHook = h },
     setShowMessageBoxHook: (h) => { showMessageBoxHook = h },
     setStartHidden: (v) => { startHiddenArg = v },
+    setOmitStatusFileArg: (v) => { omitStatusFileArg = Boolean(v) },
+    setFetchImpl: (fnImpl) => { customFetchImpl = fnImpl },
     boot: async () => {
-      process.argv = ['electron', 'main.cjs', '--status-file', statusFile, ...(startHiddenArg ? ['--background'] : [])]
+      if (omitStatusFileArg) {
+        process.env.ORIN_RUN_DIR = tmpDir
+        process.argv = ['electron', 'main.cjs', ...(startHiddenArg ? ['--background'] : [])]
+      } else {
+        process.argv = ['electron', 'main.cjs', '--status-file', statusFile, ...(startHiddenArg ? ['--background'] : [])]
+      }
       delete require.cache[MAIN_CJS]
       Module._load = function (request) {
         if (request === 'electron') return fakeElectron
@@ -258,6 +272,8 @@ function runMainScenario(fn) {
     cleanup: () => {
       Module._load = origLoad
       process.argv = origArgv
+      if (origEnvRunDir === undefined) delete process.env.ORIN_RUN_DIR
+      else process.env.ORIN_RUN_DIR = origEnvRunDir
       globalThis.fetch = origFetch
       delete require.cache[MAIN_CJS]
       for (const win of createdWindows) {
@@ -623,4 +639,226 @@ test('B4: will-quit disables keyboard capture controller and calls globalShortcu
     mainWin.emit('blur')
     assert.equal(ctx.registeredShortcuts.size, 0)
   })
+})
+
+test('Reopen without --status-file discovers already-running Orin server and ignores residual stopped snapshot', async () => {
+  await runMainScenario(async (ctx) => {
+    const residualTimestamp = new Date(Date.now() - 60_000).toISOString()
+    fs.writeFileSync(
+      path.join(ctx.tmpDir, 'desktop-startup.json'),
+      JSON.stringify({
+        mode: 'stopped',
+        updated_at: residualTimestamp,
+        url: 'http://127.0.0.1:49200',
+        logs_dir: ctx.logsDir,
+      }),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(ctx.tmpDir, 'instance.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 49203,
+        url: 'http://127.0.0.1:49203',
+        version: '1.3.2',
+        profile: 'installed',
+        started_at: new Date().toISOString(),
+      }),
+      'utf8',
+    )
+    ctx.setOmitStatusFileArg(true)
+    ctx.setFetchImpl(async (url) => {
+      const target = String(url)
+      if (target === 'http://127.0.0.1:49203/healthz') {
+        return { ok: true, json: async () => ({ status: 'ok' }) }
+      }
+      if (target === 'http://127.0.0.1:49203/readyz') {
+        return { ok: true, json: async () => ({ status: 'ready' }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    await ctx.boot()
+    const startupStatus = ctx.ipcHandlers.get('desktop:startup-status')
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+
+    const status = await startupStatus({ senderFrame: { url: SPLASH_URL } })
+    assert.equal(status.mode, 'ready')
+    assert.equal(status.url, 'http://127.0.0.1:49203')
+    assert.equal(status.attached_existing, true)
+
+    assert.equal(await loadApp({ senderFrame: { url: SPLASH_URL } }, status.url), true)
+    assert.deepEqual(ctx.getWindow().loadURLCalls, ['http://127.0.0.1:49203'])
+
+    // Wait longer than lifecycleTimer (700 ms) — residual stopped snapshot must NOT close the window
+    await new Promise((r) => setTimeout(r, 900))
+    assert.equal(ctx.getQuitCount(), 0)
+    assert.equal(ctx.getWindow().isDestroyed(), false)
+  })
+})
+
+test('Reopen with stale port in desktop-startup.json recovers when loadApp fails and switches to live port from instance.json', async () => {
+  await runMainScenario(async (ctx) => {
+    fs.writeFileSync(
+      ctx.statusFile,
+      JSON.stringify({
+        mode: 'ready',
+        updated_at: new Date().toISOString(),
+        url: 'http://127.0.0.1:49200',
+        logs_dir: ctx.logsDir,
+      }),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(ctx.tmpDir, 'instance.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 49204,
+        url: 'http://127.0.0.1:49204',
+        version: '1.3.2',
+        profile: 'installed',
+        started_at: new Date().toISOString(),
+      }),
+      'utf8',
+    )
+    ctx.setLoadURLHook(async (url) => {
+      if (url.includes(':49200')) {
+        throw new Error('ERR_CONNECTION_REFUSED (-102)')
+      }
+    })
+    ctx.setFetchImpl(async (url) => {
+      const target = String(url)
+      if (target === 'http://127.0.0.1:49204/healthz') {
+        return { ok: true, json: async () => ({ status: 'ok' }) }
+      }
+      if (target === 'http://127.0.0.1:49204/readyz') {
+        return { ok: true, json: async () => ({ status: 'ready' }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    await ctx.boot()
+    const startupStatus = ctx.ipcHandlers.get('desktop:startup-status')
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+
+    // First attempt fails against stale port 49200
+    assert.equal(await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200'), false)
+
+    // Next splash poll probes candidates and discovers live port 49204
+    const recoveredStatus = await startupStatus({ senderFrame: { url: SPLASH_URL } })
+    assert.equal(recoveredStatus.mode, 'ready')
+    assert.equal(recoveredStatus.url, 'http://127.0.0.1:49204')
+
+    // Loading the newly discovered port succeeds even though appUrl previously pointed at 49200
+    assert.equal(await loadApp({ senderFrame: { url: SPLASH_URL } }, recoveredStatus.url), true)
+    assert.equal(ctx.getWindow().webContents.getURL(), 'http://127.0.0.1:49204')
+  })
+})
+
+test('second-instance wakes window and exits splash immediately when server is already healthy', async () => {
+  await runMainScenario(async (ctx) => {
+    fs.writeFileSync(
+      ctx.statusFile,
+      JSON.stringify({
+        mode: 'starting',
+        updated_at: new Date(Date.now() - 30_000).toISOString(),
+        url: 'http://127.0.0.1:49205',
+        logs_dir: ctx.logsDir,
+      }),
+      'utf8',
+    )
+    ctx.setFetchImpl(async (url) => {
+      const target = String(url)
+      if (target === 'http://127.0.0.1:49205/healthz') {
+        return { ok: true, json: async () => ({ status: 'ok' }) }
+      }
+      if (target === 'http://127.0.0.1:49205/readyz') {
+        return { ok: true, json: async () => ({ status: 'ready' }) }
+      }
+      return { ok: false, json: async () => ({}) }
+    })
+
+    await ctx.boot()
+    const win = ctx.getWindow()
+    assert.equal(win.webContents.getURL(), SPLASH_URL)
+
+    ctx.app.emit('second-instance', {}, ['Orin Desktop.exe'])
+    await new Promise((r) => setTimeout(r, 80))
+
+    assert.deepEqual(win.loadURLCalls, ['http://127.0.0.1:49205'])
+    assert.equal(win.webContents.getURL(), 'http://127.0.0.1:49205')
+  })
+})
+
+test('splash.js retries loadApp after a transient failure instead of freezing on Aguarde forever', async () => {
+  const vm = require('node:vm')
+  const splashCode = fs.readFileSync(path.resolve(__dirname, '..', 'electron', 'splash.js'), 'utf8')
+  const makeEl = () => ({
+    dataset: {},
+    hidden: false,
+    disabled: false,
+    textContent: '',
+    addEventListener: () => {},
+    setAttribute: () => {},
+  })
+  const elements = {
+    '.splash': makeEl(),
+    '#title': makeEl(),
+    '#wait-label': makeEl(),
+    '#failure': makeEl(),
+    '#details': makeEl(),
+    '#toggle-details': makeEl(),
+    '#export-diagnostics': makeEl(),
+    '#export-status': makeEl(),
+    '#db-warning': makeEl(),
+    '#retry': makeEl(),
+    '#open-logs': makeEl(),
+    '#close': makeEl(),
+  }
+
+  let statusCall = 0
+  const loadAttempts = []
+  const timers = []
+
+  const sandbox = {
+    document: {
+      querySelector: (selector) => elements[selector] || makeEl(),
+    },
+    window: {
+      orinDesktop: {
+        startupStatus: async () => {
+          statusCall += 1
+          if (statusCall === 1) {
+            return { mode: 'ready', url: 'http://127.0.0.1:49200', attached_existing: true }
+          }
+          return { mode: 'ready', url: 'http://127.0.0.1:49201', attached_existing: true }
+        },
+        loadApp: async (url) => {
+          loadAttempts.push(url)
+          return loadAttempts.length >= 2
+        },
+        retry: async () => true,
+        openLogs: () => {},
+        exportDiagnostics: async () => ({ ok: true }),
+        close: () => {},
+      },
+    },
+    setTimeout: (fn, ms) => {
+      const id = setTimeout(fn, Math.min(ms, 25))
+      timers.push(id)
+      return id
+    },
+    clearTimeout,
+  }
+
+  try {
+    vm.runInNewContext(splashCode, sandbox)
+    const deadline = Date.now() + 1500
+    while (Date.now() < deadline && loadAttempts.length < 2) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.deepEqual(loadAttempts, ['http://127.0.0.1:49200', 'http://127.0.0.1:49201'])
+  } finally {
+    for (const id of timers) clearTimeout(id)
+  }
 })

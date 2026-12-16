@@ -257,3 +257,135 @@ def test_desktop_status_survives_a_locked_snapshot_on_windows(tmp_path: Path, mo
     monkeypatch.setattr(Path, "replace", locked_replace)
     writer.service("migrations", "starting", "backup 90%")
     assert writer.snapshot.services["migrations"].detail == "backup 90%"
+
+
+def test_write_ready_snapshot_overwrites_stale_stopped_status(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    writer = DesktopStatusWriter(paths, restart_command=(sys.executable, "-m", "agentos.launcher"))
+    writer.stopped("Orin foi encerrado.")
+    assert json.loads(writer.path.read_text(encoding="utf-8"))["mode"] == "stopped"
+
+    snapshot_path = DesktopStatusWriter.write_ready_snapshot(
+        paths,
+        url="http://127.0.0.1:49202",
+        restart_command=(sys.executable, "-m", "agentos.launcher"),
+    )
+    payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert payload["mode"] == "ready"
+    assert payload["url"] == "http://127.0.0.1:49202"
+    assert tuple(payload["services"]) == SERVICE_ORDER
+    assert all(service["state"] == "ready" for service in payload["services"].values())
+
+
+def test_open_or_focus_desktop_reopens_without_focus_only_and_refreshes_ready_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentos.launcher import desktop as desktop_module
+
+    paths = _paths(tmp_path)
+    profile = RuntimeProfile("development", tmp_path, "1.3.2", tmp_path)
+    launched: list[dict[str, object]] = []
+
+    def fake_launch_desktop(p, prof, status, *, devtools=False, focus_only=False, background=False, capture_logs=True):
+        launched.append(
+            {
+                "status_path": status.path,
+                "devtools": devtools,
+                "focus_only": focus_only,
+                "background": background,
+                "capture_logs": capture_logs,
+            }
+        )
+        return desktop_module.DesktopProcess(object(), p.logs / "desktop.log")  # type: ignore[arg-type]
+
+    monkeypatch.setattr(desktop_module, "launch_desktop", fake_launch_desktop)
+
+    # Even if desktop-startup.json does not exist yet (e.g. backend started via CLI),
+    # reopening in desktop mode writes a fresh ready snapshot and launches Electron without --focus-only.
+    assert desktop_module.open_or_focus_desktop(paths, profile, url="http://127.0.0.1:49207", devtools=True) is True
+    assert len(launched) == 1
+    assert launched[0]["focus_only"] is False
+    assert launched[0]["capture_logs"] is False
+    assert launched[0]["devtools"] is True
+    payload = json.loads((paths.run / DesktopStatusWriter.filename).read_text(encoding="utf-8"))
+    assert payload["mode"] == "ready"
+    assert payload["url"] == "http://127.0.0.1:49207"
+
+
+def test_command_start_desktop_reattaches_when_backend_already_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentos.launcher import cli as cli_module
+    from agentos.launcher.state import InstanceLock, InstanceState, write_state
+
+    paths = _paths(tmp_path)
+    profile = RuntimeProfile("development", tmp_path, "1.3.2", tmp_path)
+    held_lock = InstanceLock(paths.instance_lock)
+    assert held_lock.acquire() is True
+    try:
+        state = InstanceState.create(port=49209, url="http://127.0.0.1:49209", version="1.3.2", profile="development")
+        write_state(paths, state)
+        calls: list[dict[str, object]] = []
+
+        def fake_open_or_focus(p, prof, *, url=None, devtools=False):
+            calls.append({"url": url, "devtools": devtools})
+            return True
+
+        monkeypatch.setattr(cli_module, "open_or_focus_desktop", fake_open_or_focus)
+        stream = io.StringIO()
+        args = build_parser().parse_args(["--desktop"])
+
+        rc = cli_module.command_start(args, paths, profile, Console(stream, colour=False))
+
+        assert rc == 0
+        assert calls == [{"url": "http://127.0.0.1:49209", "devtools": False}]
+    finally:
+        held_lock.release()
+
+
+def test_command_start_waits_for_active_shutdown_before_starting_fresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import time
+
+    from agentos.launcher import cli as cli_module
+    from agentos.launcher.state import InstanceLock, InstanceState, clear_state, request_stop, write_state
+
+    paths = _paths(tmp_path)
+    profile = RuntimeProfile("development", tmp_path, "1.3.2", tmp_path)
+    held_lock = InstanceLock(paths.instance_lock)
+    assert held_lock.acquire() is True
+    state = InstanceState.create(port=49210, url="http://127.0.0.1:49210", version="1.3.2", profile="development")
+    write_state(paths, state)
+    request_stop(paths)
+
+    def release_after_delay() -> None:
+        time.sleep(0.25)
+        clear_state(paths)
+        held_lock.release()
+
+    releaser = threading.Thread(target=release_after_delay, daemon=True)
+    releaser.start()
+
+    started: list[bool] = []
+
+    def fake_start(self, lock):
+        started.append(lock.held)
+        return 0
+
+    monkeypatch.setattr(cli_module.Supervisor, "start", fake_start)
+    monkeypatch.setattr(cli_module, "configure_logging", lambda *_a, **_k: supervisor_module.logging.getLogger("test"))
+
+    stream = io.StringIO()
+    args = build_parser().parse_args(["--desktop"])
+    try:
+        rc = cli_module.command_start(args, paths, profile, Console(stream, colour=False))
+        assert rc == 0
+        assert started == [True]
+    finally:
+        releaser.join(timeout=5)
+        held_lock.release()

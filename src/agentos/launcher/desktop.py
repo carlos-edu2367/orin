@@ -41,6 +41,7 @@ def launch_desktop(
     devtools: bool = False,
     focus_only: bool = False,
     background: bool = False,
+    capture_logs: bool = True,
 ) -> DesktopProcess:
     """Start Electron with a status file it can read, never through a shell."""
     command = list(_electron_command(profile))
@@ -54,7 +55,7 @@ def launch_desktop(
 
     log_path = paths.logs / "desktop.log"
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    if focus_only:
+    if focus_only or not capture_logs:
         process = subprocess.Popen(  # noqa: S603 - paths come from this installation, never a renderer or CLI string
             command,
             cwd=str(_desktop_working_directory(profile)),
@@ -127,6 +128,43 @@ def focus_desktop(paths: OrinPaths, profile: RuntimeProfile) -> bool:
     return True
 
 
+def open_or_focus_desktop(
+    paths: OrinPaths,
+    profile: RuntimeProfile,
+    *,
+    url: str | None = None,
+    devtools: bool = False,
+) -> bool:
+    """Restore an existing Electron window or open a new one attached to the running server.
+
+    Unlike ``--focus-only`` (which silently exits if Electron was previously
+    closed while the backend kept running), launching Electron without
+    ``--focus-only`` focuses the existing window via ``second-instance`` when
+    Electron is alive, or opens a fresh window immediately when it is not.
+    """
+    status_path = paths.run / DesktopStatusWriter.filename
+    if url:
+        status_path = DesktopStatusWriter.write_ready_snapshot(
+            paths,
+            url=url,
+            restart_command=profile.launcher_command(),
+        )
+    elif not status_path.is_file():
+        return False
+    try:
+        launch_desktop(
+            paths,
+            profile,
+            _StatusPath(status_path),
+            devtools=devtools,
+            focus_only=False,
+            capture_logs=False,
+        )
+    except DesktopUnavailable:
+        return False
+    return True
+
+
 class _StatusPath:
     """Only the path is needed when requesting focus from a second CLI call."""
 
@@ -185,4 +223,4 @@ def _electron_command(profile: RuntimeProfile) -> tuple[str, ...]:
     )
 
 
-__all__ = ["DesktopProcess", "DesktopUnavailable", "focus_desktop", "launch_desktop"]
+__all__ = ["DesktopProcess", "DesktopUnavailable", "focus_desktop", "launch_desktop", "open_or_focus_desktop"]

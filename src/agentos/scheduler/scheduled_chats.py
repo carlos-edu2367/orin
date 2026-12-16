@@ -126,6 +126,7 @@ class ScheduledChatInput:
     # "Rodar com autonomia total" (fase 2): the person's explicit opt-in, kept in ``schedules.policies``. Only a schedule
     # the person made (source "user") may carry it; CronCreate, wakeup, monitor and subagent schedules never do.
     full_autonomy: bool = False
+    permission_mode: str | None = None
     # Server-only (fase 2, avisos de subagente): what the turn that woke this conversation had, written by the session's
     # own wakers and never by the API or a tool. Only a ``source="subagent"`` schedule may carry it (see wake_origin.py).
     wake_origin: Mapping[str, object] | None = None
@@ -152,6 +153,8 @@ class ScheduledChatUpdate:
     auto_pause_on_goal_complete: bool | None = None
     goal_link_consent: bool = False
     full_autonomy: bool | None = None
+    permission_mode: str | None = None
+    permission_mode_set: bool = False
 
 
 def _utc(value: datetime) -> datetime:
@@ -316,6 +319,17 @@ class ScheduledChatService:
         if provider is None:
             raise ValueError("provider is not enabled")
 
+    @staticmethod
+    def _validate_permission_mode(value: str | None) -> str | None:
+        if value is None:
+            return None
+        from agentos.code_mode.models import INTERNAL_PERMISSION_MODES, known_permission_mode
+
+        clean = known_permission_mode(value)
+        if clean not in INTERNAL_PERMISSION_MODES:
+            raise ValueError(f"invalid permission_mode: {value}")
+        return clean
+
     def create(self, user_id: str, request: ScheduledChatInput, *, idempotency_key: str) -> dict[str, object]:
         message = (
             "\n".join(" ".join(line.split()) for line in request.message.splitlines() if line.strip())
@@ -327,8 +341,15 @@ class ScheduledChatService:
         if not request.provider.strip() or not request.model_id.strip():
             raise ValueError("provider and model_id are required")
         self._validate_misfire_grace_seconds(request.misfire_grace_seconds)
+        resolved_permission_mode = self._validate_permission_mode(request.permission_mode)
         if request.full_autonomy and request.source != "user":
             raise ValueError("full autonomy can only be set on a schedule the person created")
+        if resolved_permission_mode is not None and request.source != "user":
+            raise ValueError("permission_mode can only be set on a schedule the person created")
+        effective_full_autonomy = bool(
+            request.full_autonomy
+            or (request.source == "user" and resolved_permission_mode == "full_autonomy")
+        )
         wake_origin = None
         if request.wake_origin is not None:
             from agentos.permissions.wake_origin import clean_wake_origin
@@ -388,7 +409,8 @@ class ScheduledChatService:
                 policies={
                     "misfire": misfire_policy,
                     "overlap": {"kind": "SERIALIZE", "max_active": 1},
-                    **({"full_autonomy": True} if request.full_autonomy else {}),
+                    **({"full_autonomy": True} if effective_full_autonomy else {}),
+                    **({"permission_mode": resolved_permission_mode} if resolved_permission_mode is not None else {}),
                     **({"wake_origin": wake_origin} if wake_origin is not None else {}),
                 },
                 state="ACTIVE", version=1, next_fire_at=next_fire, starts_at=now,
@@ -412,6 +434,8 @@ class ScheduledChatService:
             "misfire_grace_seconds": misfire_policy.get("grace_seconds"),
             "goal_run_id": clean_goal_run_id,
             "auto_pause_on_goal_complete": bool(request.auto_pause_on_goal_complete),
+            "full_autonomy": effective_full_autonomy,
+            "permission_mode": resolved_permission_mode or ("full_autonomy" if effective_full_autonomy else None),
             "last_occurrence_state": None,
             "last_reason_code": None,
         }
@@ -752,6 +776,14 @@ class ScheduledChatService:
             model_id = str(row["model_id"])
             sid = str(row["schedule_id"])
             last_occ_state, last_reason = latest_occurrence.get(sid, (None, None))
+            policies_dict = dict(row["policies"] or {})
+            effective_full_autonomy = source == "user" and policies_dict.get("full_autonomy") is True
+            raw_policy_mode = policies_dict.get("permission_mode")
+            policy_permission_mode = (
+                str(raw_policy_mode)
+                if isinstance(raw_policy_mode, str) and raw_policy_mode.strip()
+                else ("full_autonomy" if effective_full_autonomy else None)
+            )
             items.append({
                 **self._public(row),
                 "project_id": row["project_id"],
@@ -783,7 +815,8 @@ class ScheduledChatService:
                 "auto_pause_on_goal_complete": bool(
                     row["auto_pause_on_goal_complete"] if row.get("auto_pause_on_goal_complete") is not None else True
                 ),
-                "full_autonomy": source == "user" and dict(row["policies"] or {}).get("full_autonomy") is True,
+                "full_autonomy": effective_full_autonomy,
+                "permission_mode": policy_permission_mode,
                 "created_at": _iso_utc(row["created_at"]),
                 "updated_at": _iso_utc(row["updated_at"]),
             })
@@ -953,10 +986,29 @@ class ScheduledChatService:
             misfire_changed = patch.misfire_grace_seconds is not None or patch.misfire_grace_seconds_set
             current_policies = dict(row["policies"] or {})
             full_autonomy_changed = patch.full_autonomy is not None
+            permission_mode_changed = patch.permission_mode_set or patch.permission_mode is not None
+            resolved_permission_mode = (
+                self._validate_permission_mode(patch.permission_mode)
+                if permission_mode_changed
+                else None
+            )
             if full_autonomy_changed:
                 if patch.full_autonomy and source != "user":
                     raise ValueError("full autonomy can only be set on a schedule the person created")
                 current_policies = {**current_policies, "full_autonomy": bool(patch.full_autonomy)}
+            if permission_mode_changed:
+                if resolved_permission_mode is not None and source in TOOL_SCHEDULE_SOURCES:
+                    raise ValueError("permission_mode cannot be set on an internal tool wake schedule")
+                current_policies = {**current_policies}
+                if resolved_permission_mode is None:
+                    current_policies.pop("permission_mode", None)
+                else:
+                    current_policies["permission_mode"] = resolved_permission_mode
+                    if source == "user" and not full_autonomy_changed:
+                        if resolved_permission_mode == "full_autonomy":
+                            current_policies["full_autonomy"] = True
+                        else:
+                            current_policies.pop("full_autonomy", None)
             if recurrence_changed or misfire_changed:
                 explicit_grace = patch.misfire_grace_seconds if misfire_changed else None
                 anchor_dt = next_fire or (_stored_utc(row["next_fire_at"]) if row["next_fire_at"] else now)
@@ -968,6 +1020,8 @@ class ScheduledChatService:
                 new_policies = current_policies
             if full_autonomy_changed and not patch.full_autonomy:
                 new_policies.pop("full_autonomy", None)
+                if not permission_mode_changed and new_policies.get("permission_mode") == "full_autonomy":
+                    new_policies.pop("permission_mode", None)
             # The wake origin describes the text the session wrote; any edit drops it, so an edited wake runs restricted.
             new_policies.pop("wake_origin", None)
 

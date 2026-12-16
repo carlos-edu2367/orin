@@ -2856,9 +2856,10 @@ class ChatWorker:
         """Attach schedule/pulse initiator security policy, taint defense-in-depth, and goal marker."""
         from agentos.permissions.wake_origin import WAKE_TURN_KEYS
 
-        # Only this hydration may say a turn carries a wake origin (permissions/wake_origin.py).
-        if any(key in turn for key in WAKE_TURN_KEYS):
-            turn = {key: value for key, value in turn.items() if key not in WAKE_TURN_KEYS}
+        # Only this hydration may say a turn carries a wake origin or schedule autonomy flags.
+        _strip_keys = (*WAKE_TURN_KEYS, "schedule_full_autonomy", "schedule_session_full_autonomy")
+        if any(key in turn for key in _strip_keys):
+            turn = {key: value for key, value in turn.items() if key not in _strip_keys}
         schedule_id = turn.get("scheduled_by_schedule_id")
         raw_initiator = str(turn.get("initiator_kind") or "").strip().lower()
         effective_initiator = raw_initiator or ("schedule" if schedule_id else "person")
@@ -2901,8 +2902,11 @@ class ChatWorker:
         schedule_source = "user"
         is_goal_turn = False
         schedule_full_autonomy = False
+        schedule_session_full_autonomy = False
+        explicit_sched_mode: str | None = None
         wake_origin: dict[str, object] | None = None
         current_mode: str | None = None
+        conv_orin_pc_linked = False
         try:
             with self.store._engine.connect() as connection:
                 schedule_row = connection.execute(
@@ -2912,6 +2916,7 @@ class ChatWorker:
                     )
                 ).first()
                 rule = schedule_row[0] if schedule_row is not None else None
+                policies = schedule_row[1] if schedule_row is not None and isinstance(schedule_row[1], dict) else {}
                 if isinstance(rule, dict):
                     schedule_source = str(rule.get("source") or "user")
                 # "Rodar com autonomia total": only a schedule the person made (source "user") with the policy flag; one
@@ -2921,20 +2926,46 @@ class ChatWorker:
                     and schedule_grants_full_autonomy(rule, schedule_row[1])
                     and not tainted
                 )
+                raw_sched_mode = (
+                    (rule.get("permission_mode") if isinstance(rule, dict) else None)
+                    or policies.get("permission_mode")
+                )
+                if isinstance(raw_sched_mode, str) and raw_sched_mode.strip():
+                    from agentos.code_mode.models import INTERNAL_PERMISSION_MODES, known_permission_mode
+
+                    candidate_mode = known_permission_mode(raw_sched_mode)
+                    if candidate_mode in INTERNAL_PERMISSION_MODES:
+                        explicit_sched_mode = candidate_mode
                 if schedule_row is not None and schedule_source == "subagent" and isinstance(schedule_row[1], dict):
                     from agentos.permissions.wake_origin import clean_wake_origin
 
                     wake_origin = clean_wake_origin(schedule_row[1].get("wake_origin"))
-                    if wake_origin is not None and turn.get("conversation_id"):
-                        from agentos.persistence.postgres.schema import conversations
+                if turn.get("conversation_id"):
+                    from agentos.persistence.postgres.schema import conversations
 
-                        # The mode the conversation has now: the person may have lowered it after the subagent started.
-                        current_mode = connection.execute(
-                            select(conversations.c.permission_mode).where(
-                                conversations.c.conversation_id == str(turn["conversation_id"]),
-                                conversations.c.user_id == turn["user_id"],
-                            )
-                        ).scalar_one_or_none()
+                    # The mode the conversation has now: the person may have lowered it (wake B3) or set it to full_autonomy.
+                    conv_row = connection.execute(
+                        select(conversations.c.permission_mode, conversations.c.orin_pc_linked).where(
+                            conversations.c.conversation_id == str(turn["conversation_id"]),
+                            conversations.c.user_id == turn["user_id"],
+                        )
+                    ).first()
+                    if conv_row is not None:
+                        current_mode = conv_row[0]
+                        conv_orin_pc_linked = bool(conv_row[1])
+                # A schedule bound to a conversation the person placed in full_autonomy runs in full_autonomy mode for
+                # ordinary tools (writes, shell, non-destructive MCPs), while keeping person_authority=False unless the
+                # schedule itself carries the person's explicit schedule_full_autonomy opt-in. Subagent wakes keep their
+                # dedicated wake_origin rules.
+                schedule_session_full_autonomy = (
+                    schedule_row is not None
+                    and schedule_source != "subagent"
+                    and wake_origin is None
+                    and not tainted
+                    and not conv_orin_pc_linked
+                    and explicit_sched_mode is None
+                    and current_mode == CodePermissionMode.FULL_AUTONOMY.value
+                )
                 turn_id = str(turn.get("turn_id") or "")
                 if turn_id:
                     goal_row = connection.execute(
@@ -2958,8 +2989,13 @@ class ChatWorker:
             "scheduled_source": schedule_source,
             "is_goal_turn": is_goal_turn,
             "schedule_full_autonomy": schedule_full_autonomy,
+            "schedule_session_full_autonomy": schedule_session_full_autonomy,
         }
         if schedule_full_autonomy:
+            hydrated["permission_mode"] = CodePermissionMode.FULL_AUTONOMY.value
+        elif explicit_sched_mode is not None:
+            hydrated["permission_mode"] = explicit_sched_mode
+        elif schedule_session_full_autonomy:
             hydrated["permission_mode"] = CodePermissionMode.FULL_AUTONOMY.value
         if wake_origin is not None:
             hydrated.update(self._wake_origin_fields(wake_origin, current_mode))
@@ -3038,6 +3074,7 @@ class ChatWorker:
                         or (CodePermissionMode.FULL_AUTONOMY.value if turn.get("schedule_full_autonomy") else None)
                         or (sched_rule.get("permission_mode") if isinstance(sched_rule, dict) else None)
                         or (sched_policies.get("permission_mode") if isinstance(sched_policies, dict) else None)
+                        or (CodePermissionMode.FULL_AUTONOMY.value if turn.get("schedule_session_full_autonomy") else None)
                     )
                     raw_perm = explicit_mode or CodePermissionMode.ASK_PERMISSIONS.value
                 elif is_non_person:
