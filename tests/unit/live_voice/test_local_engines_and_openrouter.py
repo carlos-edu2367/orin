@@ -132,8 +132,11 @@ def test_install_creates_isolated_env_adds_cuda_torch_index_and_verifies_engine(
         status = runtime.status("chatterbox")
         assert status["state"] == "installed", status
         assert status["device"] == "cpu"
-        install = next(argv for argv in calls if argv[1:3] == ["pip", "install"])
-        assert "chatterbox-tts==0.1.7" in install
+        pip_calls = [argv for argv in calls if argv[1:3] == ["pip", "install"]]
+        torch_install = pip_calls[0]
+        assert "torch" in torch_install
+        assert torch_install[torch_install.index("--index-url") + 1] == PYTORCH_CUDA_INDEX
+        install = next(argv for argv in pip_calls if "chatterbox-tts==0.1.7" in argv)
         assert install[install.index("--extra-index-url") + 1] == PYTORCH_CUDA_INDEX
         # Kokoro brings its model files with it and never touches the torch index.
         runtime.start_install("kokoro")

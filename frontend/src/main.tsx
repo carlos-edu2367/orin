@@ -15,6 +15,8 @@ import './styles/workspaceShellLayout.css'
 import './styles/conversationPane.css'
 import './styles/orinPc.css'
 import './styles/live.css'
+import './styles/voice-config-panel.css'
+import './styles/composer-dictation.css'
 import './styles/sessions.css'
 import './styles/serverAuth.css'
 

@@ -317,8 +317,8 @@ export function Home({ client, bootstrap }: HomeProps) {
    * conversation and its goal in one action (same model, mode, effort and folder), and the other `/goal` forms
    * (status, clear, resume) answer that they need an open conversation. Nothing else is interpreted here.
    */
-  async function submit() {
-    const text = message.trim()
+  async function submit(override?: string) {
+    const text = (override ?? message).trim()
     const readyUploads = readyUploadIds()
     if ((!text && readyUploads.length === 0) || !modelId || submitting || !sessionReady) return
     const slash = parseSlash(text)
@@ -593,9 +593,12 @@ export function Home({ client, bootstrap }: HomeProps) {
           transition={{ duration: 0.5, delay: 0.14 }}
         >
           <Composer
+            client={apiClient}
             value={message}
             onChange={setMessage}
             onSubmit={() => void submit()}
+            onSend={(nextText) => void submit(nextText)}
+            onOpenVoiceSettings={() => navigate('/settings/voice')}
             disabled={submitting}
             canSend={Boolean(modelId) && sessionReady && attachmentsReady}
             autoFocus

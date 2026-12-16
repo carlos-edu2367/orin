@@ -454,7 +454,7 @@ export function PulseVoiceHub({
         id="section-voice"
         className={`unified-hub__section${highlightedAnchor === 'voice' ? ' is-highlighted' : ''}`}
       >
-        <VoiceSettingsSection />
+        <VoiceSettingsSection client={apiClient} />
       </section>
 
       <section

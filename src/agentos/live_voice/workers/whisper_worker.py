@@ -36,7 +36,8 @@ def _model(model_id: str) -> tuple[Any, str]:
     import ctranslate2
     from faster_whisper import WhisperModel
 
-    has_cuda = ctranslate2.get_cuda_device_count() > 0
+    force_cpu = str(os.environ.get("ORIN_VOICE_FORCE_CPU") or "").strip().lower() in {"1", "true", "yes"}
+    has_cuda = False if force_cpu else ctranslate2.get_cuda_device_count() > 0
     # No model named: the best one this machine runs in real time.
     name = MODEL_ALIASES.get(model_id, model_id) or ("large-v3-turbo" if has_cuda else "small")
     cached = _models.get(name)

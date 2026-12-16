@@ -189,6 +189,7 @@ SCOPED = {
     ("POST", "/v1/integrations/discord/test"), ("DELETE", "/v1/integrations/discord"),
     ("GET", "/v1/live-voice/capabilities"),
     ("POST", "/v1/live-voice/wake-check"),
+    ("POST", "/v1/live-voice/transcribe"),
     ("GET", "/v1/files/download"),
     ("PUT", "/v1/scene/characters/names"), ("PUT", "/v1/scene/characters/bindings"),
     # Skill preferences keyed by (caller, agent_id): an agent id names a role,
@@ -238,7 +239,9 @@ INSTANCE = {
     ("GET", "/v1/mobile/compatibility"),
     ("GET", "/v1/live-voice/hardware"), ("GET", "/v1/live-voice/hardware-status"),
     # Local voice engines (and Chatterbox reference clips) are installed once per machine.
+    ("GET", "/v1/live-voice/engines/default-stack/install"), ("POST", "/v1/live-voice/engines/default-stack/install"),
     ("GET", "/v1/live-voice/engines/{engine}/install"), ("POST", "/v1/live-voice/engines/{engine}/install"),
+    ("DELETE", "/v1/live-voice/engines/{engine}"),
     ("POST", "/v1/live-voice/engines/chatterbox/voices"), ("DELETE", "/v1/live-voice/engines/chatterbox/voices/{clip_id}"),
     ("DELETE", "/v1/installation/versions/{version}"), ("POST", "/v1/installation/rollback"),
     ("GET", "/v1/installation/db/status"), ("POST", "/v1/installation/db/compact"),

@@ -18,8 +18,11 @@ import { LevelMeter } from './live/LevelMeter'
 import {
   loadLiveVoicePrefs,
   onLiveVoicePrefsChange,
+  saveLiveVoicePrefs,
+  sortVoicesForPortuguese,
   STT_LABELS,
   TTS_LABELS,
+  ttsSelection,
   voiceLabel,
   type LiveVoicePrefs,
 } from './live/liveVoicePrefs'
@@ -115,6 +118,27 @@ export function buildVoiceInstructions(
     return `You are ${cleanName}. Speak naturally in ${cleanLang}, with a warm, concise, conversational tone.`
   }
   return `You are ${cleanName}. Match the language the user speaks naturally, with a warm, concise, conversational tone.`
+}
+
+const LIVE_VOICE_STYLE_KEYS = {
+  warm: 'pulse.liveVoice.styles.warm',
+  calm: 'pulse.liveVoice.styles.calm',
+  cheerful: 'pulse.liveVoice.styles.cheerful',
+  excited: 'pulse.liveVoice.styles.excited',
+  serious: 'pulse.liveVoice.styles.serious',
+  documentary: 'pulse.liveVoice.styles.documentary',
+  tender: 'pulse.liveVoice.styles.tender',
+  wry: 'pulse.liveVoice.styles.wry',
+  whispering: 'pulse.liveVoice.styles.whispering',
+  dramatic: 'pulse.liveVoice.styles.dramatic',
+  sad: 'pulse.liveVoice.styles.sad',
+  frightened: 'pulse.liveVoice.styles.frightened',
+} as const
+
+function styleLabel(styleId: string, locale: UiLocale): string {
+  const key = LIVE_VOICE_STYLE_KEYS[styleId as keyof typeof LIVE_VOICE_STYLE_KEYS]
+  if (key) return translate(locale, key)
+  return styleId ? styleId.charAt(0).toUpperCase() + styleId.slice(1).replace(/_/g, ' ') : ''
 }
 
 export function stateLabel(
@@ -689,6 +713,60 @@ export function LiveVoiceStage({
     voice.ttsEngine === 'system' || !voice.ttsVoice
       ? TTS_LABELS[voice.ttsEngine]
       : `${TTS_LABELS[voice.ttsEngine]} · ${voiceLabel(voice.ttsEngine, voice.ttsVoice).split(' · ')[0]}`
+
+  const activeTtsStatus =
+    capabilities && voice.ttsEngine !== 'system' ? capabilities.tts[voice.ttsEngine] : null
+  const activeTtsSelection =
+    capabilities && voice.ttsEngine !== 'system'
+      ? ttsSelection(prefs, capabilities, voice.ttsEngine)
+      : null
+  const availableVoices = useMemo(() => {
+    if (!activeTtsStatus || voice.ttsEngine === 'system') return []
+    const raw = activeTtsSelection?.model?.voices.length
+      ? activeTtsSelection.model.voices
+      : activeTtsStatus.voices
+    return sortVoicesForPortuguese(raw)
+  }, [activeTtsSelection, activeTtsStatus, voice.ttsEngine])
+  const availableStyles = useMemo(() => {
+    if (!activeTtsStatus || voice.ttsEngine === 'system') return []
+    return Array.isArray(activeTtsStatus.styles) ? activeTtsStatus.styles : []
+  }, [activeTtsStatus, voice.ttsEngine])
+  const effectiveStyleValue =
+    prefs.ttsStyle && availableStyles.includes(prefs.ttsStyle) ? prefs.ttsStyle : ''
+  const showQuickVoiceSelect = voice.ttsEngine !== 'system' && availableVoices.length > 1
+  const showQuickStyleSelect = voice.ttsEngine !== 'system' && availableStyles.length > 0
+
+  const handleQuickVoiceChange = useCallback(
+    (nextVoice: string) => {
+      if (voice.ttsEngine === 'system') return
+      const modelKey = `${voice.ttsEngine}:${voice.ttsModelId}`
+      const next: LiveVoicePrefs = {
+        ...prefs,
+        ttsVoices: {
+          ...prefs.ttsVoices,
+          [modelKey]: nextVoice,
+        },
+      }
+      setPrefs(next)
+      saveLiveVoicePrefs(next)
+    },
+    [prefs, voice.ttsEngine, voice.ttsModelId],
+  )
+
+  const handleQuickStyleChange = useCallback(
+    (nextStyle: string) => {
+      const normalized = nextStyle.trim() ? nextStyle.trim() : null
+      const next: LiveVoicePrefs = {
+        ...prefs,
+        ttsStyle: normalized,
+      }
+      setPrefs(next)
+      saveLiveVoicePrefs(next)
+    },
+    [prefs],
+  )
+
+  const effectiveWorkingStatus = voice.workingLabel ?? workingStatusText
   const issueNeedsSetup =
     voice.issue &&
     [
@@ -808,7 +886,7 @@ export function LiveVoiceStage({
                 </div>
 
                 <p className="live-stage__status" data-testid="live-voice-state-label" aria-live="polite">
-                  {stateLabel(phase, companionName, workingStatusText, userNickname, locale)}
+                  {stateLabel(phase, companionName, effectiveWorkingStatus, userNickname, locale)}
                 </p>
 
                 <LiveWaveform level={orbLevel} staticMode={isReducedMotion} />
@@ -831,6 +909,53 @@ export function LiveVoiceStage({
                     </p>
                   )}
                 </div>
+
+                {(showQuickVoiceSelect || showQuickStyleSelect) && (
+                  <div
+                    className="live-stage__quick-voice-bar"
+                    data-testid="live-stage-voice-quickbar"
+                    role="group"
+                    aria-label={t('pulse.liveVoice.quickControlsLabel')}
+                  >
+                    {showQuickVoiceSelect && (
+                      <label className="live-stage__quick-select-pill">
+                        <span className="live-stage__quick-select-label">{t('pulse.liveVoice.quickVoiceLabel')}</span>
+                        <select
+                          className="live-stage__quick-select"
+                          data-testid="live-stage-voice-select"
+                          aria-label={t('pulse.liveVoice.quickVoiceLabel')}
+                          value={voice.ttsVoice}
+                          onChange={(event) => handleQuickVoiceChange(event.target.value)}
+                        >
+                          {availableVoices.map((v) => (
+                            <option key={v} value={v}>
+                              {voiceLabel(voice.ttsEngine, v)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {showQuickStyleSelect && (
+                      <label className="live-stage__quick-select-pill">
+                        <span className="live-stage__quick-select-label">{t('pulse.liveVoice.quickStyleLabel')}</span>
+                        <select
+                          className="live-stage__quick-select"
+                          data-testid="live-stage-style-select"
+                          aria-label={t('pulse.liveVoice.quickStyleLabel')}
+                          value={effectiveStyleValue}
+                          onChange={(event) => handleQuickStyleChange(event.target.value)}
+                        >
+                          <option value="">{t('pulse.liveVoice.styleNatural')}</option>
+                          {availableStyles.map((styleId) => (
+                            <option key={styleId} value={styleId}>
+                              {styleLabel(styleId, locale)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                )}
 
                 {voice.issue && (
                   <div className="live-stage__issue" role="alert" data-testid="live-voice-issue">

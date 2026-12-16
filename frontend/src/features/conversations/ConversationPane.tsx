@@ -3218,9 +3218,12 @@ function ConversationPaneInner({
           }}
         />
         <Composer
+          client={client}
           value={message}
           onChange={setMessage}
           onSubmit={() => void submit()}
+          onSend={(nextText) => void submit(nextText)}
+          onOpenVoiceSettings={() => setLiveVoiceSettingsOpen(true)}
           onStop={() => void stop()}
           running={running}
           disabled={stopping}

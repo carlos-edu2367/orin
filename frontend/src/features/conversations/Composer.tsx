@@ -1,5 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
 import type { PluginCommand } from '../../api/plugins'
 import type { CatalogCommand } from '../../api/sessionTools'
@@ -12,7 +13,10 @@ import type { TodoItem } from './activityTypes'
 import { EffortPicker, type EffortPickerProps } from '../../components/EffortPicker'
 import { AttachmentChips, type ComposerAttachment } from './AttachmentChips'
 import { CommandPicker, slashItems } from './CommandPicker'
+import { DictationQuickPopover } from './DictationQuickPopover'
 import { applyFileMention, detectFileMention, FileMentionPicker, matchingAgents, type MentionAgent } from './FileMentionPicker'
+import { LevelMeter } from './live/LevelMeter'
+import { useVoiceDictation, type DictationCommitMeta } from './live/useVoiceDictation'
 import { QuotaPopover, type QuotaPopoverProps } from './QuotaPopover'
 import { SteeringQueueBanner } from './SteeringQueueBanner'
 import { TodoBar } from './TodoBar'
@@ -116,9 +120,90 @@ export type ComposerProps = {
   onTriggerBtw?: () => void
   /** Applies the serene, pill-capsule messaging styling used in Pulse chats. */
   pulseFriendly?: boolean
+  /** Optional API client for inline voice dictation (falls back to createBrowserApiClient). */
+  client?: ApiClient
+  /** Preferred language hint for dictation STT (e.g. 'pt-BR' or 'auto'). */
+  voiceLanguage?: string
+  /** Opens voice settings (drawer or Settings -> Voice). */
+  onOpenVoiceSettings?: () => void
 }
 
 const MAX_ROWS_HEIGHT = 260
+
+function formatDictationDuration(elapsedMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+function isOtherEditableElement(
+  node: EventTarget | Element | null,
+  composerTextarea: HTMLTextAreaElement | null,
+): boolean {
+  if (!(node instanceof HTMLElement)) return false
+  if (node === composerTextarea) return false
+  const tag = node.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return true
+  if (node.isContentEditable) return true
+  const editableAttr = node.getAttribute('contenteditable')
+  if (editableAttr === '' || editableAttr === 'true') return true
+  return Boolean(node.closest('[contenteditable=""], [contenteditable="true"]'))
+}
+
+function isBlockedForDictationShortcut(
+  target: EventTarget | null,
+  composerTextarea: HTMLTextAreaElement | null,
+): boolean {
+  if (typeof document !== 'undefined') {
+    if (document.querySelector('[aria-modal="true"]')) return true
+    if (isOtherEditableElement(document.activeElement, composerTextarea)) return true
+  }
+  return isOtherEditableElement(target, composerTextarea)
+}
+
+function isDangerousAutoSendText(text: string): boolean {
+  const trimmed = text.trim()
+  return trimmed.startsWith('/') || trimmed.startsWith('!')
+}
+
+/**
+ * Pure helper that inserts dictated text at the captured caret / selection range,
+ * adding spacing before or after only when needed so double spaces never occur.
+ */
+export function insertDictatedText(
+  currentValue: string,
+  dictatedText: string,
+  selectionStart?: number | null,
+  selectionEnd?: number | null,
+): { nextValue: string; nextCaret: number } {
+  const clean = dictatedText.trim()
+  const rawStart =
+    typeof selectionStart === 'number' && Number.isFinite(selectionStart)
+      ? Math.max(0, Math.min(currentValue.length, selectionStart))
+      : currentValue.length
+  const rawEnd =
+    typeof selectionEnd === 'number' && Number.isFinite(selectionEnd)
+      ? Math.max(rawStart, Math.min(currentValue.length, selectionEnd))
+      : rawStart
+  if (!clean) {
+    return { nextValue: currentValue, nextCaret: rawEnd }
+  }
+  const before = currentValue.slice(0, rawStart)
+  const after = currentValue.slice(rawEnd)
+  const needsLeadingSpace =
+    before.length > 0 &&
+    !/[\s([{«“"']$/.test(before) &&
+    !/^[,.;:!?)\]}»”"']/.test(clean)
+  const needsTrailingSpace =
+    after.length > 0 &&
+    !/^[\s,.;:!?)\]}»”"']/.test(after)
+  const prefix = needsLeadingSpace ? ' ' : ''
+  const suffix = needsTrailingSpace ? ' ' : ''
+  const nextValue = `${before}${prefix}${clean}${suffix}${after}`
+  const nextCaret = before.length + prefix.length + clean.length
+  return { nextValue, nextCaret }
+}
 
 /**
  * The single place a person types.
@@ -137,7 +222,7 @@ export function findInHistory(history: readonly string[], query: string, skip: n
 }
 
 export function Composer({
-  value = '', onChange = () => {}, onSubmit = () => {}, onStop, running = false, disabled = false,
+  value = '', onSend, onChange = () => {}, onSubmit = () => {}, onStop, running = false, disabled = false,
   placeholder = 'Descreva o que você precisa…', settings, hint, error, autoFocus, notice, focusSignal = 0, canSend = true,
   attachments = [], onAttach = () => {}, onRemoveAttachment = () => {}, commands = [], skills = [],
   builtinCommands = [], catalogCommands = [], onSendNow, onOpenModelPicker, onRunCommand, onQueue, onOpenRewind, history = [],
@@ -156,6 +241,9 @@ export function Composer({
   onTriggerBtw,
   pulseFriendly = false,
   isLiveVoiceActive = false, onToggleLiveVoice,
+  client,
+  voiceLanguage,
+  onOpenVoiceSettings,
 }: ComposerProps) {
   const externalMode: 'chat' | 'code' =
     modeSwitch?.mode === 'code' || mode === 'code' || conversationMode === 'code' || codeMode === 'code'
@@ -172,6 +260,9 @@ export function Composer({
   const showCodeModeToggle = Boolean(!modeSwitch && onCodeModeChange && !hideCodeModeToggle && conversationMode === undefined)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const micButtonRef = useRef<HTMLButtonElement>(null)
+  const pttActiveRef = useRef(false)
+  const [dictationPopoverOpen, setDictationPopoverOpen] = useState(false)
   const [focused, setFocused] = useState(false)
   const [caretPosition, setCaretPosition] = useState<number | undefined>(undefined)
   const [internalPermissionMode, setInternalPermissionMode] = useState<CodePermissionMode>(
@@ -181,6 +272,107 @@ export function Composer({
   const activePermissionMode = sessionContext?.permissionMode ?? codePermissionMode ?? internalPermissionMode
   const activeWorktreeIsolated = sessionContext?.worktreeIsolated ?? worktreeIsolated ?? internalWorktreeIsolated
   const reduced = useReducedMotion()
+
+  const valueRef = useRef(value)
+  const canSendRef = useRef(canSend)
+  const disabledRef = useRef(disabled)
+  const runningRef = useRef(running)
+  const onChangeRef = useRef(onChange)
+  const onSendRef = useRef(onSend)
+  // W7-R12 & dictation auto-send: a recalled or dictated draft is sent once the composer reflects it.
+  const sendAfterEdit = useRef<string | null>(null)
+
+  const handleDictationCommit = useCallback((dictatedText: string, meta: DictationCommitMeta) => {
+    const currentValue = valueRef.current
+    const editedDuringRecording =
+      meta.valueAtStart !== null && currentValue !== meta.valueAtStart
+    let insertStart = meta.selectionStart
+    let insertEnd = meta.selectionEnd
+    if (editedDuringRecording) {
+      const el = textareaRef.current
+      if (el && document.activeElement === el) {
+        insertStart = el.selectionStart ?? currentValue.length
+        insertEnd = el.selectionEnd ?? currentValue.length
+      } else {
+        insertStart = currentValue.length
+        insertEnd = currentValue.length
+      }
+    }
+    const { nextValue, nextCaret } = insertDictatedText(
+      currentValue,
+      dictatedText,
+      insertStart,
+      insertEnd,
+    )
+    const blockedByCommandPrefix =
+      isDangerousAutoSendText(dictatedText) || isDangerousAutoSendText(nextValue)
+    const shouldAutoSend = Boolean(
+      meta.autoSend &&
+      !blockedByCommandPrefix &&
+      canSendRef.current &&
+      !disabledRef.current &&
+      !runningRef.current &&
+      nextValue.trim(),
+    )
+    if (shouldAutoSend && onSendRef.current) {
+      onChangeRef.current(nextValue)
+      onSendRef.current(nextValue)
+      return
+    }
+    if (shouldAutoSend) {
+      sendAfterEdit.current = nextValue
+    }
+    onChangeRef.current(nextValue)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      const active = document.activeElement
+      const canRestoreFocus = !active || active === document.body || active === el
+      if (!canRestoreFocus) return
+      el.focus()
+      try {
+        el.setSelectionRange(nextCaret, nextCaret)
+      } catch {
+        // Ignore selection errors on unfocused or hidden inputs
+      }
+      setCaretPosition(nextCaret)
+    })
+  }, [])
+
+  const dictation = useVoiceDictation({
+    client: client ?? sessionContext?.client,
+    language: voiceLanguage,
+    disabled,
+    onCommit: handleDictationCommit,
+  })
+  const dictationRef = useRef(dictation)
+
+  useEffect(() => {
+    valueRef.current = value
+    canSendRef.current = canSend
+    disabledRef.current = disabled
+    runningRef.current = running
+    onChangeRef.current = onChange
+    onSendRef.current = onSend
+    dictationRef.current = dictation
+  }, [value, canSend, disabled, running, onChange, onSend, dictation])
+
+  const captureCaretAnchor = useCallback(() => {
+    const el = textareaRef.current
+    const currentValue = valueRef.current
+    if (!el) {
+      return {
+        selectionStart: currentValue.length,
+        selectionEnd: currentValue.length,
+        valueAtStart: currentValue,
+      }
+    }
+    return {
+      selectionStart: el.selectionStart ?? currentValue.length,
+      selectionEnd: el.selectionEnd ?? currentValue.length,
+      valueAtStart: currentValue,
+    }
+  }, [])
 
   useEffect(() => {
     if (!onToggleLiveVoice) return
@@ -194,6 +386,75 @@ export function Composer({
     window.addEventListener('keydown', handleGlobalAltL)
     return () => window.removeEventListener('keydown', handleGlobalAltL)
   }, [onToggleLiveVoice])
+
+  // Push-to-talk Alt+D: hold to record, release D or Alt (or lose window focus) to stop & transcribe.
+  useEffect(() => {
+    function handlePttKeyDown(event: globalThis.KeyboardEvent) {
+      if (isKeyboardCaptureEvent(event)) return
+      if (event.key === 'Escape' && dictationRef.current.isActive) {
+        event.preventDefault()
+        event.stopPropagation()
+        pttActiveRef.current = false
+        dictationRef.current.cancel()
+        return
+      }
+      if (pttActiveRef.current && !event.altKey) {
+        pttActiveRef.current = false
+        void dictationRef.current.stop()
+      }
+      const isKeyD = event.code === 'KeyD' || (!event.code && event.key.toLowerCase() === 'd')
+      if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        isKeyD &&
+        !disabledRef.current
+      ) {
+        if (isBlockedForDictationShortcut(event.target, textareaRef.current)) return
+        event.preventDefault()
+        if (event.repeat) return
+        const currentStatus = dictationRef.current.status
+        if (currentStatus !== 'idle' && currentStatus !== 'error') return
+        setDictationPopoverOpen(false)
+        pttActiveRef.current = true
+        void dictationRef.current.start(captureCaretAnchor())
+      }
+    }
+    function handlePttKeyUp(event: globalThis.KeyboardEvent) {
+      if (!pttActiveRef.current) return
+      const key = event.key.toLowerCase()
+      if (
+        event.code === 'KeyD' ||
+        event.code === 'AltLeft' ||
+        event.code === 'AltRight' ||
+        event.key === 'Alt' ||
+        key === 'd'
+      ) {
+        pttActiveRef.current = false
+        void dictationRef.current.stop()
+      }
+    }
+    function handlePointerMove(event: PointerEvent) {
+      if (!pttActiveRef.current || event.altKey) return
+      pttActiveRef.current = false
+      void dictationRef.current.stop()
+    }
+    function handleWindowBlur() {
+      if (!pttActiveRef.current) return
+      pttActiveRef.current = false
+      void dictationRef.current.stop()
+    }
+    window.addEventListener('keydown', handlePttKeyDown)
+    window.addEventListener('keyup', handlePttKeyUp)
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('blur', handleWindowBlur)
+    return () => {
+      window.removeEventListener('keydown', handlePttKeyDown)
+      window.removeEventListener('keyup', handlePttKeyUp)
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('blur', handleWindowBlur)
+    }
+  }, [captureCaretAnchor])
 
   function changePermissionMode(next: CodePermissionMode) {
     setInternalPermissionMode(next)
@@ -299,9 +560,18 @@ export function Composer({
     if (focusSignal > 0) textareaRef.current?.focus()
   }, [focusSignal])
 
+  // W7: `!command` in a Code conversation runs the command in the session's folder (the `!` shell mode).
+  const shellMode = effectiveCodeMode === 'code' && value.startsWith('!')
+  const slashText = value.trim().startsWith('/')
+  const btwMode = /^\/btw(?:\s|$)/i.test(value.trim())
+
   function submit(event: FormEvent) {
     event.preventDefault()
     if (disabled || !canSend || (!value.trim() && attachments.length === 0)) return
+    if (dictationRef.current.isActive) {
+      pttActiveRef.current = false
+      dictationRef.current.cancel()
+    }
     if (running) {
       if (shellMode || slashText) {
         onSubmit()
@@ -315,6 +585,10 @@ export function Composer({
 
   /** The Enter path: while a turn runs a `!command` or `/command` routes to submit and other text/attachments are queued; otherwise it is sent. */
   function sendTyped() {
+    if (dictationRef.current.isActive) {
+      pttActiveRef.current = false
+      dictationRef.current.cancel()
+    }
     if (running) {
       // W7: `!command` and `/command` (including `/btw <question>`) route to onSubmit instead of being dropped by the queue.
       if (shellMode || slashText) onSubmit()
@@ -325,8 +599,6 @@ export function Composer({
     if (value.trim() || attachments.length > 0) onSubmit()
   }
 
-  // W7-R12: a recalled history entry is sent once the composer shows it, through the same path as Enter.
-  const sendAfterEdit = useRef<string | null>(null)
   useEffect(() => {
     const pending = sendAfterEdit.current
     if (pending === null) return
@@ -380,10 +652,6 @@ export function Composer({
     },
     'historySearch:cancel': () => setHistorySearch(null),
   }, historySearch !== null)
-  // W7: `!command` in a Code conversation runs the command in the session's folder (the `!` shell mode).
-  const shellMode = effectiveCodeMode === 'code' && value.startsWith('!')
-  const slashText = value.trim().startsWith('/')
-  const btwMode = /^\/btw(?:\s|$)/i.test(value.trim())
 
   function insertAtCaret(text: string) {
     const element = textareaRef.current
@@ -408,6 +676,12 @@ export function Composer({
           stepPermissionMode()
           return true
         case 'chat:cancel': {
+          // Active dictation takes top priority on Escape so user draft and running turns stay untouched.
+          if (dictation.isActive) {
+            pttActiveRef.current = false
+            dictation.cancel()
+            return true
+          }
           // First Escape closes an open /btw card without ever cancelling a running main turn.
           if (btwOpen && onDismissBtw) {
             onDismissBtw()
@@ -566,6 +840,127 @@ export function Composer({
           disabled={disabled}
           onInterruptAndResend={onInterruptAndResend ?? (onSendNow ? () => onSendNow() : undefined)}
         />
+        {dictation.isActive && (
+          <div
+            className={`composer__dictation-bar${dictation.status === 'recording' ? ' is-recording' : ''}`}
+            data-testid="composer-dictation-bar"
+          >
+            <div className="composer__dictation-status">
+              <span className="visually-hidden" role="status" aria-live="polite">
+                {dictation.status === 'connecting'
+                  ? 'Conectando'
+                  : dictation.status === 'finalizing'
+                    ? 'Finalizando'
+                    : 'Gravando'}
+              </span>
+              <span
+                aria-hidden="true"
+                className={`composer__dictation-dot${dictation.status !== 'recording' ? ' is-busy' : ''}`}
+              />
+              <div className="composer__dictation-meter">
+                <LevelMeter
+                  level={dictation.micLevel}
+                  bars={12}
+                  showVerdict={false}
+                  label="Nível do microfone no ditado"
+                  disabled={dictation.status !== 'recording'}
+                />
+              </div>
+              <span
+                className="composer__dictation-timer"
+                data-testid="composer-dictation-timer"
+                aria-hidden="true"
+              >
+                {formatDictationDuration(dictation.elapsedMs)}
+              </span>
+            </div>
+            <div className="composer__dictation-preview" data-testid="composer-dictation-preview">
+              {dictation.previewText ? (
+                <>
+                  {dictation.committedText && <span>{dictation.committedText}</span>}
+                  {dictation.committedText && dictation.interimText && ' '}
+                  {dictation.interimText && (
+                    <span className="composer__dictation-preview-interim">{dictation.interimText}</span>
+                  )}
+                </>
+              ) : (
+                <span className="composer__dictation-preview-placeholder">
+                  {dictation.status === 'connecting'
+                    ? 'Conectando microfone…'
+                    : dictation.status === 'finalizing'
+                      ? 'Finalizando transcrição…'
+                      : dictation.effectiveLivePreview
+                        ? 'Ouvindo…'
+                        : 'Gravando ditado…'}
+                </span>
+              )}
+            </div>
+            <div className="composer__dictation-controls">
+              <button
+                type="button"
+                data-testid="composer-dictation-cancel"
+                className="composer__dictation-btn"
+                title="Cancelar ditado (Esc)"
+                onClick={() => {
+                  pttActiveRef.current = false
+                  dictation.cancel()
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="composer-dictation-confirm"
+                className="composer__dictation-btn composer__dictation-btn--primary"
+                disabled={dictation.status === 'finalizing'}
+                onClick={() => {
+                  pttActiveRef.current = false
+                  void dictation.stop()
+                }}
+              >
+                {dictation.prefs.dictationAutoSend && canSend && !running ? 'Enviar' : 'Concluir'}
+              </button>
+            </div>
+          </div>
+        )}
+        {!dictation.isActive && dictation.error && (
+          <div
+            className="composer__dictation-error"
+            data-testid="composer-dictation-error"
+            role="alert"
+          >
+            <div className="composer__dictation-error-copy">
+              <span className="composer__dictation-error-msg">{dictation.error}</span>
+              {dictation.errorHint && (
+                <span className="composer__dictation-error-hint">{dictation.errorHint}</span>
+              )}
+            </div>
+            <div className="composer__dictation-error-actions">
+              <button
+                type="button"
+                className="composer__dictation-btn"
+                onClick={() => {
+                  dictation.dismissError()
+                  if (onOpenVoiceSettings) {
+                    onOpenVoiceSettings()
+                  } else if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('orin:open-voice-settings'))
+                  }
+                }}
+              >
+                Configurações de voz
+              </button>
+              <button
+                type="button"
+                className="composer__dictation-btn"
+                aria-label="Dispensar erro de ditado"
+                onClick={dictation.dismissError}
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        )}
         <textarea
           id="composer-message"
           ref={textareaRef}
@@ -746,38 +1141,75 @@ export function Composer({
                 <span>LIVE</span>
               </button>
             )}
-            <button
-              type="button"
-              data-testid="composer-voice-dictation-button"
-              aria-label="Entrada por voz"
-              title="Entrada por voz"
-              disabled={disabled}
-              onClick={() => {
-                if (onToggleLiveVoice) {
-                  onToggleLiveVoice()
-                } else if (typeof window !== 'undefined') {
-                  window.dispatchEvent(new CustomEvent('orin:open-friend-voice'))
+            <div className="composer__voice-anchor">
+              <DictationQuickPopover
+                open={dictationPopoverOpen}
+                onClose={() => setDictationPopoverOpen(false)}
+                anchorRef={micButtonRef}
+                prefs={dictation.prefs}
+                onUpdatePrefs={dictation.updatePrefs}
+                activeProvider={dictation.activeProvider}
+                capabilities={dictation.capabilities}
+                onOpenVoiceSettings={onOpenVoiceSettings}
+              />
+              <button
+                ref={micButtonRef}
+                type="button"
+                data-testid="composer-voice-dictation-button"
+                aria-haspopup="dialog"
+                aria-expanded={dictationPopoverOpen}
+                aria-pressed={dictation.status === 'recording' || dictation.status === 'connecting'}
+                aria-label={
+                  dictation.status === 'recording'
+                    ? 'Concluir ditado por voz'
+                    : dictation.status === 'finalizing'
+                      ? 'Finalizando ditado por voz'
+                      : 'Ditar mensagem por voz (segure Alt+D ou botão direito para opções)'
                 }
-              }}
-              className={`composer__voice-button${isLiveVoiceActive ? ' is-active' : ''}`}
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                width="15"
-                height="15"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                title="Ditar mensagem por voz (Alt+D) · Botão direito para opções"
+                disabled={disabled || dictation.status === 'finalizing'}
+                onClick={() => {
+                  setDictationPopoverOpen(false)
+                  if (dictation.status === 'recording') {
+                    pttActiveRef.current = false
+                    void dictation.stop()
+                  } else if (dictation.status === 'connecting') {
+                    pttActiveRef.current = false
+                    dictation.cancel()
+                  } else {
+                    void dictation.start(captureCaretAnchor())
+                  }
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  setDictationPopoverOpen((prev) => !prev)
+                }}
+                className={`composer__voice-button${
+                  dictation.status === 'recording'
+                    ? ' is-recording'
+                    : dictation.status === 'connecting' || dictation.status === 'finalizing'
+                      ? ' is-finalizing'
+                      : ''
+                }`}
               >
-                <rect x="5.5" y="1.8" width="5" height="8.2" rx="2.5" />
-                <path d="M3.2 7.5a4.8 4.8 0 0 0 9.6 0" />
-                <path d="M8 12.3v2.2" />
-                <path d="M5.8 14.5h4.4" />
-              </svg>
-            </button>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  width="15"
+                  height="15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <rect x="5.5" y="1.8" width="5" height="8.2" rx="2.5" />
+                  <path d="M3.2 7.5a4.8 4.8 0 0 0 9.6 0" />
+                  <path d="M8 12.3v2.2" />
+                  <path d="M5.8 14.5h4.4" />
+                </svg>
+              </button>
+            </div>
             {running && btwMode && (
               <button
                 type="submit"
@@ -880,6 +1312,11 @@ export function Composer({
           </div>
         </div>
       </div>
+      {dictation.notice && (
+        <p className="composer__notice" data-testid="composer-dictation-notice" role="status" aria-live="polite">
+          {dictation.notice}
+        </p>
+      )}
       {notice && <p className="composer__notice" role="status" aria-live="polite">{notice}</p>}
       {error && <p className="composer__error" role="alert">{error}</p>}
     </form>

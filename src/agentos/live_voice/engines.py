@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import wave
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -371,6 +372,128 @@ class LocalWhisperEngine:
                 "local_stt_failed",
                 "O Whisper local falhou ao transcrever o arquivo de áudio.",
             ) from exc
+
+
+def transcribe_cohere_local(
+    runtime: Any,
+    pcm_bytes: bytes = b"",
+    *,
+    sample_rate: int = WHISPER_SAMPLE_RATE,
+    language: str = "auto",
+    fallback_language: str = "pt",
+    mode: str = "clean",
+    return_timestamps: bool = False,
+    audio_path: str | None = None,
+    partial: bool = False,
+    epoch: int | None = None,
+    session_key: str = "default",
+) -> str:
+    """Transcribe speech using the isolated Cohere Transcribe 2 Nano worker."""
+    from agentos.live_voice.local_runtime import LocalEngineError
+
+    try:
+        if partial:
+            response = runtime.transcribe_cohere_partial(
+                pcm_bytes,
+                sample_rate=sample_rate,
+                language=language,
+                fallback_language=fallback_language,
+                epoch=epoch,
+                session_key=session_key,
+            )
+        else:
+            response = runtime.transcribe_cohere(
+                pcm_bytes,
+                sample_rate=sample_rate,
+                language=language,
+                fallback_language=fallback_language,
+                mode=mode,
+                return_timestamps=return_timestamps,
+                audio_path=audio_path,
+                epoch=epoch,
+                session_key=session_key,
+            )
+    except LocalEngineError as exc:
+        code = "local_stt_unavailable" if exc.code == "local_engine_not_installed" else "local_stt_failed"
+        raise VoiceEngineError(code, exc.message, hint="install:cohere_stt") from exc
+    return str(response.get("text") or "").strip()
+
+
+def synthesize_libra_local(
+    runtime: Any,
+    text: str,
+    *,
+    voice: str = "sofia",
+    language: str = "pt",
+    style: str | None = None,
+    pace: str | None = None,
+    speed: float = 1.0,
+    seed: int = 0,
+    epoch: int | None = None,
+    session_key: str = "default",
+    default_language: str = "pt",
+) -> tuple[bytes, int]:
+    """Synthesize speech using the isolated Libra-TTS worker (24 kHz PCM16)."""
+    from agentos.live_voice.local_runtime import LocalEngineError
+
+    try:
+        response = runtime.synthesize_libra(
+            text,
+            voice=voice,
+            language=language,
+            style=style,
+            pace=pace,
+            speed=speed,
+            seed=seed,
+            epoch=epoch,
+            session_key=session_key,
+            default_language=default_language,
+        )
+    except LocalEngineError as exc:
+        code = "local_tts_unavailable" if exc.code == "local_engine_not_installed" else "local_tts_failed"
+        raise VoiceEngineError(code, exc.message, hint="install:libra_tts") from exc
+    return base64.b64decode(str(response.get("pcm_base64") or "")), int(response.get("sample_rate") or 24000)
+
+
+def synthesize_libra_local_stream(
+    runtime: Any,
+    text: str,
+    *,
+    voice: str = "sofia",
+    language: str = "pt",
+    style: str | None = None,
+    pace: str | None = None,
+    speed: float = 1.0,
+    seed: int = 0,
+    epoch: int | None = None,
+    session_key: str = "default",
+    default_language: str = "pt",
+) -> Iterator[dict[str, Any]]:
+    """Stream 24 kHz PCM16 chunks incrementally from the isolated Libra-TTS worker."""
+    from agentos.live_voice.local_runtime import LocalEngineError
+
+    try:
+        for chunk in runtime.synthesize_libra_stream(
+            text,
+            voice=voice,
+            language=language,
+            style=style,
+            pace=pace,
+            speed=speed,
+            seed=seed,
+            epoch=epoch,
+            session_key=session_key,
+            default_language=default_language,
+        ):
+            pcm_bytes = base64.b64decode(str(chunk.get("pcm_base64") or ""))
+            yield {
+                **chunk,
+                "pcm_bytes": pcm_bytes,
+                "sample_rate": int(chunk.get("sample_rate") or 24000),
+            }
+    except LocalEngineError as exc:
+        code = "local_tts_unavailable" if exc.code == "local_engine_not_installed" else "local_tts_failed"
+        raise VoiceEngineError(code, exc.message, hint="install:libra_tts") from exc
 
 
 def synthesize_local(
@@ -890,11 +1013,14 @@ __all__ = [
     "normalize_tts_instructions",
     "pcm16_to_float32",
     "pcm16_to_wav",
+    "synthesize_libra_local",
+    "synthesize_libra_local_stream",
     "synthesize_local",
     "synthesize_openai_speech",
     "synthesize_openrouter_speech",
     "transcribe_audio_file_openai_compatible",
     "transcribe_audio_file_openrouter",
+    "transcribe_cohere_local",
     "transcribe_openrouter",
     "transcribe_openai_compatible",
 ]

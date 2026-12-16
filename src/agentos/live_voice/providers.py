@@ -15,6 +15,16 @@ from agentos.i18n.language import resolve_stt_language_code
 from agentos.live_voice.prosody_continuity import ProsodyContinuityState
 
 SUPPORTED_STT_PROVIDERS: dict[str, dict[str, Any]] = {
+    "cohere_local": {
+        "label": "Cohere Transcribe 2 Nano (Local)",
+        "models": [
+            {
+                "id": "cohere-transcribe-2.0-nano",
+                "label": "Cohere Transcribe 2.0 Nano (CUDA / CPU ONNX)",
+                "vram_gb": 1.0,
+            },
+        ],
+    },
     "local_sidecar": {
         "label": "Local (Faster-Whisper Sidecar)",
         "models": [
@@ -58,6 +68,16 @@ SUPPORTED_STT_PROVIDERS: dict[str, dict[str, Any]] = {
 }
 
 SUPPORTED_TTS_PROVIDERS: dict[str, dict[str, Any]] = {
+    "libra_local": {
+        "label": "Libra-TTS (Local 24 kHz)",
+        "models": [
+            {
+                "id": "libra-tts",
+                "label": "Libra-TTS (8 vozes, 12 estilos, tags expressivas)",
+                "vram_gb": 2.4,
+            },
+        ],
+    },
     "local_sidecar": {
         "label": "Local (Orin Voice Sidecar)",
         "models": [
@@ -140,6 +160,13 @@ class VoiceConfig:
     reference_audio_path: str | None = None
     speed: float = 1.0
     language: str = "auto"
+    tts_style: str | None = None
+    tts_pace: str | None = None
+    expressive_tags: bool = True
+    normalization_profile: str | None = None
+    custom_pronunciations: dict[str, str] = field(default_factory=dict)
+    transcript_mode: str = "clean"
+    tts_seed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -381,6 +408,12 @@ class MultiProviderTTSAdapter:
     ) -> SynthesizedAudioChunk:
         _ = continuity_state
         if isinstance(voice_config, dict):
+            raw_custom = voice_config.get("custom_pronunciations")
+            custom_pron = (
+                {str(k): str(v) for k, v in raw_custom.items()}
+                if isinstance(raw_custom, dict)
+                else {}
+            )
             cfg = VoiceConfig(
                 tts_provider=str(voice_config.get("tts_provider", "local_sidecar")),
                 tts_model=str(voice_config.get("tts_model", "chatterbox-pt-br")),
@@ -390,6 +423,13 @@ class MultiProviderTTSAdapter:
                 reference_audio_path=voice_config.get("reference_audio_path"),
                 speed=float(voice_config.get("speed", 1.0)),
                 language=str(voice_config.get("language", "auto")),
+                tts_style=voice_config.get("tts_style"),
+                tts_pace=voice_config.get("tts_pace"),
+                expressive_tags=bool(voice_config.get("expressive_tags", True)),
+                normalization_profile=voice_config.get("normalization_profile"),
+                custom_pronunciations=custom_pron,
+                transcript_mode=str(voice_config.get("transcript_mode", "clean")),
+                tts_seed=int(voice_config.get("tts_seed", 0) or 0),
             )
         elif isinstance(voice_config, VoiceConfig):
             cfg = voice_config

@@ -4,6 +4,63 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from agentos.live_voice.text_normalizer import (
+    LIBRA_INLINE_TAGS,
+    VOCAL_MARKER_TO_LIBRA_TAG,
+    outside_tags,
+)
+
+LIBRA_TAG_BY_VOCAL_MARKER: dict[str, str] = dict(VOCAL_MARKER_TO_LIBRA_TAG)
+_LIBRA_TAG_INNER_NAMES: frozenset[str] = frozenset(
+    tag[1:-1].strip().lower() for tag in LIBRA_INLINE_TAGS
+)
+_LIBRA_TAG_SPAN_RE = re.compile(
+    "|".join(
+        r"<\s*" + r"\s+".join(re.escape(p) for p in tag[1:-1].split()) + r"\s*>"
+        for tag in sorted(LIBRA_INLINE_TAGS, key=len, reverse=True)
+    ),
+    re.IGNORECASE,
+)
+
+
+def _libra_tag_spans(text: str) -> list[tuple[int, int]]:
+    if "<" not in text:
+        return []
+    return [(m.start(), m.end()) for m in _LIBRA_TAG_SPAN_RE.finditer(text)]
+
+
+def _is_inside_spans(idx: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start < idx < end for start, end in spans)
+
+
+def _is_potential_libra_tag_prefix(buf: str) -> bool:
+    """Return True while ``buf`` (starting with ``<``) can become a canonical Libra inline tag."""
+    if not buf.startswith("<"):
+        return False
+    if len(buf) > 32 or "\n" in buf or "<" in buf[1:]:
+        return False
+    if ">" in buf:
+        if not buf.endswith(">"):
+            return False
+        norm = re.sub(r"\s+", " ", buf[1:-1].strip().lower())
+        return norm in _LIBRA_TAG_INNER_NAMES
+    inner = buf[1:]
+    if not inner:
+        return True
+    if inner[0].isspace():
+        return False
+    norm = re.sub(r"\s+", " ", inner.lower())
+    return any(name.startswith(norm) for name in _LIBRA_TAG_INNER_NAMES)
+
+
+def _canonical_libra_tag(buf: str) -> str | None:
+    if not (buf.startswith("<") and buf.endswith(">")):
+        return None
+    norm = re.sub(r"\s+", " ", buf[1:-1].strip().lower())
+    if norm in _LIBRA_TAG_INNER_NAMES:
+        return f"<{norm}>"
+    return None
+
 
 class BoundaryKind(StrEnum):
     COMMA = "comma"
@@ -171,11 +228,17 @@ def _replace_url_preserving_trailing_punct(match: re.Match[str]) -> str:
     return f" o link na tela{trailing} "
 
 
-def strip_non_speakable_content(text: str, max_chars: int = 600) -> str:
+def strip_non_speakable_content(
+    text: str,
+    max_chars: int = 600,
+    *,
+    preserve_libra_tags: bool = False,
+) -> str:
     """Sanitizador Red-Team Pré-TTS:
     - Substitui blocos de código cercados ```...``` por ' deixei o código na tela '.
     - Substitui URLs por ' o link na tela '.
-    - Remove JSON bruto e tags XML/HTML residuais.
+    - Remove JSON bruto e tags XML/HTML residuais (preservando tags Libra nativas quando
+      `preserve_libra_tags=True`).
     - Limita tamanho máximo por bloco.
     """
     if not text:
@@ -187,14 +250,32 @@ def strip_non_speakable_content(text: str, max_chars: int = 600) -> str:
     cleaned = _INLINE_CODE_SHORT_RE.sub(r"\1", cleaned)
     cleaned = _URL_RE.sub(_replace_url_preserving_trailing_punct, cleaned)
     cleaned = _RAW_JSON_BLOCK_RE.sub(" ", cleaned)
-    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    if preserve_libra_tags:
+        cleaned = outside_tags(cleaned, lambda seg: _HTML_TAG_RE.sub(" ", seg))
+    else:
+        cleaned = _HTML_TAG_RE.sub(" ", cleaned)
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned)
     cleaned = re.sub(r"\s+([.,!?;:])", r"\1", cleaned)
     cleaned = cleaned.strip()
 
     if max_chars > 0 and len(cleaned) > max_chars:
         truncated = cleaned[:max_chars]
-        last_space = truncated.rfind(" ")
+        if preserve_libra_tags and "<" in cleaned:
+            spans = _libra_tag_spans(cleaned)
+            # Never slice in the middle of a Libra tag like `<short pause>`.
+            for start, end in spans:
+                if start < max_chars < end:
+                    truncated = cleaned[:start]
+                    break
+            spans_trunc = _libra_tag_spans(truncated)
+            safe_spaces = [
+                m.start()
+                for m in re.finditer(r" ", truncated)
+                if not _is_inside_spans(m.start(), spans_trunc)
+            ]
+            last_space = safe_spaces[-1] if safe_spaces else -1
+        else:
+            last_space = truncated.rfind(" ")
         if last_space > max_chars // 2:
             truncated = truncated[:last_space].rstrip(".,;:") + "."
         cleaned = truncated
@@ -576,9 +657,11 @@ class PTBRProsodicChunker:
         normalizer: PTBRTextNormalizer | None = None,
         *,
         block_index: int = 0,
+        preserve_libra_tags: bool = False,
     ) -> None:
         self.normalizer = normalizer or PTBRTextNormalizer()
         self.block_index = block_index
+        self.preserve_libra_tags = bool(preserve_libra_tags)
         self._buffer: str = ""
         self._chunk_index: int = 0
         self._first_chunk_words: int = 0
@@ -604,6 +687,12 @@ class PTBRProsodicChunker:
         # Se o buffer termina no meio de uma URL (sem espaço após http://...)
         if re.search(r"(?:https?://|www\.)\S*$", self._buffer, re.IGNORECASE):
             return True
+        # Se preserve_libra_tags=True e há uma tag Libra aberta incompleta no fim (ex.: "<short ")
+        if self.preserve_libra_tags and "<" in self._buffer:
+            last_lt = self._buffer.rfind("<")
+            last_gt = self._buffer.rfind(">")
+            if last_lt > last_gt and _is_potential_libra_tag_prefix(self._buffer[last_lt:]):
+                return True
         return False
 
     def _sanitize_completed_constructs_in_buffer(self) -> None:
@@ -699,7 +788,10 @@ class PTBRProsodicChunker:
         *,
         is_last_in_block: bool,
     ) -> ProsodicChunk:
-        sanitized_clean = strip_non_speakable_content(clean_raw).strip()
+        sanitized_clean = strip_non_speakable_content(
+            clean_raw,
+            preserve_libra_tags=self.preserve_libra_tags,
+        ).strip()
         if not sanitized_clean:
             sanitized_clean = clean_raw.strip()
 
@@ -708,7 +800,19 @@ class PTBRProsodicChunker:
             if (punct_run == "." and sanitized_clean.endswith("."))
             else f"{sanitized_clean}{punct_run}"
         )
-        normalized_body = self.normalizer.normalize(sanitized_clean)
+        if self.preserve_libra_tags:
+            def _norm_preserving_edges(seg: str) -> str:
+                lead = " " if seg[:1].isspace() else ""
+                trail = " " if seg[-1:].isspace() else ""
+                body = self.normalizer.normalize(seg)
+                return f"{lead}{body}{trail}" if body else (" " if (lead or trail) else "")
+
+            normalized_body = _MULTI_SPACE_RE.sub(
+                " ",
+                outside_tags(sanitized_clean, _norm_preserving_edges),
+            ).strip()
+        else:
+            normalized_body = self.normalizer.normalize(sanitized_clean)
         # Se a abreviação final já tinha ponto (ex: "etc.") e o boundary era PERIOD sem outro ponto:
         if punct_run:
             tts_text = (
@@ -753,7 +857,10 @@ class PTBRProsodicChunker:
         if not self._buffer.strip():
             self._buffer = ""
             return []
-        self._buffer = strip_non_speakable_content(self._buffer)
+        self._buffer = strip_non_speakable_content(
+            self._buffer,
+            preserve_libra_tags=self.preserve_libra_tags,
+        )
         if not self._buffer.strip():
             self._buffer = ""
             return []
@@ -871,9 +978,14 @@ class PTBRProsodicChunker:
         *,
         flushing: bool,
     ) -> ProsodicChunk | None:
-        # Só avalia até a última palavra completa (antes do último espaço) se não estiver em flush
+        tag_spans = _libra_tag_spans(self._buffer) if self.preserve_libra_tags else []
+
+        # Só avalia até a última palavra completa (antes do último espaço seguro fora de tags Libra) se não estiver em flush
         if not flushing:
-            last_space = self._buffer.rfind(" ")
+            last_space = -1
+            for m in re.finditer(r" ", self._buffer):
+                if not _is_inside_spans(m.start(), tag_spans):
+                    last_space = m.start()
             if last_space <= 0:
                 return None
             working = self._buffer[:last_space]
@@ -887,16 +999,27 @@ class PTBRProsodicChunker:
         lower_working = working.lower()
         best_split_idx: int | None = None
         for conj in self.SOFT_SPLIT_CONJUNCTIONS:
-            idx = lower_working.find(conj, 16)
-            if idx != -1 and idx <= soft_limit + 25:
-                prefix = working[:idx].strip()
-                if prefix and not self._violates_clitic_or_opener_guards(prefix):
-                    best_split_idx = idx
+            search_from = 16
+            while True:
+                idx = lower_working.find(conj, search_from)
+                if idx == -1 or idx > soft_limit + 25:
                     break
+                if not _is_inside_spans(idx, tag_spans):
+                    prefix = working[:idx].strip()
+                    if prefix and not self._violates_clitic_or_opener_guards(prefix):
+                        best_split_idx = idx
+                        break
+                search_from = idx + 1
+            if best_split_idx is not None:
+                break
 
-        # 2. Se não encontrou conjunção, procura o último espaço seguro que não termine em palavra proibida
+        # 2. Se não encontrou conjunção, procura o último espaço seguro que não corte tags Libra nem termine em palavra proibida
         if best_split_idx is None:
-            space_indices = [m.start() for m in re.finditer(r"\s+", working)]
+            space_indices = [
+                m.start()
+                for m in re.finditer(r"\s+", working)
+                if not _is_inside_spans(m.start(), tag_spans)
+            ]
             # Prefere espaços próximos ao soft_limit (primeiro <= soft_limit de trás pra frente, depois > soft_limit)
             le_indices = [s for s in reversed(space_indices) if 18 <= s <= soft_limit]
             gt_indices = [s for s in space_indices if s > soft_limit]
@@ -1001,19 +1124,33 @@ class SpeakStreamParser:
         normalizer: PTBRTextNormalizer | None = None,
         *,
         live_voice_enabled: bool = False,
+        preserve_libra_tags: bool = False,
     ) -> None:
         self.normalizer = normalizer or PTBRTextNormalizer()
-        self.chunker = PTBRProsodicChunker(normalizer=self.normalizer, block_index=0)
+        self._preserve_libra_tags: bool = bool(preserve_libra_tags)
+        self.chunker = PTBRProsodicChunker(
+            normalizer=self.normalizer,
+            block_index=0,
+            preserve_libra_tags=self._preserve_libra_tags,
+        )
         self._live_voice_enabled: bool = bool(live_voice_enabled)
         self._in_speak: bool = False
         self._auto_speak_fallback: bool = False
         self._tag_buffer: str = ""
         self._marker_buffer: str = ""
+        self._suppress_next_visual_space: bool = False
         self._speak_blocks_count: int = 0
         self._total_chunks_emitted: int = 0
         self._accumulated_visual_text: list[str] = []
         self._spoken_text_accum: list[str] = []
         self._after_last_speak_text: list[str] = []
+
+    def _visual_ends_with_space_or_empty(self, visual_chars: list[str]) -> bool:
+        if visual_chars:
+            return visual_chars[-1].endswith((" ", "\t", "\n"))
+        if self._accumulated_visual_text:
+            return self._accumulated_visual_text[-1].endswith((" ", "\t", "\n"))
+        return True
 
     @property
     def in_speak(self) -> bool:
@@ -1082,12 +1219,21 @@ class SpeakStreamParser:
                                 marker_val = VocalMarker(f"[{lower_inner}]")
                                 result.inline_markers.append(marker_val)
                                 self.chunker.add_inline_marker(marker_val)
+                                if self._preserve_libra_tags:
+                                    libra_tag = LIBRA_TAG_BY_VOCAL_MARKER.get(lower_inner)
+                                    if libra_tag and self._in_speak:
+                                        speak_chars.append(f" {libra_tag} ")
                                 removed_inline_marker = True
+                                if self._visual_ends_with_space_or_empty(visual_chars):
+                                    self._suppress_next_visual_space = True
                             elif _is_stage_direction(raw_inner):
                                 # Rubrica de direção de cena (ex.: [sorrindo], [em tom amigável]) -> removida da fala e do visual
                                 removed_inline_marker = True
+                                if self._visual_ends_with_space_or_empty(visual_chars):
+                                    self._suppress_next_visual_space = True
                             else:
                                 # Colchete de ênfase em letra/palavra (ex.: [E]i!, [alô]?) -> remove apenas '[' e ']'
+                                self._suppress_next_visual_space = False
                                 visual_chars.append(raw_inner)
                                 if self._in_speak:
                                     speak_chars.append(raw_inner)
@@ -1099,16 +1245,22 @@ class SpeakStreamParser:
                     # e deixa `ch` ser reavaliado abaixo (ex.: se `ch == '<'` em `[h</speak>`).
                     fallback = self._marker_buffer
                     self._marker_buffer = ""
+                    self._suppress_next_visual_space = False
                     visual_chars.append(fallback)
                     if self._in_speak:
                         speak_chars.append(fallback)
                     elif self._speak_blocks_count > 0:
                         self._after_last_speak_text.append(fallback)
 
-            # 2. Se estamos acumulando uma possível tag `<speak>` ou `</speak>`
+            # 2. Se estamos acumulando uma possível tag `<speak>`, `</speak>` ou tag Libra nativa (`<laugh>`, `<short pause>`, ...)
             if self._tag_buffer:
                 candidate_tag = self._tag_buffer + ch
-                if _is_potential_speak_tag_prefix(candidate_tag):
+                is_speak_prefix = _is_potential_speak_tag_prefix(candidate_tag)
+                is_libra_prefix = (
+                    self._preserve_libra_tags
+                    and _is_potential_libra_tag_prefix(candidate_tag)
+                )
+                if is_speak_prefix or is_libra_prefix:
                     self._tag_buffer = candidate_tag
                     if self._tag_buffer.endswith(">"):
                         tag_str = self._tag_buffer
@@ -1138,11 +1290,29 @@ class SpeakStreamParser:
                                 self._auto_speak_fallback = False
                                 result.speak_closed = True
                             # Tags </speak> órfãs/redundantes são ignoradas silenciosamente
+                        elif self._preserve_libra_tags:
+                            libra_tag = _canonical_libra_tag(tag_str)
+                            if libra_tag is not None:
+                                # Oculta tags Libra literais do visual_delta, mantendo-as intactas no TTS
+                                removed_inline_marker = True
+                                if self._visual_ends_with_space_or_empty(visual_chars):
+                                    self._suppress_next_visual_space = True
+                                if self._in_speak:
+                                    needs_lead = (
+                                        bool(speak_chars)
+                                        and not speak_chars[-1].endswith((" ", "\t", "\n"))
+                                    ) or (
+                                        not speak_chars
+                                        and bool(self.chunker._buffer)
+                                        and not self.chunker._buffer.endswith((" ", "\t", "\n"))
+                                    )
+                                    speak_chars.append(f" {libra_tag}" if needs_lead else libra_tag)
                     continue
                 else:
-                    # Não era `<speak>` nem `</speak>` (ex: `< 10 reais` ou `<<speak>`)
+                    # Não era `<speak>`, `</speak>` nem tag Libra (ex: `< 10 reais` ou `<<speak>`)
                     fallback_tag = self._tag_buffer
                     self._tag_buffer = ""
+                    self._suppress_next_visual_space = False
                     visual_chars.append(fallback_tag)
                     if self._in_speak:
                         speak_chars.append(fallback_tag)
@@ -1160,6 +1330,15 @@ class SpeakStreamParser:
                 continue
 
             # 5. Caractere comum
+            if self._suppress_next_visual_space:
+                self._suppress_next_visual_space = False
+                if ch == " ":
+                    if self._in_speak:
+                        speak_chars.append(ch)
+                    elif self._speak_blocks_count > 0:
+                        self._after_last_speak_text.append(ch)
+                    continue
+
             visual_chars.append(ch)
             if self._in_speak:
                 speak_chars.append(ch)
@@ -1215,7 +1394,11 @@ class SpeakStreamParser:
 
         if self._tag_buffer:
             # Descarta fragmento de tag incompleto no corte
-            if not _is_potential_speak_tag_prefix(self._tag_buffer):
+            is_partial_tag = _is_potential_speak_tag_prefix(self._tag_buffer) or (
+                self._preserve_libra_tags
+                and _is_potential_libra_tag_prefix(self._tag_buffer)
+            )
+            if not is_partial_tag:
                 result.visual_delta += self._tag_buffer
                 if self._in_speak:
                     result.chunks.extend(self.chunker.feed(self._tag_buffer))

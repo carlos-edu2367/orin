@@ -316,9 +316,20 @@ export class MicCapture {
       }
       throw new MicAccessError('error', translate(activeLocale, 'pulse.liveVoice.issues.micOpenFailed'))
     }
-    const context = new Ctor()
+    let context: AudioContext
+    try {
+      context = new Ctor()
+    } catch (error) {
+      for (const track of stream.getTracks()) track.stop()
+      throw error
+    }
     const capture = new MicCapture(context, stream, options)
-    await capture.wire()
+    try {
+      await capture.wire()
+    } catch (error) {
+      capture.close()
+      throw error
+    }
     return capture
   }
 

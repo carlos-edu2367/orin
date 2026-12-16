@@ -732,6 +732,59 @@ html[data-desktop="true"] .live-stage__top {
   color: #f4f3f8;
 }
 
+.live-stage__quick-voice-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.live-stage__quick-select-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-primary);
+  backdrop-filter: blur(10px);
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.live-stage__quick-select-pill:hover,
+.live-stage__quick-select-pill:focus-within {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-surface-hover);
+}
+
+.live-stage__quick-select-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--orin-text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.live-stage__quick-select {
+  background: transparent;
+  border: 0;
+  color: var(--orin-text-primary);
+  font-family: var(--orin-font-sans);
+  font-size: 12.5px;
+  font-weight: 550;
+  padding-right: 4px;
+  cursor: pointer;
+  outline: none;
+}
+
+.live-stage__quick-select option {
+  background: var(--orin-surface-2);
+  color: var(--orin-text-primary);
+}
+
 .live-dock-aux {
   margin-top: 4px;
 }

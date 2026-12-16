@@ -691,26 +691,27 @@ describe('5. MediaModelsSetting — Seletores Independentes de STT e TTS + Voice
 
     const panel = await screen.findByTestId('live-voice-quick-settings');
     expect(panel.textContent).toContain('Configurar voz de Jarvis');
-    expect(await screen.findByText('Usa o melhor disponível agora: OpenRouter.')).toBeTruthy();
-    expect(screen.getByTestId('live-stt-option-local_sidecar').textContent).toContain('Não instalado');
-    expect(screen.getByTestId('live-tts-option-kokoro').textContent).toContain('Pronto · GPU');
 
-    fireEvent.click(screen.getByTestId('live-install-whisper-button'));
+    // Seleciona Whisper local para instalar inline e acompanha transição de estado.
+    fireEvent.change(screen.getByTestId('voice-stt-select'), { target: { value: 'local_sidecar' } });
+    fireEvent.click(await screen.findByTestId('live-install-whisper-button'));
     await waitFor(() => expect(screen.getByTestId('live-install-whisper-button').textContent).toBe('Instalando…'));
 
     // Automático fala pelo OpenRouter: o modelo padrão (Eleven v3) mostra as vozes dele.
-    const voicePicker = screen.getByTestId('live-quick-voice-picker');
-    const voiceSelect = () => within(voicePicker).getByTestId('live-quick-tts-select') as HTMLSelectElement;
+    const openRouterControls = await screen.findByTestId('voice-openrouter-controls');
+    const voiceSelect = () => within(openRouterControls).getByTestId('live-quick-tts-select') as HTMLSelectElement;
     expect([...voiceSelect().options].map((option) => option.value)).toEqual(elevenV3);
-    fireEvent.change(within(voicePicker).getByTestId('live-quick-tts-model-select'), { target: { value: 'elevenlabs/eleven-v4' } });
+    fireEvent.change(within(openRouterControls).getByTestId('live-quick-tts-model-select'), { target: { value: 'elevenlabs/eleven-v4' } });
     await waitFor(() => expect([...voiceSelect().options].map((option) => option.value)).toEqual(elevenV4));
     fireEvent.change(voiceSelect(), { target: { value: 'bella' } });
     expect(loadLiveVoicePrefs().ttsVoices['openrouter:elevenlabs/eleven-v4']).toBe('bella');
 
     // Cada motor guarda sua própria voz: no Kokoro a voz em português vem primeiro.
-    fireEvent.click(within(screen.getByTestId('live-tts-option-kokoro')).getByRole('radio'));
-    await waitFor(() => expect(voiceSelect().options[0].textContent).toBe('Dora · português BR · feminina'));
-    expect(await screen.findByText('✓ Salvo neste dispositivo')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('voice-tts-select'), { target: { value: 'kokoro' } });
+    const kokoroControls = await screen.findByTestId('voice-kokoro-controls');
+    const kokoroVoiceSelect = within(kokoroControls).getByTestId('live-quick-tts-select') as HTMLSelectElement;
+    await waitFor(() => expect(kokoroVoiceSelect.options[0].textContent).toBe('Dora · português BR · feminina'));
+    expect(await screen.findByTestId('voice-saved-notice')).toBeTruthy();
     expect(loadLiveVoicePrefs().tts).toBe('kokoro');
     expect(loadLiveVoicePrefs().ttsVoices['openrouter:elevenlabs/eleven-v4']).toBe('bella');
   });
@@ -2454,10 +2455,10 @@ describe('9. Thinking Audio Cue (Web Audio), Ciclo de Vida useLiveVoice e Seleç
     expect(stageInstructions).toContain('You are Orin.');
     expect(stageInstructions).toContain('Speak naturally in pt-BR');
 
-    // Abre as configurações rápidas e clica em "Ouvir amostra"
+    // Abre as configurações rápidas e clica em "Testar voz"
     fireEvent.click(screen.getByTestId('live-voice-open-settings-button'));
-    const testBtn = await screen.findByTestId('live-quick-test-voice-button');
-    await waitFor(() => expect(screen.getByTestId('live-quick-voice-picker').textContent).toContain('OpenAI'));
+    const testBtn = await screen.findByTestId('voice-test-sample-button');
+    await waitFor(() => expect(screen.getByTestId('voice-openai-controls')).toBeTruthy());
 
     sendConfigMock.mockClear();
     sendSpeakTextMock.mockClear();
@@ -2749,7 +2750,7 @@ describe('10. Wake Word "Orin" Multissotaque e Ativação Automática do Orin Fr
     render(<LiveVoiceStage isOpen={true} conversationId="conv-wake-pref" companionName="Orin" phaseOverride="listening" reducedMotion onClose={vi.fn()} />);
     fireEvent.click(screen.getByTestId('live-voice-open-settings-button'));
 
-    const toggle = (await screen.findByTestId('live-wake-word-toggle')) as HTMLInputElement;
+    const toggle = (await screen.findByTestId('voice-wake-word-toggle')) as HTMLInputElement;
     expect(toggle.checked).toBe(true);
 
     fireEvent.click(toggle);

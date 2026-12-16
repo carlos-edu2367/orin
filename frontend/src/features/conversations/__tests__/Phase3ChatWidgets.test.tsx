@@ -54,14 +54,14 @@ describe('Phase 3 Chat Widgets (Composer, QueuePanel, MemoryLearnedCard, Workspa
       expect(onSwitchModeChange).toHaveBeenLastCalledWith('code')
     })
 
-    it('renders circular voice dictation button and paper-plane send icon while preserving live voice toggle', async () => {
+    it('renders circular voice dictation button and paper-plane send icon while keeping live voice on its dedicated toggle', async () => {
       const user = userEvent.setup()
       const onToggleLiveVoice = vi.fn()
       const voiceEventSpy = vi.fn()
       window.addEventListener('orin:open-friend-voice', voiceEventSpy)
 
       try {
-        const { rerender } = render(
+        render(
           <Composer
             value="Olá Orin"
             onChange={vi.fn()}
@@ -80,13 +80,14 @@ describe('Phase 3 Chat Widgets (Composer, QueuePanel, MemoryLearnedCard, Workspa
         expect(sendBtn).toContainElement(sendIcon)
         expect(sendIcon.tagName.toLowerCase()).toBe('svg')
 
-        await user.click(dictationBtn)
+        // Live voice is opened via its dedicated toggle, not the dictation microphone button
+        await user.click(liveToggleBtn)
         expect(onToggleLiveVoice).toHaveBeenCalledTimes(1)
 
-        // Without onToggleLiveVoice, clicking dispatches orin:open-friend-voice
-        rerender(<Composer value="Olá Orin" onChange={vi.fn()} onSubmit={vi.fn()} />)
-        await user.click(screen.getByTestId('composer-voice-dictation-button'))
-        expect(voiceEventSpy).toHaveBeenCalledTimes(1)
+        // Clicking the dictation button does not trigger live voice or friend voice event
+        await user.click(dictationBtn)
+        expect(onToggleLiveVoice).toHaveBeenCalledTimes(1)
+        expect(voiceEventSpy).not.toHaveBeenCalled()
       } finally {
         window.removeEventListener('orin:open-friend-voice', voiceEventSpy)
       }

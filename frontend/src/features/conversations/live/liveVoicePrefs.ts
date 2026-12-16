@@ -6,6 +6,9 @@ export type SttChoice = 'auto' | LiveSttEngineId | 'browser'
 export type TtsChoice = 'auto' | 'system' | LiveTtsEngineId
 export type TtsEngine = 'system' | LiveTtsEngineId
 
+export type DictationMode = 'clean' | 'verbatim'
+export type TtsPace = 'slow' | 'normal' | 'fast'
+
 export type LiveVoicePrefs = {
   micDeviceId: string
   stt: SttChoice
@@ -27,6 +30,22 @@ export type LiveVoicePrefs = {
   bargeIn: boolean
   /** Background wake word ("Orin") opens Orin Friend directly in Live mode. */
   wakeWordEnabled: boolean
+  /** Automatically send the composer message when dictation finishes. */
+  dictationAutoSend: boolean
+  /** Show live partial transcription preview while dictating. */
+  dictationLivePreview: boolean
+  /** Dictation post-processing mode: clean (punctuated) or verbatim. */
+  dictationMode: DictationMode
+  /** Expressive style for TTS engines that support styles (e.g. Libra-TTS). */
+  ttsStyle: string | null
+  /** Speaking pace for TTS engines that support pace presets. */
+  ttsPace: TtsPace
+  /** Enable inline expressive vocal tags (<laugh>, <sigh>, etc.). */
+  expressiveTagsEnabled: boolean
+  /** Enable deterministic TTS normalization gate before synthesis. */
+  normalizationEnabled: boolean
+  /** Custom pronunciation overrides applied by the TTS normalizer. */
+  customPronunciations: Record<string, string>
 }
 
 export const DEFAULT_LIVE_VOICE_PREFS: LiveVoicePrefs = {
@@ -43,12 +62,22 @@ export const DEFAULT_LIVE_VOICE_PREFS: LiveVoicePrefs = {
   endSilenceMs: 600,
   bargeIn: true,
   wakeWordEnabled: true,
+  dictationAutoSend: false,
+  dictationLivePreview: true,
+  dictationMode: 'clean',
+  ttsStyle: null,
+  ttsPace: 'normal',
+  expressiveTagsEnabled: true,
+  normalizationEnabled: true,
+  customPronunciations: {},
 }
 
 const STORAGE_KEY = 'orin.live-voice.prefs.v1'
 const PREFS_EVENT = 'orin:live-voice-prefs'
-const STT_CHOICES: SttChoice[] = ['auto', 'local_sidecar', 'openai', 'openrouter', 'groq', 'browser']
-const TTS_CHOICES: TtsChoice[] = ['auto', 'system', 'openai', 'openrouter', 'kokoro', 'chatterbox']
+const STT_CHOICES: SttChoice[] = ['auto', 'cohere_local', 'local_sidecar', 'openai', 'openrouter', 'groq', 'browser']
+const TTS_CHOICES: TtsChoice[] = ['auto', 'libra_local', 'system', 'openai', 'openrouter', 'kokoro', 'chatterbox']
+const DICTATION_MODES: readonly DictationMode[] = ['clean', 'verbatim']
+const TTS_PACES: readonly TtsPace[] = ['slow', 'normal', 'fast']
 
 const LEGACY_ENGLISH_ONLY_OPENROUTER_MODELS: Record<string, string> = {
   'elevenlabs/eleven-flash-v2': 'elevenlabs/eleven-flash-v2.5',
@@ -104,6 +133,14 @@ export function normalizeLiveVoicePrefs(raw: unknown): LiveVoicePrefs {
     endSilenceMs: clamp(data.endSilenceMs, 400, 2000, DEFAULT_LIVE_VOICE_PREFS.endSilenceMs),
     bargeIn: typeof data.bargeIn === 'boolean' ? data.bargeIn : true,
     wakeWordEnabled: typeof data.wakeWordEnabled === 'boolean' ? data.wakeWordEnabled : true,
+    dictationAutoSend: typeof data.dictationAutoSend === 'boolean' ? data.dictationAutoSend : DEFAULT_LIVE_VOICE_PREFS.dictationAutoSend,
+    dictationLivePreview: typeof data.dictationLivePreview === 'boolean' ? data.dictationLivePreview : DEFAULT_LIVE_VOICE_PREFS.dictationLivePreview,
+    dictationMode: DICTATION_MODES.find((mode) => mode === data.dictationMode) ?? DEFAULT_LIVE_VOICE_PREFS.dictationMode,
+    ttsStyle: typeof data.ttsStyle === 'string' && data.ttsStyle.trim() ? data.ttsStyle.trim() : null,
+    ttsPace: TTS_PACES.find((pace) => pace === data.ttsPace) ?? DEFAULT_LIVE_VOICE_PREFS.ttsPace,
+    expressiveTagsEnabled: typeof data.expressiveTagsEnabled === 'boolean' ? data.expressiveTagsEnabled : DEFAULT_LIVE_VOICE_PREFS.expressiveTagsEnabled,
+    normalizationEnabled: typeof data.normalizationEnabled === 'boolean' ? data.normalizationEnabled : DEFAULT_LIVE_VOICE_PREFS.normalizationEnabled,
+    customPronunciations: stringMap(data.customPronunciations),
   }
 }
 
@@ -139,20 +176,31 @@ export type ResolvedStt = LiveSttEngineId | 'browser' | null
 
 export function resolveStt(choice: SttChoice, caps: LiveVoiceCapabilities, browserSupported: boolean): ResolvedStt {
   if (choice === 'browser') return browserSupported ? 'browser' : null
-  if (choice !== 'auto') return caps.stt[choice].available ? choice : null
-  for (const engine of ['local_sidecar', 'openai', 'openrouter', 'groq'] as const) {
-    if (caps.stt[engine].available) return engine
+  if (choice !== 'auto') return caps.stt[choice]?.available ? choice : null
+  for (const engine of ['cohere_local', 'local_sidecar', 'openai', 'openrouter', 'groq'] as const) {
+    if (caps.stt[engine]?.available) return engine
   }
   return browserSupported ? 'browser' : null
 }
 
 export function resolveTts(choice: TtsChoice, caps: LiveVoiceCapabilities): TtsEngine {
   if (choice === 'system') return 'system'
-  if (choice !== 'auto') return caps.tts[choice].available ? choice : 'system'
-  return caps.recommendedTts !== 'browser' && caps.tts[caps.recommendedTts].available ? caps.recommendedTts : 'system'
+  if (choice !== 'auto') return caps.tts[choice]?.available ? choice : 'system'
+  if (caps.recommendedTts !== 'browser' && caps.tts[caps.recommendedTts]?.available) {
+    return caps.recommendedTts
+  }
+  for (const engine of ['libra_local', 'openai', 'openrouter', 'kokoro', 'chatterbox'] as const) {
+    if (caps.tts[engine]?.available) return engine
+  }
+  return 'system'
 }
 
-const DEFAULT_VOICE: Partial<Record<LiveTtsEngineId, string>> = { kokoro: 'pf_dora', chatterbox: 'default', openai: 'coral' }
+const DEFAULT_VOICE: Partial<Record<LiveTtsEngineId, string>> = {
+  libra_local: 'sofia',
+  kokoro: 'pf_dora',
+  chatterbox: 'default',
+  openai: 'coral',
+}
 
 export function chooseDefaultOpenRouterModel(
   models: readonly LiveVoiceModel[],
@@ -240,7 +288,7 @@ export function voiceLabel(engine: TtsEngine, voice: string): string {
       return `${name} · ${KOKORO_LANGS[match[1]] ?? match[1]} · ${match[2] === 'f' ? 'feminina' : 'masculina'}`
     }
   }
-  if (engine === 'openrouter' || engine === 'openai') {
+  if (engine === 'libra_local' || engine === 'openrouter' || engine === 'openai') {
     const bare = voice.replace(/:.*$/, '')
     return /^[a-z]+$/.test(bare) ? bare.charAt(0).toUpperCase() + bare.slice(1) : bare.replace(/_/g, ' ')
   }
@@ -248,6 +296,7 @@ export function voiceLabel(engine: TtsEngine, voice: string): string {
 }
 
 export const STT_LABELS: Record<LiveSttEngineId | 'browser', string> = {
+  cohere_local: 'Cohere 2 Nano (local)',
   local_sidecar: 'Whisper local',
   openai: 'OpenAI',
   openrouter: 'OpenRouter',
@@ -256,6 +305,7 @@ export const STT_LABELS: Record<LiveSttEngineId | 'browser', string> = {
 }
 
 export const TTS_LABELS: Record<TtsEngine, string> = {
+  libra_local: 'Libra-TTS (local)',
   system: 'Voz do sistema',
   kokoro: 'Kokoro',
   chatterbox: 'Chatterbox',

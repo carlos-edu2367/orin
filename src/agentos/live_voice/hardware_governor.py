@@ -262,6 +262,15 @@ class VoiceHardwareGovernor:
         self._last_oom_model = failed_model or "cuda_model"
         return self.recommend()
 
+    def recommend_default_stack_backends(self, *, is_apple_silicon: bool = False) -> dict[str, str]:
+        """Return recommended runtime backends for the default local stack (`cohere_stt` + `libra_tts`)."""
+        info = self.probe()
+        if info.has_cuda and not self._forced_cpu_fallback and info.free_vram_gb >= self.CRITICAL_MIN_FREE_VRAM_GB:
+            return {"cohere_stt": "cuda", "libra_tts": "cuda"}
+        if is_apple_silicon:
+            return {"cohere_stt": "onnx", "libra_tts": "mlx"}
+        return {"cohere_stt": "onnx", "libra_tts": "onnx"}
+
 
 __all__ = [
     "GPUDeviceInfo",

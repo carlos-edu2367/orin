@@ -27,6 +27,7 @@ import {
   nextCodePermissionMode,
   type CodePermissionMode,
 } from './codeMode'
+import { decodeBinaryTtsFrame } from '../features/conversations/live/livePlayback'
 
 export type ConversationMode = 'pulse' | 'friend' | 'chat' | 'code'
 export type PermissionMode = CodePermissionMode
@@ -2578,6 +2579,16 @@ export function deleteFriendMemory(
 }
 
 
+export type LiveSessionServerState =
+  | 'connecting'
+  | 'listening'
+  | 'user_speaking'
+  | 'processing_stt'
+  | 'thinking'
+  | 'speaking'
+  | 'interrupted'
+  | 'error'
+
 export type LiveVoiceServerEvent =
   | {
       type: 'session.ready'
@@ -2585,6 +2596,41 @@ export type LiveVoiceServerEvent =
       audio_epoch: number
       hardware_profile?: Record<string, unknown>
       voice_config?: Record<string, unknown>
+    }
+  | {
+      type: 'session.state'
+      state: LiveSessionServerState
+      epoch: number
+      turn_id: string | null
+    }
+  | {
+      type: 'tts.meta'
+      epoch: number
+      audio_epoch?: number
+      chunk_seq: number
+      sample_rate: number
+      duration_ms: number
+      clean_text: string
+      word_timings: WordTiming[]
+      provider?: string
+      model_id?: string
+      turn_id?: string | null
+    }
+  | {
+      type: 'tts.binary'
+      epoch: number
+      chunk_seq: number
+      sample_rate: number
+      pcm: Int16Array
+    }
+  | {
+      type: 'tts.system_speak'
+      epoch: number
+      audio_epoch?: number
+      chunk_seq?: number
+      text: string
+      clean_text?: string
+      turn_id: string | null
     }
   | {
       type: 'tts.chunk'
@@ -2605,6 +2651,11 @@ export type LiveVoiceServerEvent =
     }
   | { type: 'tts.error'; code: string; message: string; text?: string; hint?: string }
   | {
+      type: 'audio.duck'
+      epoch?: number
+      ducked?: boolean
+    }
+  | {
       type: 'audio.clear'
       previous_epoch: number
       new_epoch: number
@@ -2613,6 +2664,33 @@ export type LiveVoiceServerEvent =
       truncated_text: string
       unspoken_text: string
       system_receipt: string
+      ignored_stale_epoch?: boolean
+    }
+  | {
+      type: 'turn.started'
+      turn_id: string
+      epoch: number
+    }
+  | {
+      type: 'turn.completed'
+      turn_id: string
+      epoch: number
+      status?: string
+    }
+  | {
+      type: 'turn.failed'
+      turn_id?: string
+      epoch: number
+      code?: string
+      message: string
+    }
+  | {
+      type: 'assistant.status'
+      status: string
+      label: string
+      tool_name?: string | null
+      turn_id?: string | null
+      epoch?: number
     }
   | { type: 'stt.processing'; provider: string; audio_ms: number }
   | { type: 'stt.error'; code: string; message: string; hint?: string }
@@ -2622,6 +2700,9 @@ export type LiveVoiceServerEvent =
       is_end_of_utterance: boolean
       text: string
       audio_epoch: number
+      provider?: string
+      model_id?: string | null
+      orchestrated?: boolean
     }
   | {
       type: 'vad.eou_wait'
@@ -2637,12 +2718,21 @@ export type LiveVoiceServerEvent =
       audio_epoch: number
     }
   | { type: 'vad.frame'; is_speech: boolean; buffered_bytes: number }
-  | { type: 'config.updated'; voice_config: Record<string, unknown> }
+  | {
+      type: 'config.updated'
+      voice_config: Record<string, unknown>
+      audio_epoch?: number
+      orchestration?: 'server' | 'client'
+      binary_tts?: boolean
+      state?: LiveSessionServerState
+    }
   | { type: 'error'; code: string; message: string }
 
 export type LiveVoiceSocketStatus = 'connecting' | 'open' | 'closed' | 'unauthorized'
 
 export type LiveVoiceSocketConfig = {
+  orchestration?: 'server' | 'client'
+  binary_tts?: boolean
   stt_provider?: string
   stt_model?: string
   tts_provider?: string
@@ -2650,12 +2740,21 @@ export type LiveVoiceSocketConfig = {
   voice_id?: string
   speed?: number
   language?: string
+  tts_style?: string | null
+  tts_pace?: string | null
+  expressive_tags?: boolean
+  normalization_profile?: string | null
+  custom_pronunciations?: Record<string, string>
+  transcript_mode?: string
+  tts_seed?: number
 }
 
 export type LiveVoiceSocketHandle = {
   sendBargeIn: (epoch: number, chunkSeq: number, playedMs: number) => void
   sendSpeakText: (text: string, instructions?: string) => boolean | void
   sendPlaybackProgress: (chunkSeq: number, playedMs: number) => void
+  sendPlaybackIdle?: (epoch: number) => boolean | void
+  sendUserUtterance?: (text: string) => boolean | void
   sendSpeechEnd: (transcriptHint: string, silenceMs?: number, extra?: Record<string, unknown>) => void
   sendPcmFrame: (pcmBytes: ArrayBuffer) => void
   sendConfig: (config: LiveVoiceSocketConfig) => void
@@ -2665,8 +2764,27 @@ export type LiveVoiceSocketHandle = {
 }
 
 export type LiveVoiceSocketOptions = {
+  baseUrl?: string
   csrfToken?: string
   onStatus?: (status: LiveVoiceSocketStatus) => void
+}
+
+function buildLiveVoiceSocketUrl(conversationId: string, baseUrl?: string, csrfToken?: string): string {
+  const query = csrfToken ? `?csrf=${encodeURIComponent(csrfToken)}` : ''
+  const path = `/v1/conversations/${encodeURIComponent(conversationId)}/live${query}`
+  const trimmed = baseUrl?.trim()
+  if (trimmed) {
+    try {
+      const parsed = new URL(trimmed, window.location.href)
+      const proto = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:'
+      const basePath = parsed.pathname.replace(/\/$/, '')
+      return `${proto}//${parsed.host}${basePath}${path}`
+    } catch {
+      // Fall back to current window origin
+    }
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${path}`
 }
 
 export function connectLiveVoiceSession(
@@ -2677,25 +2795,52 @@ export function connectLiveVoiceSession(
   if (typeof window === 'undefined' || typeof window.WebSocket === 'undefined' || !conversationId) {
     return null
   }
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const query = options.csrfToken ? `?csrf=${encodeURIComponent(options.csrfToken)}` : ''
-  const url = `${proto}//${window.location.host}/v1/conversations/${encodeURIComponent(conversationId)}/live${query}`
+  const url = buildLiveVoiceSocketUrl(conversationId, options.baseUrl, options.csrfToken)
   let ws: WebSocket | null = null
+  let closed = false
   // Config sent before the socket opens is replayed on open, so a caller never
   // has to wait for `session.ready` before choosing its engines.
   let pendingConfig: LiveVoiceSocketConfig | null = null
+  const dispatchBinaryBuffer = (buffer: ArrayBuffer) => {
+    if (closed) return
+    const decoded = decodeBinaryTtsFrame(buffer)
+    if (!decoded) return
+    onEvent({
+      type: 'tts.binary',
+      epoch: decoded.epoch,
+      chunk_seq: decoded.chunkSeq,
+      sample_rate: decoded.sampleRate,
+      pcm: decoded.pcm,
+    })
+  }
   try {
     ws = new window.WebSocket(url)
     ws.binaryType = 'arraybuffer'
     options.onStatus?.('connecting')
     ws.onopen = () => {
       options.onStatus?.('open')
-      if (pendingConfig && ws) ws.send(JSON.stringify({ type: 'config', ...pendingConfig }))
+      if (pendingConfig && ws && ws.readyState === window.WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'config', ...pendingConfig }))
+      }
     }
     ws.onclose = (event) => {
+      closed = true
       options.onStatus?.(event.code === 4401 ? 'unauthorized' : 'closed')
     }
     ws.onmessage = (msg) => {
+      if (msg.data instanceof ArrayBuffer) {
+        dispatchBinaryBuffer(msg.data)
+        return
+      }
+      if (typeof Blob !== 'undefined' && msg.data instanceof Blob) {
+        void msg.data
+          .arrayBuffer()
+          .then(dispatchBinaryBuffer)
+          .catch(() => {
+            // Ignore malformed binary blob
+          })
+        return
+      }
       if (typeof msg.data !== 'string') return
       try {
         const parsed = JSON.parse(msg.data) as LiveVoiceServerEvent
@@ -2725,6 +2870,8 @@ export function connectLiveVoiceSession(
     sendSpeakText: (text, instructions) => sendJson({ type: 'speak_text', text, ...(instructions ? { instructions } : {}) }),
     sendPlaybackProgress: (chunkSeq, playedMs) =>
       sendJson({ type: 'playback_progress', chunk_seq: chunkSeq, played_ms: playedMs }),
+    sendPlaybackIdle: (epoch) => sendJson({ type: 'playback_idle', epoch }),
+    sendUserUtterance: (text) => sendJson({ type: 'user_utterance', text }),
     sendSpeechEnd: (transcriptHint, silenceMs = 420, extra = {}) =>
       sendJson({ type: 'audio_speech_end', transcript_hint: transcriptHint, silence_ms: silenceMs, ...extra }),
     sendPcmFrame: (pcmBytes) => {
@@ -2739,6 +2886,7 @@ export function connectLiveVoiceSession(
     sendAudioReset: () => sendJson({ type: 'audio_reset' }),
     isOpen,
     close: () => {
+      closed = true
       try {
         ws?.close()
       } catch {
