@@ -1515,8 +1515,16 @@ def register_dictation_routes(
                     _cancel_finalize_inference(force_worker_cancel=True)
                     session.reset()
                     limit_notified = False
+                    if background_cancel_tasks:
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.gather(*list(background_cancel_tasks), return_exceptions=True),
+                                timeout=1.0,
+                            )
+                        except (Exception, asyncio.CancelledError):
+                            pass
                     await _ws_send({"type": "dictation.cancelled"})
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, asyncio.CancelledError):
             return
         finally:
             epochs_to_cancel: set[int] = set()
@@ -1546,7 +1554,7 @@ def register_dictation_routes(
                         active_epoch,
                         session_key=session.session_key,
                     )
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     _LOGGER.debug("Disconnect cancel_engine failed for epoch=%s", active_epoch, exc_info=True)
 
             if pending_tasks:
@@ -1555,7 +1563,7 @@ def register_dictation_routes(
                         asyncio.gather(*pending_tasks, return_exceptions=True),
                         timeout=2.0,
                     )
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     pass
 
             if background_cancel_tasks:
@@ -1564,7 +1572,7 @@ def register_dictation_routes(
                         asyncio.gather(*list(background_cancel_tasks), return_exceptions=True),
                         timeout=1.0,
                     )
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     pass
 
 

@@ -197,6 +197,7 @@ def test_scenario_1_active_web_grace_delay_suppressed_on_web_resolution(e2e_worl
     t0 = datetime.now(UTC)
 
     pulse = store.ensure_primary(admin.user_id)
+    pulse = store.update_pulse(admin.user_id, pulse.pulse_id, quiet_hours={"enabled": False})
     hb = admin.api.post(
         "/v1/presence/heartbeat",
         json={"surface": "web", "client_id": "web-tab-e2e", "window_focused": True},
@@ -258,6 +259,7 @@ def test_scenario_2_away_tainted_discord_and_zk_mobile_then_mobile_approve_syncs
     )
     assert route_resp.status_code == 200, route_resp.text
     extra_pulse = store.get_pulse(admin.user_id, extra_pulse_id)
+    extra_pulse = store.update_pulse(admin.user_id, extra_pulse.pulse_id, quiet_hours={"enabled": False})
 
     # User is away (no heartbeat): create tainted awaiting_approval initiative
     secret_title = "External PR requests secrets rotation"
@@ -392,6 +394,7 @@ def test_scenario_4_concurrent_web_and_discord_approve_dispatches_once(e2e_world
     world.services.pulse_engine._orchestrator = spy
 
     pulse = store.ensure_primary(admin.user_id)
+    pulse = store.update_pulse(admin.user_id, pulse.pulse_id, quiet_hours={"enabled": False})
     init = store.create_initiative(
         admin.user_id,
         pulse.pulse_id,

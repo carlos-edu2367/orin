@@ -419,7 +419,7 @@ def test_objective_autonomy_override_downgrades_and_upgrades_correctly(tmp_path:
     )
 
     # 1) Downgrade: pulse=3, override=0 -> skipped as autonomy_reactive; orchestrator refuses without approval.
-    pulse = store.update_pulse("user-1", pulse.pulse_id, autonomy_level=3)
+    pulse = store.update_pulse("user-1", pulse.pulse_id, autonomy_level=3, quiet_hours={"enabled": False})
     obj_l0 = store.create_objective("user-1", pulse.pulse_id, title="Freeze prod", autonomy_override=0)
     prop_l0 = ReflectionProposal(
         kind="code_preparation",

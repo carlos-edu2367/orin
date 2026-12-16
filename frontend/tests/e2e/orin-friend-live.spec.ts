@@ -492,8 +492,8 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
 
     const quickSettingsModal = page.getByTestId('live-voice-quick-settings')
     await expect(quickSettingsModal).toBeVisible()
-    await expect(page.getByTestId('live-stt-option-local_sidecar')).toContainText('Pronto · GPU')
-    await expect(page.getByTestId('live-stt-option-local_sidecar')).toContainText('RTX 4060')
+    await expect(quickSettingsModal.getByTestId('voice-hardware-badge')).toContainText('RTX 4060')
+    await expect(quickSettingsModal.getByTestId('voice-stt-select')).toBeVisible()
     await page.screenshot({ path: test.info().outputPath('voice-settings.png'), fullPage: true })
 
     await assertNoCriticalOrSeriousViolations(page)
@@ -701,7 +701,7 @@ test.describe('Orin Friend & Modo Conversa Live (E2E)', () => {
 
     // Verifica o toggle da wake word nas configurações rápidas do modo Live
     await page.getByTestId('live-voice-open-settings-button').click()
-    const wakeToggle = page.getByTestId('live-wake-word-toggle')
+    const wakeToggle = page.getByTestId('voice-wake-word-toggle')
     await expect(wakeToggle).toBeVisible()
     await expect(wakeToggle).toBeChecked()
     await wakeToggle.click()
