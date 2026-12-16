@@ -120,6 +120,37 @@ class DesktopStatusWriter:
         self._snapshot.url = url
         self._touch()
 
+    @classmethod
+    def write_ready_snapshot(
+        cls,
+        paths: OrinPaths,
+        *,
+        url: str,
+        restart_command: tuple[str, ...],
+        detail: str = "Servidor Orin já ativo",
+    ) -> Path:
+        """Publish a fresh ready snapshot for an already-running Orin instance.
+
+        Prevents Electron from reading stale ``stopped``/``starting``/``error``
+        snapshots when reopened while the backend is already running.
+        """
+        writer = cls.__new__(cls)
+        writer.path = paths.run / cls.filename
+        writer._snapshot = StartupSnapshot(
+            version=1,
+            mode="ready",
+            message="Orin está pronto",
+            updated_at=_now(),
+            url=url,
+            logs_dir=str(paths.logs),
+            shutdown_file=str(paths.stop_request),
+            restart_command=list(restart_command),
+            services={service: StartupService("ready", detail) for service in SERVICE_ORDER},
+            db_warning=_detect_db_warning(paths),
+        )
+        writer._write()
+        return writer.path
+
     def failed(self, service: str, message: str) -> None:
         self.service(service, "error", message)
         self._snapshot.mode = "error"

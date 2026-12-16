@@ -20,7 +20,7 @@ from time import monotonic, sleep, time
 from agentos.installation import OrinPaths, RuntimeProfile, orin_paths, runtime_profile
 
 from .internal import SERVICES, run_service
-from .desktop import focus_desktop
+from .desktop import open_or_focus_desktop
 from .log_rotation import follow_file, tail_file
 from .ports import DEFAULT_PORT, port_is_listening
 from .probes import http_probe
@@ -31,6 +31,7 @@ from .state import (
     read_state,
     request_stop,
     running_instance,
+    stop_requested,
 )
 from .supervisor import LaunchOptions, Supervisor, attach_to_running, wait_for_exit
 from .ui import Console, default_console
@@ -187,12 +188,31 @@ def configure_update_logging(paths: OrinPaths) -> logging.Handler:
 def command_start(arguments: argparse.Namespace, paths: OrinPaths, profile: RuntimeProfile, console: Console) -> int:
     existing = running_instance(paths)
     lock = InstanceLock(paths.instance_lock)
-    if existing is not None or not lock.acquire():
+    acquired = existing is None and lock.acquire()
+    if not acquired and stop_requested(paths):
+        # The previous desktop instance may still be finishing shutdown right
+        # after the user closed the window and reopened Orin immediately.
+        deadline = monotonic() + min(STOP_TIMEOUT, 15.0)
+        while monotonic() < deadline:
+            sleep(0.15)
+            if lock.acquire():
+                acquired = True
+                existing = None
+                break
+            if not stop_requested(paths):
+                existing = running_instance(paths)
+                break
+    if not acquired:
         state = existing or read_state(paths)
         if arguments.background:
             # Signing in while Orin is already up must not pop its window open.
             return 0
-        if arguments.desktop and focus_desktop(paths, profile):
+        if arguments.desktop and open_or_focus_desktop(
+            paths,
+            profile,
+            url=state.url if state is not None else None,
+            devtools=arguments.desktop_devtools,
+        ):
             if state is not None:
                 return attach_to_running(console, state, open_browser=False)
             console.line("\n  Orin is already starting in the desktop window.\n")

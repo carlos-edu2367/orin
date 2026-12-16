@@ -20,9 +20,11 @@ const toggle = document.querySelector('#toggle-details')
 const exportBtn = document.querySelector('#export-diagnostics')
 const exportStatus = document.querySelector('#export-status')
 const dbWarning = document.querySelector('#db-warning')
-let loaded = false
+let loadingApp = false
+let refreshing = false
 
 document.querySelector('#retry').addEventListener('click', async () => {
+  loadingApp = false
   card.dataset.phase = 'starting'
   failure.hidden = true
   waitLabel.textContent = 'Reiniciando o Orin'
@@ -65,12 +67,31 @@ toggle.addEventListener('click', () => {
 })
 
 async function refresh() {
-  const status = await window.orinDesktop.startupStatus()
-  if (!status || !status.services) return
-  render(status)
-  if (status.mode === 'ready' && status.url && !loaded) {
-    loaded = true
-    setTimeout(() => window.orinDesktop.loadApp(status.url), 420)
+  if (refreshing) return
+  refreshing = true
+  try {
+    const status = await window.orinDesktop.startupStatus()
+    if (!status) return
+    render(status)
+    if (status.mode === 'ready' && status.url && !loadingApp) {
+      loadingApp = true
+      const targetUrl = status.url
+      const delayMs = status.attached_existing ? 50 : 420
+      setTimeout(async () => {
+        try {
+          const ok = await window.orinDesktop.loadApp(targetUrl)
+          if (!ok) {
+            loadingApp = false
+          }
+        } catch {
+          loadingApp = false
+        }
+      }, delayMs)
+    }
+  } catch {
+    // Keep polling on transient IPC errors instead of freezing on "Aguarde...".
+  } finally {
+    refreshing = false
   }
 }
 
@@ -83,7 +104,8 @@ function render(status) {
       dbWarning.hidden = true
     }
   }
-  const entries = Object.entries(status.services)
+  const services = status.services && typeof status.services === 'object' ? status.services : {}
+  const entries = Object.entries(services)
   const failed = entries.some(([, s]) => s && s.state === 'error')
   const phase = status.mode === 'error' || failed ? 'error' : status.mode === 'stopped' ? 'stopped' : status.mode === 'ready' ? 'ready' : 'starting'
   showPhase(phase, status, entries)
@@ -106,5 +128,9 @@ function showPhase(phase, status, entries) {
   details.textContent = lines.join('\n')
 }
 
-refresh()
-setInterval(refresh, 350)
+async function pollLoop() {
+  await refresh()
+  setTimeout(pollLoop, 350)
+}
+
+void pollLoop()
