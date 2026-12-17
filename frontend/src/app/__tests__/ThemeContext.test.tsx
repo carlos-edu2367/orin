@@ -441,4 +441,80 @@ describe('ThemeContext & initThemeDom', () => {
     const closeBraces = (strippedCss.match(/\}/g) ?? []).length
     expect(openBraces).toBe(closeBraces)
   })
+
+  it('applies and persists chat comfort preferences and cycles chat width on Alt+Shift+W', async () => {
+    const user = userEvent.setup()
+
+    function ComfortHarness() {
+      const {
+        chatWidth,
+        chatFontSize,
+        chatToolContrast,
+        userMessageStyle,
+        todoBarPlacement,
+        showEffortBoost,
+        setChatWidth,
+        setChatFontSize,
+        setChatToolContrast,
+        setUserMessageStyle,
+        setTodoBarPlacement,
+        setShowEffortBoost,
+      } = useTheme()
+      return (
+        <div>
+          <span data-testid="cw">{chatWidth}</span>
+          <span data-testid="cf">{chatFontSize}</span>
+          <span data-testid="cc">{chatToolContrast}</span>
+          <span data-testid="um">{userMessageStyle}</span>
+          <span data-testid="tp">{todoBarPlacement}</span>
+          <span data-testid="eb">{String(showEffortBoost)}</span>
+          <button type="button" onClick={() => setChatWidth('wide')}>Wide</button>
+          <button type="button" onClick={() => setChatFontSize('large')}>LargeFont</button>
+          <button type="button" onClick={() => setChatToolContrast('standard')}>StandardContrast</button>
+          <button type="button" onClick={() => setUserMessageStyle('bubble')}>Bubble</button>
+          <button type="button" onClick={() => setTodoBarPlacement('composer')}>ComposerTodo</button>
+          <button type="button" onClick={() => setShowEffortBoost(true)}>BoostOn</button>
+        </div>
+      )
+    }
+
+    render(
+      <ThemeProvider>
+        <ComfortHarness />
+      </ThemeProvider>,
+    )
+
+    expect(document.documentElement.getAttribute('data-chat-width')).toBe('full')
+    expect(document.documentElement.getAttribute('data-chat-font')).toBe('comfort')
+    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('enhanced')
+    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bar')
+    expect(document.documentElement.getAttribute('data-todo-bar-placement')).toBe('agent-map')
+    expect(screen.getByTestId('eb')).toHaveTextContent('false')
+
+    await user.click(screen.getByRole('button', { name: 'Wide' }))
+    expect(document.documentElement.getAttribute('data-chat-width')).toBe('wide')
+    expect(window.localStorage.getItem('orin.theme.chatWidth')).toBe('wide')
+
+    // Alt+Shift+W cycles wide -> full -> compact
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', altKey: true, shiftKey: true }))
+    })
+    expect(document.documentElement.getAttribute('data-chat-width')).toBe('full')
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', altKey: true, shiftKey: true }))
+    })
+    expect(document.documentElement.getAttribute('data-chat-width')).toBe('compact')
+
+    await user.click(screen.getByRole('button', { name: 'LargeFont' }))
+    await user.click(screen.getByRole('button', { name: 'StandardContrast' }))
+    await user.click(screen.getByRole('button', { name: 'Bubble' }))
+    await user.click(screen.getByRole('button', { name: 'ComposerTodo' }))
+    await user.click(screen.getByRole('button', { name: 'BoostOn' }))
+
+    expect(document.documentElement.getAttribute('data-chat-font')).toBe('large')
+    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('standard')
+    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bubble')
+    expect(document.documentElement.getAttribute('data-todo-bar-placement')).toBe('composer')
+    expect(screen.getByTestId('eb')).toHaveTextContent('true')
+  })
 })

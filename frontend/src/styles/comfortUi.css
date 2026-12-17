@@ -1,0 +1,392 @@
+/* ==========================================================================
+   Orin Comfort UI — Native Chat Layout, Reading Comfort & Visual Separation
+   Controlled via ThemeContext attributes on <html>:
+   - data-chat-width="compact" | "wide" | "full"        (Alt+Shift+W cycles)
+   - data-chat-font="default" | "comfort" | "large"
+   - data-chat-contrast="standard" | "enhanced"
+   - data-user-message-style="bubble" | "bar"
+   100% token-driven via var(--orin-*) across dark, carbon, midnight, forest,
+   and light themes.
+   ========================================================================== */
+
+/* ---------- 1. Conversation Width (Full / Wide / Compact) ---------- */
+
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel) .chat__thread,
+html[data-chat-width="full"] .chat--pulse-friendly .chat__thread {
+  width: 100%;
+  max-width: none;
+  padding-left: 28px;
+  padding-right: 28px;
+  box-sizing: border-box;
+}
+
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel) > .chat__foot {
+  padding-left: 28px;
+  padding-right: 28px;
+  box-sizing: border-box;
+}
+
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel) > .chat__foot > * {
+  width: 100%;
+  max-width: none;
+}
+
+html[data-chat-width="full"] .sticky-user-message__anchor {
+  width: 100%;
+  max-width: none;
+  --sticky-user-message-gutter: 28px;
+}
+
+html[data-chat-width="full"] .chat--pulse-friendly .bubble--assistant,
+html[data-chat-width="full"] .activity-block,
+html[data-chat-width="full"] .code-changed-files-card.is-expanded {
+  max-width: 100%;
+}
+
+/* Slightly tighter side padding when Code split workbench is open */
+html[data-chat-width="full"] .chat.chat--code-split .chat__thread,
+html[data-chat-width="full"] .chat.chat--code-split > .chat__foot {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+html[data-chat-width="full"] .chat.chat--code-split .sticky-user-message__anchor {
+  --sticky-user-message-gutter: 18px;
+}
+
+/* Wide mode (1060px) */
+html[data-chat-width="wide"] .chat:not(.conversation-pane--panel) .chat__thread,
+html[data-chat-width="wide"] .chat--pulse-friendly .chat__thread,
+html[data-chat-width="wide"] .chat:not(.conversation-pane--panel) > .chat__foot > *,
+html[data-chat-width="wide"] .sticky-user-message__anchor {
+  width: min(100%, 1060px);
+  max-width: 1060px;
+}
+
+html[data-chat-width="wide"] .chat--pulse-friendly .bubble--assistant,
+html[data-chat-width="wide"] .activity-block,
+html[data-chat-width="wide"] .code-changed-files-card.is-expanded {
+  max-width: 100%;
+}
+
+/* Guard against horizontal overflow in wide/full modes */
+html[data-chat-width="full"] .chat__thread > *,
+html[data-chat-width="wide"] .chat__thread > *,
+html[data-chat-width="full"] .turn-timeline,
+html[data-chat-width="wide"] .turn-timeline,
+html[data-chat-width="full"] .turn-timeline > *,
+html[data-chat-width="wide"] .turn-timeline > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* ---------- 2. Full-Width User Message Strip ---------- */
+
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user {
+  width: 100%;
+  max-width: 100%;
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px 12px;
+  background: var(--orin-surface-2);
+  border: 1px solid var(--orin-border);
+  border-left: 3px solid var(--orin-accent);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin: 4px 0;
+  box-sizing: border-box;
+}
+
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user:hover {
+  border-color: var(--orin-border-strong);
+  border-left-color: var(--orin-accent);
+}
+
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .chat__user-avatar {
+  margin-left: 0;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > p,
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .chat-message__text-enter {
+  flex: 1 1 240px;
+  min-width: 0;
+  color: var(--orin-text-primary);
+}
+
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .message-attachments,
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .bubble__retry,
+html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .chat-message-row__scheduled-badge {
+  flex: 1 0 100%;
+}
+
+/* ---------- 3. Enhanced Contrast: Tool Cards vs. Working Text vs. Final Reply ---------- */
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block,
+html[data-chat-contrast="enhanced"] [data-testid="code-tool-call-block"],
+html[data-chat-contrast="enhanced"] .code-tool-batch,
+html[data-chat-contrast="enhanced"] .activity-card--tool {
+  background: var(--orin-surface-0);
+  border: 1px solid var(--orin-border);
+  border-left: 3px solid var(--orin-border-strong);
+  border-radius: 9px;
+  margin: 6px 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block:hover,
+html[data-chat-contrast="enhanced"] .code-tool-batch:hover,
+html[data-chat-contrast="enhanced"] .activity-card--tool:hover {
+  border-color: var(--orin-border-strong);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block__header,
+html[data-chat-contrast="enhanced"] .code-tool-batch__toggle,
+html[data-chat-contrast="enhanced"] .activity-card--tool .activity-card__trigger {
+  padding: 7px 12px;
+  background: var(--orin-surface-translucent);
+  border-radius: 0;
+  font-family: var(--orin-font-mono);
+}
+
+/* Color-coding by semantic tool group */
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="exec"],
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-tool-group="exec"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-tool-group="exec"] {
+  border-left-color: var(--orin-success);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="exec"] .code-tool-call-block__header {
+  background: var(--orin-success-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="exec"] .code-tool-call-block__header strong {
+  color: var(--orin-success);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="read"],
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-tool-group="read"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-tool-group="read"] {
+  border-left-color: var(--orin-info);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="read"] .code-tool-call-block__header {
+  background: var(--orin-info-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="read"] .code-tool-call-block__header strong {
+  color: var(--orin-info);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="edit"],
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-tool-group="edit"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-tool-group="edit"] {
+  border-left-color: var(--orin-accent);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="edit"] .code-tool-call-block__header {
+  background: var(--orin-accent-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="edit"] .code-tool-call-block__header strong {
+  color: var(--orin-accent);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-tool-group="subagent"],
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-tool-group="subagent"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-tool-group="subagent"] {
+  border-left-color: var(--orin-accent-strong);
+}
+
+/* Running state (highest priority — amber highlight) */
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="running"],
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-running="true"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-running="true"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-state="waiting_tool"] {
+  border-color: var(--orin-warn-border);
+  border-left-color: var(--orin-warn);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="running"] .code-tool-call-block__header,
+html[data-chat-contrast="enhanced"] .code-tool-batch[data-running="true"] .code-tool-batch__toggle {
+  background: var(--orin-warn-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="running"] .code-tool-call-block__header strong {
+  color: var(--orin-warn);
+}
+
+/* Failed state */
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"],
+html[data-chat-contrast="enhanced"] .activity-card--tool[data-state="failed"] {
+  border-color: var(--orin-danger-border);
+  border-left-color: var(--orin-danger);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"] .code-tool-call-block__header {
+  background: var(--orin-danger-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"] .code-tool-call-block__header strong {
+  color: var(--orin-danger);
+}
+
+/* Intermediate working text (between tool calls) vs. clean final reply */
+html[data-chat-contrast="enhanced"] .turn-timeline__text:has(~ .turn-timeline__activity :is(.code-tool-call-block, .code-tool-batch, .subagent-task-group, .parallel-subagents-group, .activity-card--tool)) {
+  position: relative;
+  margin: 10px 0;
+  padding: 10px 14px 10px 16px;
+  border-radius: 9px;
+  background: var(--orin-surface-2);
+  border: 1px solid var(--orin-border-subtle);
+  border-left: 3px solid var(--orin-accent);
+  color: var(--orin-text-primary);
+}
+
+html[data-chat-contrast="enhanced"] .turn-timeline__activity + .turn-timeline__text:not(:has(~ .turn-timeline__activity :is(.code-tool-call-block, .code-tool-batch, .subagent-task-group, .parallel-subagents-group, .activity-card--tool))):not([data-streaming="true"]) {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--orin-border);
+}
+
+/* Subagent groups & thought blocks */
+html[data-chat-contrast="enhanced"] .subagent-task-group {
+  background: var(--orin-accent-bg);
+  border: 1px solid var(--orin-accent-border);
+  border-left: 3px solid var(--orin-accent);
+  border-radius: 9px;
+  padding: 8px 12px;
+  margin: 6px 0;
+}
+
+html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="running"] {
+  background: var(--orin-warn-bg);
+  border-color: var(--orin-warn-border);
+  border-left-color: var(--orin-warn);
+}
+
+html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="completed"] {
+  border-left-color: var(--orin-success);
+}
+
+html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="failed"] {
+  background: var(--orin-danger-bg);
+  border-color: var(--orin-danger-border);
+  border-left-color: var(--orin-danger);
+}
+
+html[data-chat-contrast="enhanced"] .parallel-subagents-group {
+  background: var(--orin-surface-translucent);
+  border: 1px solid var(--orin-border);
+  border-left: 3px solid var(--orin-accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+
+html[data-chat-contrast="enhanced"] .thought-block {
+  background: var(--orin-surface-translucent);
+  border-left: 2px solid var(--orin-border-strong);
+  border-radius: 0 7px 7px 0;
+  padding: 6px 12px;
+  margin: 5px 0;
+}
+
+/* ---------- 4. Reading Comfort & Vertical Breathing Room ---------- */
+
+html[data-chat-font="comfort"] .bubble p,
+html[data-chat-font="comfort"] .markdown-message {
+  font-size: 16.5px;
+  line-height: 1.66;
+}
+
+html[data-chat-font="comfort"] .markdown-message p,
+html[data-chat-font="comfort"] .markdown-message ul,
+html[data-chat-font="comfort"] .markdown-message ol,
+html[data-chat-font="comfort"] .markdown-message pre,
+html[data-chat-font="comfort"] .markdown-message blockquote {
+  margin-block: 0.72em;
+}
+
+html[data-chat-font="comfort"] .markdown-message li + li {
+  margin-top: 0.36em;
+}
+
+html[data-chat-font="comfort"] .code-tool-call-block__header,
+html[data-chat-font="comfort"] .code-tool-batch__toggle,
+html[data-chat-font="comfort"] .activity-card--tool .activity-card__trigger {
+  font-size: 13.5px;
+}
+
+html[data-chat-font="comfort"] .composer__input {
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+
+html[data-chat-font="large"] .bubble p,
+html[data-chat-font="large"] .markdown-message {
+  font-size: 18px;
+  line-height: 1.72;
+}
+
+html[data-chat-font="large"] .markdown-message p,
+html[data-chat-font="large"] .markdown-message ul,
+html[data-chat-font="large"] .markdown-message ol,
+html[data-chat-font="large"] .markdown-message pre,
+html[data-chat-font="large"] .markdown-message blockquote {
+  margin-block: 0.8em;
+}
+
+html[data-chat-font="large"] .markdown-message li + li {
+  margin-top: 0.42em;
+}
+
+html[data-chat-font="large"] .code-tool-call-block__header,
+html[data-chat-font="large"] .code-tool-batch__toggle,
+html[data-chat-font="large"] .activity-card--tool .activity-card__trigger {
+  font-size: 14.5px;
+}
+
+html[data-chat-font="large"] .composer__input {
+  font-size: 16.5px;
+  line-height: 1.6;
+}
+
+/* ---------- 5. Update Banner Close Button ---------- */
+
+.update-banner__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.update-banner__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-translucent);
+  color: var(--orin-text-secondary);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.update-banner__close:hover {
+  background: var(--orin-surface-hover);
+  border-color: var(--orin-border-strong);
+  color: var(--orin-text-primary);
+}
+

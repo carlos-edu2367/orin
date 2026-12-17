@@ -19,6 +19,7 @@ import './styles/voice-config-panel.css'
 import './styles/composer-dictation.css'
 import './styles/sessions.css'
 import './styles/serverAuth.css'
+import './styles/comfortUi.css'
 
 initThemeDom()
 installChunkRecovery()

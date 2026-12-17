@@ -1,22 +1,40 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
 
 export type ThemeMode = 'dark' | 'carbon' | 'midnight' | 'forest' | 'light' | 'system'
 export type ResolvedTheme = 'dark' | 'carbon' | 'midnight' | 'forest' | 'light'
 export type ThemeAccent = 'violet' | 'sapphire' | 'emerald' | 'amber' | 'rose' | 'mono'
 export type ThemeAmbient = 'on' | 'off'
 export type ThemeGlassIntensity = 'subtle' | 'standard' | 'vivid'
+export type ChatWidth = 'compact' | 'wide' | 'full'
+export type ChatFontSize = 'default' | 'comfort' | 'large'
+export type ChatToolContrast = 'standard' | 'enhanced'
+export type UserMessageStyle = 'bubble' | 'bar'
+export type TodoBarPlacement = 'agent-map' | 'composer'
 
 const MODE_KEY = 'orin.theme.mode'
 const ACCENT_KEY = 'orin.theme.accent'
 const AMBIENT_KEY = 'orin.theme.ambient'
 const REDUCE_MOTION_KEY = 'orin.theme.reduceMotion'
 export const GLASS_KEY = 'orin.theme.glassIntensity'
+export const CHAT_WIDTH_KEY = 'orin.theme.chatWidth'
+export const CHAT_FONT_KEY = 'orin.theme.chatFontSize'
+export const CHAT_CONTRAST_KEY = 'orin.theme.chatToolContrast'
+export const USER_MESSAGE_STYLE_KEY = 'orin.theme.userMessageStyle'
+export const TODO_BAR_PLACEMENT_KEY = 'orin.theme.todoBarPlacement'
+export const SHOW_EFFORT_BOOST_KEY = 'orin.theme.showEffortBoost'
 
 const VALID_MODES: readonly ThemeMode[] = ['dark', 'carbon', 'midnight', 'forest', 'light', 'system']
 const VALID_ACCENTS: readonly ThemeAccent[] = ['violet', 'sapphire', 'emerald', 'amber', 'rose', 'mono']
 const VALID_AMBIENTS: readonly ThemeAmbient[] = ['on', 'off']
 const VALID_REDUCE_MOTION = ['true', 'false'] as const
 export const VALID_GLASS_INTENSITIES = ['subtle', 'standard', 'vivid'] as const
+export const VALID_CHAT_WIDTHS: readonly ChatWidth[] = ['compact', 'wide', 'full']
+export const VALID_CHAT_FONT_SIZES: readonly ChatFontSize[] = ['default', 'comfort', 'large']
+export const VALID_CHAT_TOOL_CONTRASTS: readonly ChatToolContrast[] = ['standard', 'enhanced']
+export const VALID_USER_MESSAGE_STYLES: readonly UserMessageStyle[] = ['bubble', 'bar']
+export const VALID_TODO_BAR_PLACEMENTS: readonly TodoBarPlacement[] = ['agent-map', 'composer']
+const VALID_BOOL_STR = ['true', 'false'] as const
 
 function readValid<T extends string>(key: string, valid: readonly T[], fallback: T): T {
   try {
@@ -51,6 +69,30 @@ export function resolveThemeMode(mode: ThemeMode): ResolvedTheme {
   return mode === 'system' ? resolveSystemTheme() : mode
 }
 
+export type ChatComfortAttributes = {
+  chatWidth?: ChatWidth
+  chatFontSize?: ChatFontSize
+  chatToolContrast?: ChatToolContrast
+  userMessageStyle?: UserMessageStyle
+  todoBarPlacement?: TodoBarPlacement
+}
+
+export function applyChatComfortAttributes(attrs?: ChatComfortAttributes): void {
+  if (typeof document === 'undefined' || !document.documentElement) return
+  const root = document.documentElement
+  const chatWidth = attrs?.chatWidth ?? readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, 'full')
+  const chatFontSize = attrs?.chatFontSize ?? readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, 'comfort')
+  const chatToolContrast = attrs?.chatToolContrast ?? readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, 'enhanced')
+  const userMessageStyle = attrs?.userMessageStyle ?? readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, 'bar')
+  const todoBarPlacement = attrs?.todoBarPlacement ?? readValid(TODO_BAR_PLACEMENT_KEY, VALID_TODO_BAR_PLACEMENTS, 'agent-map')
+
+  root.setAttribute('data-chat-width', chatWidth)
+  root.setAttribute('data-chat-font', chatFontSize)
+  root.setAttribute('data-chat-contrast', chatToolContrast)
+  root.setAttribute('data-user-message-style', userMessageStyle)
+  root.setAttribute('data-todo-bar-placement', todoBarPlacement)
+}
+
 export function applyThemeAttributes(
   mode: ThemeMode,
   accent: ThemeAccent,
@@ -78,6 +120,7 @@ export function applyThemeAttributes(
       root.setAttribute('data-desktop', 'false')
     }
   }
+  applyChatComfortAttributes()
   if (typeof document !== 'undefined' && document.body) {
     document.body.classList.toggle('reduce-motion', Boolean(reduceMotion))
   }
@@ -101,12 +144,25 @@ export type ThemeContextValue = {
   ambient: ThemeAmbient
   reduceMotion: boolean
   glassIntensity: ThemeGlassIntensity
+  chatWidth: ChatWidth
+  chatFontSize: ChatFontSize
+  chatToolContrast: ChatToolContrast
+  userMessageStyle: UserMessageStyle
+  todoBarPlacement: TodoBarPlacement
+  showEffortBoost: boolean
   setMode: (next: ThemeMode) => void
   setAccent: (next: ThemeAccent) => void
   setAmbient: (next: ThemeAmbient) => void
   setReduceMotion: (next: boolean) => void
   setGlassIntensity: (next: ThemeGlassIntensity) => void
+  setChatWidth: (next: ChatWidth) => void
+  setChatFontSize: (next: ChatFontSize) => void
+  setChatToolContrast: (next: ChatToolContrast) => void
+  setUserMessageStyle: (next: UserMessageStyle) => void
+  setTodoBarPlacement: (next: TodoBarPlacement) => void
+  setShowEffortBoost: (next: boolean) => void
   cycleMode: () => void
+  cycleChatWidth: () => void
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
@@ -120,6 +176,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   )
   const [glassIntensity, setGlassIntensityState] = useState<ThemeGlassIntensity>(
     () => readValid(GLASS_KEY, VALID_GLASS_INTENSITIES, 'standard'),
+  )
+  const [chatWidth, setChatWidthState] = useState<ChatWidth>(
+    () => readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, 'full'),
+  )
+  const [chatFontSize, setChatFontSizeState] = useState<ChatFontSize>(
+    () => readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, 'comfort'),
+  )
+  const [chatToolContrast, setChatToolContrastState] = useState<ChatToolContrast>(
+    () => readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, 'enhanced'),
+  )
+  const [userMessageStyle, setUserMessageStyleState] = useState<UserMessageStyle>(
+    () => readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, 'bar'),
+  )
+  const [todoBarPlacement, setTodoBarPlacementState] = useState<TodoBarPlacement>(
+    () => readValid(TODO_BAR_PLACEMENT_KEY, VALID_TODO_BAR_PLACEMENTS, 'agent-map'),
+  )
+  const [showEffortBoost, setShowEffortBoostState] = useState<boolean>(
+    () => readValid(SHOW_EFFORT_BOOST_KEY, VALID_BOOL_STR, 'false') === 'true',
   )
   const [systemTheme, setSystemTheme] = useState<'dark' | 'light'>(() => resolveSystemTheme())
 
@@ -145,10 +219,29 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         root.setAttribute('data-desktop', 'false')
       }
     }
+    applyChatComfortAttributes({
+      chatWidth,
+      chatFontSize,
+      chatToolContrast,
+      userMessageStyle,
+      todoBarPlacement,
+    })
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.toggle('reduce-motion', reduceMotion)
     }
-  }, [mode, resolvedTheme, accent, ambient, reduceMotion, glassIntensity])
+  }, [
+    mode,
+    resolvedTheme,
+    accent,
+    ambient,
+    reduceMotion,
+    glassIntensity,
+    chatWidth,
+    chatFontSize,
+    chatToolContrast,
+    userMessageStyle,
+    todoBarPlacement,
+  ])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof document === 'undefined' || !document.documentElement) {
@@ -260,12 +353,72 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [mode, accent, ambient, reduceMotion],
   )
 
+  const setChatWidth = useCallback((next: ChatWidth) => {
+    const validNext = VALID_CHAT_WIDTHS.includes(next) ? next : 'full'
+    setChatWidthState(validNext)
+    writeStorage(CHAT_WIDTH_KEY, validNext)
+    applyChatComfortAttributes({ chatWidth: validNext })
+  }, [])
+
+  const setChatFontSize = useCallback((next: ChatFontSize) => {
+    const validNext = VALID_CHAT_FONT_SIZES.includes(next) ? next : 'comfort'
+    setChatFontSizeState(validNext)
+    writeStorage(CHAT_FONT_KEY, validNext)
+    applyChatComfortAttributes({ chatFontSize: validNext })
+  }, [])
+
+  const setChatToolContrast = useCallback((next: ChatToolContrast) => {
+    const validNext = VALID_CHAT_TOOL_CONTRASTS.includes(next) ? next : 'enhanced'
+    setChatToolContrastState(validNext)
+    writeStorage(CHAT_CONTRAST_KEY, validNext)
+    applyChatComfortAttributes({ chatToolContrast: validNext })
+  }, [])
+
+  const setUserMessageStyle = useCallback((next: UserMessageStyle) => {
+    const validNext = VALID_USER_MESSAGE_STYLES.includes(next) ? next : 'bar'
+    setUserMessageStyleState(validNext)
+    writeStorage(USER_MESSAGE_STYLE_KEY, validNext)
+    applyChatComfortAttributes({ userMessageStyle: validNext })
+  }, [])
+
+  const setTodoBarPlacement = useCallback((next: TodoBarPlacement) => {
+    const validNext = VALID_TODO_BAR_PLACEMENTS.includes(next) ? next : 'agent-map'
+    setTodoBarPlacementState(validNext)
+    writeStorage(TODO_BAR_PLACEMENT_KEY, validNext)
+    applyChatComfortAttributes({ todoBarPlacement: validNext })
+  }, [])
+
+  const setShowEffortBoost = useCallback((next: boolean) => {
+    const validNext = Boolean(next)
+    setShowEffortBoostState(validNext)
+    writeStorage(SHOW_EFFORT_BOOST_KEY, validNext ? 'true' : 'false')
+  }, [])
+
   const cycleMode = useCallback(() => {
     const order: readonly ResolvedTheme[] = ['dark', 'light', 'carbon']
     const currentIdx = order.indexOf(resolvedTheme)
     const next = order[(currentIdx + 1) % order.length]
     setMode(next)
   }, [resolvedTheme, setMode])
+
+  const cycleChatWidth = useCallback(() => {
+    const currentIdx = VALID_CHAT_WIDTHS.indexOf(chatWidth)
+    const next = VALID_CHAT_WIDTHS[(currentIdx + 1) % VALID_CHAT_WIDTHS.length]
+    setChatWidth(next)
+  }, [chatWidth, setChatWidth])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
+      if (event.altKey && event.shiftKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'w') {
+        event.preventDefault()
+        cycleChatWidth()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cycleChatWidth])
 
   const value = useMemo<ThemeContextValue>(
     () => ({
@@ -275,12 +428,25 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       ambient,
       reduceMotion,
       glassIntensity,
+      chatWidth,
+      chatFontSize,
+      chatToolContrast,
+      userMessageStyle,
+      todoBarPlacement,
+      showEffortBoost,
       setMode,
       setAccent,
       setAmbient,
       setReduceMotion,
       setGlassIntensity,
+      setChatWidth,
+      setChatFontSize,
+      setChatToolContrast,
+      setUserMessageStyle,
+      setTodoBarPlacement,
+      setShowEffortBoost,
       cycleMode,
+      cycleChatWidth,
     }),
     [
       mode,
@@ -289,12 +455,25 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       ambient,
       reduceMotion,
       glassIntensity,
+      chatWidth,
+      chatFontSize,
+      chatToolContrast,
+      userMessageStyle,
+      todoBarPlacement,
+      showEffortBoost,
       setMode,
       setAccent,
       setAmbient,
       setReduceMotion,
       setGlassIntensity,
+      setChatWidth,
+      setChatFontSize,
+      setChatToolContrast,
+      setUserMessageStyle,
+      setTodoBarPlacement,
+      setShowEffortBoost,
       cycleMode,
+      cycleChatWidth,
     ],
   )
 
@@ -311,12 +490,25 @@ export function useTheme(): ThemeContextValue {
       ambient: 'on',
       reduceMotion: false,
       glassIntensity: 'standard',
+      chatWidth: 'full',
+      chatFontSize: 'comfort',
+      chatToolContrast: 'enhanced',
+      userMessageStyle: 'bar',
+      todoBarPlacement: 'agent-map',
+      showEffortBoost: false,
       setMode: () => {},
       setAccent: () => {},
       setAmbient: () => {},
       setReduceMotion: () => {},
       setGlassIntensity: () => {},
+      setChatWidth: () => {},
+      setChatFontSize: () => {},
+      setChatToolContrast: () => {},
+      setUserMessageStyle: () => {},
+      setTodoBarPlacement: () => {},
+      setShowEffortBoost: () => {},
       cycleMode: () => {},
+      cycleChatWidth: () => {},
     }
   }
   return ctx

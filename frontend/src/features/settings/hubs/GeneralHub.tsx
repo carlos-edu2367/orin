@@ -3,9 +3,14 @@ import type { ExperienceMode } from '../../../api/auth'
 import { createBrowserApiClient, type ApiClient } from '../../../api/client'
 import {
   useTheme,
+  type ChatFontSize,
+  type ChatToolContrast,
+  type ChatWidth,
   type ThemeAccent,
   type ThemeGlassIntensity,
   type ThemeMode,
+  type TodoBarPlacement,
+  type UserMessageStyle,
 } from '../../../app/ThemeContext'
 import { useUserPreferences } from '../../../app/UserPreferencesContext'
 import {
@@ -49,6 +54,33 @@ const GLASS_LEVELS: ReadonlyArray<{ id: ThemeGlassIntensity; labelKey: Translati
   { id: 'subtle', labelKey: 'settings.general.glass.subtle' },
   { id: 'standard', labelKey: 'settings.general.glass.standard' },
   { id: 'vivid', labelKey: 'settings.general.glass.vivid' },
+]
+
+const CHAT_WIDTH_OPTIONS: ReadonlyArray<{ id: ChatWidth; labelKey: TranslationKey }> = [
+  { id: 'compact', labelKey: 'settings.general.chatWidths.compact' },
+  { id: 'wide', labelKey: 'settings.general.chatWidths.wide' },
+  { id: 'full', labelKey: 'settings.general.chatWidths.full' },
+]
+
+const CHAT_FONT_OPTIONS: ReadonlyArray<{ id: ChatFontSize; labelKey: TranslationKey }> = [
+  { id: 'default', labelKey: 'settings.general.chatFonts.default' },
+  { id: 'comfort', labelKey: 'settings.general.chatFonts.comfort' },
+  { id: 'large', labelKey: 'settings.general.chatFonts.large' },
+]
+
+const CHAT_CONTRAST_OPTIONS: ReadonlyArray<{ id: ChatToolContrast; labelKey: TranslationKey }> = [
+  { id: 'standard', labelKey: 'settings.general.chatContrasts.standard' },
+  { id: 'enhanced', labelKey: 'settings.general.chatContrasts.enhanced' },
+]
+
+const USER_MESSAGE_STYLE_OPTIONS: ReadonlyArray<{ id: UserMessageStyle; labelKey: TranslationKey }> = [
+  { id: 'bubble', labelKey: 'settings.general.userMessageStyles.bubble' },
+  { id: 'bar', labelKey: 'settings.general.userMessageStyles.bar' },
+]
+
+const TODO_BAR_PLACEMENT_OPTIONS: ReadonlyArray<{ id: TodoBarPlacement; labelKey: TranslationKey }> = [
+  { id: 'agent-map', labelKey: 'settings.general.todoBarPlacements.agentMap' },
+  { id: 'composer', labelKey: 'settings.general.todoBarPlacements.composer' },
 ]
 
 const EXPERIENCE_MODES: ReadonlyArray<{
@@ -100,11 +132,23 @@ export function GeneralHub({
     ambient,
     reduceMotion,
     glassIntensity,
+    chatWidth,
+    chatFontSize,
+    chatToolContrast,
+    userMessageStyle,
+    todoBarPlacement,
+    showEffortBoost,
     setMode,
     setAccent,
     setAmbient,
     setReduceMotion,
     setGlassIntensity,
+    setChatWidth,
+    setChatFontSize,
+    setChatToolContrast,
+    setUserMessageStyle,
+    setTodoBarPlacement,
+    setShowEffortBoost,
   } = useTheme()
 
   const isPresetLanguage = LANGUAGE_PRESETS.some((preset) => preset.code === preferredLanguage)
@@ -257,6 +301,133 @@ export function GeneralHub({
               <span className="preferences-ambient-toggle__thumb" />
             </span>
           </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showEffortBoost}
+            data-testid="theme-effort-boost-toggle"
+            className={`preferences-ambient-toggle${showEffortBoost ? ' is-active' : ''}`}
+            onClick={() => setShowEffortBoost(!showEffortBoost)}
+          >
+            <div className="preferences-ambient-toggle__copy">
+              <strong>{t('settings.general.showEffortBoostLabel')}</strong>
+              <small>{t('settings.general.showEffortBoostDescription')}</small>
+            </div>
+            <span className="preferences-ambient-toggle__pill" aria-hidden="true">
+              <span className="preferences-ambient-toggle__thumb" />
+            </span>
+          </button>
+        </div>
+
+        <div className="unified-hub__group">
+          <span className="unified-hub__label">{t('settings.general.chatWidthLabel')}</span>
+          <p className="unified-hub__hint">{t('settings.general.chatWidthDescription')}</p>
+          <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.chatWidthLabel')}>
+            {CHAT_WIDTH_OPTIONS.map((opt) => {
+              const active = chatWidth === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`theme-chat-width-${opt.id}`}
+                  aria-pressed={active}
+                  className={`unified-hub__segmented-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setChatWidth(opt.id)}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="unified-hub__group">
+          <span className="unified-hub__label">{t('settings.general.chatFontLabel')}</span>
+          <p className="unified-hub__hint">{t('settings.general.chatFontDescription')}</p>
+          <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.chatFontLabel')}>
+            {CHAT_FONT_OPTIONS.map((opt) => {
+              const active = chatFontSize === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`theme-chat-font-${opt.id}`}
+                  aria-pressed={active}
+                  className={`unified-hub__segmented-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setChatFontSize(opt.id)}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="unified-hub__group">
+          <span className="unified-hub__label">{t('settings.general.chatContrastLabel')}</span>
+          <p className="unified-hub__hint">{t('settings.general.chatContrastDescription')}</p>
+          <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.chatContrastLabel')}>
+            {CHAT_CONTRAST_OPTIONS.map((opt) => {
+              const active = chatToolContrast === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`theme-chat-contrast-${opt.id}`}
+                  aria-pressed={active}
+                  className={`unified-hub__segmented-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setChatToolContrast(opt.id)}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="unified-hub__group">
+          <span className="unified-hub__label">{t('settings.general.userMessageStyleLabel')}</span>
+          <p className="unified-hub__hint">{t('settings.general.userMessageStyleDescription')}</p>
+          <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.userMessageStyleLabel')}>
+            {USER_MESSAGE_STYLE_OPTIONS.map((opt) => {
+              const active = userMessageStyle === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`theme-user-message-${opt.id}`}
+                  aria-pressed={active}
+                  className={`unified-hub__segmented-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setUserMessageStyle(opt.id)}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className="unified-hub__group">
+          <span className="unified-hub__label">{t('settings.general.todoBarPlacementLabel')}</span>
+          <p className="unified-hub__hint">{t('settings.general.todoBarPlacementDescription')}</p>
+          <div className="unified-hub__segmented" role="group" aria-label={t('settings.general.todoBarPlacementLabel')}>
+            {TODO_BAR_PLACEMENT_OPTIONS.map((opt) => {
+              const active = todoBarPlacement === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`theme-todo-placement-${opt.id}`}
+                  aria-pressed={active}
+                  className={`unified-hub__segmented-btn${active ? ' is-active' : ''}`}
+                  onClick={() => setTodoBarPlacement(opt.id)}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
         </div>
       </section>
 
