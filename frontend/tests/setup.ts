@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach } from 'vitest'
+import { clearAttachmentDraftCacheForTests } from '../src/features/conversations/useComposerAttachments'
 
 // Motion measures page keyframes during mounted UI tests. jsdom exposes the
 // method but deliberately throws, unlike a real browser where it is harmless.
@@ -20,4 +21,5 @@ afterEach(() => {
   } catch {
     // Storage unavailable in this environment: nothing to clean.
   }
+  clearAttachmentDraftCacheForTests()
 })

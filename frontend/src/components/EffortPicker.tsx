@@ -19,6 +19,8 @@ export type EffortPickerProps = {
   onToggleBoost?: () => void
   disabled?: boolean
   compact?: boolean
+  /** True while a turn is actively running (effort changes apply starting next turn). */
+  running?: boolean
 }
 
 function EffortGaugeIcon() {
@@ -69,6 +71,7 @@ export function EffortPicker({
   onToggleBoost,
   disabled = false,
   compact = false,
+  running = false,
 }: EffortPickerProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -125,9 +128,10 @@ export function EffortPicker({
     }
   }
 
+  const runningSuffix = running ? ' · alterações valem a partir do próximo turno' : ''
   const triggerTitle = isExplicit
-    ? `Esforço escolhido: ${effortLabel(effectiveLevel)} (${effectiveLevel})`
-    : `Esforço no padrão do modelo: ${effortLabel(effectiveLevel)}`
+    ? `Esforço escolhido: ${effortLabel(effectiveLevel)} (${effectiveLevel})${runningSuffix}`
+    : `Esforço no padrão do modelo: ${effortLabel(effectiveLevel)}${runningSuffix}`
 
   const boostTitle = boost
     ? `Pensar mais ativo para o próximo turno${boostTarget ? ` (sobe para ${effortLabel(boostTarget)})` : ''}`

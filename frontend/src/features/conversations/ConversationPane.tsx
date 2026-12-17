@@ -258,7 +258,10 @@ function ConversationPaneInner({
   const [drawerSearchQuery, setDrawerSearchQuery] = useState('')
   const [decidedPlanKeys, setDecidedPlanKeys] = useState<Set<string>>(() => new Set())
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
-  const { attachments, onAttach, onRemoveAttachment, canSend: attachmentsReady, readyUploadIds, reset: resetAttachments } = useComposerAttachments(client)
+  const { attachments, onAttach, onRemoveAttachment, canSend: attachmentsReady, readyUploadIds, reset: resetAttachments } = useComposerAttachments(
+    client,
+    conversationId ? conversationDraftKey(conversationId) : null,
+  )
   const [pendingUserMessage, setPendingUserMessage] = useState<ConversationMessage | null>(null)
   // ask_user batches answered inside a live (native) turn, by event id: the turn keeps running, so the turn
   // alone cannot say which of its questions is still open.
@@ -3281,8 +3284,24 @@ function ConversationPaneInner({
                   value: effortSelection.selectedEffort,
                   onChange: (next) => { void effortSelection.selectEffort(next) },
                   boost: effortSelection.boostNextTurn,
-                  onToggleBoost: effortSelection.toggleBoost,
-                  disabled: running || stopping,
+                  onToggleBoost: theme.showEffortBoost ? effortSelection.toggleBoost : undefined,
+                  disabled: stopping,
+                  running,
+                }
+          }
+          agentMapControl={
+            isPulseStandardMode || !conversationId
+              ? undefined
+              : {
+                  client,
+                  conversationId,
+                  conversationTitle: conversation?.title,
+                  mainModelId: composerModel?.model_id ?? conversation?.model_id ?? null,
+                  mainProvider: composerModel?.provider ?? conversation?.provider ?? null,
+                  contextUsage: conversation?.context_usage ?? null,
+                  running,
+                  todos: todosHidden ? [] : activity.todos,
+                  liveEvents: activity.events,
                 }
           }
           quotaControl={
