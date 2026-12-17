@@ -862,3 +862,39 @@ test('splash.js retries loadApp after a transient failure instead of freezing on
     for (const id of timers) clearTimeout(id)
   }
 })
+
+test('child-process-gone GPU crash reloads the app view automatically and opens recovery dialog after repeated crashes', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200')
+    const win = ctx.getWindow()
+    assert.deepEqual(win.loadURLCalls, ['http://127.0.0.1:49200'])
+
+    // Clean exit and non-GPU child processes must be ignored
+    ctx.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'clean-exit', exitCode: 0 })
+    ctx.app.emit('child-process-gone', {}, { type: 'Utility', reason: 'crashed', exitCode: 1 })
+    await new Promise((r) => setTimeout(r, 450))
+    assert.deepEqual(win.loadURLCalls, ['http://127.0.0.1:49200'])
+    assert.equal(ctx.dialogs.length, 0)
+
+    // 1st GPU crash -> auto reload
+    ctx.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: -1073741819 })
+    await new Promise((r) => setTimeout(r, 500))
+    assert.equal(win.loadURLCalls.length, 2)
+    assert.equal(ctx.dialogs.length, 0)
+
+    // 2nd GPU crash within window -> auto reload
+    ctx.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'oom', exitCode: 1 })
+    await new Promise((r) => setTimeout(r, 500))
+    assert.equal(win.loadURLCalls.length, 3)
+    assert.equal(ctx.dialogs.length, 0)
+
+    // 3rd GPU crash within window -> opens recovery dialog instead of looping forever
+    ctx.setShowMessageBoxHook(async () => ({ response: 0 }))
+    ctx.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(ctx.dialogs.length, 1)
+    assert.match(ctx.dialogs[0].opts.title, /processo gráfico/i)
+  })
+})
