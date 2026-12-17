@@ -2579,6 +2579,19 @@ export function deleteFriendMemory(
 }
 
 
+export type LiveVoiceTurnMetrics = {
+  turn_id?: string | null
+  epoch?: number
+  audio_epoch?: number
+  stt_ms?: number | null
+  llm_ttft_ms?: number | null
+  tts_ttfa_ms?: number | null
+  total_ttfa_ms?: number | null
+  eou_ms?: number | null
+  fast_path?: boolean
+  [key: string]: unknown
+}
+
 export type LiveSessionServerState =
   | 'connecting'
   | 'listening'
@@ -2612,6 +2625,7 @@ export type LiveVoiceServerEvent =
       duration_ms: number
       clean_text: string
       word_timings: WordTiming[]
+      is_continuation?: boolean
       provider?: string
       model_id?: string
       turn_id?: string | null
@@ -2670,12 +2684,14 @@ export type LiveVoiceServerEvent =
       type: 'turn.started'
       turn_id: string
       epoch: number
+      path?: 'fast' | 'full_agent'
     }
   | {
       type: 'turn.completed'
       turn_id: string
       epoch: number
       status?: string
+      path?: 'fast' | 'full_agent'
     }
   | {
       type: 'turn.failed'
@@ -2684,6 +2700,9 @@ export type LiveVoiceServerEvent =
       code?: string
       message: string
     }
+  | ({
+      type: 'turn.metrics'
+    } & LiveVoiceTurnMetrics)
   | {
       type: 'assistant.status'
       status: string
@@ -2700,6 +2719,8 @@ export type LiveVoiceServerEvent =
       is_end_of_utterance: boolean
       text: string
       audio_epoch: number
+      epoch?: number
+      turn_id?: string | null
       provider?: string
       model_id?: string | null
       orchestrated?: boolean
@@ -2747,6 +2768,11 @@ export type LiveVoiceSocketConfig = {
   custom_pronunciations?: Record<string, string>
   transcript_mode?: string
   tts_seed?: number
+  sensitivity?: number
+  end_silence_ms?: number
+  barge_in?: boolean
+  voice_llm_provider?: string | null
+  voice_llm_model?: string | null
 }
 
 export type LiveVoiceSocketHandle = {

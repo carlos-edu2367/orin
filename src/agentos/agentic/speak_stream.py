@@ -640,6 +640,12 @@ class PTBRProsodicChunker:
         " mas ",
     )
 
+    GEAR_0_STRONG_MIN_CHARS: int = 7
+    GEAR_0_STRONG_MIN_WORDS: int = 2
+    GEAR_0_COMMA_MIN_CHARS: int = 16
+    GEAR_0_COMMA_MIN_WORDS: int = 3
+    GEAR_0_SOFT_MAX_WORDS: int = 9
+    GEAR_0_SOFT_MAX_CHARS: int = 55
     GEAR_1_SOFT_MAX_CHARS: int = 110
     GEAR_2_SOFT_MAX_CHARS: int = 160
     GEAR_1_MIN_CHARS: int = 28
@@ -658,10 +664,12 @@ class PTBRProsodicChunker:
         *,
         block_index: int = 0,
         preserve_libra_tags: bool = False,
+        fast_first_chunk: bool = False,
     ) -> None:
         self.normalizer = normalizer or PTBRTextNormalizer()
         self.block_index = block_index
         self.preserve_libra_tags = bool(preserve_libra_tags)
+        self.fast_first_chunk = bool(fast_first_chunk)
         self._buffer: str = ""
         self._chunk_index: int = 0
         self._first_chunk_words: int = 0
@@ -752,20 +760,19 @@ class PTBRProsodicChunker:
         boundary_kind: BoundaryKind,
     ) -> bool:
         words = self._extract_words(candidate_clean)
+        is_gear_0 = self.fast_first_chunk and self._chunk_index == 0
         if boundary_kind in {
             BoundaryKind.COMMA,
             BoundaryKind.SEMICOLON,
             BoundaryKind.COLON,
             BoundaryKind.EM_DASH,
         }:
-            return (
-                len(candidate_clean) >= self.COMMA_MIN_CHARS
-                and len(words) >= self.COMMA_MIN_WORDS
-            )
-        return (
-            len(candidate_clean) >= self.STRONG_MIN_CHARS
-            and len(words) >= self.STRONG_MIN_WORDS
-        )
+            min_chars = self.GEAR_0_COMMA_MIN_CHARS if is_gear_0 else self.COMMA_MIN_CHARS
+            min_words = self.GEAR_0_COMMA_MIN_WORDS if is_gear_0 else self.COMMA_MIN_WORDS
+            return len(candidate_clean) >= min_chars and len(words) >= min_words
+        min_chars = self.GEAR_0_STRONG_MIN_CHARS if is_gear_0 else self.STRONG_MIN_CHARS
+        min_words = self.GEAR_0_STRONG_MIN_WORDS if is_gear_0 else self.STRONG_MIN_WORDS
+        return len(candidate_clean) >= min_chars and len(words) >= min_words
 
     @classmethod
     def _violates_clitic_or_opener_guards(cls, candidate_clean: str) -> bool:
@@ -946,12 +953,22 @@ class PTBRProsodicChunker:
                 continue
 
             # Se não achou pontuação de corte, verifica Soft Syntactic Split para frases longas
+            is_gear_0 = self.fast_first_chunk and self._chunk_index == 0
             soft_limit = (
-                self.GEAR_1_SOFT_MAX_CHARS
-                if self._chunk_index == 0
-                else self.GEAR_2_SOFT_MAX_CHARS
+                self.GEAR_0_SOFT_MAX_CHARS
+                if is_gear_0
+                else (
+                    self.GEAR_1_SOFT_MAX_CHARS
+                    if self._chunk_index == 0
+                    else self.GEAR_2_SOFT_MAX_CHARS
+                )
             )
-            soft_chunk = self._try_soft_syntactic_split(soft_limit, flushing=flushing)
+            soft_word_limit = self.GEAR_0_SOFT_MAX_WORDS if is_gear_0 else None
+            soft_chunk = self._try_soft_syntactic_split(
+                soft_limit,
+                flushing=flushing,
+                soft_word_limit=soft_word_limit,
+            )
             if soft_chunk is not None:
                 emitted.append(soft_chunk)
                 continue
@@ -977,6 +994,7 @@ class PTBRProsodicChunker:
         soft_limit: int,
         *,
         flushing: bool,
+        soft_word_limit: int | None = None,
     ) -> ProsodicChunk | None:
         tag_spans = _libra_tag_spans(self._buffer) if self.preserve_libra_tags else []
 
@@ -992,14 +1010,21 @@ class PTBRProsodicChunker:
         else:
             working = self._buffer
 
-        if len(working.strip()) <= soft_limit:
+        working_stripped = working.strip()
+        exceeds_chars = len(working_stripped) > soft_limit
+        exceeds_words = (
+            soft_word_limit is not None
+            and len(self._extract_words(working_stripped)) > soft_word_limit
+        )
+        if not exceeds_chars and not exceeds_words:
             return None
 
         # 1. Procura conjunção segura (" porque ", " mas ", " enquanto ", " quando ", " para que ")
         lower_working = working.lower()
         best_split_idx: int | None = None
+        min_conj_pos = 10 if soft_limit <= 60 else 16
         for conj in self.SOFT_SPLIT_CONJUNCTIONS:
-            search_from = 16
+            search_from = min_conj_pos
             while True:
                 idx = lower_working.find(conj, search_from)
                 if idx == -1 or idx > soft_limit + 25:
@@ -1021,13 +1046,23 @@ class PTBRProsodicChunker:
                 if not _is_inside_spans(m.start(), tag_spans)
             ]
             # Prefere espaços próximos ao soft_limit (primeiro <= soft_limit de trás pra frente, depois > soft_limit)
-            le_indices = [s for s in reversed(space_indices) if 18 <= s <= soft_limit]
+            min_space_pos = 10 if soft_limit <= 60 else 18
+            le_indices = [s for s in reversed(space_indices) if min_space_pos <= s <= soft_limit]
             gt_indices = [s for s in space_indices if s > soft_limit]
             for s_idx in le_indices + gt_indices:
                 prefix = working[:s_idx].strip()
-                if prefix and not self._violates_clitic_or_opener_guards(prefix):
-                    best_split_idx = s_idx
-                    break
+                if not prefix or self._violates_clitic_or_opener_guards(prefix):
+                    continue
+                if soft_word_limit is not None and len(self._extract_words(prefix)) > soft_word_limit:
+                    continue
+                best_split_idx = s_idx
+                break
+            if best_split_idx is None:
+                for s_idx in le_indices + gt_indices:
+                    prefix = working[:s_idx].strip()
+                    if prefix and not self._violates_clitic_or_opener_guards(prefix):
+                        best_split_idx = s_idx
+                        break
 
         if best_split_idx is None:
             return None
@@ -1118,22 +1153,29 @@ class SpeakStreamParser:
     """
 
     REALTIME_FALLBACK_CHAR_THRESHOLD: int = 60
+    FAST_REALTIME_FALLBACK_CHAR_THRESHOLD: int = 24
 
     def __init__(
         self,
         normalizer: PTBRTextNormalizer | None = None,
         *,
         live_voice_enabled: bool = False,
+        live_fallback_enabled: bool | None = None,
         preserve_libra_tags: bool = False,
+        fast_first_chunk: bool = False,
     ) -> None:
         self.normalizer = normalizer or PTBRTextNormalizer()
         self._preserve_libra_tags: bool = bool(preserve_libra_tags)
+        self._fast_first_chunk: bool = bool(fast_first_chunk)
         self.chunker = PTBRProsodicChunker(
             normalizer=self.normalizer,
             block_index=0,
             preserve_libra_tags=self._preserve_libra_tags,
+            fast_first_chunk=self._fast_first_chunk,
         )
-        self._live_voice_enabled: bool = bool(live_voice_enabled)
+        self._live_voice_enabled: bool = bool(
+            live_voice_enabled if live_fallback_enabled is None else (live_voice_enabled or live_fallback_enabled)
+        )
         self._in_speak: bool = False
         self._auto_speak_fallback: bool = False
         self._tag_buffer: str = ""
@@ -1142,6 +1184,7 @@ class SpeakStreamParser:
         self._speak_blocks_count: int = 0
         self._total_chunks_emitted: int = 0
         self._accumulated_visual_text: list[str] = []
+        self._pre_fallback_speak_text: list[str] = []
         self._spoken_text_accum: list[str] = []
         self._after_last_speak_text: list[str] = []
 
@@ -1307,6 +1350,8 @@ class SpeakStreamParser:
                                         and not self.chunker._buffer.endswith((" ", "\t", "\n"))
                                     )
                                     speak_chars.append(f" {libra_tag}" if needs_lead else libra_tag)
+                                elif self._speak_blocks_count == 0:
+                                    self._pre_fallback_speak_text.append(f" {libra_tag} ")
                     continue
                 else:
                     # Não era `<speak>`, `</speak>` nem tag Libra (ex: `< 10 reais` ou `<<speak>`)
@@ -1344,6 +1389,8 @@ class SpeakStreamParser:
                 speak_chars.append(ch)
             elif self._speak_blocks_count > 0:
                 self._after_last_speak_text.append(ch)
+            else:
+                self._pre_fallback_speak_text.append(ch)
 
         _flush_speak_chars()
 
@@ -1365,14 +1412,24 @@ class SpeakStreamParser:
             and not self._tag_buffer
         ):
             accum_plain = "".join(self._accumulated_visual_text)
-            if "```" not in accum_plain and len(accum_plain.strip()) >= self.REALTIME_FALLBACK_CHAR_THRESHOLD:
+            fallback_threshold = (
+                self.FAST_REALTIME_FALLBACK_CHAR_THRESHOLD
+                if self._fast_first_chunk
+                else self.REALTIME_FALLBACK_CHAR_THRESHOLD
+            )
+            if "```" not in accum_plain and len(accum_plain.strip()) >= fallback_threshold:
                 self._auto_speak_fallback = True
                 self._in_speak = True
                 self.chunker.reset_for_new_block(self._speak_blocks_count)
                 self._speak_blocks_count += 1
                 result.speak_opened = True
                 result.used_zero_speak_fallback = True
-                cleaned_init = _clean_streaming_fallback_text(accum_plain)
+                raw_fallback_src = (
+                    "".join(self._pre_fallback_speak_text)
+                    if self._preserve_libra_tags and self._pre_fallback_speak_text
+                    else accum_plain
+                )
+                cleaned_init = _clean_streaming_fallback_text(raw_fallback_src)
                 if cleaned_init:
                     self._spoken_text_accum.append(cleaned_init)
                     result.speak_delta = cleaned_init

@@ -30,6 +30,7 @@ PROVIDER_BASE_URLS: dict[str, str] = {
     "openrouter": "https://openrouter.ai/api/v1",
     "opencode": "https://opencode.ai/zen/v1",
     "openai": "https://api.openai.com/v1",
+    "groq": "https://api.groq.com/openai/v1",
     "nvidia": DEFAULT_NVIDIA_BASE_URL,
     "omniroute": DEFAULT_OMNIROUTE_BASE_URL,
     "ollama": DEFAULT_OLLAMA_BASE_URL,

@@ -2413,7 +2413,10 @@ class _RunnerSink:
         # The model typed a tool call as plain text since the last real tool batch (it never ran).
         self._text_tool_call_seen = False
         self._speak_parser: SpeakStreamParser | None = (
-            SpeakStreamParser(live_voice_enabled=self._live_fallback_enabled)
+            SpeakStreamParser(
+                live_voice_enabled=self._live_fallback_enabled,
+                preserve_libra_tags=self._live_fallback_enabled,
+            )
             if self._is_live_or_friend
             else None
         )

@@ -741,9 +741,9 @@ describe('6. Motor de áudio do modo Live', () => {
     const vad = new EnergyVad({ sensitivity: 0.6 });
     const base = vad.threshold();
     vad.setDucking(true);
-    expect(vad.threshold()).toBeCloseTo(base * 3.5);
-    expect(DUCKING_MULTIPLIER).toBe(3.5);
-    expect(DUCKING_MIN_SPEECH_MS).toBe(420);
+    expect(vad.threshold()).toBeCloseTo(base * 2.4);
+    expect(DUCKING_MULTIPLIER).toBe(2.4);
+    expect(DUCKING_MIN_SPEECH_MS).toBe(220);
     vad.setDucking(false);
     for (let i = 0; i < 5; i += 1) vad.process(frame(0.2), 0.14);
     expect(vad.speaking).toBe(true);
@@ -992,15 +992,15 @@ describe('7. Correções Anti-Corte, Recuperação de Mudo Permanente, Idioma pt
       audio: expect.objectContaining({
         echoCancellation: true,
         noiseSuppression: true,
-        autoGainControl: false,
+        autoGainControl: true,
         channelCount: 1,
       }),
     });
 
-    await expect(MicCapture.open({ headphoneMode: true })).rejects.toThrow();
+    await expect(MicCapture.open({ autoGainControl: false })).rejects.toThrow();
     expect(getUserMediaMock).toHaveBeenLastCalledWith({
       audio: expect.objectContaining({
-        autoGainControl: true,
+        autoGainControl: false,
       }),
     });
   });

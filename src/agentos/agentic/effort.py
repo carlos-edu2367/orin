@@ -28,6 +28,40 @@ OPENAI_EFFORT = {
     "ultra": "ultra",
 }
 _OPENAI_STYLE_PROVIDERS = frozenset({"openai", "omniroute", "opencode", "nvidia"})
+_OPENROUTER_REASONING_MARKERS: tuple[str, ...] = (
+    "gemini-2.5",
+    "qwen3",
+    "deepseek",
+    "gpt-5",
+    "claude-3.7",
+    "claude-3-7",
+    "claude-4",
+    "claude-5",
+    "claude-sonnet-4",
+    "claude-opus-4",
+    "claude-sonnet-5",
+    "claude-opus-5",
+    "glm-4.5",
+    "kimi-k2-thinking",
+    "qwq",
+    "thinking",
+    "reasoner",
+)
+_OPENROUTER_O_SERIES_EXACT: frozenset[str] = frozenset({"o1", "o3", "o4"})
+_OPENROUTER_O_SERIES_PREFIXES: tuple[str, ...] = ("o1-", "o3-", "o4-")
+
+
+def _is_openrouter_reasoning_model(model_id: str, capabilities: Iterable[str] = ()) -> bool:
+    caps = tuple(capabilities or ())
+    if caps and levels_for("openrouter", model_id, caps).levels:
+        return True
+    norm = (model_id or "").strip().lower()
+    if not norm:
+        return False
+    tail = norm.rsplit("/", 1)[-1]
+    if tail in _OPENROUTER_O_SERIES_EXACT or tail.startswith(_OPENROUTER_O_SERIES_PREFIXES):
+        return True
+    return any(marker in norm for marker in _OPENROUTER_REASONING_MARKERS)
 
 
 def normalize_effort(value: Any) -> str | None:
@@ -50,13 +84,42 @@ def apply_effort(
     explicit_cap: object = None,
     model_id: str = "",
     capabilities: Iterable[str] = (),
+    disable_thinking: bool = False,
 ) -> MutableMapping[str, Any]:
     """Add the provider's reasoning control to a request payload (in place) and return it.
 
     ``explicit_cap`` is the output limit the caller asked for, when it asked for one. Effort never raises
     that limit: adaptive thinking leaves ``max_tokens`` untouched, and legacy ``budget_tokens`` is fitted
     inside it (omitted when it cannot fit). Never emits ``{"type": "disabled"}``.
+
+    When ``effort == "none"`` or ``disable_thinking=True``, emits low-latency thinking-off hints
+    only for providers and models known to accept them (OpenRouter reasoning/thinking models via
+    ``reasoning={"effort": "none"}``, Groq Qwen/DeepSeek models via ``reasoning_effort="none"``,
+    and NVIDIA NIM via ``chat_template_kwargs={"enable_thinking": False}``) without altering
+    ``EFFORT_LEVELS`` or injecting unsupported fields on OpenAI/Gemini/non-reasoning models.
     """
+    raw_effort = effort.strip().lower() if isinstance(effort, str) else ""
+    if raw_effort == "none" or disable_thinking:
+        name = str(provider or "").strip().lower()
+        effective_model = str(model_id or payload.get("model") or "").strip().lower()
+        if name == "openrouter":
+            if _is_openrouter_reasoning_model(effective_model, capabilities):
+                payload["reasoning"] = {"effort": "none"}
+            if disable_thinking and "provider" not in payload:
+                payload["provider"] = {"sort": "latency"}
+            return payload
+        if name == "nvidia":
+            existing_kwargs = payload.get("chat_template_kwargs")
+            merged = dict(existing_kwargs) if isinstance(existing_kwargs, MutableMapping) else {}
+            merged["enable_thinking"] = False
+            payload["chat_template_kwargs"] = merged
+            return payload
+        if name == "groq":
+            if "qwen" in effective_model or "deepseek" in effective_model:
+                payload["reasoning_effort"] = "none"
+            return payload
+        return payload
+
     level = normalize_effort(effort)
     if level is None:
         return payload

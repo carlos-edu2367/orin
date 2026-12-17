@@ -1914,6 +1914,208 @@ class PostgresChatStore:
                 )
         return receipt
 
+    def record_fast_voice_turn(
+        self,
+        user_id: str,
+        conversation_id: str,
+        *,
+        user_text: str,
+        assistant_text: str,
+        provider: str = "",
+        model_id: str = "",
+        idempotency_key: str | None = None,
+        state: str = "completed",
+        interrupted: bool = False,
+    ) -> ChatReceipt:
+        """Persist a completed Fast-Path Live Voice turn atomically and emit TURN_COMPLETED."""
+        cleaned_user = (user_text or "").strip()
+        cleaned_assistant = (assistant_text or "").strip()[:16000]
+        if not cleaned_user or len(cleaned_user) > 16000:
+            raise ValueError("user_text must be a bounded non-blank string")
+        effective_state = state if state in {"completed", "cancelled"} else "completed"
+        effective_idem = (idempotency_key or "").strip() or f"fast-voice:{conversation_id}:{uuid4().hex}"
+        now = datetime.now(UTC)
+
+        def _record_in_tx(c: Connection) -> tuple[ChatReceipt, bool, dict[str, object] | None]:
+            previous = c.execute(
+                select(conversation_turns).where(
+                    conversation_turns.c.user_id == user_id,
+                    conversation_turns.c.idempotency_key == effective_idem,
+                )
+            ).mappings().first()
+            if previous is not None:
+                row = c.execute(
+                    select(conversations).where(
+                        conversations.c.conversation_id == previous["conversation_id"],
+                        conversations.c.user_id == user_id,
+                    )
+                ).mappings().first()
+                if row is None:
+                    raise ApplicationNotFoundError(conversation_id)
+                return (
+                    ChatReceipt(
+                        previous["conversation_id"],
+                        row["title"],
+                        previous["turn_id"],
+                        previous["assistant_message_id"],
+                        previous["state"],
+                        mode=str(row.get("mode") or "chat"),
+                        permission_mode=str(row.get("permission_mode") or "ask_permissions"),
+                    ),
+                    False,
+                    None,
+                )
+
+            row = c.execute(
+                select(conversations).where(
+                    conversations.c.conversation_id == conversation_id,
+                    conversations.c.user_id == user_id,
+                )
+            ).mappings().first()
+            if row is None:
+                raise ApplicationNotFoundError(conversation_id)
+
+            sequence = allocate_conversation_sequences(
+                c,
+                conversation_id=conversation_id,
+                user_id=user_id,
+                count=2,
+            )
+            resolved_provider = (provider or "").strip() or str(row["provider"] or "")
+            resolved_model_id = (model_id or "").strip() or str(row["model_id"] or "")
+            turn_id = _id("turn")
+            user_message_id = _id("msg")
+            assistant_message_id = _id("msg")
+            execution_id = f"exec_fast_{uuid4().hex}"
+
+            c.execute(
+                insert(conversation_messages),
+                [
+                    {
+                        "message_id": user_message_id,
+                        "conversation_id": conversation_id,
+                        "turn_id": turn_id,
+                        "user_id": user_id,
+                        "role": "user",
+                        "content": cleaned_user,
+                        "sequence": sequence,
+                        "status": "completed",
+                        "retryable": False,
+                        "orin_pc_context": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                    {
+                        "message_id": assistant_message_id,
+                        "conversation_id": conversation_id,
+                        "turn_id": turn_id,
+                        "user_id": user_id,
+                        "role": "assistant",
+                        "content": cleaned_assistant,
+                        "sequence": sequence + 1,
+                        "status": "completed",
+                        "retryable": False,
+                        "orin_pc_context": None,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                ],
+            )
+            c.execute(
+                insert(conversation_turns).values(
+                    turn_id=turn_id,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    execution_id=execution_id,
+                    user_message_id=user_message_id,
+                    assistant_message_id=assistant_message_id,
+                    provider=resolved_provider,
+                    model_id=resolved_model_id,
+                    state=effective_state,
+                    idempotency_key=effective_idem,
+                    scheduled_by_schedule_id=None,
+                    initiator_kind="person",
+                    initial_turn_tainted=False,
+                    code_mode=None,
+                    turn_kind=None,
+                    cli_options=None,
+                    effort=None,
+                    started_at=now,
+                    finished_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            c.execute(
+                insert(conversation_events).values(
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    event_type="turn.completed",
+                    message_id=assistant_message_id,
+                    payload={
+                        "state": effective_state,
+                        "fast_voice": True,
+                        "interrupted": bool(interrupted),
+                    },
+                    created_at=now,
+                )
+            )
+            c.execute(
+                update(conversations)
+                .where(
+                    conversations.c.conversation_id == conversation_id,
+                    conversations.c.user_id == user_id,
+                )
+                .values(state=effective_state, updated_at=now)
+            )
+            receipt = ChatReceipt(
+                conversation_id,
+                str(row["title"]),
+                turn_id,
+                assistant_message_id,
+                effective_state,
+                mode=str(row.get("mode") or "chat"),
+                permission_mode=str(row.get("permission_mode") or "ask_permissions"),
+            )
+            turn_meta: dict[str, object] = {
+                "conversation_id": conversation_id,
+                "turn_id": turn_id,
+                "execution_id": execution_id,
+                "user_id": user_id,
+                "assistant_message_id": assistant_message_id,
+            }
+            return receipt, True, turn_meta
+
+        receipt, created_new, turn_meta = run_serialized_conversation_write(
+            self._engine,
+            conversation_id=conversation_id,
+            fn=_record_in_tx,
+        )
+        if created_new and turn_meta is not None:
+            self._activity(
+                turn_meta,
+                AgentActivityEventType.TURN_COMPLETED,
+                "Resposta concluída",
+                {
+                    "state": effective_state,
+                    "retryable": False,
+                    "error_code": None,
+                    "fast_voice": True,
+                    "interrupted": bool(interrupted),
+                    "message_id": str(turn_meta["assistant_message_id"]),
+                },
+            )
+            if receipt.mode in {"pulse", "friend"}:
+                self._record_pulse_human_interaction(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    mode=receipt.mode,
+                    text=cleaned_user,
+                    initiator_kind="person",
+                    now=now,
+                )
+        return receipt
+
     def _record_pulse_human_interaction(
         self,
         *,
@@ -5237,6 +5439,30 @@ class ChatApplication:
             except Exception:
                 pass
         return receipt
+    def record_fast_voice_turn(
+        self,
+        user_id: str,
+        conversation_id: str,
+        *,
+        user_text: str,
+        assistant_text: str,
+        provider: str = "",
+        model_id: str = "",
+        idempotency_key: str | None = None,
+        state: str = "completed",
+        interrupted: bool = False,
+    ) -> ChatReceipt:
+        return self.store.record_fast_voice_turn(
+            user_id,
+            conversation_id,
+            user_text=user_text,
+            assistant_text=assistant_text,
+            provider=provider,
+            model_id=model_id,
+            idempotency_key=idempotency_key,
+            state=state,
+            interrupted=interrupted,
+        )
     def request_compaction(self, user_id: str, conversation_id: str, instructions: str, idempotency_key: str):
         """/compact [instructions]: a turn that only summarizes the conversation so far."""
         text = str(instructions or "").strip()

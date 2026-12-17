@@ -324,13 +324,17 @@ def test_cohere_worker_clean_verbatim_partial_and_cancel(monkeypatch: pytest.Mon
     monkeypatch.setattr(cohere_worker, "_get_engine", lambda: FakeCohereEngine())
     monkeypatch.setattr(cohere_worker, "_cancel_tracker", cohere_worker.CancelTracker())
 
-    short_pcm = base64.b64encode((np.ones(16000 * 2, dtype=np.int16) * 500).tobytes()).decode("ascii")
+    t_short = np.linspace(0.0, 2.0, 16000 * 2, endpoint=False, dtype=np.float32)
+    short_wave = (np.sin(2.0 * np.pi * 220.0 * t_short) * 2000.0).astype(np.int16)
+    short_pcm = base64.b64encode(short_wave.tobytes()).decode("ascii")
     res_clean = cohere_worker.transcribe({"pcm_base64": short_pcm, "language": "auto", "mode": "clean"})
     assert res_clean["text"] == "Olá, mundo."
     assert seen[-1]["language"] == "pt"  # < 4s fallback
     assert seen[-1]["mode"] == "clean"
 
-    long_pcm = base64.b64encode((np.ones(16000 * 5, dtype=np.int16) * 500).tobytes()).decode("ascii")
+    t_long = np.linspace(0.0, 5.0, 16000 * 5, endpoint=False, dtype=np.float32)
+    long_wave = (np.sin(2.0 * np.pi * 220.0 * t_long) * 2000.0).astype(np.int16)
+    long_pcm = base64.b64encode(long_wave.tobytes()).decode("ascii")
     res_verbatim = cohere_worker.transcribe({"pcm_base64": long_pcm, "language": "auto", "mode": "verbatim"})
     assert res_verbatim["text"] == "eh ola mundo"
     assert seen[-1]["language"] is None  # >= 4s auto-detect

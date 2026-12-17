@@ -1442,7 +1442,10 @@ class AgenticTurnRuntime:
                 is_live_or_friend and turn.get("live_mode") is not False
             )
             speak_parser = (
-                SpeakStreamParser(live_voice_enabled=live_fallback_enabled and not speak_state.pending_retraction)
+                SpeakStreamParser(
+                    live_voice_enabled=live_fallback_enabled and not speak_state.pending_retraction,
+                    preserve_libra_tags=live_fallback_enabled,
+                )
                 if is_live_or_friend
                 else None
             )

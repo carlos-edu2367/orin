@@ -5,6 +5,7 @@ import {
   buildVoiceInstructions,
   LiveVoiceStage,
   mapVoicePhaseToPulseState,
+  sanitizeTranscriptText,
   stateLabel,
   type LiveVoiceTranscriptItem,
 } from '../LiveVoiceStage'
@@ -23,6 +24,7 @@ import { LevelMeter } from '../live/LevelMeter'
 import { LIVE_FRAME_SAMPLES, MicAccessError, MicCapture } from '../live/liveAudio'
 import { SpeechOutput } from '../live/liveSpeech'
 import { DEFAULT_LIVE_VOICE_PREFS } from '../live/liveVoicePrefs'
+import * as UseLiveVoiceModule from '../live/useLiveVoice'
 import {
   resolveBrowserRecognitionLocale,
   resolveVoiceSocketLanguage,
@@ -217,7 +219,7 @@ describe('LiveVoiceStage — WS4.4 (Pulse / Live Liquid Glass + Shared PulseAvat
         role: 'assistant',
         content:
           '<speak>The preview is ready.</speak> ```ts\nconst secret = 42;\n``` **Want to take a look?** ' +
-          'X'.repeat(200),
+          'X'.repeat(500),
         timestamp: '14:27',
       },
     ]
@@ -1120,6 +1122,261 @@ describe('LiveVoiceStage — WS4.4 (Pulse / Live Liquid Glass + Shared PulseAvat
       } else {
         document.documentElement.dataset.windowActive = originalWindowActive
       }
+    }
+  })
+
+  it('WS-5: não renderiza card de tarefas com todos de turno concluído (assistantBusy=false) e só mostra "Abrir no Orin Code" com code_conversation_id', () => {
+    const staleTodos: TodoItem[] = [
+      { id: '1', content: 'Passo antigo 1', status: 'completed' },
+      { id: '2', content: 'Passo antigo 2', status: 'in_progress' },
+      { id: '3', content: 'Passo antigo 3', status: 'pending' },
+    ]
+
+    const { rerender } = render(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          phaseOverride="listening"
+          assistantBusy={false}
+          todos={staleTodos}
+          delegatedCodeSession={null}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+
+    // Sem sessão delegada ativa e sem assistantBusy, painel "Nesta conversa" fica 100% limpo
+    expect(screen.queryByTestId('live-voice-task-card')).toBeNull()
+
+    // Sessão delegada já concluída também não renderiza o card
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          phaseOverride="listening"
+          assistantBusy={false}
+          todos={staleTodos}
+          delegatedCodeSession={{
+            code_conversation_id: 'code-old',
+            goal: 'Tarefa antiga',
+            status: 'completed',
+            completed_todo_count: 3,
+            total_todo_count: 3,
+          }}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.queryByTestId('live-voice-task-card')).toBeNull()
+
+    // Com assistantBusy=true e todos ativos (sem delegatedCodeSession): mostra card recolhível mas SEM botão "Abrir no Orin Code"
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          phaseOverride="working"
+          assistantBusy={true}
+          todos={staleTodos}
+          delegatedCodeSession={null}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    const taskCard = screen.getByTestId('live-voice-task-card')
+    expect(taskCard).toBeTruthy()
+    expect(within(taskCard).queryByTestId('live-voice-open-in-code')).toBeNull()
+
+    // Chevron recolhe e expande o card de tarefa
+    const toggleBtn = within(taskCard).getByTestId('live-voice-task-card-toggle')
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+    expect(taskCard.textContent).not.toContain('Passo antigo 1')
+    fireEvent.click(toggleBtn)
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(taskCard.textContent).toContain('Passo antigo 1')
+
+    // Com delegatedCodeSession ativa contendo code_conversation_id: exibe "Abrir no Orin Code"
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          phaseOverride="working"
+          assistantBusy={false}
+          todos={staleTodos}
+          delegatedCodeSession={{
+            code_conversation_id: 'code-active-42',
+            goal: 'Refatoração ativa',
+            status: 'running',
+            completed_todo_count: 1,
+            total_todo_count: 3,
+          }}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByTestId('live-voice-open-in-code')).toBeTruthy()
+  })
+
+  it('WS-5: "Nesta conversa" não duplica userText após resposta do assistente, preserva até 480 chars e não usa <main> aninhado', () => {
+    const mediumText = 'A'.repeat(320)
+    expect(sanitizeTranscriptText(mediumText)).toBe(mediumText)
+    expect(sanitizeTranscriptText('B'.repeat(520)).endsWith('…')).toBe(true)
+
+    const setSpeakerSpy = vi.fn()
+    const baseController = {
+      phase: 'listening' as const,
+      sttEngine: 'cohere_stt' as const,
+      ttsEngine: 'libra_tts' as const,
+      ttsModelId: 'libra',
+      ttsVoice: 'pt-BR-female',
+      ttsStyle: null,
+      ttsPace: 'normal' as const,
+      orchestrationMode: 'server' as const,
+      workingLabel: null,
+      userText: 'Oi Orin, tudo bem?',
+      assistantText: 'Tudo ótimo por aqui!',
+      assistantCharIndex: 0,
+      issue: null,
+      muted: false,
+      setMuted: vi.fn(),
+      interrupt: vi.fn(),
+      setPushToTalkHeld: vi.fn(),
+      setSpeakerDeviceId: setSpeakerSpy,
+      micLevel: () => 0,
+      outputLevel: () => 0,
+      thinkingAudio: () => false,
+      dismissIssue: vi.fn(),
+    }
+
+    const useLiveVoiceSpy = vi
+      .spyOn(UseLiveVoiceModule, 'useLiveVoice')
+      .mockReturnValue(baseController as unknown as ReturnType<typeof useLiveVoice>)
+
+    const transcriptItems: LiveVoiceTranscriptItem[] = [
+      { id: 'm-1', role: 'user', content: 'Oi Orin,   tudo bem?', timestamp: '14:10' },
+      { id: 'm-2', role: 'assistant', content: 'Tudo ótimo por aqui!', timestamp: '14:10' },
+    ]
+
+    const { rerender } = render(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          transcriptItems={transcriptItems}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+
+    const stage = screen.getByTestId('live-voice-stage')
+    // Sem <main> aninhado
+    expect(stage.querySelector('main')).toBeNull()
+    expect(stage.querySelector('section.live-stage__center')).toBeTruthy()
+
+    // Em listening (ocioso após resposta), userText antigo NÃO duplica em "Nesta conversa" nem aparece na legenda central
+    const listItemsIdle = within(screen.getByTestId('live-voice-transcript-list')).getAllByRole('listitem')
+    expect(listItemsIdle).toHaveLength(2)
+    expect(screen.queryByTestId('live-voice-user-caption')).toBeNull()
+
+    // Mesmo durante thinking, se userText já está persistido (com diferença de espaço/case), não duplica
+    useLiveVoiceSpy.mockReturnValue({
+      ...baseController,
+      phase: 'thinking',
+      userText: 'oi orin, tudo bem?',
+    } as unknown as ReturnType<typeof useLiveVoice>)
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          transcriptItems={transcriptItems}
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+    const listItemsThinking = within(screen.getByTestId('live-voice-transcript-list')).getAllByRole('listitem')
+    expect(listItemsThinking).toHaveLength(2)
+    expect(screen.getByTestId('live-voice-user-caption').textContent).toContain('oi orin, tudo bem?')
+  })
+
+  it('WS-5: captionsEnabled=false mantém live-voice-captions montado com data-captions-enabled="false" e oculto visualmente', () => {
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <LiveVoiceStage
+          isOpen={true}
+          companionName="Orin"
+          phaseOverride="listening"
+          reducedMotion={true}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    )
+
+    const captions = screen.getByTestId('live-voice-captions')
+    const toggle = screen.getByTestId('live-voice-captions-toggle')
+    expect(captions.getAttribute('data-captions-enabled')).toBe('true')
+    expect(captions.classList.contains('live-stage__captions--hidden')).toBe(false)
+
+    fireEvent.click(toggle)
+    expect(captions).toBeTruthy()
+    expect(captions.getAttribute('data-captions-enabled')).toBe('false')
+    expect(captions.getAttribute('aria-hidden')).toBe('true')
+    expect(captions.classList.contains('live-stage__captions--hidden')).toBe(true)
+  })
+
+  it('WS-5: GlobalWakeWordListener fecha MicCapture sincronamente ao abrir LiveVoiceStage sem aguardar re-render', async () => {
+    window.localStorage.removeItem('orin.live-voice.prefs.v1')
+    setLiveVoiceStageOpen(false)
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [], getAudioTracks: () => [] }),
+        enumerateDevices: vi.fn().mockResolvedValue([]),
+      },
+      configurable: true,
+      writable: true,
+    })
+
+    const closeSpy = vi.fn()
+    vi.spyOn(MicCapture, 'open').mockResolvedValue({
+      level: 0,
+      deviceLabel: 'Mic Standby',
+      close: closeSpy,
+    } as unknown as MicCapture)
+
+    vi.spyOn(LiveVoiceApi, 'getLiveVoiceCapabilities').mockResolvedValue(
+      LiveVoiceApi.UNAVAILABLE_CAPABILITIES,
+    )
+
+    const fakeClient = {
+      request: vi.fn().mockResolvedValue(null),
+      createMutationIntent: () => ({ idempotencyKey: 'k-wake-sync-close' }),
+    } as unknown as ApiClient
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <GlobalWakeWordListener client={fakeClient} />
+        </MemoryRouter>,
+      )
+
+      await waitFor(() => expect(MicCapture.open).toHaveBeenCalledTimes(1))
+      // Emitir abertura do stage diretamente (sem flush/re-render): close deve ser chamado imediatamente
+      setLiveVoiceStageOpen(true)
+      expect(closeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      setLiveVoiceStageOpen(false)
     }
   })
 })

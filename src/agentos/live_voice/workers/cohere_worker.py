@@ -37,6 +37,14 @@ TARGET_SAMPLE_RATE = 16000
 SHORT_AUDIO_AUTO_LANG_THRESHOLD_SEC = 4.0
 MAX_CHUNK_SECONDS = 35.0
 CHUNK_SEARCH_WINDOW_SECONDS = 5.0
+VOCAL_BAND_LOW_HZ = 100.0
+VOCAL_BAND_HIGH_HZ = 3400.0
+SILENCE_MIN_ACTIVE_MS = 140.0
+SILENCE_PEAK_DBFS = -42.0
+EDGE_TRIM_PADDING_MS = 60.0
+REPETITION_SINGLE_TOKEN_LIMIT = 6
+REPETITION_NGRAM_LIMIT = 4
+REPETITION_NGRAM_SIZES: tuple[int, ...] = (2, 3, 4)
 COHERE_CUDA_REPO = "CohereLabs/cohere-transcribe-2.0-nano"
 COHERE_ONNX_REPO = "whisperian/cohere-transcribe-2.0-nano-onnx"
 ONNX_DEFAULT_IGNORE_PATTERNS = [
@@ -77,6 +85,149 @@ def resolve_cohere_language(
     if float(duration_seconds) < SHORT_AUDIO_AUTO_LANG_THRESHOLD_SEC:
         return _normalize_iso_language(fallback_language) or "pt"
     return None
+
+
+def resolve_onnx_threads() -> int:
+    """Resolve optimal intra-op CPU threads for ONNX Runtime (`ORIN_COHERE_ONNX_THREADS` override)."""
+    raw = str(os.environ.get("ORIN_COHERE_ONNX_THREADS") or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val >= 1:
+                return val
+        except ValueError:
+            pass
+    return min(4, max(2, (os.cpu_count() or 4) // 2))
+
+
+def compute_dynamic_max_new_tokens(max_new_tokens: int, duration_sec: float) -> int:
+    """Bound decoder steps dynamically by audio duration to prevent silence hallucination loops."""
+    dur = max(0.0, float(duration_sec))
+    dynamic_cap = max(24, int(dur * 14.0) + 12)
+    return max(1, min(int(max_new_tokens), dynamic_cap))
+
+
+def detect_repetition_loop(tokens: list[int]) -> int:
+    """Detect degenerate greedy repetition loops; return redundant trailing token count to drop (0 = ok).
+
+    Triggers when:
+    - The exact same token repeats >= 6 consecutive times, OR
+    - A 2..4 token n-gram repeats >= 4 consecutive times.
+    """
+    n = len(tokens)
+    if n >= REPETITION_SINGLE_TOKEN_LIMIT:
+        last = tokens[-1]
+        if all(tok == last for tok in tokens[-REPETITION_SINGLE_TOKEN_LIMIT:]):
+            return REPETITION_SINGLE_TOKEN_LIMIT - 1
+    for pat_len in REPETITION_NGRAM_SIZES:
+        needed = pat_len * REPETITION_NGRAM_LIMIT
+        if n >= needed:
+            tail = tokens[-needed:]
+            pat = tail[:pat_len]
+            if tail == pat * REPETITION_NGRAM_LIMIT:
+                return pat_len * (REPETITION_NGRAM_LIMIT - 1)
+    return 0
+
+
+def _is_cancel_requested(
+    tracker: CancelTracker,
+    epoch: int | None,
+    session_key: str,
+    cancel_event: Any = None,
+) -> bool:
+    if tracker.is_cancelled(epoch, session_key):
+        return True
+    if cancel_event is not None:
+        is_set = getattr(cancel_event, "is_set", None)
+        if callable(is_set):
+            return bool(is_set())
+        if callable(cancel_event):
+            return bool(cancel_event())
+        return bool(cancel_event)
+    return False
+
+
+def detect_and_trim_vocal_silence(
+    audio_16k: np.ndarray,
+    *,
+    sample_rate: int = TARGET_SAMPLE_RATE,
+    vocal_low_hz: float = VOCAL_BAND_LOW_HZ,
+    vocal_high_hz: float = VOCAL_BAND_HIGH_HZ,
+    min_active_ms: float = SILENCE_MIN_ACTIVE_MS,
+    peak_threshold_dbfs: float = SILENCE_PEAK_DBFS,
+    padding_ms: float = EDGE_TRIM_PADDING_MS,
+) -> tuple[np.ndarray, bool, dict[str, float]]:
+    """Fast pure-NumPy vocal-band (`100-3400 Hz`) silence gate and edge trimmer.
+
+    Rejects DC offsets, 50/60 Hz hum, ultrasonic noise, ultra-short clicks (< 140 ms),
+    and quiet background (< -42 dBFS in vocal band) in < 4 ms without invoking the encoder.
+    When speech is present, trims leading/trailing silence while preserving `padding_ms` (120 ms).
+    """
+    audio = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
+    sr = max(1, int(sample_rate or TARGET_SAMPLE_RATE))
+    if audio.size == 0:
+        return audio, False, {"active_ms": 0.0, "peak_vocal_db": -120.0}
+
+    frame_ms = 20.0
+    frame_len = max(16, int(round(sr * (frame_ms / 1000.0))))  # 320 samples @ 16 kHz
+    n_frames = (audio.size + frame_len - 1) // frame_len
+    padded_len = n_frames * frame_len
+    if padded_len > audio.size:
+        padded = np.pad(audio, (0, padded_len - audio.size), mode="constant")
+    else:
+        padded = audio
+    frames = padded.reshape(n_frames, frame_len)
+    # Remove per-frame DC offset so constant DC bias never passes as vocal energy.
+    frames = frames - frames.mean(axis=1, keepdims=True)
+
+    win = np.blackman(frame_len).astype(np.float32)
+    win_power = float(np.sum(win.astype(np.float64) ** 2))
+    n_fft = 1
+    while n_fft < frame_len:
+        n_fft <<= 1
+
+    spec = np.fft.rfft(frames * win[None, :], n=n_fft, axis=1)
+    freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sr))
+    vocal_mask = (freqs >= float(vocal_low_hz)) & (freqs <= float(vocal_high_hz))
+    if not np.any(vocal_mask):
+        return audio, True, {"active_ms": float(audio.size) * 1000.0 / float(sr), "peak_vocal_db": 0.0}
+
+    mag2 = (spec.real.astype(np.float64) ** 2) + (spec.imag.astype(np.float64) ** 2)
+    # Parseval scaling for one-sided rfft interior bins (factor of 2).
+    denom = max(float(n_fft) * win_power, 1e-12)
+    band_power = (2.0 * np.sum(mag2[:, vocal_mask], axis=1)) / denom
+    total_power = (mag2[:, 0] + mag2[:, -1] + 2.0 * np.sum(mag2[:, 1:-1], axis=1)) / denom
+    vocal_ratio = band_power / np.maximum(total_power, 1e-12)
+    vocal_db = 10.0 * np.log10(np.maximum(band_power, 1e-12))
+
+    active_mask = (vocal_db >= float(peak_threshold_dbfs)) & (vocal_ratio >= 0.20)
+    peak_vocal_db = float(np.max(vocal_db[vocal_ratio >= 0.20])) if np.any(vocal_ratio >= 0.20) else -120.0
+    active_ms = float(np.sum(active_mask)) * frame_ms
+
+    if peak_vocal_db < float(peak_threshold_dbfs) or active_ms < float(min_active_ms):
+        return (
+            np.zeros(0, dtype=np.float32),
+            False,
+            {"active_ms": active_ms, "peak_vocal_db": peak_vocal_db},
+        )
+
+    active_indices = np.flatnonzero(active_mask)
+    first_frame = int(active_indices[0])
+    last_frame = int(active_indices[-1])
+    pad_samples = int(round((float(padding_ms) / 1000.0) * float(sr)))
+    start_sample = max(0, first_frame * frame_len - pad_samples)
+    end_sample = min(audio.size, (last_frame + 1) * frame_len + pad_samples)
+    trimmed = audio[start_sample:end_sample]
+    return (
+        trimmed,
+        True,
+        {
+            "active_ms": active_ms,
+            "peak_vocal_db": peak_vocal_db,
+            "trimmed_leading_ms": float(start_sample) * 1000.0 / float(sr),
+            "trimmed_trailing_ms": float(audio.size - end_sample) * 1000.0 / float(sr),
+        },
+    )
 
 
 def normalize_transcript_mode(mode: str | None) -> str:
@@ -480,19 +631,26 @@ class _CudaCohereEngine:
         )
 
         self.repo_id = repo_id
+        self.sample_rate = TARGET_SAMPLE_RATE
+        self._warmed_up = False
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         if self.device == "cuda":
             self.dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         else:
             self.dtype = torch.float32
         self.processor = AutoProcessor.from_pretrained(repo_id)
-        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(
-            repo_id,
-            torch_dtype=self.dtype,
-            device_map="auto" if self.device == "cuda" else None,
-        )
-        if self.device != "cuda":
-            self.model.to(self.device)
+        load_kwargs: dict[str, Any] = {"torch_dtype": self.dtype}
+        if self.device == "cuda":
+            load_kwargs["attn_implementation"] = "sdpa"
+        try:
+            self.model = AutoModelForSpeechSeq2Seq.from_pretrained(repo_id, **load_kwargs)
+        except TypeError:
+            load_kwargs.pop("attn_implementation", None)
+            self.model = AutoModelForSpeechSeq2Seq.from_pretrained(repo_id, **load_kwargs)
+        if self.device == "cuda":
+            self.model = self.model.to("cuda", dtype=self.dtype)
+        else:
+            self.model = self.model.to(self.device)
         self.model.eval()
 
         # Introspect apply_transcription_request once at load time (H7).
@@ -527,6 +685,22 @@ class _CudaCohereEngine:
             except (TypeError, ValueError):
                 self._decode_accepts_chunk_index = False
 
+    def warmup(self) -> None:
+        if self._warmed_up:
+            return
+        try:
+            t = np.linspace(0.0, 0.5, TARGET_SAMPLE_RATE // 2, endpoint=False, dtype=np.float32)
+            dummy = (0.05 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+            self.transcribe_chunk(dummy, language="pt", mode="clean", max_new_tokens=4)
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[cohere_worker] CUDA warmup skipped ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+        finally:
+            self._warmed_up = True
+
     def transcribe_chunk(
         self,
         chunk_16k: np.ndarray,
@@ -537,12 +711,15 @@ class _CudaCohereEngine:
         return_timestamps: bool = False,
         epoch: int | None = None,
         session_key: str = CancelTracker.DEFAULT_SESSION_KEY,
+        default_language: str = "pt",
+        cancel_event: Any = None,
     ) -> tuple[str, bool]:
-        if _cancel_tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(_cancel_tracker, epoch, session_key, cancel_event):
             return "", True
         import torch  # type: ignore[import-not-found]
 
-        desired_kwargs: dict[str, Any] = {"language": language, "transcript_mode": mode}
+        effective_lang = language if language is not None else (_normalize_iso_language(default_language) or "pt")
+        desired_kwargs: dict[str, Any] = {"language": effective_lang, "transcript_mode": mode}
         if return_timestamps:
             desired_kwargs["return_timestamps"] = True
         if self._apply_req_has_var_kw:
@@ -566,9 +743,11 @@ class _CudaCohereEngine:
                     val = val.to(device=self.device)
             gen_inputs[key] = val
 
+        duration_sec = float(chunk_16k.size) / float(self.sample_rate) if chunk_16k.size else 0.0
+        effective_max_tokens = compute_dynamic_max_new_tokens(max_new_tokens, duration_sec)
         with torch.inference_mode():
-            generated = self.model.generate(**gen_inputs, max_new_tokens=int(max_new_tokens))
-        if _cancel_tracker.is_cancelled(epoch, session_key):
+            generated = self.model.generate(**gen_inputs, max_new_tokens=int(effective_max_tokens))
+        if _is_cancel_requested(_cancel_tracker, epoch, session_key, cancel_event):
             return "", True
 
         if audio_chunk_index is not None and self._decode_accepts_chunk_index:
@@ -638,6 +817,7 @@ def _decode_merged(
     epoch: int | None = None,
     session_key: str = CancelTracker.DEFAULT_SESSION_KEY,
     cancel_tracker: CancelTracker | None = None,
+    cancel_event: Any = None,
 ) -> tuple[list[int], bool]:
     """Autoregressive merged KV-cache decoder matching `whisperian/cohere-transcribe-2.0-nano-onnx` (H2/H3)."""
     tracker = cancel_tracker or _cancel_tracker
@@ -656,7 +836,7 @@ def _decode_merged(
     cancelled = False
 
     for _step in range(int(max_new_tokens)):
-        if tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(tracker, epoch, session_key, cancel_event):
             cancelled = True
             break
         values["input_ids"] = np.asarray([tokens], dtype=np.int64)
@@ -667,6 +847,10 @@ def _decode_merged(
         if next_id == eos_token_id:
             break
         generated_ids.append(next_id)
+        redundant = detect_repetition_loop(generated_ids)
+        if redundant > 0:
+            del generated_ids[-redundant:]
+            break
         position += len(tokens)
         tokens = [next_id]
         for name, value in outputs.items():
@@ -687,6 +871,7 @@ def _decode_single_token(
     epoch: int | None = None,
     session_key: str = CancelTracker.DEFAULT_SESSION_KEY,
     cancel_tracker: CancelTracker | None = None,
+    cancel_event: Any = None,
 ) -> tuple[list[int], bool]:
     """Single-token KV-cache decoder branch matching `transcribe.py`'s `decode_single_token`."""
     tracker = cancel_tracker or _cancel_tracker
@@ -706,7 +891,7 @@ def _decode_single_token(
     logits: np.ndarray | None = None
 
     for tok in prompt_ids:
-        if tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(tracker, epoch, session_key, cancel_event):
             return generated_ids, True
         values["input_ids"] = np.asarray([[int(tok)]], dtype=np.int64)
         if "position" in input_names:
@@ -721,7 +906,7 @@ def _decode_single_token(
                 values["past_key_values." + name.removeprefix("present.")] = value
 
     for _step in range(int(max_new_tokens)):
-        if tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(tracker, epoch, session_key, cancel_event):
             cancelled = True
             break
         if logits is None:
@@ -730,6 +915,10 @@ def _decode_single_token(
         if next_id == eos_token_id:
             break
         generated_ids.append(next_id)
+        redundant = detect_repetition_loop(generated_ids)
+        if redundant > 0:
+            del generated_ids[-redundant:]
+            break
         values["input_ids"] = np.asarray([[next_id]], dtype=np.int64)
         if "position" in input_names:
             values["position"] = np.asarray([position], dtype=np.int64)
@@ -817,7 +1006,11 @@ class _OnnxCohereEngine:
             raw_tokenizer = raw_tokenizer.compile()
         self.tokenizer = raw_tokenizer
 
+        self._warmed_up = False
+        self.onnx_threads = resolve_onnx_threads()
         sess_opts = ort.SessionOptions()
+        sess_opts.intra_op_num_threads = self.onnx_threads
+        sess_opts.inter_op_num_threads = 1
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         providers = ["CPUExecutionProvider"]
         self.encoder = ort.InferenceSession(str(self.onnx_dir / "encoder" / "model.onnx"), sess_opts, providers=providers)
@@ -836,6 +1029,22 @@ class _OnnxCohereEngine:
         # Validate tokenizer decode early during `load` warmup so broken tokenizer builds fail fast.
         self.tokenizer.decode([self.eos_token_id], skip_special_tokens=True)
 
+    def warmup(self) -> None:
+        if self._warmed_up:
+            return
+        try:
+            t = np.linspace(0.0, 0.5, max(1, self.sample_rate // 2), endpoint=False, dtype=np.float32)
+            dummy = (0.05 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+            self.transcribe_chunk(dummy, language="pt", mode="clean", max_new_tokens=4)
+        except Exception as exc:  # noqa: BLE001
+            print(
+                f"[cohere_worker] ONNX warmup skipped ({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+                flush=True,
+            )
+        finally:
+            self._warmed_up = True
+
     def _lookup_token_id(self, candidates: list[str], default: int | None = None) -> int | None:
         for tok in candidates:
             tid = self.tokenizer.token_to_id(tok)
@@ -843,13 +1052,30 @@ class _OnnxCohereEngine:
                 return int(tid)
         return default
 
-    def _build_prompt_ids(self, *, language: str | None, mode: str) -> list[int]:
+    def _build_prompt_ids(
+        self,
+        *,
+        language: str | None,
+        mode: str,
+        default_language: str = "pt",
+    ) -> list[int]:
+        default_key = _normalize_iso_language(default_language) or "pt"
         if self.prompts:
             lang_key = language or "auto"
             lang_map = self.prompts.get(lang_key)
             if not isinstance(lang_map, dict) and language is None:
-                lang_map = self.prompts.get("en") or next(
-                    (v for v in self.prompts.values() if isinstance(v, dict)), None
+                lang_map = (
+                    self.prompts.get(default_key)
+                    or self.prompts.get("pt")
+                    or self.prompts.get("en")
+                    or next((v for v in self.prompts.values() if isinstance(v, dict)), None)
+                )
+            elif not isinstance(lang_map, dict):
+                lang_map = (
+                    self.prompts.get(default_key)
+                    or self.prompts.get("pt")
+                    or self.prompts.get("en")
+                    or next((v for v in self.prompts.values() if isinstance(v, dict)), None)
                 )
             if isinstance(lang_map, dict):
                 prompt_val = lang_map.get(mode) or lang_map.get("clean") or next(iter(lang_map.values()), None)
@@ -864,8 +1090,9 @@ class _OnnxCohereEngine:
         emo = self.tokenizer.token_to_id("<|emo:undefined|>")
         if emo is not None:
             ids.append(int(emo))
-        if language:
-            lang_tid = self.tokenizer.token_to_id(f"<|{language}|>")
+        target_lang = language or default_key
+        if target_lang:
+            lang_tid = self.tokenizer.token_to_id(f"<|{target_lang}|>")
             if lang_tid is not None:
                 ids.append(int(lang_tid))
                 ids.append(int(lang_tid))
@@ -891,9 +1118,11 @@ class _OnnxCohereEngine:
         return_timestamps: bool = False,
         epoch: int | None = None,
         session_key: str = CancelTracker.DEFAULT_SESSION_KEY,
+        default_language: str = "pt",
+        cancel_event: Any = None,
     ) -> tuple[str, bool]:
         _ = return_timestamps
-        if _cancel_tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(_cancel_tracker, epoch, session_key, cancel_event):
             return "", True
 
         features, feature_mask, valid_frames = compute_onnx_features(
@@ -922,11 +1151,17 @@ class _OnnxCohereEngine:
         enc_hidden = encoded["last_hidden_state"] if "last_hidden_state" in encoded else next(iter(encoded.values()))
         enc_mask = encoded.get("attention_mask", feature_mask)
 
-        if _cancel_tracker.is_cancelled(epoch, session_key):
+        if _is_cancel_requested(_cancel_tracker, epoch, session_key, cancel_event):
             return "", True
 
-        prompt_ids = self._build_prompt_ids(language=language, mode=mode)
-        effective_max_tokens = min(int(max_new_tokens), int(self.max_length))
+        prompt_ids = self._build_prompt_ids(
+            language=language,
+            mode=mode,
+            default_language=default_language,
+        )
+        duration_sec = float(chunk_16k.size) / float(self.sample_rate) if chunk_16k.size else 0.0
+        dynamic_cap = compute_dynamic_max_new_tokens(max_new_tokens, duration_sec)
+        effective_max_tokens = min(int(dynamic_cap), int(self.max_length))
 
         if self.cache_init is not None:
             cache = run_ort_session(
@@ -949,6 +1184,7 @@ class _OnnxCohereEngine:
                     max_new_tokens=effective_max_tokens,
                     epoch=epoch,
                     session_key=session_key,
+                    cancel_event=cancel_event,
                 )
             else:
                 generated_ids, cancelled = _decode_single_token(
@@ -960,6 +1196,7 @@ class _OnnxCohereEngine:
                     max_new_tokens=effective_max_tokens,
                     epoch=epoch,
                     session_key=session_key,
+                    cancel_event=cancel_event,
                 )
         else:
             # Fallback stateless decoder session (input_ids + encoder_hidden_states).
@@ -968,7 +1205,7 @@ class _OnnxCohereEngine:
             cancelled = False
             dec_inputs_meta = self.decoder.get_inputs()
             for _step in range(effective_max_tokens):
-                if _cancel_tracker.is_cancelled(epoch, session_key):
+                if _is_cancel_requested(_cancel_tracker, epoch, session_key, cancel_event):
                     cancelled = True
                     break
                 feed = {
@@ -981,6 +1218,10 @@ class _OnnxCohereEngine:
                     break
                 seq.append(next_id)
                 generated_ids.append(next_id)
+                redundant = detect_repetition_loop(generated_ids)
+                if redundant > 0:
+                    del generated_ids[-redundant:]
+                    break
 
         text = self.tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
         return text, cancelled
@@ -1010,6 +1251,9 @@ def _get_engine() -> Any:
 
 def load(_request: dict[str, Any]) -> dict[str, Any]:
     engine = _get_engine()
+    warmup_fn = getattr(engine, "warmup", None)
+    if callable(warmup_fn) and not getattr(engine, "_warmed_up", False):
+        warmup_fn()
     return {
         "device": getattr(engine, "device", "cpu"),
         "backend": getattr(engine, "backend", "onnx"),
@@ -1026,10 +1270,11 @@ def _run_transcribe(
     engine = _get_engine()
     audio_16k = load_audio_from_request(request)
     duration_sec = float(audio_16k.size) / float(TARGET_SAMPLE_RATE) if audio_16k.size else 0.0
+    default_lang = str(request.get("default_language") or request.get("fallback_language") or "pt")
     lang = resolve_cohere_language(
         request.get("language"),
         duration_sec,
-        fallback_language=str(request.get("fallback_language") or "pt"),
+        fallback_language=default_lang,
     )
     mode = forced_mode or normalize_transcript_mode(request.get("mode"))
     return_timestamps = bool(request.get("return_timestamps", False))
@@ -1044,11 +1289,41 @@ def _run_transcribe(
             "mode": mode,
             "device": getattr(engine, "device", "cpu"),
             "backend": getattr(engine, "backend", "onnx"),
+            "chunks": 0,
             "cancelled": False,
+            "filtered_silence": True,
+        }
+
+    if _cancel_tracker.is_cancelled(epoch, session_key):
+        return {
+            "text": "",
+            "language": lang or "auto",
+            "mode": mode,
+            "device": getattr(engine, "device", "cpu"),
+            "backend": getattr(engine, "backend", "onnx"),
+            "chunks": 0,
+            "cancelled": True,
+            "filtered_silence": False,
+        }
+
+    trimmed_audio, has_speech, _silence_stats = detect_and_trim_vocal_silence(
+        audio_16k,
+        sample_rate=TARGET_SAMPLE_RATE,
+    )
+    if not has_speech or trimmed_audio.size == 0:
+        return {
+            "text": "",
+            "language": lang or "auto",
+            "mode": mode,
+            "device": getattr(engine, "device", "cpu"),
+            "backend": getattr(engine, "backend", "onnx"),
+            "chunks": 0,
+            "cancelled": False,
+            "filtered_silence": True,
         }
 
     chunks = chunk_audio_by_energy(
-        audio_16k,
+        trimmed_audio,
         sample_rate=int(getattr(engine, "sample_rate", TARGET_SAMPLE_RATE) or TARGET_SAMPLE_RATE),
         max_chunk_samples=getattr(engine, "max_chunk_samples", None),
         boundary_search_samples=getattr(engine, "boundary_search_samples", None),
@@ -1059,17 +1334,22 @@ def _run_transcribe(
     chunk_fn = engine.transcribe_chunk
     try:
         chunk_sig = inspect.signature(chunk_fn)
-        accepts_session_key = "session_key" in chunk_sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in chunk_sig.parameters.values()
-        )
+        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in chunk_sig.parameters.values())
+        accepts_session_key = "session_key" in chunk_sig.parameters or has_var_kw
+        accepts_default_language = "default_language" in chunk_sig.parameters or has_var_kw
     except (TypeError, ValueError):
         accepts_session_key = False
+        accepts_default_language = False
 
     for chunk in chunks:
         if _cancel_tracker.is_cancelled(epoch, session_key):
             cancelled = True
             break
-        extra_kw: dict[str, Any] = {"session_key": session_key} if accepts_session_key else {}
+        extra_kw: dict[str, Any] = {}
+        if accepts_session_key:
+            extra_kw["session_key"] = session_key
+        if accepts_default_language:
+            extra_kw["default_language"] = default_lang
         piece, chunk_cancelled = chunk_fn(
             chunk,
             language=lang,
@@ -1093,6 +1373,7 @@ def _run_transcribe(
         "backend": getattr(engine, "backend", "onnx"),
         "chunks": len(chunks),
         "cancelled": cancelled,
+        "filtered_silence": False,
     }
 
 

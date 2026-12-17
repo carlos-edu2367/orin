@@ -20,6 +20,22 @@ export const LIVE_VOICE_DUCKING_MULTIPLIER = 2.8
 export const LIVE_VOICE_DUCKING_MIN_SPEECH_MS = 220
 export const LIVE_VOICE_DUCKING_TAIL_MS = 250
 export const LIVE_VOICE_ECHO_SIMILARITY_THRESHOLD = 0.65
+export const LIVE_VOICE_ECHO_TTL_MS = 8000
+export const LIVE_VOICE_SHORT_REPLY_QUIET_MS = 1500
+
+export type TimestampedTtsEntry = {
+  text: string
+  timestampMs: number
+}
+
+export type RecentTtsEntry = string | TimestampedTtsEntry
+
+export type EchoCheckOptions = {
+  threshold?: number
+  nowMs?: number
+  assistantQuietMs?: number
+  ttlMs?: number
+}
 
 export type DuckingEvaluationInput = {
   rmsEnergy: number
@@ -101,10 +117,59 @@ export function computeEchoSimilarity(transcript: string, referenceTts: string):
 
 export function isEchoOfRecentTts(
   transcript: string,
-  recentTtsSentences: ReadonlyArray<string>,
-  threshold = LIVE_VOICE_ECHO_SIMILARITY_THRESHOLD,
+  recentTtsSentences: ReadonlyArray<RecentTtsEntry>,
+  thresholdOrOptions: number | EchoCheckOptions = LIVE_VOICE_ECHO_SIMILARITY_THRESHOLD,
+  extraOptions?: Omit<EchoCheckOptions, 'threshold'>,
 ): boolean {
-  for (const sentence of recentTtsSentences) {
+  const opts: EchoCheckOptions =
+    typeof thresholdOrOptions === 'number'
+      ? { ...extraOptions, threshold: thresholdOrOptions }
+      : thresholdOrOptions
+  const threshold = opts.threshold ?? LIVE_VOICE_ECHO_SIMILARITY_THRESHOLD
+  const nowMs = opts.nowMs ?? Date.now()
+  const ttlMs = opts.ttlMs ?? LIVE_VOICE_ECHO_TTL_MS
+
+  const normMic = normalizeLexicalText(transcript)
+  if (!normMic) return false
+  const micWords = normMic.split(' ').filter(Boolean)
+  if (micWords.length === 0) return false
+
+  let latestTimestampMs: number | null = null
+  const activeSentences: string[] = []
+  for (const entry of recentTtsSentences) {
+    if (typeof entry === 'string') {
+      if (entry) activeSentences.push(entry)
+      continue
+    }
+    if (!entry || typeof entry.text !== 'string' || !entry.text) continue
+    if (typeof entry.timestampMs === 'number' && Number.isFinite(entry.timestampMs)) {
+      if (nowMs - entry.timestampMs > ttlMs) {
+        continue
+      }
+      if (latestTimestampMs === null || entry.timestampMs > latestTimestampMs) {
+        latestTimestampMs = entry.timestampMs
+      }
+    }
+    activeSentences.push(entry.text)
+  }
+
+  if (activeSentences.length === 0) return false
+
+  // Do not discard short 1–2 word user replies ("sim", "não", "cancelar", "tudo bem")
+  // when the assistant has already been quiet for > 1500 ms.
+  if (micWords.length <= 2) {
+    const effectiveQuietMs =
+      opts.assistantQuietMs !== undefined
+        ? opts.assistantQuietMs
+        : latestTimestampMs !== null
+          ? nowMs - latestTimestampMs
+          : undefined
+    if (effectiveQuietMs !== undefined && effectiveQuietMs > LIVE_VOICE_SHORT_REPLY_QUIET_MS) {
+      return false
+    }
+  }
+
+  for (const sentence of activeSentences) {
     if (computeEchoSimilarity(transcript, sentence) >= threshold) {
       return true
     }

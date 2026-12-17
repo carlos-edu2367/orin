@@ -4,14 +4,16 @@ import {
   connectLiveVoiceSession,
   type LiveSessionServerState,
   type LiveVoiceServerEvent,
+  type LiveVoiceSocketConfig,
   type LiveVoiceSocketHandle,
+  type LiveVoiceTurnMetrics,
   type WordTiming,
 } from '../../../api/conversations'
 import { UNAVAILABLE_CAPABILITIES, type LiveVoiceCapabilities } from '../../../api/liveVoice'
 import { translate, useI18n, type UiLocale } from '../../../i18n'
 import type { LiveVoicePhase } from '../activityTypes'
 import { BrowserRecognition, browserRecognitionSupported } from './browserRecognition'
-import { isEchoOfRecentTts } from './echo'
+import { isEchoOfRecentTts, type TimestampedTtsEntry } from './echo'
 import { EnergyVad, LIVE_SAMPLE_RATE, MicAccessError, MicCapture, concatPcm, type VadEvent } from './liveAudio'
 import { AudioPlaybackWorklet } from './livePlayback'
 import { SpeechOutput, textForSpeech } from './liveSpeech'
@@ -54,6 +56,8 @@ export type UseLiveVoiceOptions = {
   responseLanguage?: string | null
   uiLocale?: UiLocale
   pushToTalk?: boolean
+  speakerDeviceId?: string
+  workingStatusText?: string | null
 }
 
 export type LiveVoiceController = {
@@ -71,8 +75,10 @@ export type LiveVoiceController = {
   assistantText: string
   assistantCharIndex: number
   issue: LiveVoiceIssue | null
+  turnMetrics: LiveVoiceTurnMetrics | null
   muted: boolean
   setMuted: (muted: boolean) => void
+  setSpeakerDeviceId: (deviceId: string) => Promise<void>
   interrupt: () => void
   setPushToTalkHeld: (held: boolean) => void
   /** 0..1, read every animation frame by the orb and the meter. */
@@ -92,7 +98,20 @@ const INTERRUPTED_FLASH_MS = 900
 const AWAIT_REPLY_TIMEOUT_MS = 90_000
 const TRANSCRIBE_TIMEOUT_MS = 25_000
 const PLAYBACK_PROGRESS_THROTTLE_MS = 250
+const PLAYBACK_STALE_BINARY_TIMEOUT_MS = 2500
 const MAX_TTS_META_ENTRIES = 64
+const MAX_WS_RECONNECT_ATTEMPTS = 3
+const WS_RECONNECT_BACKOFF_MS = [400, 1200, 2500] as const
+
+function ttsMetaKey(epoch: number, chunkSeq: number): string {
+  return `${epoch}:${chunkSeq}`
+}
+
+function connectionLostMessage(locale: UiLocale): string {
+  return locale === 'pt-BR'
+    ? 'A conexão de voz caiu e não foi possível reconectar. Tente reabrir a chamada.'
+    : 'Voice connection lost and could not reconnect. Please reopen the call.'
+}
 
 function resolveCharIndexForPlayback(text: string, playedMs: number, meta?: TtsMetaEntry): number {
   if (!text) return 0
@@ -193,10 +212,13 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   const [assistantText, setAssistantText] = useState('')
   const [assistantCharIndex, setAssistantCharIndex] = useState(0)
   const [issue, setIssue] = useState<LiveVoiceIssue | null>(null)
+  const [turnMetrics, setTurnMetrics] = useState<LiveVoiceTurnMetrics | null>(null)
 
   const serverStateRef = useRef<LiveSessionServerState | null>(null)
   const awaitingReplyRef = useRef(false)
   const speakingRef = useRef(false)
+  const activeTurnIdRef = useRef<string | null>(null)
+  const speakerDeviceIdRef = useRef<string>(options.speakerDeviceId ?? 'default')
 
   const setServerState = useCallback((next: LiveSessionServerState | null) => {
     serverStateRef.current = next
@@ -218,8 +240,9 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   const playbackRef = useRef<AudioPlaybackWorklet | null>(null)
   const recognitionRef = useRef<BrowserRecognition | null>(null)
   const serverOrchestratedRef = useRef(false)
-  const ttsMetaMapRef = useRef<Map<number, TtsMetaEntry>>(new Map())
+  const ttsMetaMapRef = useRef<Map<string, TtsMetaEntry>>(new Map())
   const lastProgressSentAtRef = useRef(0)
+  const lastBinaryChunkAtRef = useRef(0)
   const epochRef = useRef(1)
   const spokenIdsRef = useRef<Set<string> | null>(null)
   const spokenTurnIdsRef = useRef<Set<string>>(new Set())
@@ -227,7 +250,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   const remSpokenTurnIdsRef = useRef<Set<string>>(new Set())
   const seededFromEmptyRef = useRef(false)
   const hasUserSpokenOrBusyRef = useRef(Boolean(assistantBusy))
-  const recentSpokenRef = useRef<string[]>([])
+  const recentSpokenRef = useRef<TimestampedTtsEntry[]>([])
+  const lastAssistantAudioEndedAtRef = useRef(0)
   const manualInterruptRef = useRef(false)
   const vadCandidateSuppressRef = useRef(false)
   const pendingTtsCountRef = useRef(0)
@@ -237,12 +261,39 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   const interruptTimerRef = useRef<number | null>(null)
   const mutedRef = useRef(false)
   const pttHeldRef = useRef(false)
+  const latestSocketConfigRef = useRef<LiveVoiceSocketConfig | null>(null)
 
   // Latest values for callbacks living inside long-lived audio handlers.
   const latest = useRef({ options, sttEngine, ttsEngine, prefs, uiLocale, resolvedBrowserLocale })
   useLayoutEffect(() => {
     latest.current = { options, sttEngine, ttsEngine, prefs, uiLocale, resolvedBrowserLocale }
   })
+
+  const maybeResumeRecognition = useCallback(() => {
+    if (
+      !mutedRef.current &&
+      !speakingRef.current &&
+      !playbackRef.current?.playing &&
+      !speechRef.current?.speaking
+    ) {
+      recognitionRef.current?.setPaused(false)
+    }
+  }, [])
+
+  const pruneTtsMetaUpToEpoch = useCallback((maxEpoch: number) => {
+    const map = ttsMetaMapRef.current
+    for (const key of map.keys()) {
+      const sep = key.indexOf(':')
+      if (sep <= 0) {
+        map.delete(key)
+        continue
+      }
+      const keyEpoch = Number(key.slice(0, sep))
+      if (!Number.isFinite(keyEpoch) || keyEpoch <= maxEpoch) {
+        map.delete(key)
+      }
+    }
+  }, [])
 
   const clearEouTimer = () => {
     if (eouTimerRef.current !== null) window.clearTimeout(eouTimerRef.current)
@@ -283,12 +334,18 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       releaseSuppress()
       return
     }
-    const speechActive = speechRef.current?.speaking ?? false
-    if (speechActive && isEchoOfRecentTts(text, recentSpokenRef.current)) {
+    const nowMs = Date.now()
+    const speechActive = Boolean(playbackRef.current?.playing || speechRef.current?.speaking || speakingRef.current)
+    const assistantQuietMs = speechActive
+      ? 0
+      : lastAssistantAudioEndedAtRef.current > 0
+        ? Math.max(0, nowMs - lastAssistantAudioEndedAtRef.current)
+        : undefined
+    if (speechActive && isEchoOfRecentTts(text, recentSpokenRef.current, { nowMs, assistantQuietMs })) {
       releaseSuppress()
       return
     }
-    if (!speechActive && isEchoOfRecentTts(text, recentSpokenRef.current.slice(-2), 0.85)) {
+    if (!speechActive && isEchoOfRecentTts(text, recentSpokenRef.current.slice(-2), 0.85, { nowMs, assistantQuietMs })) {
       releaseSuppress()
       return
     }
@@ -300,6 +357,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       }
     }
     setUserText(text)
+    setAssistantText('')
+    setAssistantCharIndex(0)
     setAwaitingReply(true)
     hasSpokenInTurnRef.current = false
     manualInterruptRef.current = false
@@ -322,7 +381,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     const position = playback?.playing
       ? playback.playbackPosition()
       : (speech?.playbackPosition() ?? null)
-    playback?.clearWithFade()
+    playback?.clearWithFade({ silent: true })
     speech?.stop()
     if (isManual) {
       manualInterruptRef.current = true
@@ -336,11 +395,12 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       vadCandidateSuppressRef.current = true
     }
     pendingTtsCountRef.current = 0
+    setSpeaking(false)
+    setAwaitingReply(false)
+    setWorkingLabel(null)
     if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
       vadRef.current?.setDucking(false)
-      if (!mutedRef.current) {
-        recognitionRef.current?.setPaused(false)
-      }
+      maybeResumeRecognition()
     }
     if (position || serverOrchestratedRef.current) {
       socketRef.current?.sendBargeIn(
@@ -349,13 +409,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         position?.playedMs ?? 0,
       )
     }
-    setSpeaking(false)
-    setAwaitingReply(false)
-    setWorkingLabel(null)
     setInterrupted(true)
     if (interruptTimerRef.current !== null) window.clearTimeout(interruptTimerRef.current)
     interruptTimerRef.current = window.setTimeout(() => setInterrupted(false), INTERRUPTED_FLASH_MS)
-  }, [recordItemSeen, setAwaitingReply, setSpeaking])
+  }, [maybeResumeRecognition, recordItemSeen, setAwaitingReply, setSpeaking])
 
   const interrupt = useCallback(() => {
     if (serverOrchestratedRef.current) {
@@ -394,6 +451,9 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         stopSpeechPlayback(false)
       }
       setUserSpeaking(true)
+      setUserText('')
+      setAssistantText('')
+      setAssistantCharIndex(0)
       if (serverStt) for (const frame of event.preRoll) socket?.sendPcmFrame(frame.slice().buffer)
     } else if (event.type === 'speech_frame') {
       if (serverStt) socket?.sendPcmFrame(event.frame.slice().buffer)
@@ -416,6 +476,19 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
   }, [releaseSuppress, stopSpeechPlayback])
 
   const handleServerEvent = useCallback((event: LiveVoiceServerEvent) => {
+    const isStaleTurnOrEpoch = (turnId?: string | null, epoch?: number | null): boolean => {
+      if (typeof epoch === 'number' && epoch < epochRef.current) {
+        return true
+      }
+      if (turnId && activeTurnIdRef.current && turnId !== activeTurnIdRef.current) {
+        if (typeof epoch === 'number' && epoch > epochRef.current) {
+          return false
+        }
+        return true
+      }
+      return false
+    }
+
     switch (event.type) {
       case 'session.ready':
         epochRef.current = event.audio_epoch
@@ -436,9 +509,20 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           setServerState(null)
         }
         break
-      case 'session.state':
-        if (typeof event.epoch === 'number' && event.epoch >= epochRef.current) {
+      case 'session.state': {
+        if (typeof event.epoch === 'number' && event.epoch < epochRef.current) {
+          break
+        }
+        const advancedEpoch = typeof event.epoch === 'number' && event.epoch > epochRef.current
+        if (advancedEpoch) {
           epochRef.current = event.epoch
+          pruneTtsMetaUpToEpoch(event.epoch - 1)
+          playbackRef.current?.setDucked(false)
+        }
+        if (event.turn_id && (event.state === 'thinking' || event.state === 'speaking')) {
+          if (!activeTurnIdRef.current || advancedEpoch) {
+            activeTurnIdRef.current = event.turn_id
+          }
         }
         setServerState(event.state)
         if (event.state === 'listening') {
@@ -446,17 +530,29 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           setTranscribing(false)
           setAwaitingReply(false)
           setWorkingLabel(null)
-          if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
+          const playback = playbackRef.current
+          let forcedPlaybackReset = false
+          if (playback?.playing) {
+            const binaryStale =
+              lastBinaryChunkAtRef.current === 0 ||
+              Date.now() - lastBinaryChunkAtRef.current >= PLAYBACK_STALE_BINARY_TIMEOUT_MS
+            if (playback.isSuspended?.() || binaryStale) {
+              playback.clearWithFade({ silent: true })
+              forcedPlaybackReset = true
+            }
+          }
+          if ((forcedPlaybackReset || !playbackRef.current?.playing) && !speechRef.current?.speaking) {
             setSpeaking(false)
             vadRef.current?.setDucking(false)
-            if (!mutedRef.current) {
-              recognitionRef.current?.setPaused(false)
-            }
+            maybeResumeRecognition()
           }
         } else if (event.state === 'user_speaking') {
           setUserSpeaking(true)
           setTranscribing(false)
           setWorkingLabel(null)
+          setUserText('')
+          setAssistantText('')
+          setAssistantCharIndex(0)
         } else if (event.state === 'processing_stt') {
           setUserSpeaking(false)
           setTranscribing(true)
@@ -466,21 +562,22 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           setTranscribing(false)
           setAwaitingReply(true)
         } else if (event.state === 'speaking') {
+          const wasSpeaking = speakingRef.current
           setUserSpeaking(false)
           setTranscribing(false)
           setAwaitingReply(false)
           setWorkingLabel(null)
           setSpeaking(true)
-          playbackRef.current?.setDucked(false)
+          if (!wasSpeaking || advancedEpoch) {
+            playbackRef.current?.setDucked(false)
+          }
         } else if (event.state === 'interrupted') {
           setSpeaking(false)
           setAwaitingReply(false)
           setWorkingLabel(null)
           if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
             vadRef.current?.setDucking(false)
-            if (!mutedRef.current) {
-              recognitionRef.current?.setPaused(false)
-            }
+            maybeResumeRecognition()
           }
           setInterrupted(true)
           if (interruptTimerRef.current !== null) window.clearTimeout(interruptTimerRef.current)
@@ -489,21 +586,43 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           setWorkingLabel(null)
         }
         break
+      }
       case 'turn.started':
-        if (typeof event.epoch === 'number' && event.epoch >= epochRef.current) {
-          epochRef.current = event.epoch
+        if (typeof event.epoch === 'number' && event.epoch < epochRef.current) {
+          break
         }
+        if (typeof event.epoch === 'number' && event.epoch > epochRef.current) {
+          epochRef.current = event.epoch
+          pruneTtsMetaUpToEpoch(event.epoch - 1)
+          playbackRef.current?.setDucked(false)
+        }
+        activeTurnIdRef.current = event.turn_id
+        lastBinaryChunkAtRef.current = 0
         manualInterruptRef.current = false
         vadCandidateSuppressRef.current = false
         hasSpokenInTurnRef.current = false
+        setAssistantText('')
+        setAssistantCharIndex(0)
         setAwaitingReply(true)
         setWorkingLabel(null)
         break
       case 'turn.completed':
+        if (isStaleTurnOrEpoch(event.turn_id, event.epoch)) {
+          break
+        }
+        if (event.turn_id && activeTurnIdRef.current === event.turn_id) {
+          activeTurnIdRef.current = null
+        }
         setAwaitingReply(false)
         setWorkingLabel(null)
         break
       case 'turn.failed':
+        if (isStaleTurnOrEpoch(event.turn_id, event.epoch)) {
+          break
+        }
+        if (!event.turn_id || activeTurnIdRef.current === event.turn_id) {
+          activeTurnIdRef.current = null
+        }
         setAwaitingReply(false)
         setWorkingLabel(null)
         if (event.code === 'TURN_CANCELLED' || event.code === 'cancelled') {
@@ -511,7 +630,18 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         }
         setIssue({ code: event.code ?? 'turn_failed', message: event.message })
         break
+      case 'turn.metrics': {
+        const evEpoch = event.epoch ?? event.audio_epoch
+        if (isStaleTurnOrEpoch(event.turn_id, evEpoch)) {
+          break
+        }
+        setTurnMetrics({ ...event })
+        break
+      }
       case 'assistant.status':
+        if (isStaleTurnOrEpoch(event.turn_id, event.epoch)) {
+          break
+        }
         if (event.status === 'working' && event.label) {
           setWorkingLabel(event.label)
         } else {
@@ -530,25 +660,32 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           break
         }
         epochRef.current = event.new_epoch
+        activeTurnIdRef.current = null
         pendingTtsCountRef.current = 0
+        lastBinaryChunkAtRef.current = 0
         ttsMetaMapRef.current.clear()
-        playbackRef.current?.clearWithFade()
-        if (serverOrchestratedRef.current) {
-          speechRef.current?.stop()
-          setSpeaking(false)
-          setWorkingLabel(null)
-        }
+        playbackRef.current?.clearWithFade({ silent: true })
+        speechRef.current?.stop()
+        setSpeaking(false)
+        setWorkingLabel(null)
+        setAssistantText('')
+        setAssistantCharIndex(0)
         if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
           vadRef.current?.setDucking(false)
-          if (!mutedRef.current) {
-            recognitionRef.current?.setPaused(false)
-          }
+          maybeResumeRecognition()
         }
         break
       case 'stt.processing':
         setTranscribing(true)
         break
-      case 'stt.transcript':
+      case 'stt.transcript': {
+        const evEpoch = event.epoch ?? event.audio_epoch
+        if (typeof evEpoch === 'number' && evEpoch > 0 && evEpoch < epochRef.current) {
+          break
+        }
+        if (isStaleTurnOrEpoch(event.turn_id, evEpoch > 0 ? evEpoch : undefined)) {
+          break
+        }
         setIssue(null)
         if (serverOrchestratedRef.current && event.orchestrated === true) {
           const text = event.text.trim()
@@ -560,12 +697,15 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
             vadCandidateSuppressRef.current = false
             hasSpokenInTurnRef.current = false
             setUserText(text)
+            setAssistantText('')
+            setAssistantCharIndex(0)
             setAwaitingReply(true)
           }
           break
         }
         deliverTranscript(event.text)
         break
+      }
       case 'stt.empty':
       case 'vad.echo_discarded':
         setTranscribing(false)
@@ -602,12 +742,15 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         if (evEpoch < epochRef.current) break
         if (evEpoch > epochRef.current) {
           epochRef.current = evEpoch
+          pruneTtsMetaUpToEpoch(evEpoch - 1)
+          playbackRef.current?.setDucked(false)
         }
         const metaMap = ttsMetaMapRef.current
-        if (metaMap.has(event.chunk_seq)) {
-          metaMap.delete(event.chunk_seq)
+        const key = ttsMetaKey(evEpoch, event.chunk_seq)
+        if (metaMap.has(key)) {
+          metaMap.delete(key)
         }
-        metaMap.set(event.chunk_seq, {
+        metaMap.set(key, {
           cleanText: event.clean_text,
           wordTimings: event.word_timings ?? [],
           durationMs: event.duration_ms,
@@ -620,17 +763,27 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         break
       }
       case 'tts.binary': {
-        if (event.epoch !== epochRef.current) {
+        if (event.epoch < epochRef.current) {
           break
         }
-        const meta = ttsMetaMapRef.current.get(event.chunk_seq)
-        playbackRef.current?.setDucked(false)
+        if (event.epoch > epochRef.current) {
+          epochRef.current = event.epoch
+          pruneTtsMetaUpToEpoch(event.epoch - 1)
+          playbackRef.current?.setDucked(false)
+        }
+        lastBinaryChunkAtRef.current = Date.now()
+        const meta = ttsMetaMapRef.current.get(ttsMetaKey(event.epoch, event.chunk_seq))
         playbackRef.current?.enqueuePcm16(event.pcm, event.sample_rate, event.chunk_seq, meta?.cleanText)
         break
       }
       case 'tts.system_speak': {
         const evEpoch = event.epoch ?? event.audio_epoch ?? epochRef.current
-        if (evEpoch !== epochRef.current) break
+        if (evEpoch < epochRef.current) break
+        if (evEpoch > epochRef.current) {
+          epochRef.current = evEpoch
+          pruneTtsMetaUpToEpoch(evEpoch - 1)
+          playbackRef.current?.setDucked(false)
+        }
         speechRef.current?.speakSystem(event.text, latest.current.resolvedBrowserLocale)
         break
       }
@@ -642,7 +795,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         if (manualInterruptRef.current || vadCandidateSuppressRef.current) {
           if (!playbackRef.current?.playing && !speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
             vadRef.current?.setDucking(false)
-            recognitionRef.current?.setPaused(false)
+            maybeResumeRecognition()
           }
           break
         }
@@ -653,7 +806,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         }
         if (!playbackRef.current?.playing && !speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
           vadRef.current?.setDucking(false)
-          recognitionRef.current?.setPaused(false)
+          maybeResumeRecognition()
         }
         break
       case 'tts.error':
@@ -664,13 +817,13 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         }
         if (!playbackRef.current?.playing && !speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
           vadRef.current?.setDucking(false)
-          recognitionRef.current?.setPaused(false)
+          maybeResumeRecognition()
         }
         break
       default:
         break
     }
-  }, [deliverTranscript, releaseSuppress, setAwaitingReply, setServerState, setSpeaking])
+  }, [deliverTranscript, maybeResumeRecognition, pruneTtsMetaUpToEpoch, releaseSuppress, setAwaitingReply, setServerState, setSpeaking])
 
   // Socket, speaker and microphone live exactly as long as the Live mode is open.
   useEffect(() => {
@@ -690,6 +843,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     const ttsMetaMap = ttsMetaMapRef.current
     ttsMetaMap.clear()
     lastProgressSentAtRef.current = 0
+    lastBinaryChunkAtRef.current = 0
 
     const resolvedBaseUrl = (() => {
       if (typeof client.resolveUrl === 'function') {
@@ -701,26 +855,77 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       return undefined
     })()
 
-    const socket = connectLiveVoiceSession(conversationId, (event) => handleServerEvent(event), {
-      baseUrl: resolvedBaseUrl,
-      csrfToken: client.socketCsrfToken(),
-      onStatus: (status) => {
-        if (status === 'unauthorized') {
-          setIssue({
-            code: 'unauthorized',
-            message: translate(latest.current.uiLocale, 'pulse.liveVoice.issues.unauthorized'),
-          })
-        }
-        if (status === 'closed' || status === 'unauthorized') {
-          pendingTtsCountRef.current = 0
-          if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
-            vadRef.current?.setDucking(false)
-            recognitionRef.current?.setPaused(false)
+    let reconnectAttempts = 0
+    let reconnectTimer: number | null = null
+    let isReconnectAttempt = false
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+    }
+
+    const openSocket = () => {
+      if (disposed) return
+      const nextSocket = connectLiveVoiceSession(conversationId, (event) => handleServerEvent(event), {
+        baseUrl: resolvedBaseUrl,
+        csrfToken: client.socketCsrfToken(),
+        onStatus: (status) => {
+          if (disposed) return
+          if (status === 'open') {
+            reconnectAttempts = 0
+            setIssue((prev) => (prev?.code === 'connection_lost' ? null : prev))
+            return
           }
-        }
-      },
-    })
-    socketRef.current = socket
+          if (status === 'unauthorized') {
+            clearReconnectTimer()
+            setIssue({
+              code: 'unauthorized',
+              message: translate(latest.current.uiLocale, 'pulse.liveVoice.issues.unauthorized'),
+            })
+          }
+          if (status === 'closed' || status === 'unauthorized') {
+            pendingTtsCountRef.current = 0
+            if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
+              vadRef.current?.setDucking(false)
+              maybeResumeRecognition()
+            }
+          }
+          if (status === 'closed' && !disposed) {
+            if (reconnectAttempts < MAX_WS_RECONNECT_ATTEMPTS) {
+              const delayMs = WS_RECONNECT_BACKOFF_MS[reconnectAttempts] ?? WS_RECONNECT_BACKOFF_MS[WS_RECONNECT_BACKOFF_MS.length - 1]
+              reconnectAttempts += 1
+              isReconnectAttempt = true
+              if (serverOrchestratedRef.current) {
+                setServerState('connecting')
+              }
+              clearReconnectTimer()
+              reconnectTimer = window.setTimeout(() => {
+                reconnectTimer = null
+                if (!disposed) {
+                  openSocket()
+                }
+              }, delayMs)
+            } else {
+              if (serverOrchestratedRef.current) {
+                setServerState('error')
+              }
+              setIssue({
+                code: 'connection_lost',
+                message: connectionLostMessage(latest.current.uiLocale),
+              })
+            }
+          }
+        },
+      })
+      socketRef.current = nextSocket
+      if (isReconnectAttempt && latestSocketConfigRef.current) {
+        nextSocket?.sendConfig(latestSocketConfigRef.current)
+      }
+    }
+
+    openSocket()
 
     const playback = new AudioPlaybackWorklet({
       onStart: (chunkSeq, text) => {
@@ -729,12 +934,12 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         setSpeaking(true)
         setAwaitingReply(false)
         setWorkingLabel(null)
-        const meta = ttsMetaMapRef.current.get(chunkSeq)
+        const meta = ttsMetaMapRef.current.get(ttsMetaKey(epochRef.current, chunkSeq))
         const caption = text ?? meta?.cleanText ?? ''
         if (caption) {
           setAssistantText(caption)
           setAssistantCharIndex(0)
-          recentSpokenRef.current = [...recentSpokenRef.current.slice(-7), caption]
+          recentSpokenRef.current = [...recentSpokenRef.current.slice(-7), { text: caption, timestampMs: Date.now() }]
         }
         vadRef.current?.setDucking(true)
         recognitionRef.current?.setPaused(true)
@@ -745,14 +950,15 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
           lastProgressSentAtRef.current = now
           socketRef.current?.sendPlaybackProgress(chunkSeq, playedMs)
         }
-        const meta = ttsMetaMapRef.current.get(chunkSeq)
+        const meta = ttsMetaMapRef.current.get(ttsMetaKey(epochRef.current, chunkSeq))
         const caption = text ?? meta?.cleanText ?? ''
         if (caption) {
           setAssistantCharIndex(resolveCharIndexForPlayback(caption, playedMs, meta))
         }
       },
       onIdle: () => {
-        ttsMetaMapRef.current.clear()
+        lastAssistantAudioEndedAtRef.current = Date.now()
+        pruneTtsMetaUpToEpoch(epochRef.current - 1)
         if (!playbackRef.current?.playing && !speechRef.current?.speaking) {
           setSpeaking(false)
           if (serverOrchestratedRef.current) {
@@ -762,14 +968,13 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         window.setTimeout(() => {
           if (!playbackRef.current?.playing && !speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
             vadRef.current?.setDucking(false)
-            if (!mutedRef.current) {
-              recognitionRef.current?.setPaused(false)
-            }
+            maybeResumeRecognition()
           }
         }, 250)
       },
     })
     playbackRef.current = playback
+    void playback.prewarm(speakerDeviceIdRef.current)
 
     const speech = new SpeechOutput({
       onStart: (text) => {
@@ -781,13 +986,14 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         setAssistantCharIndex(0)
         vadRef.current?.setDucking(true)
         recognitionRef.current?.setPaused(true)
-        recentSpokenRef.current = [...recentSpokenRef.current.slice(-7), text]
+        recentSpokenRef.current = [...recentSpokenRef.current.slice(-7), { text, timestampMs: Date.now() }]
       },
       onProgress: (_text, charIndex) => setAssistantCharIndex(charIndex),
       onIdle: () => {
+        lastAssistantAudioEndedAtRef.current = Date.now()
         if (!speechRef.current?.speaking && !playbackRef.current?.playing) {
           setSpeaking(false)
-          ttsMetaMapRef.current.clear()
+          pruneTtsMetaUpToEpoch(epochRef.current - 1)
           if (serverOrchestratedRef.current) {
             socketRef.current?.sendPlaybackIdle?.(epochRef.current)
           }
@@ -796,14 +1002,15 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         window.setTimeout(() => {
           if (!playbackRef.current?.playing && !speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
             vadRef.current?.setDucking(false)
-            if (!mutedRef.current) {
-              recognitionRef.current?.setPaused(false)
-            }
+            maybeResumeRecognition()
           }
         }, 250)
       },
     }, { voiceUri: prefs.systemVoiceUri, rate: prefs.rate, pitch: prefs.pitch })
     speechRef.current = speech
+    if (speakerDeviceIdRef.current && speakerDeviceIdRef.current !== 'default') {
+      void speech.setSinkId(speakerDeviceIdRef.current)
+    }
 
     const vad = new EnergyVad({ sensitivity: prefs.sensitivity, endSilenceMs: prefs.endSilenceMs })
     vadRef.current = vad
@@ -835,9 +1042,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
                 if (vadEvent.type === 'speech_start') {
                   vad.reset()
                   stopSpeechPlayback(false)
-                  if (!mutedRef.current) {
-                    recognitionRef.current?.setPaused(false)
-                  }
+                  maybeResumeRecognition()
                   break
                 }
               }
@@ -872,6 +1077,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
 
     return () => {
       disposed = true
+      clearReconnectTimer()
       clearEouTimer()
       if (interruptTimerRef.current !== null) window.clearTimeout(interruptTimerRef.current)
       micRef.current?.close()
@@ -882,10 +1088,12 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       playbackRef.current = null
       speech.dispose()
       speechRef.current = null
-      socket?.close()
+      socketRef.current?.close()
       socketRef.current = null
       vadRef.current = null
+      activeTurnIdRef.current = null
       serverOrchestratedRef.current = false
+      lastBinaryChunkAtRef.current = 0
       ttsMetaMap.clear()
       setOrchestrationMode('client')
       setServerState(null)
@@ -896,8 +1104,10 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       setAwaitingReply(false)
       setMicState('connecting')
       setIssue(null)
+      setTurnMetrics(null)
       setUserText('')
       setAssistantText('')
+      setAssistantCharIndex(0)
     }
     // The audio graph is rebuilt only for a new conversation or microphone.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -908,11 +1118,26 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     [prefs.customPronunciations],
   )
 
+  const setSpeakerDeviceId = useCallback(async (deviceId: string) => {
+    const normalized = deviceId || 'default'
+    speakerDeviceIdRef.current = normalized
+    await Promise.all([
+      playbackRef.current?.setSinkId(normalized),
+      speechRef.current?.setSinkId(normalized),
+    ])
+  }, [])
+
+  useEffect(() => {
+    if (options.speakerDeviceId === undefined) return
+    void setSpeakerDeviceId(options.speakerDeviceId)
+  }, [options.speakerDeviceId, setSpeakerDeviceId])
+
   // Tuning changes apply live, without reopening the microphone.
   useEffect(() => {
     vadRef.current?.setSensitivity(prefs.sensitivity)
+    vadRef.current?.setEndSilenceMs(prefs.endSilenceMs)
     speechRef.current?.setSystemVoice({ voiceUri: prefs.systemVoiceUri, rate: prefs.rate, pitch: prefs.pitch })
-  }, [prefs.sensitivity, prefs.systemVoiceUri, prefs.rate, prefs.pitch])
+  }, [prefs.sensitivity, prefs.endSilenceMs, prefs.systemVoiceUri, prefs.rate, prefs.pitch])
 
   // Tell the server which engines, models, voice, style and orchestration mode to use (live, without reconnecting).
   useEffect(() => {
@@ -920,7 +1145,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     const socket = socketRef.current
     if (!socket) return
     const serverStt = sttEngine && sttEngine !== 'browser' ? sttEngine : null
-    socket.sendConfig({
+    const nextConfig: LiveVoiceSocketConfig = {
       orchestration: 'server',
       binary_tts: true,
       ...(serverStt ? { stt_provider: serverStt, ...(sttModel ? { stt_model: sttModel } : {}) } : {}),
@@ -933,7 +1158,12 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       expressive_tags: prefs.expressiveTagsEnabled,
       normalization_profile: prefs.normalizationEnabled ? null : 'off',
       custom_pronunciations: latest.current.prefs.customPronunciations,
-    })
+      sensitivity: prefs.sensitivity,
+      end_silence_ms: prefs.endSilenceMs,
+      barge_in: prefs.bargeIn,
+    }
+    latestSocketConfigRef.current = nextConfig
+    socket.sendConfig(nextConfig)
   }, [
     active,
     conversationId,
@@ -947,6 +1177,9 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     prefs.ttsPace,
     prefs.expressiveTagsEnabled,
     prefs.normalizationEnabled,
+    prefs.sensitivity,
+    prefs.endSilenceMs,
+    prefs.bargeIn,
     customPronunciationsKey,
     resolvedSocketLanguage,
   ])
@@ -971,6 +1204,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
             vadCandidateSuppressRef.current = false
             hasSpokenInTurnRef.current = false
             setUserText(cleaned)
+            setAssistantText('')
+            setAssistantCharIndex(0)
             setAwaitingReply(true)
             socketRef.current?.sendUserUtterance?.(cleaned)
             return
@@ -1067,7 +1302,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         if (sent === false) {
           if (!speechRef.current?.speaking && pendingTtsCountRef.current === 0) {
             vadRef.current?.setDucking(false)
-            recognitionRef.current?.setPaused(false)
+            maybeResumeRecognition()
           }
         } else {
           setAwaitingReply(true)
@@ -1078,7 +1313,7 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
         speechRef.current?.speakSystem(item.text, latest.current.resolvedBrowserLocale)
       }
     }
-  }, [active, assistantBusy, assistantSpeech, orchestrationMode, recordItemSeen, unsuppressSeq, userSpeaking, transcribing, setAwaitingReply])
+  }, [active, assistantBusy, assistantSpeech, orchestrationMode, maybeResumeRecognition, recordItemSeen, unsuppressSeq, userSpeaking, transcribing, setAwaitingReply])
 
   useEffect(() => {
     const justFinishedBusy = wasBusyRef.current && !assistantBusy
@@ -1167,9 +1402,11 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
       vadRef.current?.reset()
       socketRef.current?.sendAudioReset()
       setUserSpeaking(false)
+      recognitionRef.current?.setPaused(true)
+    } else {
+      maybeResumeRecognition()
     }
-    recognitionRef.current?.setPaused(next)
-  }, [])
+  }, [maybeResumeRecognition])
 
   const setPushToTalkHeld = useCallback((held: boolean) => {
     pttHeldRef.current = held
@@ -1185,6 +1422,8 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     }
   }, [handleVad])
 
+  const effectiveWorkingLabel = workingLabel || options.workingStatusText?.trim() || null
+
   let phase: LiveVoicePhase
   if (micState === 'connecting') phase = 'connecting'
   else if (micState === 'error') phase = 'error'
@@ -1195,14 +1434,16 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     else if (serverState === 'speaking' || speaking) phase = 'speaking'
     else if (serverState === 'user_speaking') phase = 'hearing'
     else if (serverState === 'processing_stt') phase = 'transcribing'
-    else if (serverState === 'thinking') phase = workingLabel ? 'working' : 'thinking'
+    else if (serverState === 'thinking') phase = effectiveWorkingLabel ? 'working' : 'thinking'
     else if (serverState === 'connecting') phase = 'connecting'
+    else if (assistantBusy) phase = effectiveWorkingLabel ? 'working' : 'thinking'
     else phase = 'listening'
   } else if (speaking) phase = 'speaking'
   else if (userSpeaking) phase = 'hearing'
   else if (transcribing) phase = 'transcribing'
-  else if (awaitingReply || assistantBusy) phase = assistantBusy && !awaitingReply ? 'working' : 'thinking'
-  else phase = 'listening'
+  else if (awaitingReply || assistantBusy) {
+    phase = effectiveWorkingLabel || (assistantBusy && !awaitingReply) ? 'working' : 'thinking'
+  } else phase = 'listening'
 
   return {
     phase,
@@ -1213,13 +1454,15 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
     ttsStyle: effectiveTtsStyle,
     ttsPace: prefs.ttsPace,
     orchestrationMode,
-    workingLabel,
+    workingLabel: effectiveWorkingLabel,
     userText,
     assistantText,
     assistantCharIndex,
     issue: issue ?? missingStt,
+    turnMetrics,
     muted,
     setMuted,
+    setSpeakerDeviceId,
     interrupt,
     setPushToTalkHeld,
     micLevel: () => (mutedRef.current ? 0 : micRef.current?.level ?? 0),

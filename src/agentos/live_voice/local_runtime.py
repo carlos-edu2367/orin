@@ -543,6 +543,8 @@ class LocalEngineRuntime:
     _jobs: dict[str, InstallJob] = field(default_factory=dict)
     _workers: dict[str, WorkerProcess] = field(default_factory=dict)
     _engine_install_locks: dict[str, threading.Lock] = field(default_factory=dict)
+    _prewarm_locks: dict[str, threading.Lock] = field(default_factory=dict)
+    _warm_engines: set[str] = field(default_factory=set)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _default_stack_running: bool = False
 
@@ -552,6 +554,14 @@ class LocalEngineRuntime:
             if lock is None:
                 lock = threading.Lock()
                 self._engine_install_locks[engine] = lock
+            return lock
+
+    def _prewarm_lock_for(self, engine: str) -> threading.Lock:
+        with self._lock:
+            lock = self._prewarm_locks.get(engine)
+            if lock is None:
+                lock = threading.Lock()
+                self._prewarm_locks[engine] = lock
             return lock
 
     # ── layout ──
@@ -1080,6 +1090,7 @@ class LocalEngineRuntime:
     def stop_worker(self, engine: str) -> None:
         with self._lock:
             worker = self._workers.pop(engine, None)
+            self._warm_engines.discard(engine)
         if worker is not None:
             worker.stop()
 
@@ -1087,11 +1098,43 @@ class LocalEngineRuntime:
         for engine in list(self._workers):
             self.stop_worker(engine)
 
+    def is_engine_warm(self, name: str) -> bool:
+        with self._lock:
+            if name not in self._warm_engines:
+                return False
+            worker = self._workers.get(name)
+            if worker is None or not worker.alive():
+                self._warm_engines.discard(name)
+                return False
+            return True
+
+    def prewarm_engine(self, name: str, **kwargs: Any) -> bool:
+        """Idempotently start the isolated worker and invoke ``load`` if not already warm."""
+        if name not in ENGINE_SPECS or not self.is_installed(name):
+            return False
+        if self.is_engine_warm(name):
+            return True
+        with self._prewarm_lock_for(name):
+            if self.is_engine_warm(name):
+                return True
+            try:
+                self.call(name, {"op": "load", **kwargs})
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("prewarm_engine(%s) failed", name, exc_info=True)
+                return False
+            with self._lock:
+                self._warm_engines.add(name)
+            return True
+
     def call(self, engine: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not self.is_installed(engine):
             raise LocalEngineError("local_engine_not_installed", f"{ENGINE_SPECS[engine].label} ainda não está instalado.")
         op = str(payload.get("op") or "")
-        return self.worker(engine).request(payload, timeout=REQUEST_TIMEOUT_SECONDS.get(op, 120.0))
+        result = self.worker(engine).request(payload, timeout=REQUEST_TIMEOUT_SECONDS.get(op, 120.0))
+        if op == "load":
+            with self._lock:
+                self._warm_engines.add(engine)
+        return result
 
     def call_stream(self, engine: str, payload: dict[str, Any]) -> Iterator[dict[str, Any]]:
         if not self.is_installed(engine):
@@ -1220,7 +1263,16 @@ class LocalEngineRuntime:
             payload["pace"] = str(pace)
         if epoch is not None:
             payload["epoch"] = int(epoch)
-        yield from self.call_stream("libra_tts", payload)
+        for chunk in self.call_stream("libra_tts", payload):
+            if isinstance(chunk, dict):
+                normalized = dict(chunk)
+                sub_idx = int(normalized.get("sub_chunk_index", 0) or 0)
+                normalized["sub_chunk_index"] = sub_idx
+                normalized.setdefault("is_first_sub_chunk", sub_idx == 0)
+                normalized.setdefault("is_final_sub_chunk", True)
+                yield normalized
+            else:
+                yield chunk
 
     # ── chatterbox voice clips ──
     def voice_clips_dir(self) -> Path:

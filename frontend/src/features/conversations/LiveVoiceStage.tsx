@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { getLiveVoiceCapabilities, type LiveVoiceCapabilities } from '../../api/liveVoice'
@@ -177,6 +177,28 @@ export function stateLabel(
   }
 }
 
+const MAX_TRANSCRIPT_ITEM_CHARS = 480
+const LIVE_USER_ACTIVE_PHASES = new Set<LiveVoicePhase>([
+  'hearing',
+  'transcribing',
+  'thinking',
+  'working',
+])
+const ACTIVE_TASK_SESSION_STATUSES = new Set([
+  'running',
+  'queued',
+  'waiting',
+  'in_progress',
+])
+
+type SpeakerRoutingController = {
+  setSpeakerDeviceId?: (deviceId: string) => void | Promise<void>
+}
+
+function normalizeTranscriptForDedup(text: string): string {
+  return text.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
 export function sanitizeTranscriptText(raw: string): string {
   if (!raw) return ''
   const cleaned = raw
@@ -188,8 +210,8 @@ export function sanitizeTranscriptText(raw: string): string {
     .replace(/(\*\*|__|\*|_|~~|^#{1,6}\s+)/gm, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (cleaned.length <= 180) return cleaned
-  return `${cleaned.slice(0, 180).trimEnd()}…`
+  if (cleaned.length <= MAX_TRANSCRIPT_ITEM_CHARS) return cleaned
+  return `${cleaned.slice(0, MAX_TRANSCRIPT_ITEM_CHARS).trimEnd()}…`
 }
 
 function formatTranscriptTimestamp(
@@ -442,10 +464,13 @@ export function LiveVoiceStage({
   const [capabilities, setCapabilities] = useState<LiveVoiceCapabilities | null>(null)
   const [pushToTalk, setPushToTalk] = useState(false)
   const [captionsEnabled, setCaptionsEnabled] = useState(true)
+  const [taskCardExpanded, setTaskCardExpanded] = useState(true)
   const [detectedSpeakers, setDetectedSpeakers] = useState<AudioOutputOption[]>([])
   const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>('default')
   const utteranceRef = useRef(onUserSpeechUtterance)
   const orbHostRef = useRef<HTMLDivElement | null>(null)
+  const transcriptSectionRef = useRef<HTMLElement | null>(null)
+  const lastAppliedSpeakerRef = useRef<string | null>(null)
 
   useEffect(() => {
     utteranceRef.current = onUserSpeechUtterance
@@ -470,7 +495,7 @@ export function LiveVoiceStage({
     return () => controller.abort()
   }, [client])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return
     setLiveVoiceStageOpen(true)
     return () => setLiveVoiceStageOpen(false)
@@ -543,6 +568,7 @@ export function LiveVoiceStage({
     capabilities,
     assistantSpeech,
     assistantBusy,
+    workingStatusText,
     pushToTalk,
     responseLanguage,
     uiLocale: locale,
@@ -551,6 +577,24 @@ export function LiveVoiceStage({
   })
   const phase = phaseOverride ?? voice.phase
   const { setMuted, muted, interrupt, setPushToTalkHeld } = voice
+  const setSpeakerDeviceId = (voice as typeof voice & SpeakerRoutingController).setSpeakerDeviceId
+
+  const applySpeakerDeviceId = useCallback(
+    (deviceId: string) => {
+      if (lastAppliedSpeakerRef.current === deviceId) return
+      lastAppliedSpeakerRef.current = deviceId
+      void setSpeakerDeviceId?.(deviceId)
+    },
+    [setSpeakerDeviceId],
+  )
+
+  useEffect(() => {
+    if (!isOpen) {
+      lastAppliedSpeakerRef.current = null
+      return
+    }
+    applySpeakerDeviceId(selectedSpeakerId)
+  }, [isOpen, selectedSpeakerId, applySpeakerDeviceId])
 
   // The halo and waveform react to whoever is talking without 60fps React re-renders.
   const micLevel = voice.micLevel
@@ -611,32 +655,70 @@ export function LiveVoiceStage({
       }))
       .filter((item) => item.content.length > 0)
 
-    const base: LiveVoiceTranscriptItem[] = provided.slice(-6)
+    const base: LiveVoiceTranscriptItem[] = provided.slice(-12)
 
     const liveUser = sanitizeTranscriptText(voice.userText)
-    if (liveUser && base[base.length - 1]?.content !== liveUser) {
-      base.push({
-        id: 'live-user-turn',
-        role: 'user',
-        content: liveUser,
-        timestamp: nowLabel,
+    if (liveUser && LIVE_USER_ACTIVE_PHASES.has(phase)) {
+      const normLiveUser = normalizeTranscriptForDedup(liveUser)
+      const recentUserItems = base.filter((item) => item.role === 'user').slice(-4)
+      const alreadyPersisted = recentUserItems.some((item) => {
+        const normExisting = normalizeTranscriptForDedup(item.content)
+        return (
+          normExisting === normLiveUser ||
+          (normExisting.length >= 6 &&
+            normLiveUser.length >= 6 &&
+            (normExisting.includes(normLiveUser) || normLiveUser.includes(normExisting)))
+        )
       })
+      if (!alreadyPersisted) {
+        base.push({
+          id: 'live-user-turn',
+          role: 'user',
+          content: liveUser,
+          timestamp: nowLabel,
+        })
+      }
     }
 
     const liveAssistant = sanitizeTranscriptText(voice.assistantText)
-    if (liveAssistant && base[base.length - 1]?.content !== liveAssistant) {
-      base.push({
-        id: 'live-assistant-turn',
-        role: 'assistant',
-        content: liveAssistant,
-        timestamp: nowLabel,
-      })
+    if (liveAssistant && phase === 'speaking') {
+      const normLiveAssistant = normalizeTranscriptForDedup(liveAssistant)
+      const lastAssistant = [...base].reverse().find((item) => item.role === 'assistant')
+      const normLastAssistant = lastAssistant ? normalizeTranscriptForDedup(lastAssistant.content) : ''
+      const alreadyPersisted =
+        Boolean(normLastAssistant) &&
+        (normLastAssistant === normLiveAssistant ||
+          normLastAssistant.includes(normLiveAssistant) ||
+          normLiveAssistant.includes(normLastAssistant))
+      if (!alreadyPersisted) {
+        base.push({
+          id: 'live-assistant-turn',
+          role: 'assistant',
+          content: liveAssistant,
+          timestamp: nowLabel,
+        })
+      }
     }
 
-    return base.slice(-6)
-  }, [transcriptItems, voice.userText, voice.assistantText, locale, nowLabel])
+    return base.slice(-12)
+  }, [transcriptItems, voice.userText, voice.assistantText, phase, locale, nowLabel])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const container = transcriptSectionRef.current
+    if (!container) return
+    container.scrollTop = container.scrollHeight
+  }, [isOpen, displayTranscriptItems])
 
   const effectiveTodos = useMemo<ReadonlyArray<TodoItem>>(() => todos ?? [], [todos])
+  const hasActiveDelegatedSession = Boolean(
+    delegatedCodeSession &&
+      ACTIVE_TASK_SESSION_STATUSES.has(
+        String(delegatedCodeSession.status ?? 'running').trim().toLowerCase(),
+      ),
+  )
+  const showTaskCard =
+    hasActiveDelegatedSession || (assistantBusy && effectiveTodos.length > 0)
 
   const taskTitle = useMemo(() => {
     const goal = delegatedCodeSession?.goal?.trim()
@@ -869,7 +951,7 @@ export function LiveVoiceStage({
 
           <div className="live-stage__body">
             <div className="live-stage__main-col">
-              <main className="live-stage__center">
+              <section className="live-stage__center">
                 <div ref={orbHostRef} className="live-stage__orb" data-testid="live-voice-orb">
                   <div className="live-stage__audio-halo" aria-hidden="true" />
                   <PulseAvatar
@@ -892,13 +974,14 @@ export function LiveVoiceStage({
                 <LiveWaveform level={orbLevel} staticMode={isReducedMotion} />
 
                 <div
-                  className="live-stage__caption"
+                  className={`live-stage__caption${captionsEnabled ? '' : ' live-stage__captions--hidden'}`}
                   data-testid="live-voice-captions"
                   data-captions-enabled={captionsEnabled ? 'true' : 'false'}
+                  aria-hidden={!captionsEnabled || undefined}
                 >
                   {captionsEnabled && speakingNow && voice.assistantText ? (
                     <Caption text={voice.assistantText} charIndex={voice.assistantCharIndex} />
-                  ) : captionsEnabled && voice.userText ? (
+                  ) : captionsEnabled && voice.userText && LIVE_USER_ACTIVE_PHASES.has(phase) ? (
                     <p className="live-stage__caption-text is-user" data-testid="live-voice-user-caption">
                       “{voice.userText}”
                     </p>
@@ -972,7 +1055,7 @@ export function LiveVoiceStage({
                     </div>
                   </div>
                 )}
-              </main>
+              </section>
 
               <footer className="live-stage__dock">
                 <div className="live-stage__meter visually-hidden">
@@ -1024,7 +1107,11 @@ export function LiveVoiceStage({
                       data-testid="live-voice-speaker-picker"
                       aria-label={t('pulse.liveVoice.speakersLabel')}
                       value={selectedSpeakerId}
-                      onChange={(event) => setSelectedSpeakerId(event.target.value)}
+                      onChange={(event) => {
+                        const nextId = event.target.value
+                        setSelectedSpeakerId(nextId)
+                        applySpeakerDeviceId(nextId)
+                      }}
                     >
                       {speakerOptions.map((option) => (
                         <option key={option.deviceId} value={option.deviceId}>
@@ -1085,7 +1172,11 @@ export function LiveVoiceStage({
               data-testid="live-voice-side-panel"
               aria-label={t('pulse.liveVoice.transcriptTitle')}
             >
-              <section className="live-side-section live-transcript-card" data-testid="live-voice-transcript-list">
+              <section
+                ref={transcriptSectionRef}
+                className="live-side-section live-transcript-card"
+                data-testid="live-voice-transcript-list"
+              >
                 <h3 className="live-side-section__title">{t('pulse.liveVoice.transcriptTitle')}</h3>
                 {displayTranscriptItems.length === 0 ? (
                   <p className="live-transcript-empty" data-testid="live-voice-transcript-empty">
@@ -1129,22 +1220,31 @@ export function LiveVoiceStage({
                 )}
               </section>
 
-              {(Boolean(delegatedCodeSession) || effectiveTodos.length > 0) && (
-                <section className="live-task-card" data-testid="live-voice-task-card">
-                  <div className="live-task-card__header">
+              {showTaskCard && (
+                <section
+                  className={`live-task-card${taskCardExpanded ? ' is-expanded' : ' is-collapsed'}`}
+                  data-testid="live-voice-task-card"
+                >
+                  <button
+                    type="button"
+                    className={`live-task-card__header live-task-card__toggle${taskCardExpanded ? ' is-expanded' : ''}`}
+                    data-testid="live-voice-task-card-toggle"
+                    aria-expanded={taskCardExpanded}
+                    onClick={() => setTaskCardExpanded((prev) => !prev)}
+                  >
                     <span className="live-task-card__icon" aria-hidden="true">
                       <Icon name="doc" />
                     </span>
-                    <div className="live-task-card__titles">
+                    <span className="live-task-card__titles">
                       <strong className="live-task-card__title">{taskTitle}</strong>
                       <span className="live-task-card__subtitle">
                         {`${completedCount}/${totalCount} · ${taskStatusSummary}`}
                       </span>
-                    </div>
+                    </span>
                     <span className="live-task-card__chevron" aria-hidden="true">
                       <Icon name="chevron-right" />
                     </span>
-                  </div>
+                  </button>
 
                   <div
                     className="live-task-card__progress"
@@ -1158,7 +1258,7 @@ export function LiveVoiceStage({
                     <span style={{ width: `${progressPercent}%` }} />
                   </div>
 
-                  {effectiveTodos.length > 0 && (
+                  {taskCardExpanded && effectiveTodos.length > 0 && (
                     <ul className="live-task-card__checklist">
                       {effectiveTodos.map((todo, idx) => {
                         const isDone = todo.status === 'completed'
@@ -1177,15 +1277,17 @@ export function LiveVoiceStage({
                     </ul>
                   )}
 
-                  <button
-                    type="button"
-                    className="live-task-card__action"
-                    data-testid="live-voice-open-in-code"
-                    onClick={() => onOpenCodeSession?.(delegatedCodeSession?.code_conversation_id)}
-                  >
-                    <Icon name="external" />
-                    <span>{t('pulse.liveVoice.openInCode')}</span>
-                  </button>
+                  {taskCardExpanded && Boolean(delegatedCodeSession?.code_conversation_id) && (
+                    <button
+                      type="button"
+                      className="live-task-card__action"
+                      data-testid="live-voice-open-in-code"
+                      onClick={() => onOpenCodeSession?.(delegatedCodeSession?.code_conversation_id)}
+                    >
+                      <Icon name="external" />
+                      <span>{t('pulse.liveVoice.openInCode')}</span>
+                    </button>
+                  )}
                 </section>
               )}
             </aside>

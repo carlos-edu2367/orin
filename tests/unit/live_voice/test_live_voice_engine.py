@@ -907,3 +907,215 @@ def test_websocket_sequential_speak_text_messages_preserve_fifo_order_and_previo
         assert seen_calls[0]["text"] == msg1
         assert seen_calls[1]["text"] == msg2
         assert seen_calls[1]["previous_text"] == msg1
+
+
+def test_ws3_libra_multi_chunk_does_not_duplicate_ledger_or_recent_tts_texts() -> None:
+    """Multi-chunk libra_local streaming records utterance_text once in ledger/recent_tts_texts
+    and marks continuation sub-chunks with clean_text='' and is_continuation=True."""
+    import numpy as np
+
+    phrase = "Esta frase longa chega em três sub-blocos de áudio."
+
+    class _MultiSubChunkLibraRuntime:
+        def is_installed(self, engine: str) -> bool:
+            return engine == "libra_tts"
+
+        def synthesize_libra_stream(self, text: str, **kwargs: Any):
+            pcm = (np.ones(2400, dtype=np.int16) * 1000).tobytes()  # 100ms @ 24kHz
+            for sub_idx in range(3):
+                yield {
+                    "pcm_base64": base64.b64encode(pcm).decode("ascii"),
+                    "sample_rate": 24000,
+                    "chunk_index": sub_idx,
+                    "sub_chunk_index": sub_idx,
+                    "is_first_sub_chunk": sub_idx == 0,
+                    "is_final_sub_chunk": sub_idx == 2,
+                    "utterance_text": phrase,
+                    "epoch": kwargs.get("epoch", 1),
+                }
+
+        def cancel_engine(self, engine: str, epoch: int, *, session_key: str = "default") -> bool:
+            return True
+
+    app = FastAPI()
+    register_live_voice_routes(app, runtime=_MultiSubChunkLibraRuntime())  # type: ignore[arg-type]
+    client = TestClient(app)
+
+    with client.websocket_connect("/v1/conversations/conv_multi_chunk/live") as ws:
+        ws.receive_json()  # session.ready
+        ws.send_json(
+            {
+                "type": "config",
+                "orchestration": "client",
+                "binary_tts": True,
+                "tts_provider": "libra_local",
+                "language": "pt",
+            }
+        )
+        assert ws.receive_json()["type"] == "config.updated"
+
+        ws.send_json({"type": "speak_text", "text": phrase})
+        metas: list[dict[str, Any]] = []
+        for _ in range(3):
+            meta = ws.receive_json()
+            assert meta["type"] == "tts.meta"
+            metas.append(meta)
+            bin_frame = ws.receive_bytes()
+            assert bin_frame.startswith(b"ORIN")
+
+        assert metas[0]["clean_text"] == phrase
+        assert not metas[0].get("is_continuation")
+        assert metas[1]["clean_text"] == ""
+        assert metas[1].get("is_continuation") is True
+        assert metas[1]["duration_ms"] == 100
+        assert metas[2]["clean_text"] == ""
+        assert metas[2].get("is_continuation") is True
+
+        # Barge-in on sub-chunk 2 must NOT duplicate phrase 3 times!
+        ws.send_json({"type": "barge_in", "epoch": 1, "chunk_seq": 2, "played_ms": 50})
+        clear_ev = ws.receive_json()
+        assert clear_ev["type"] == "audio.clear"
+        assert clear_ev["truncated_text"].count("Esta frase longa") == 1
+
+
+def test_ws3_local_runtime_prewarm_engine_is_idempotent_and_propagates_sub_chunks(tmp_path: Any) -> None:
+    """prewarm_engine starts/loads once idempotently, resets on stop_worker, and
+    synthesize_libra_stream preserves sub_chunk_index / is_first_sub_chunk / is_final_sub_chunk."""
+    from agentos.live_voice.local_runtime import LocalEngineRuntime
+
+    rt = LocalEngineRuntime(root=tmp_path)
+    # Not installed -> returns False without error
+    assert rt.prewarm_engine("libra_tts") is False
+    assert rt.is_engine_warm("libra_tts") is False
+
+    # Mark installed and inject a fake worker
+    engine_dir = rt.engine_dir("libra_tts")
+    py_path = rt.python_path("libra_tts")
+    py_path.parent.mkdir(parents=True, exist_ok=True)
+    py_path.write_text("", encoding="utf-8")
+    (engine_dir / "installed.json").write_text('{"engine": "libra_tts"}', encoding="utf-8")
+
+    load_calls = 0
+
+    class _FakeWorker:
+        def __init__(self) -> None:
+            self._alive = True
+
+        def alive(self) -> bool:
+            return self._alive
+
+        def request(self, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+            nonlocal load_calls
+            if payload.get("op") == "load":
+                load_calls += 1
+            return {"ok": True, "device": "cuda"}
+
+        def request_stream(self, payload: dict[str, Any], timeout: float):
+            yield {
+                "pcm_base64": "AAAA",
+                "sample_rate": 24000,
+                "sub_chunk_index": 0,
+                "is_first_sub_chunk": True,
+                "is_final_sub_chunk": False,
+                "utterance_text": "Olá",
+            }
+            yield {
+                "pcm_base64": "BBBB",
+                "sample_rate": 24000,
+                "sub_chunk_index": 1,
+                "is_first_sub_chunk": False,
+                "is_final_sub_chunk": True,
+                "utterance_text": "Olá",
+            }
+
+        def stop(self) -> None:
+            self._alive = False
+
+    rt._workers["libra_tts"] = _FakeWorker()  # type: ignore[assignment]
+
+    assert rt.prewarm_engine("libra_tts") is True
+    assert rt.is_engine_warm("libra_tts") is True
+    assert load_calls == 1
+
+    # Second call is a fast idempotent no-op
+    assert rt.prewarm_engine("libra_tts") is True
+    assert load_calls == 1
+
+    chunks = list(rt.synthesize_libra_stream("Olá", epoch=1))
+    assert len(chunks) == 2
+    assert chunks[0]["sub_chunk_index"] == 0
+    assert chunks[0]["is_first_sub_chunk"] is True
+    assert chunks[0]["is_final_sub_chunk"] is False
+    assert chunks[1]["sub_chunk_index"] == 1
+    assert chunks[1]["is_first_sub_chunk"] is False
+    assert chunks[1]["is_final_sub_chunk"] is True
+
+    rt.stop_worker("libra_tts")
+    assert rt.is_engine_warm("libra_tts") is False
+
+
+def test_ws3_principal_for_websocket_enables_cloud_tts_in_server_orchestration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """principal_for_websocket alone (when principal_for is None) enables cloud TTS in orchestration."""
+    from types import SimpleNamespace
+    from agentos.live_voice.engines import CloudCredential
+    from agentos.live_voice import session as session_mod
+
+    synth_calls: list[str] = []
+
+    def _fake_openai_tts(credential: CloudCredential, text: str, **kwargs: Any) -> bytes:
+        synth_calls.append(text)
+        return b"\x01\x00" * 600
+
+    monkeypatch.setattr(session_mod, "synthesize_openai_speech", _fake_openai_tts)
+    monkeypatch.setattr(
+        session_mod,
+        "resolve_cloud_credential",
+        lambda _s, _u, _p: CloudCredential("openai", "https://api.openai.test/v1", "sk-test"),
+    )
+    monkeypatch.setattr(
+        session_mod,
+        "_verify_live_voice_conversation_owner",
+        lambda *_a, **_k: None,
+    )
+
+    class _MiniChat:
+        def __init__(self) -> None:
+            self._evs: list[dict[str, Any]] = []
+
+        def get(self, cid: str, uid: str, **kwargs: Any) -> dict[str, Any]:
+            return {"conversation_id": cid, "activity_cursor": 0}
+
+        def send(self, **kwargs: Any) -> Any:
+            self._evs = [
+                {"event_id": "1", "turn_id": "t1", "event_type": "speak.chunk_ready", "payload": {"clean_text": "Olá nuvem!"}},
+                {"event_id": "2", "turn_id": "t1", "event_type": "turn.completed", "payload": {}},
+            ]
+            return SimpleNamespace(turn_id="t1")
+
+        def events(self, cid: str, uid: str, after: Any) -> tuple[list[dict[str, Any]], int]:
+            idx = int(after or 0)
+            return self._evs[idx:], len(self._evs)
+
+    app = FastAPI()
+    register_live_voice_routes(
+        app,
+        services=SimpleNamespace(conversation_application=_MiniChat()),
+        principal_for=None,
+        principal_for_websocket=lambda _ws: SimpleNamespace(user_id="u-ws"),
+    )
+    client = TestClient(app)
+
+    with client.websocket_connect("/v1/conversations/conv_ws_auth/live") as ws:
+        ws.receive_json()  # session.ready
+        ws.send_json({"type": "config", "orchestration": "server", "tts_provider": "openai", "tts_model": "gpt-4o-mini-tts"})
+        assert ws.receive_json()["type"] == "config.updated"
+        assert ws.receive_json()["type"] == "session.state"
+
+        ws.send_json({"type": "user_utterance", "text": "Teste nuvem"})
+        for _ in range(20):
+            ev = ws.receive_json()
+            if ev.get("type") == "turn.completed":
+                break
+        assert synth_calls == ["Olá nuvem!"]

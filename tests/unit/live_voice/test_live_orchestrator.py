@@ -1276,11 +1276,11 @@ def test_h6_and_m5_eou_wait_avoids_stt_loop_and_preserves_pcm_during_processing(
         voice = _make_voice_pcm(duration_ms=32, amplitude=12000)
         silence = _make_silence_pcm(duration_ms=32)
 
-        # User speaks, then pauses until fast_timeout_ms (380ms -> 12 x 32ms = 384ms)
+        # User speaks, then pauses until hangover (4 x 32ms) + fast_timeout_ms (340ms -> 11 x 32ms)
         await orch.handle_binary_audio(voice)
         await orch.handle_binary_audio(voice)
         stt_release.set()
-        for _ in range(12):
+        for _ in range(15):
             await orch.handle_binary_audio(silence)
         assert orch._vad_eou_task is not None
         await orch._vad_eou_task
@@ -1715,3 +1715,909 @@ def test_l7_libra_stream_unexpected_exception_emits_structured_tts_error() -> No
         assert err_ev["code"] == "tts_unexpected_error"
         assert "libra worker pipe crashed" in err_ev["message"]
         assert err_ev["provider"] == "libra_local"
+
+
+# ===========================================================================
+# 11. WS-3 Full-Duplex Fixes, Fast-Path LLM, Pre-Roll, Config & Streaming Delta
+# ===========================================================================
+
+
+def test_ws3_early_playback_idle_before_turn_completed_transitions_immediately_and_allows_second_turn() -> None:
+    """Bug #1 fix: playback_idle arriving BEFORE turn.completed must be remembered so the
+    orchestrator immediately returns to LISTENING and accepts the next turn without muting."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-idle-race")
+        chat = _FakeChatApplication()
+        sent: list[dict[str, Any]] = []
+        release_turn1 = asyncio.Event()
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            session.ledger.register_chunk(chunk_seq=session.next_chunk_seq, clean_text=text, duration_ms=150, epoch=epoch)
+            session.next_chunk_seq += 1
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-idle-race",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            poll_interval_s=0.01,
+            playback_idle_watchdog_min_s=30.0,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn1 = await orch.handle_user_utterance("Primeira pergunta")
+        assert turn1 is not None
+        chat.push_event(turn1, {"event_type": "speak.chunk_ready", "payload": {"clean_text": "Curta."}})
+        # Wait until SPEAKING is reached while turn.completed has NOT arrived yet.
+        for _ in range(40):
+            if orch.state == LiveState.SPEAKING:
+                break
+            await asyncio.sleep(0.01)
+        assert orch.state == LiveState.SPEAKING
+
+        # Client finishes playing the short audio BEFORE turn.completed arrives!
+        await orch.handle_playback_idle(epoch=session.audio_epoch)
+        assert orch._client_playback_idle_epoch == session.audio_epoch
+
+        # Now turn.completed arrives: must transition IMMEDIATELY to LISTENING (no 30s watchdog wait!)
+        chat.push_event(turn1, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+
+        assert orch.state == LiveState.LISTENING
+        assert orch._playback_idle_watchdog_task is None
+        assert orch._last_tts_finished_at > 0.0
+
+        # Second turn works cleanly right away!
+        turn2 = await orch.handle_user_utterance("Segunda pergunta")
+        assert turn2 is not None and turn2 != turn1
+        chat.push_event(turn2, {"event_type": "speak.chunk_ready", "payload": {"clean_text": "Segunda resposta."}})
+        chat.push_event(turn2, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+        assert len(chat.sent_calls) == 2
+        _ = release_turn1
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_thinking_state_does_not_apply_ducking_multiplier() -> None:
+    """Bug #2 fix: THINKING passes is_assistant_speaking=False to VAD (no 2x ducking multiplier),
+    while SPEAKING passes is_assistant_speaking=True."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-thinking")
+        chat = _FakeChatApplication()
+        vad_calls: list[bool] = []
+        orig_is_speech = session.vad_detector.is_speech
+
+        def _spy_is_speech(pcm_frame: bytes, *, is_assistant_speaking: bool = False) -> bool:
+            vad_calls.append(is_assistant_speaking)
+            return orig_is_speech(pcm_frame, is_assistant_speaking=is_assistant_speaking)
+
+        session.vad_detector.is_speech = _spy_is_speech  # type: ignore[method-assign]
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-thinking",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        # Normal amplitude frame (RMS ~0.045): voiced without ducking, rejected with 2.0x ducking
+        mid_voice = _make_voice_pcm(duration_ms=32, amplitude=2200)
+        await orch.set_state(LiveState.THINKING)
+        await orch.handle_binary_audio(mid_voice)
+        assert vad_calls[-1] is False
+
+        await orch.set_state(LiveState.SPEAKING)
+        await orch.handle_binary_audio(mid_voice)
+        assert vad_calls[-1] is True
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_listening_pre_roll_preserves_speech_onset_and_ignores_single_weak_click() -> None:
+    """Bug #2 fix: LISTENING keeps 320ms pre-roll and prepends it on speech onset;
+    a single low-confidence voiced click does not start USER_SPEAKING."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-preroll")
+        chat = _FakeChatApplication()
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-preroll",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        silence = _make_silence_pcm(duration_ms=32)
+        strong_voice = _make_voice_pcm(duration_ms=32, amplitude=12000)
+
+        # Single weak click (simulate is_speech=True with prob=0.40 < 0.72) -> stays LISTENING!
+        orig_is_speech = session.vad_detector.is_speech
+        orig_prob = session.vad_detector.frame_probability
+        session.vad_detector.is_speech = lambda _f, **_k: True  # type: ignore[method-assign]
+        session.vad_detector.frame_probability = lambda _f, **_k: 0.40  # type: ignore[method-assign]
+        await orch.handle_binary_audio(silence)
+        assert orch.state == LiveState.LISTENING
+        assert len(session.pcm_input_buffer) == 0
+
+        # Restore real VAD and send 3 silence frames then a strong voice frame
+        session.vad_detector.is_speech = orig_is_speech  # type: ignore[method-assign]
+        session.vad_detector.frame_probability = orig_prob  # type: ignore[method-assign]
+        await orch.reset_audio_state()
+        for _ in range(3):
+            await orch.handle_binary_audio(silence)
+        assert orch.state == LiveState.LISTENING
+        assert len(orch._listening_pre_roll) == 3
+
+        await orch.handle_binary_audio(strong_voice)
+        assert orch.state == LiveState.USER_SPEAKING
+        # 3 pre-roll silence frames + 1 voice frame = 4 frames preserved!
+        assert len(session.pcm_input_buffer) == 4 * len(strong_voice)
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_speech_end_reentrancy_lock_prevents_duplicate_turns() -> None:
+    """Bug #3 fix: concurrent handle_audio_speech_end calls do not duplicate STT or turns."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-lock")
+        chat = _FakeChatApplication()
+        stt_calls = 0
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            nonlocal stt_calls
+            stt_calls += 1
+            await asyncio.sleep(0.03)
+            return "Qual o status do servidor?"
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-lock",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+        )
+        await orch.apply_config({"orchestration": "server"})
+        pcm = _make_voice_pcm(duration_ms=256, amplitude=12000)
+        session.append_pcm_input(pcm)
+
+        await asyncio.gather(
+            orch.handle_audio_speech_end(
+                pcm_payload=bytes(session.pcm_input_buffer),
+                sample_rate=16000,
+                transcript_hint="",
+                silence_ms=500,
+                has_inline_pcm=False,
+                echo_threshold=0.65,
+                strong_barge_in_energy=False,
+            ),
+            orch.handle_audio_speech_end(
+                pcm_payload=bytes(session.pcm_input_buffer),
+                sample_rate=16000,
+                transcript_hint="",
+                silence_ms=500,
+                has_inline_pcm=False,
+                echo_threshold=0.65,
+                strong_barge_in_energy=False,
+            ),
+        )
+        assert stt_calls == 1
+        assert len(chat.sent_calls) == 1
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_config_propagates_sensitivity_end_silence_ms_barge_in_and_voice_llm() -> None:
+    """Bug #4 fix: config updates propagate sensitivity, end_silence_ms, barge_in and voice_llm_*."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-cfg")
+        chat = _FakeChatApplication()
+        sent: list[dict[str, Any]] = []
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-cfg",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+        )
+        initial_thresh = session.vad_detector.base_rms_threshold
+        cfg_ev = await orch.apply_config(
+            {
+                "orchestration": "server",
+                "sensitivity": 0.95,
+                "end_silence_ms": 1100,
+                "barge_in": False,
+                "voice_llm_provider": "openrouter",
+                "voice_llm_model": "openai/gpt-4o-mini",
+            }
+        )
+        assert session.vad_detector.base_rms_threshold < initial_thresh
+        assert session.eou_detector.normal_timeout_ms == 1100
+        assert orch._barge_in_enabled is False
+        assert orch.voice_llm_provider == "openrouter"
+        assert orch.voice_llm_model == "openai/gpt-4o-mini"
+        assert cfg_ev["barge_in"] is False
+        assert cfg_ev["end_silence_ms"] == 1100
+        assert cfg_ev["voice_llm_provider"] == "openrouter"
+        assert cfg_ev["voice_llm_model"] == "openai/gpt-4o-mini"
+
+        # With barge_in=False, loud voice frames during SPEAKING must NOT trigger barge-in
+        await orch.set_state(LiveState.SPEAKING)
+        loud = _make_voice_pcm(duration_ms=32, amplitude=20000)
+        for _ in range(5):
+            await orch.handle_binary_audio(loud)
+        assert orch.state == LiveState.SPEAKING
+        assert not any(e.get("type") == "audio.clear" for e in sent)
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_fast_path_speaks_without_app_send_persists_and_emits_turn_metrics() -> None:
+    """Bug #5 fix: Fast-Path delivers TTS without calling app_service.send(), persists via
+    record_fast_voice_turn, and emits real turn.metrics."""
+    from agentos.agentic.speak_stream import BoundaryKind, ProsodicChunk
+    from agentos.live_voice.fast_llm import (
+        FastDone,
+        FastSpeakChunk,
+        FastTextDelta,
+        FastVoiceTarget,
+    )
+
+    class _FakeFastResponder:
+        async def stream_turn(self, **kwargs: Any):
+            yield FastTextDelta(delta="Oi! Tudo ótimo por aqui.")
+            yield FastSpeakChunk(
+                chunk=ProsodicChunk(
+                    chunk_index=0,
+                    clean_text="Oi! Tudo ótimo por aqui.",
+                    tts_text="Oi! Tudo ótimo por aqui.",
+                    boundary_kind=BoundaryKind.PERIOD,
+                    is_first_in_block=True,
+                    is_last_in_block=True,
+                )
+            )
+            yield FastDone(
+                full_text="Oi! Tudo ótimo por aqui.",
+                provider="openrouter",
+                model_id="openai/gpt-4o-mini",
+                ttft_ms=110.0,
+                first_clause_ms=185.0,
+            )
+
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-fast")
+        chat = _FakeChatApplication()
+        sent: list[dict[str, Any]] = []
+        enqueued: list[str] = []
+        persisted_calls: list[dict[str, Any]] = []
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            session.ledger.register_chunk(chunk_seq=session.next_chunk_seq, clean_text=text, duration_ms=300, epoch=epoch)
+            session.next_chunk_seq += 1
+            orch.on_first_tts_audio(epoch)
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        def _record_fast(user_id: str, conv_id: str, **kwargs: Any) -> None:
+            persisted_calls.append({"user_id": user_id, "conversation_id": conv_id, **kwargs})
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-fast",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            fast_responder=_FakeFastResponder(),
+            fast_target=FastVoiceTarget(provider="openrouter", model_id="openai/gpt-4o-mini"),
+            record_fast_turn_fn=_record_fast,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Oi, tudo bem por aí?", t_vad_silence_ms=340.0, t_stt_ms=160.0)
+        assert turn_id is not None and turn_id.startswith("fast-")
+        assert orch._fast_turn_task is not None
+        await asyncio.wait_for(orch._fast_turn_task, timeout=2.0)
+        if orch._pending_persist_task is not None:
+            await asyncio.wait_for(orch._pending_persist_task, timeout=2.0)
+
+        assert chat.sent_calls == []
+        assert enqueued == ["Oi! Tudo ótimo por aqui."]
+        assert len(persisted_calls) == 1
+        assert persisted_calls[0]["user_text"] == "Oi, tudo bem por aí?"
+        assert persisted_calls[0]["assistant_text"] == "Oi! Tudo ótimo por aqui."
+        assert persisted_calls[0]["state"] == "completed"
+        assert persisted_calls[0]["interrupted"] is False
+
+        metrics = next(e for e in sent if e.get("type") == "turn.metrics")
+        assert metrics["path"] == "fast"
+        assert metrics["provider"] == "openrouter"
+        assert metrics["model_id"] == "openai/gpt-4o-mini"
+        assert metrics["t_vad_silence_ms"] == 340.0
+        assert metrics["t_stt_ms"] == 160.0
+        assert metrics["t_tts_ttfa_ms"] is not None
+        assert metrics["t_total_e2e_ms"] >= 500.0
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_fast_path_escalates_on_marker_and_preflight_to_full_agent() -> None:
+    """Bug #5 fix: [ESCALATE_AGENT] and preflight tool intents transparently escalate to app_service.send()."""
+    from agentos.live_voice.fast_llm import FastEscalate, FastVoiceTarget
+
+    class _EscalatingFastResponder:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def stream_turn(self, **kwargs: Any):
+            self.calls += 1
+            yield FastEscalate(reason="model_requested_escalation", raw_prefix="[ESCALATE_AGENT]")
+
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-escalate")
+        chat = _FakeChatApplication()
+        responder = _EscalatingFastResponder()
+        enqueued: list[str] = []
+
+        def _on_send(tid: str, message: str) -> None:
+            chat.push_event(tid, {"event_type": "speak.chunk_ready", "payload": {"clean_text": "Agente completo respondeu."}})
+            chat.push_event(tid, {"event_type": "turn.completed", "payload": {}})
+
+        chat.on_send = _on_send
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-escalate",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            fast_responder=responder,
+            fast_target=FastVoiceTarget(provider="openrouter", model_id="openai/gpt-4o-mini"),
+            poll_interval_s=0.01,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        # Case 1: Model-requested escalation via FastEscalate
+        await orch.handle_user_utterance("Qual o valor exato naquela tabela?")
+        assert orch._fast_turn_task is not None
+        await asyncio.wait_for(orch._fast_turn_task, timeout=2.0)
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+        assert responder.calls == 1
+        assert len(chat.sent_calls) == 1
+        assert "Agente completo respondeu." in enqueued
+
+        # Case 2: Preflight heuristic ("roda pytest") bypasses FastResponder directly
+        await orch.handle_user_utterance("Roda pytest no terminal por favor")
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+        assert responder.calls == 1  # NOT incremented!
+        assert len(chat.sent_calls) == 2
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_assistant_delta_streams_incrementally_before_turn_completed() -> None:
+    """Bug #5 fix: assistant.delta without speak.chunk_ready streams clauses during the turn
+    without waiting for turn.completed."""
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-delta-stream")
+        chat = _FakeChatApplication()
+        enqueued: list[str] = []
+        first_clause_dispatched = asyncio.Event()
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            first_clause_dispatched.set()
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-delta-stream",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            poll_interval_s=0.01,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Me dê uma atualização")
+        assert turn_id is not None
+
+        # Push assistant.delta WITHOUT turn.completed yet!
+        chat.push_event(
+            turn_id,
+            {"event_type": "assistant.delta", "payload": {"delta": "Tudo certo por aqui! Vamos continuar "}},
+        )
+        await asyncio.wait_for(first_clause_dispatched.wait(), timeout=2.0)
+        assert len(enqueued) >= 1
+        assert "Tudo certo por aqui" in enqueued[0]
+
+        # Now push remaining tail + turn.completed
+        chat.push_event(
+            turn_id,
+            {"event_type": "assistant.delta", "payload": {"delta": "o projeto agora."}},
+        )
+        chat.push_event(turn_id, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+        assert any("projeto agora" in c for c in enqueued)
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_ws3_barge_in_and_close_cancel_cohere_stt_and_fast_turn() -> None:
+    """Bug #3 fix: handle_barge_in and close cancel cohere_stt and any active fast_turn_task."""
+    from agentos.live_voice.fast_llm import FastVoiceTarget
+
+    class _SlowFastResponder:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.cancelled = False
+
+        async def stream_turn(self, **kwargs: Any):
+            cancel_ev = kwargs.get("cancel_event")
+            self.started.set()
+            try:
+                while not (cancel_ev is not None and cancel_ev.is_set()):
+                    await asyncio.sleep(0.01)
+                self.cancelled = True
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+            if False:
+                yield None
+
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-ws3-cancel")
+        chat = _FakeChatApplication()
+        engine_cancels: list[tuple[str, int]] = []
+        responder = _SlowFastResponder()
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-ws3-cancel",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda eng, ep: engine_cancels.append((eng, ep)),
+            on_barge_in_clear=_on_clear,
+            fast_responder=responder,
+            fast_target=FastVoiceTarget(provider="openrouter", model_id="openai/gpt-4o-mini"),
+        )
+        await orch.apply_config(
+            {
+                "orchestration": "server",
+                "stt_provider": "cohere_local",
+                "tts_provider": "libra_local",
+            }
+        )
+        await orch.handle_user_utterance("Conta uma história")
+        await asyncio.wait_for(responder.started.wait(), timeout=2.0)
+
+        await orch.handle_barge_in(epoch=session.audio_epoch)
+        await asyncio.sleep(0.02)
+        assert ("cohere_stt", 1) in engine_cancels
+        assert ("libra_tts", 1) in engine_cancels
+        assert responder.cancelled is True
+
+        engine_cancels.clear()
+        orch.close()
+        assert ("cohere_stt", 2) in engine_cancels
+        assert ("libra_tts", 2) in engine_cancels
+
+    asyncio.run(_run())
+
+
+def test_p0_2_fast_turn_exception_after_first_clause_never_deadlocks_in_speaking() -> None:
+    """P0-2: Exception in _run_fast_voice_turn after 1st clause cleans active_turn_id, emits turn.failed, and exits SPEAKING."""
+    from agentos.agentic.speak_stream import BoundaryKind, ProsodicChunk
+    from agentos.live_voice.fast_llm import FastSpeakChunk, FastVoiceTarget
+
+    class _CrashingAfterFirstClauseResponder:
+        async def stream_turn(self, **kwargs: Any):
+            yield FastSpeakChunk(
+                chunk=ProsodicChunk(
+                    chunk_index=0,
+                    clean_text="Primeira cláusula falada.",
+                    tts_text="Primeira cláusula falada.",
+                    boundary_kind=BoundaryKind.PERIOD,
+                    is_first_in_block=True,
+                    is_last_in_block=False,
+                )
+            )
+            raise RuntimeError("boom_mid_stream")
+
+    async def _run(*, emit_audio: bool) -> None:
+        session = LiveVoiceSession(conversation_id="conv-p0-2")
+        sent: list[dict[str, Any]] = []
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            if emit_audio:
+                session.ledger.register_chunk(
+                    chunk_seq=session.next_chunk_seq,
+                    clean_text=text,
+                    duration_ms=400,
+                    epoch=epoch,
+                )
+                session.next_chunk_seq += 1
+                orch.on_tts_audio_sent(epoch)
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-p0-2",
+            user_id="u1",
+            app_service=None,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            fast_responder=_CrashingAfterFirstClauseResponder(),
+            fast_target=FastVoiceTarget(provider="openrouter", model_id="google/gemini-2.5-flash"),
+            playback_idle_watchdog_min_s=0.1,
+            playback_idle_watchdog_margin_s=0.05,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Teste de erro pós-cláusula")
+        assert turn_id is not None
+        assert orch._fast_turn_task is not None
+        await asyncio.wait_for(orch._fast_turn_task, timeout=2.0)
+
+        assert orch.active_turn_id is None
+        assert any(e.get("type") == "turn.failed" and e.get("turn_id") == turn_id for e in sent)
+
+        if emit_audio:
+            # Waiting for playback_idle (not deadlocked!) and transitions cleanly on playback_idle
+            assert orch._turn_done_awaiting_idle is True
+            await orch.handle_playback_idle(epoch=session.audio_epoch)
+            assert orch.state == LiveState.LISTENING
+        else:
+            # No actual audio emitted -> immediately back to LISTENING
+            assert orch.state == LiveState.LISTENING
+
+        orch.close()
+
+    asyncio.run(_run(emit_audio=True))
+    asyncio.run(_run(emit_audio=False))
+
+
+def test_p0_3_on_tts_audio_sent_invalidates_premature_playback_idle_between_clauses() -> None:
+    """P0-3: Premature playback_idle between Clause 1 and Clause 2 is cleared when Clause 2 audio is sent."""
+
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-p0-3")
+        sent: list[dict[str, Any]] = []
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-p0-3",
+            user_id="u1",
+            app_service=None,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            playback_idle_watchdog_min_s=5.0,
+        )
+        await orch.apply_config({"orchestration": "server"})
+        epoch = session.audio_epoch
+        await orch.set_state(LiveState.SPEAKING)
+
+        # Clause 1 finishes playing before Clause 2 audio arrives -> premature playback_idle
+        await orch.handle_playback_idle(epoch=epoch)
+        assert orch._client_playback_idle_epoch == epoch
+
+        # Clause 2 audio is actually sent -> invalidates premature playback_idle
+        orch.on_tts_audio_sent(epoch)
+        assert orch._client_playback_idle_epoch is None
+        assert epoch in orch._first_tts_audio_ts_by_epoch
+
+        # Turn completes -> MUST stay in SPEAKING waiting for Clause 2's playback_idle
+        await orch._finish_speaking_turn(epoch, dispatched_any=True)
+        assert orch.state == LiveState.SPEAKING
+        assert orch._turn_done_awaiting_idle is True
+
+        # Real playback_idle after Clause 2 -> transitions cleanly to LISTENING
+        await orch.handle_playback_idle(epoch=epoch)
+        assert orch.state == LiveState.LISTENING
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_p0_5_orchestrator_eou_effective_silence_new_speech_guard_and_pcm_clear() -> None:
+    """P0-5: effective_silence_ms uses max during STT, preserves new speech without corrupting _eou_required_silence_ms, and clears residual PCM on LISTENING->USER_SPEAKING."""
+    import numpy as np
+
+    def _voice_frame() -> bytes:
+        t = np.linspace(0.0, 512 / 16000.0, 512, endpoint=False, dtype=np.float32)
+        wave = np.sin(2.0 * np.pi * 240.0 * t) * 0.45
+        return (wave * 32767.0).astype(np.int16).tobytes()
+
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-p0-5")
+        sent: list[dict[str, Any]] = []
+        stt_started = asyncio.Event()
+        stt_release = asyncio.Event()
+        stt_text = ["Eu quero"]
+
+        async def _send_json(ev: dict[str, Any]) -> None:
+            sent.append(ev)
+
+        async def _transcribe(pcm: bytes, sr: int, hint: str) -> str:
+            stt_started.set()
+            await stt_release.wait()
+            return stt_text[0]
+
+        async def _enqueue(text: str, epoch: int, turn_id: str | None) -> asyncio.Task[Any] | None:
+            return None
+
+        async def _on_clear(barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-p0-5",
+            user_id="u1",
+            app_service=None,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        # Case 1: New speech arrives during PROCESSING_STT -> _eou_required_silence_ms stays 0
+        initial_pcm = _voice_frame() * 4
+        session.append_pcm_input(initial_pcm)
+        orch._silence_ms = 350
+        task = asyncio.create_task(
+            orch.handle_audio_speech_end(
+                pcm_payload=initial_pcm,
+                sample_rate=16000,
+                transcript_hint="",
+                silence_ms=350,
+                has_inline_pcm=False,
+                echo_threshold=0.65,
+                strong_barge_in_energy=False,
+            )
+        )
+        await asyncio.wait_for(stt_started.wait(), timeout=2.0)
+        assert orch.state == LiveState.PROCESSING_STT
+        # User resumes speaking while STT is in flight
+        await orch.handle_binary_audio(_voice_frame(), sample_rate=16000)
+        stt_release.set()
+        await asyncio.wait_for(task, timeout=2.0)
+        assert orch.state == LiveState.USER_SPEAKING
+        assert orch._eou_required_silence_ms == 0
+
+        # Case 2: No new speech during PROCESSING_STT, silence accumulates -> effective_silence_ms closes EOU
+        stt_started.clear()
+        stt_release.clear()
+        stt_text[0] = "Eu estava pensando em mudar o layout"
+        session.clear_pcm_input()
+        pcm2 = _voice_frame() * 4
+        session.append_pcm_input(pcm2)
+        orch._silence_ms = 400
+        task2 = asyncio.create_task(
+            orch.handle_audio_speech_end(
+                pcm_payload=pcm2,
+                sample_rate=16000,
+                transcript_hint="",
+                silence_ms=400,
+                has_inline_pcm=False,
+                echo_threshold=0.65,
+                strong_barge_in_energy=False,
+            )
+        )
+        await asyncio.wait_for(stt_started.wait(), timeout=2.0)
+        # Simulate extra silence accumulating during STT (total 800 ms >= normal_timeout_ms 750 ms)
+        orch._silence_ms = 800
+        stt_release.set()
+        await asyncio.wait_for(task2, timeout=2.0)
+        assert any(
+            e.get("type") == "stt.transcript"
+            and e.get("text") == "Eu estava pensando em mudar o layout"
+            for e in sent
+        )
+
+        # Case 3: Residual PCM in LISTENING is cleared before prepending pre-roll + new frame
+        await orch.set_state(LiveState.LISTENING)
+        orch._listening_pre_roll.clear()
+        stale_bytes = b"\x01\x02" * 512
+        session.clear_pcm_input()
+        session.append_pcm_input(stale_bytes)
+        fresh = _voice_frame()
+        await orch.handle_binary_audio(fresh, sample_rate=16000)
+        await orch.handle_binary_audio(fresh, sample_rate=16000)
+        assert orch.state == LiveState.USER_SPEAKING
+        assert not bytes(session.pcm_input_buffer).startswith(stale_bytes)
+        assert fresh in bytes(session.pcm_input_buffer)
+        orch.close()
+
+    asyncio.run(_run())

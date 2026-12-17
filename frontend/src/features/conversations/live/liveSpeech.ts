@@ -105,8 +105,26 @@ export class SpeechOutput {
   private thinkingStep = 0
   private thinkingGain: GainNode | null = null
   private thinkingNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = []
+  private sinkId = ''
 
   constructor(private events: SpeechOutputEvents = {}, private system: SystemVoiceSettings = { voiceUri: null, rate: 1.05, pitch: 1 }) {}
+
+  async setSinkId(deviceId: string): Promise<void> {
+    const normalized = !deviceId || deviceId === 'default' ? '' : deviceId
+    this.sinkId = normalized
+    await this.applySinkId(this.context, normalized)
+  }
+
+  private async applySinkId(context: AudioContext | null, sinkId: string): Promise<void> {
+    if (!context) return
+    const sinkCapable = context as AudioContext & { setSinkId?: (id: string) => Promise<void> }
+    if (typeof sinkCapable.setSinkId !== 'function') return
+    try {
+      await sinkCapable.setSinkId(sinkId)
+    } catch {
+      // Ignore unsupported or unavailable audio output devices gracefully.
+    }
+  }
 
   setEvents(events: SpeechOutputEvents): void {
     this.events = events
@@ -409,6 +427,9 @@ export class SpeechOutput {
     try {
       const context = new Ctor()
       this.context = context
+      if (this.sinkId) {
+        void this.applySinkId(context, this.sinkId)
+      }
       if (typeof context.createAnalyser === 'function') {
         const analyser = context.createAnalyser()
         analyser.fftSize = 512

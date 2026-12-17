@@ -267,12 +267,19 @@ describe('Phase 5B — AudioPlaybackWorklet (fallback playback)', () => {
     expect(player.playing).toBe(false)
     expect(onIdle).toHaveBeenCalledTimes(1)
 
-    // Enqueue again and clearWithFade -> immediately stops and invokes onIdle
+    // Enqueue again and clearWithFade() (silent by default) -> immediately stops WITHOUT firing onIdle
     player.enqueuePcm16(samples, PLAYBACK_SAMPLE_RATE, 2, 'Segunda frase')
     expect(player.playing).toBe(true)
     player.clearWithFade()
     expect(player.playing).toBe(false)
     expect(player.outputLevel()).toBe(0)
+    expect(onIdle).toHaveBeenCalledTimes(1)
+
+    // Explicit clearWithFade({ silent: false }) stops AND invokes onIdle
+    player.enqueuePcm16(samples, PLAYBACK_SAMPLE_RATE, 3, 'Terceira frase')
+    expect(player.playing).toBe(true)
+    player.clearWithFade({ silent: false })
+    expect(player.playing).toBe(false)
     expect(onIdle).toHaveBeenCalledTimes(2)
 
     player.dispose()
@@ -439,7 +446,7 @@ describe('Phase 5B — useLiveVoice server-orchestrated full-duplex mode', () =>
     expect(enqueueSpy).toHaveBeenCalledWith(pcm, 24000, 1, 'O plano custa cem reais.')
     expect(result.current.assistantText).toBe('O plano custa cem reais.')
 
-    // 7. audio.duck -> setDucked(true), audio.clear -> clearWithFade() + new epoch (and sends playback_idle)
+    // 7. audio.duck -> setDucked(true), audio.clear -> clearWithFade({ silent: true }) + new epoch (MUST NOT send bogus playback_idle(6))
     act(() => {
       serverEventHandler?.({ type: 'audio.duck', epoch: 5 })
     })
@@ -457,8 +464,8 @@ describe('Phase 5B — useLiveVoice server-orchestrated full-duplex mode', () =>
         system_receipt: '[interrupted]',
       })
     })
-    expect(clearFadeSpy).toHaveBeenCalled()
-    expect(sendPlaybackIdleMock).toHaveBeenCalledWith(6)
+    expect(clearFadeSpy).toHaveBeenCalledWith({ silent: true })
+    expect(sendPlaybackIdleMock).not.toHaveBeenCalledWith(6)
 
     // Old epoch 5 binary frame arriving after clear to epoch 6 is dropped
     act(() => {
@@ -986,5 +993,405 @@ describe('Phase 5 Red Team — Full-Duplex Regressions (H1, H2, C1, H4, H5, M3, 
         }),
       )
     })
+  })
+
+  it('WS-4: preserves ducking across tts.binary, indexes ttsMeta by epoch:seq, filters stale turn_id/epoch, sends VAD config, syncs server phase with assistantBusy, reconnects with backoff, and routes setSpeakerDeviceId', async () => {
+    vi.useFakeTimers()
+    let serverEventHandler: ((ev: ConversationsApi.LiveVoiceServerEvent) => void) | null = null
+    let statusHandler: ((status: ConversationsApi.LiveVoiceSocketStatus) => void) | null = null
+    const sendConfigMock = vi.fn()
+
+    const connectSpy = vi.spyOn(ConversationsApi, 'connectLiveVoiceSession').mockImplementation((_cid, onEvent, opts) => {
+      serverEventHandler = onEvent
+      statusHandler = opts?.onStatus ?? null
+      return {
+        isOpen: () => true,
+        sendConfig: sendConfigMock,
+        sendPcmFrame: vi.fn(),
+        sendSpeechEnd: vi.fn(),
+        sendAudioReset: vi.fn(),
+        sendSpeakText: vi.fn(() => true),
+        sendPlaybackProgress: vi.fn(),
+        sendPlaybackIdle: vi.fn(() => true),
+        sendUserUtterance: vi.fn(() => true),
+        sendBargeIn: vi.fn(),
+        close: vi.fn(),
+      }
+    })
+
+    vi.spyOn(MicCapture, 'open').mockResolvedValue({
+      level: 0,
+      deviceLabel: 'Mic WS4',
+      close: vi.fn(),
+    } as unknown as MicCapture)
+
+    const prewarmSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'prewarm').mockResolvedValue(undefined)
+    const playbackSetSinkSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'setSinkId').mockResolvedValue(undefined)
+    const speechSetSinkSpy = vi.spyOn(SpeechOutput.prototype, 'setSinkId').mockResolvedValue(undefined)
+    const duckSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'setDucked')
+    const enqueueSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'enqueuePcm16')
+
+    const caps = makeLibraCapabilities()
+    const client = makeFakeClient()
+    const basePrefs: LiveVoicePrefs = {
+      ...DEFAULT_LIVE_VOICE_PREFS,
+      stt: 'cohere_local',
+      tts: 'libra_local',
+      sensitivity: 0.72,
+      endSilenceMs: 750,
+      bargeIn: true,
+    }
+
+    const { result, rerender } = renderHook(
+      ({ prefs, busy, workingStatusText }: { prefs: LiveVoicePrefs; busy: boolean; workingStatusText?: string | null }) =>
+        useLiveVoice({
+          active: true,
+          conversationId: 'conv-ws4',
+          client,
+          prefs,
+          capabilities: caps,
+          assistantSpeech: [],
+          assistantBusy: busy,
+          workingStatusText,
+          onUtterance: vi.fn(),
+        }),
+      {
+        initialProps: { prefs: basePrefs, busy: false, workingStatusText: null as string | null },
+        wrapper: makeWrapper('pt-BR'),
+      },
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(prewarmSpy).toHaveBeenCalledTimes(1)
+    expect(sendConfigMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sensitivity: 0.72,
+        end_silence_ms: 750,
+        barge_in: true,
+      }),
+    )
+
+    // Live update of sensitivity / endSilenceMs / bargeIn sends updated config without reconnecting
+    rerender({
+      prefs: { ...basePrefs, sensitivity: 0.4, endSilenceMs: 900, bargeIn: false },
+      busy: false,
+      workingStatusText: null,
+    })
+    expect(connectSpy).toHaveBeenCalledTimes(1)
+    expect(sendConfigMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sensitivity: 0.4,
+        end_silence_ms: 900,
+        barge_in: false,
+      }),
+    )
+
+    // Enter server mode at epoch 10
+    act(() => {
+      serverEventHandler?.({
+        type: 'config.updated',
+        voice_config: {},
+        audio_epoch: 10,
+        orchestration: 'server',
+        binary_tts: true,
+        state: 'listening',
+      })
+    })
+    expect(result.current.phase).toBe('listening')
+
+    // Server listening + external assistantBusy -> must NOT show listening
+    rerender({ prefs: basePrefs, busy: true, workingStatusText: 'Executando tarefa' })
+    expect(result.current.phase).toBe('working')
+    expect(result.current.workingLabel).toBe('Executando tarefa')
+    rerender({ prefs: basePrefs, busy: false, workingStatusText: null })
+    expect(result.current.phase).toBe('listening')
+
+    // Turn 1 starts at epoch 10; stale events from turn-0 or epoch 9 are ignored
+    act(() => {
+      serverEventHandler?.({ type: 'turn.started', turn_id: 'turn-1', epoch: 10 })
+      serverEventHandler?.({ type: 'assistant.status', status: 'working', label: 'Status antigo', turn_id: 'turn-0', epoch: 10 })
+      serverEventHandler?.({ type: 'turn.failed', turn_id: 'turn-0', epoch: 10, code: 'err', message: 'Erro antigo' })
+      serverEventHandler?.({ type: 'stt.transcript', text: 'Fala velha', is_end_of_utterance: true, audio_epoch: 9, orchestrated: true })
+    })
+    expect(result.current.workingLabel).toBeNull()
+    expect(result.current.issue).toBeNull()
+    expect(result.current.userText).toBe('')
+
+    // turn.metrics for active turn is exposed
+    act(() => {
+      serverEventHandler?.({
+        type: 'turn.metrics',
+        turn_id: 'turn-1',
+        epoch: 10,
+        stt_ms: 140,
+        llm_ttft_ms: 210,
+        tts_ttfa_ms: 110,
+        total_ttfa_ms: 460,
+        fast_path: true,
+      })
+    })
+    expect(result.current.turnMetrics?.total_ttfa_ms).toBe(460)
+
+    // Ducking via audio.duck MUST NOT be reset by subsequent tts.binary of the same epoch
+    const pcm = Int16Array.from(new Array(480).fill(3000))
+    act(() => {
+      serverEventHandler?.({ type: 'session.state', state: 'speaking', epoch: 10, turn_id: 'turn-1' })
+      serverEventHandler?.({
+        type: 'tts.meta',
+        epoch: 10,
+        chunk_seq: 0,
+        sample_rate: 24000,
+        duration_ms: 20,
+        clean_text: 'Epoch dez chunk zero.',
+        word_timings: [],
+      })
+      serverEventHandler?.({ type: 'audio.duck', epoch: 10, ducked: true })
+    })
+    duckSpy.mockClear()
+    act(() => {
+      serverEventHandler?.({ type: 'tts.binary', epoch: 10, chunk_seq: 0, sample_rate: 24000, pcm })
+    })
+    expect(duckSpy).not.toHaveBeenCalledWith(false)
+    expect(enqueueSpy).toHaveBeenLastCalledWith(pcm, 24000, 0, 'Epoch dez chunk zero.')
+
+    // Future epoch tts.meta + tts.binary (epoch 11, chunk_seq 0) advances epoch and uses epoch 11's metadata (no collision with epoch 10:0!)
+    act(() => {
+      serverEventHandler?.({
+        type: 'tts.meta',
+        epoch: 11,
+        chunk_seq: 0,
+        sample_rate: 24000,
+        duration_ms: 20,
+        clean_text: 'Epoch onze chunk zero.',
+        word_timings: [],
+      })
+      serverEventHandler?.({ type: 'tts.binary', epoch: 11, chunk_seq: 0, sample_rate: 24000, pcm })
+    })
+    expect(enqueueSpy).toHaveBeenLastCalledWith(pcm, 24000, 0, 'Epoch onze chunk zero.')
+
+    // setSpeakerDeviceId routes to both playback and speech output
+    await act(async () => {
+      await result.current.setSpeakerDeviceId('hdmi-out-1')
+    })
+    expect(playbackSetSinkSpy).toHaveBeenCalledWith('hdmi-out-1')
+    expect(speechSetSinkSpy).toHaveBeenCalledWith('hdmi-out-1')
+
+    // Unexpected WS close triggers up to 3 reconnect retries with backoff, then surfaces clear connection_lost error
+    expect(connectSpy).toHaveBeenCalledTimes(1)
+    act(() => statusHandler?.('closed'))
+    act(() => vi.advanceTimersByTime(400))
+    expect(connectSpy).toHaveBeenCalledTimes(2)
+    act(() => statusHandler?.('closed'))
+    act(() => vi.advanceTimersByTime(1200))
+    expect(connectSpy).toHaveBeenCalledTimes(3)
+    act(() => statusHandler?.('closed'))
+    act(() => vi.advanceTimersByTime(2500))
+    expect(connectSpy).toHaveBeenCalledTimes(4)
+    act(() => statusHandler?.('closed'))
+    expect(result.current.issue?.code).toBe('connection_lost')
+  })
+
+  it('Red Team P0-3 & P0-4: preserves current-epoch tts.meta across clause onIdle and recovers from stuck/suspended playback on session.state listening', async () => {
+    vi.useFakeTimers()
+
+    let serverEventHandler: ((ev: ConversationsApi.LiveVoiceServerEvent) => void) | null = null
+    vi.spyOn(ConversationsApi, 'connectLiveVoiceSession').mockImplementation((_cid, onEvent) => {
+      serverEventHandler = onEvent
+      return {
+        isOpen: () => true,
+        sendConfig: vi.fn(),
+        sendPcmFrame: vi.fn(),
+        sendSpeechEnd: vi.fn(),
+        sendAudioReset: vi.fn(),
+        sendSpeakText: vi.fn(() => true),
+        sendPlaybackProgress: vi.fn(),
+        sendPlaybackIdle: vi.fn(() => true),
+        sendUserUtterance: vi.fn(() => true),
+        sendBargeIn: vi.fn(),
+        close: vi.fn(),
+      }
+    })
+
+    vi.spyOn(MicCapture, 'open').mockResolvedValue({
+      level: 0,
+      deviceLabel: 'Mic RedTeam',
+      close: vi.fn(),
+    } as unknown as MicCapture)
+
+    vi.spyOn(AudioPlaybackWorklet.prototype, 'prewarm').mockResolvedValue(undefined)
+    const enqueueSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'enqueuePcm16')
+    const clearWithFadeSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'clearWithFade')
+
+    const caps = makeLibraCapabilities()
+    const client = makeFakeClient()
+    const prefs: LiveVoicePrefs = {
+      ...DEFAULT_LIVE_VOICE_PREFS,
+      stt: 'cohere_local',
+      tts: 'libra_local',
+    }
+
+    const { result } = renderHook(
+      () =>
+        useLiveVoice({
+          active: true,
+          conversationId: 'conv-redteam',
+          client,
+          prefs,
+          capabilities: caps,
+          assistantSpeech: [],
+          assistantBusy: false,
+          onUtterance: vi.fn(),
+        }),
+      { wrapper: makeWrapper('pt-BR') },
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Enter server mode at epoch 4
+    act(() => {
+      serverEventHandler?.({
+        type: 'config.updated',
+        voice_config: {},
+        audio_epoch: 4,
+        orchestration: 'server',
+        state: 'listening',
+      })
+      serverEventHandler?.({
+        type: 'turn.started',
+        turn_id: 'turn-fast-1',
+        epoch: 4,
+        path: 'fast',
+      })
+      serverEventHandler?.({
+        type: 'session.state',
+        state: 'speaking',
+        epoch: 4,
+        turn_id: 'turn-fast-1',
+      })
+      // Both clause 0 and clause 1 metadata arrive before clause 1 binary
+      serverEventHandler?.({
+        type: 'tts.meta',
+        epoch: 4,
+        chunk_seq: 0,
+        sample_rate: 24000,
+        duration_ms: 40,
+        clean_text: 'Primeira cláusula.',
+        word_timings: [],
+        is_continuation: false,
+      })
+      serverEventHandler?.({
+        type: 'tts.meta',
+        epoch: 4,
+        chunk_seq: 1,
+        sample_rate: 24000,
+        duration_ms: 40,
+        clean_text: 'Segunda cláusula.',
+        word_timings: [],
+        is_continuation: true,
+      })
+    })
+
+    // Play clause 0 and let virtual fallback reach onIdle before clause 1 binary arrives
+    const pcmClause0 = Int16Array.from(new Array(960).fill(2000))
+    const pcmClause1 = Int16Array.from(new Array(960).fill(2500))
+    act(() => {
+      serverEventHandler?.({
+        type: 'tts.binary',
+        epoch: 4,
+        chunk_seq: 0,
+        sample_rate: 24000,
+        pcm: pcmClause0,
+      })
+    })
+    expect(enqueueSpy).toHaveBeenLastCalledWith(pcmClause0, 24000, 0, 'Primeira cláusula.')
+
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
+
+    // P0-3: Clause 1 binary arrives in the SAME epoch after clause 0 hit onIdle -> metadata MUST still be present!
+    act(() => {
+      serverEventHandler?.({
+        type: 'tts.binary',
+        epoch: 4,
+        chunk_seq: 1,
+        sample_rate: 24000,
+        pcm: pcmClause1,
+      })
+    })
+    expect(enqueueSpy).toHaveBeenLastCalledWith(pcmClause1, 24000, 1, 'Segunda cláusula.')
+    expect(result.current.assistantText).toBe('Segunda cláusula.')
+
+    // P0-4 (case A): AudioContext suspended while playback.playing is true -> session.state listening forces recovery
+    const playingSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'playing', 'get').mockReturnValue(true)
+    const suspendedSpy = vi.spyOn(AudioPlaybackWorklet.prototype, 'isSuspended').mockReturnValue(true)
+    clearWithFadeSpy.mockClear()
+
+    act(() => {
+      serverEventHandler?.({
+        type: 'session.state',
+        state: 'listening',
+        epoch: 4,
+        turn_id: null,
+      })
+    })
+    expect(clearWithFadeSpy).toHaveBeenCalledWith({ silent: true })
+    expect(result.current.phase).toBe('listening')
+
+    // P0-4 (case B): Not suspended, but no binary chunk arrived in >= 2500 ms -> session.state listening forces recovery
+    suspendedSpy.mockReturnValue(false)
+    clearWithFadeSpy.mockClear()
+    act(() => {
+      serverEventHandler?.({
+        type: 'session.state',
+        state: 'speaking',
+        epoch: 4,
+        turn_id: 'turn-fast-1',
+      })
+      serverEventHandler?.({
+        type: 'tts.binary',
+        epoch: 4,
+        chunk_seq: 2,
+        sample_rate: 24000,
+        pcm: pcmClause1,
+      })
+    })
+    expect(result.current.phase).toBe('speaking')
+
+    // Immediately after a fresh binary chunk (< 2500ms) and not suspended: do NOT forcibly clear
+    act(() => {
+      vi.advanceTimersByTime(500)
+      serverEventHandler?.({
+        type: 'session.state',
+        state: 'listening',
+        epoch: 4,
+        turn_id: null,
+      })
+    })
+    expect(clearWithFadeSpy).not.toHaveBeenCalled()
+    expect(result.current.phase).toBe('speaking')
+
+    // After 2500ms without new binary chunks: session.state listening forces recovery
+    act(() => {
+      vi.advanceTimersByTime(2100)
+      serverEventHandler?.({
+        type: 'session.state',
+        state: 'listening',
+        epoch: 4,
+        turn_id: null,
+      })
+    })
+    expect(clearWithFadeSpy).toHaveBeenCalledWith({ silent: true })
+    expect(result.current.phase).toBe('listening')
+
+    playingSpy.mockRestore()
+    suspendedSpy.mockRestore()
   })
 })

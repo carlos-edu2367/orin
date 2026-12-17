@@ -932,6 +932,7 @@ class HTTPProviderStreamTransport:
         effort: object = None,
         *,
         wire_map: Any = None,
+        disable_thinking: bool = False,
     ) -> tuple[str, dict[str, str], dict[str, object]]:
         self.last_effort_adjustment = None
         if wire_map is None:
@@ -965,7 +966,14 @@ class HTTPProviderStreamTransport:
                 payload.pop("thinking", None)
                 payload.pop("output_config", None)
                 return endpoint, headers, payload
-        apply_effort(self.provider, payload, effort, explicit_cap=requested, model_id=self.model)
+        apply_effort(
+            self.provider,
+            payload,
+            effort,
+            explicit_cap=requested,
+            model_id=self.model,
+            disable_thinking=bool(disable_thinking),
+        )
         return endpoint, headers, payload
 
     def stream(self, request: Mapping[str, object], *, cancel_check: Any = None) -> Iterator[NormalizedStreamItem]:
@@ -1095,6 +1103,7 @@ class HTTPProviderStreamTransport:
             request.get("max_output_tokens"),
             request.get("effort"),
             wire_map=wire_map,
+            disable_thinking=bool(request.get("disable_thinking")),
         )
         if self.last_effort_adjustment is not None:
             notify_adj = request.get("on_effort_adjusted")

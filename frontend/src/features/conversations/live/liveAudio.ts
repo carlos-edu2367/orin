@@ -37,30 +37,113 @@ export function rmsOf(samples: ArrayLike<number>): number {
   return Math.sqrt(sum / samples.length)
 }
 
-/** Linear resampler that keeps fractional position across calls, so frame edges stay continuous. */
+const RESAMPLER_FIR_TAPS = 15
+const RESAMPLER_CUTOFF_HZ = 7200
+
+function buildWindowedSincKernel(fromRate: number, toRate: number, taps = RESAMPLER_FIR_TAPS): Float32Array {
+  const kernel = new Float32Array(taps)
+  const cutoffHz = Math.min(RESAMPLER_CUTOFF_HZ, toRate * 0.45)
+  const fc = Math.max(0.01, Math.min(0.49, cutoffHz / fromRate))
+  const half = (taps - 1) / 2
+  let sum = 0
+  for (let n = 0; n < taps; n += 1) {
+    const m = n - half
+    const sinc = m === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * m) / (Math.PI * m)
+    // Hamming window for strong stopband attenuation above Nyquist without excessive rolloff.
+    const window = 0.54 - 0.46 * Math.cos((2 * Math.PI * n) / (taps - 1))
+    const coeff = sinc * window
+    kernel[n] = coeff
+    sum += coeff
+  }
+  if (sum !== 0) {
+    for (let n = 0; n < taps; n += 1) {
+      kernel[n] /= sum
+    }
+  }
+  return kernel
+}
+
+/**
+ * Anti-aliased streaming resampler that keeps filter history and fractional
+ * phase continuous across block boundaries using pre-allocated Float32Arrays
+ * (zero Array.push / splice allocations).
+ */
 export class StreamingResampler {
   private position = 0
   private last = 0
+  private readonly firKernel: Float32Array | null
+  private readonly history: Float32Array
+  private filteredBuf = new Float32Array(2048)
+  private outBuf = new Float32Array(1024)
 
-  constructor(private readonly fromRate: number, private readonly toRate: number = LIVE_SAMPLE_RATE) {}
+  constructor(private readonly fromRate: number, private readonly toRate: number = LIVE_SAMPLE_RATE) {
+    this.firKernel = fromRate > toRate ? buildWindowedSincKernel(fromRate, toRate, RESAMPLER_FIR_TAPS) : null
+    this.history = new Float32Array(RESAMPLER_FIR_TAPS - 1)
+  }
+
+  private ensureFilteredCapacity(len: number): void {
+    if (this.filteredBuf.length < len) {
+      this.filteredBuf = new Float32Array(len)
+    }
+  }
+
+  private ensureOutCapacity(len: number): void {
+    if (this.outBuf.length < len) {
+      this.outBuf = new Float32Array(len)
+    }
+  }
 
   process(input: Float32Array): Float32Array {
     if (this.fromRate === this.toRate) return input.slice()
     if (input.length === 0) return new Float32Array(0)
+
+    let src: Float32Array = input
+    if (this.firKernel) {
+      const kernel = this.firKernel
+      const taps = kernel.length
+      const histLen = this.history.length
+      const inLen = input.length
+      this.ensureFilteredCapacity(inLen)
+      const filtered = this.filteredBuf
+      for (let i = 0; i < inLen; i += 1) {
+        let acc = 0
+        for (let k = 0; k < taps; k += 1) {
+          const idx = i - k
+          const sample = idx < 0 ? this.history[histLen + idx] : input[idx]
+          acc += kernel[k] * sample
+        }
+        filtered[i] = acc
+      }
+      if (inLen >= histLen) {
+        this.history.set(input.subarray(inLen - histLen))
+      } else {
+        this.history.copyWithin(0, inLen)
+        this.history.set(input, histLen - inLen)
+      }
+      src = filtered
+    }
+
+    const inLen = input.length
     const step = this.fromRate / this.toRate
-    const out: number[] = []
-    // Positions are in input coordinates; -1 is the last sample of the previous block.
-    const at = (index: number) => (index < 0 ? this.last : input[index])
+    const maxOut = Math.ceil((inLen - this.position) / step) + 2
+    if (maxOut > 0) {
+      this.ensureOutCapacity(maxOut)
+    }
+    const out = this.outBuf
+    let outLen = 0
     let pos = this.position
-    while (Math.floor(pos) + 1 < input.length) {
+    while (Math.floor(pos) + 1 < inLen) {
       const index = Math.floor(pos)
       const frac = pos - index
-      out.push(at(index) + (at(index + 1) - at(index)) * frac)
+      const a = index < 0 ? this.last : src[index]
+      const b = index + 1 < 0 ? this.last : src[index + 1]
+      out[outLen] = a + (b - a) * frac
+      outLen += 1
       pos += step
     }
-    this.position = pos - input.length
-    this.last = input[input.length - 1]
-    return Float32Array.from(out)
+    this.position = pos - inLen
+    this.last = src[inLen - 1]
+    return out.slice(0, outLen)
   }
 }
 
@@ -90,17 +173,24 @@ export type VadEvent =
   | { type: 'speech_frame'; frame: Int16Array }
   | { type: 'speech_end'; frames: Int16Array[]; durationMs: number; silenceMs: number }
 
-export const DUCKING_MULTIPLIER = 3.5
-export const DUCKING_MIN_SPEECH_MS = 420
+export const DUCKING_MULTIPLIER = 2.4
+export const DUCKING_MIN_SPEECH_MS = 220
+
+const ONSET_WINDOW_FRAMES = 7
+const ONSET_WINDOW_MIN_VOICED = 5
 
 /**
  * Adaptive energy VAD. The noise floor follows the room quickly downwards and
- * slowly upwards; while the assistant speaks ("ducking") the bar is raised so
- * its own voice leaking from the speakers does not open an utterance.
+ * slowly upwards; while the assistant speaks ("ducking") the floor is frozen
+ * and the threshold is raised so TTS echo neither drifts the floor nor opens
+ * false utterances. Onset uses a short sliding window / plosive grace so brief
+ * consonant closures do not reset accumulated speech.
  */
 export class EnergyVad {
   private floor = 0.004
   private voicedMs = 0
+  private onsetSilentFrames = 0
+  private recentVoiced: boolean[] = []
   private silentMs = 0
   private inSpeech = false
   private speechMs = 0
@@ -127,6 +217,11 @@ export class EnergyVad {
     this.opts.sensitivity = Math.max(0, Math.min(1, sensitivity))
   }
 
+  setEndSilenceMs(ms: number): void {
+    if (!Number.isFinite(ms)) return
+    this.opts.endSilenceMs = Math.max(150, Math.min(5000, Math.round(ms)))
+  }
+
   get speaking(): boolean {
     return this.inSpeech
   }
@@ -140,6 +235,8 @@ export class EnergyVad {
   reset(): void {
     this.inSpeech = false
     this.voicedMs = 0
+    this.onsetSilentFrames = 0
+    this.recentVoiced = []
     this.silentMs = 0
     this.speechMs = 0
     this.frames = []
@@ -150,11 +247,15 @@ export class EnergyVad {
   flush(): VadEvent | null {
     if (!this.inSpeech) {
       this.voicedMs = 0
+      this.onsetSilentFrames = 0
+      this.recentVoiced = []
       return null
     }
     const event: VadEvent = { type: 'speech_end', frames: this.frames, durationMs: this.speechMs, silenceMs: this.opts.endSilenceMs }
     this.inSpeech = false
     this.voicedMs = 0
+    this.onsetSilentFrames = 0
+    this.recentVoiced = []
     this.frames = []
     return event
   }
@@ -163,7 +264,8 @@ export class EnergyVad {
     const events: VadEvent[] = []
     const threshold = this.threshold()
     const voiced = rms >= threshold
-    if (!this.inSpeech) {
+    // Freeze adaptive noise floor during ducking so TTS speaker bleed never raises the floor.
+    if (!this.inSpeech && !this.ducking) {
       if (rms < this.floor) this.floor = this.floor * 0.9 + rms * 0.1
       else this.floor = this.floor * 0.995 + rms * 0.005
       this.floor = Math.max(0.0008, Math.min(this.floor, 0.05))
@@ -173,11 +275,35 @@ export class EnergyVad {
       this.preRoll.push(frame)
       const maxPreRoll = Math.ceil(this.opts.preRollMs / LIVE_FRAME_MS)
       if (this.preRoll.length > maxPreRoll) this.preRoll.shift()
-      this.voicedMs = voiced ? this.voicedMs + LIVE_FRAME_MS : 0
+
+      this.recentVoiced.push(voiced)
+      if (this.recentVoiced.length > ONSET_WINDOW_FRAMES) {
+        this.recentVoiced.shift()
+      }
+
+      if (voiced) {
+        this.voicedMs += LIVE_FRAME_MS
+        this.onsetSilentFrames = 0
+      } else {
+        this.onsetSilentFrames += 1
+        let recentVoicedCount = 0
+        for (let i = 0; i < this.recentVoiced.length; i += 1) {
+          if (this.recentVoiced[i]) recentVoicedCount += 1
+        }
+        // Grace of 1 unvoiced frame (2 when >=5 of last 7 frames were voiced) so plosives don't reset onset.
+        const maxGraceFrames = recentVoicedCount >= ONSET_WINDOW_MIN_VOICED ? 2 : 1
+        if (this.onsetSilentFrames > maxGraceFrames) {
+          this.voicedMs = 0
+          this.recentVoiced = []
+        }
+      }
+
       const needed = this.ducking ? Math.max(this.opts.startSpeechMs, DUCKING_MIN_SPEECH_MS) : this.opts.startSpeechMs
       if (this.voicedMs >= needed) {
         this.inSpeech = true
         this.silentMs = 0
+        this.onsetSilentFrames = 0
+        this.recentVoiced = []
         this.frames = [...this.preRoll]
         this.speechMs = this.frames.length * LIVE_FRAME_MS
         events.push({ type: 'speech_start', preRoll: [...this.preRoll] })
@@ -195,6 +321,8 @@ export class EnergyVad {
       events.push({ type: 'speech_end', frames: this.frames, durationMs: this.speechMs, silenceMs: this.silentMs })
       this.inSpeech = false
       this.voicedMs = 0
+      this.onsetSilentFrames = 0
+      this.recentVoiced = []
       this.frames = []
     }
     return events
@@ -212,16 +340,23 @@ export function concatPcm(frames: Int16Array[]): Int16Array {
   return out
 }
 
-const WORKLET_SOURCE = `
+export const MIC_WORKLET_SOURCE = `
 class OrinMicTap extends AudioWorkletProcessor {
-  constructor() { super(); this.buffer = new Float32Array(1024); this.length = 0 }
+  constructor() {
+    super()
+    this.frameSize = Math.max(128, Math.round(sampleRate * 0.032))
+    this.buffer = new Float32Array(this.frameSize)
+    this.length = 0
+  }
   process(inputs) {
     const channel = inputs[0] && inputs[0][0]
     if (!channel) return true
     for (let i = 0; i < channel.length; i += 1) {
       this.buffer[this.length++] = channel[i]
-      if (this.length === this.buffer.length) {
-        this.port.postMessage(this.buffer.slice(0))
+      if (this.length === this.frameSize) {
+        const out = this.buffer
+        this.port.postMessage(out, [out.buffer])
+        this.buffer = new Float32Array(this.frameSize)
         this.length = 0
       }
     }
@@ -234,6 +369,7 @@ registerProcessor('orin-mic-tap', OrinMicTap)
 export type MicCaptureOptions = {
   deviceId?: string
   headphoneMode?: boolean
+  autoGainControl?: boolean
   locale?: UiLocale
   /** 16 kHz PCM16 frames of `LIVE_FRAME_SAMPLES`, with their RMS. */
   onFrame?: (frame: Int16Array, rms: number) => void
@@ -274,7 +410,8 @@ export class MicCapture {
   private node: AudioWorkletNode | ScriptProcessorNode | null = null
   private source: MediaStreamAudioSourceNode | null = null
   private sink: GainNode | null = null
-  private pending: number[] = []
+  private frameBuf = new Float32Array(LIVE_FRAME_SAMPLES)
+  private frameOffset = 0
   private resampler: StreamingResampler
   private removeInteractionResume: (() => void) | null = null
 
@@ -299,7 +436,7 @@ export class MicCapture {
           ...(options.deviceId && options.deviceId !== 'default' ? { deviceId: { exact: options.deviceId } } : {}),
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: Boolean(options.headphoneMode),
+          autoGainControl: options.autoGainControl ?? true,
           channelCount: 1,
         },
       })
@@ -362,7 +499,7 @@ export class MicCapture {
     const onSamples = (samples: Float32Array) => this.consume(samples)
     if (this.context.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
       try {
-        const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'application/javascript' }))
+        const url = URL.createObjectURL(new Blob([MIC_WORKLET_SOURCE], { type: 'application/javascript' }))
         await this.context.audioWorklet.addModule(url)
         URL.revokeObjectURL(url)
         const node = new AudioWorkletNode(this.context, 'orin-mic-tap')
@@ -388,10 +525,17 @@ export class MicCapture {
     // Fast attack, slower release: the meter jumps with a syllable and settles smoothly.
     this.level = target > this.level ? this.level * 0.35 + target * 0.65 : this.level * 0.85 + target * 0.15
     const resampled = this.resampler.process(samples)
-    for (let i = 0; i < resampled.length; i += 1) this.pending.push(resampled[i])
-    while (this.pending.length >= LIVE_FRAME_SAMPLES) {
-      const chunk = Float32Array.from(this.pending.splice(0, LIVE_FRAME_SAMPLES))
-      this.options.onFrame?.(floatToPcm16(chunk), rmsOf(chunk))
+    let offset = 0
+    while (offset < resampled.length) {
+      const needed = LIVE_FRAME_SAMPLES - this.frameOffset
+      const copyLen = Math.min(needed, resampled.length - offset)
+      this.frameBuf.set(resampled.subarray(offset, offset + copyLen), this.frameOffset)
+      this.frameOffset += copyLen
+      offset += copyLen
+      if (this.frameOffset === LIVE_FRAME_SAMPLES) {
+        this.frameOffset = 0
+        this.options.onFrame?.(floatToPcm16(this.frameBuf), rmsOf(this.frameBuf))
+      }
     }
   }
 

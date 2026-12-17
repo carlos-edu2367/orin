@@ -68,6 +68,7 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
   const lastWakeAtRef = useRef<number>(0)
   const checkingRef = useRef<boolean>(false)
   const vadRef = useRef<EnergyVad | null>(null)
+  const releaseStandbyRef = useRef<(() => void) | null>(null)
   const runtimeRef = useRef({
     caps,
     companionName,
@@ -84,7 +85,16 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
   }, [caps, companionName, effectiveResponseLanguage, prefs])
 
   useEffect(() => onLiveVoicePrefsChange(setPrefs), [])
-  useEffect(() => onLiveVoiceStageOpenChange(setStageOpen), [])
+  useEffect(
+    () =>
+      onLiveVoiceStageOpenChange((open) => {
+        if (open) {
+          releaseStandbyRef.current?.()
+        }
+        setStageOpen(open)
+      }),
+    [],
+  )
 
   useEffect(() => {
     const effectiveSensitivity = Math.min(prefs.sensitivity, MAX_STANDBY_SENSITIVITY)
@@ -234,6 +244,12 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
       browserRec = null
     }
 
+    const releaseImmediate = () => {
+      cancelled = true
+      releaseStandbyMic()
+    }
+    releaseStandbyRef.current = releaseImmediate
+
     const inspectSpeechFrames = async (frames: Int16Array[]) => {
       if (cancelled || checkingRef.current || isLiveVoiceStageOpen()) return
       if (frames.length < MIN_WAKE_FRAMES || frames.length > MAX_WAKE_FRAMES) return
@@ -308,7 +324,7 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
       },
     })
       .then((mic) => {
-        if (cancelled) {
+        if (cancelled || isLiveVoiceStageOpen()) {
           mic.close()
           return
         }
@@ -345,6 +361,9 @@ export function GlobalWakeWordListener({ client }: { client: ApiClient }) {
     return () => {
       cancelled = true
       vadRef.current = null
+      if (releaseStandbyRef.current === releaseImmediate) {
+        releaseStandbyRef.current = null
+      }
       releaseStandbyMic()
     }
   }, [

@@ -45,16 +45,16 @@ describe('useChatVoiceAndScene (Etapa 3.17)', () => {
     )
 
     expect(result.current.voiceActive).toBe(false)
-    expect(setVoiceActive).toHaveBeenLastCalledWith(false)
+    expect(setVoiceActive).toHaveBeenLastCalledWith(false, expect.any(String))
 
     act(() => {
       result.current.setLiveVoiceOpen(true)
     })
     expect(result.current.voiceActive).toBe(true)
-    expect(setVoiceActive).toHaveBeenLastCalledWith(true)
+    expect(setVoiceActive).toHaveBeenLastCalledWith(true, expect.any(String))
 
     unmount()
-    expect(setVoiceActive).toHaveBeenLastCalledWith(false)
+    expect(setVoiceActive).toHaveBeenLastCalledWith(false, expect.any(String))
     delete (window as { orinDesktop?: unknown }).orinDesktop
   })
 
@@ -76,7 +76,7 @@ describe('useChatVoiceAndScene (Etapa 3.17)', () => {
 
     // GlobalWakeWordListener turns voice keep-awake ON
     setVoiceKeepAwake('global-wake-word', true)
-    expect(setVoiceActive).toHaveBeenLastCalledWith(true)
+    expect(setVoiceActive).toHaveBeenLastCalledWith(true, 'global-wake-word')
     setVoiceActive.mockClear()
 
     // Opening any chat with wakeWordEnabled=false (default) and liveVoiceOpen=false
@@ -95,14 +95,14 @@ describe('useChatVoiceAndScene (Etapa 3.17)', () => {
         navigate: vi.fn(),
       }),
     )
-    expect(setVoiceActive).not.toHaveBeenCalledWith(false)
+    expect(setVoiceActive).not.toHaveBeenCalledWith(false, expect.any(String))
 
     unmount()
-    expect(setVoiceActive).not.toHaveBeenCalledWith(false)
+    expect(setVoiceActive).not.toHaveBeenCalledWith(false, expect.any(String))
 
     // Only when the last owner releases does setVoiceActive(false) fire
     setVoiceKeepAwake('global-wake-word', false)
-    expect(setVoiceActive).toHaveBeenLastCalledWith(false)
+    expect(setVoiceActive).toHaveBeenLastCalledWith(false, 'global-wake-word')
     delete (window as { orinDesktop?: unknown }).orinDesktop
   })
 

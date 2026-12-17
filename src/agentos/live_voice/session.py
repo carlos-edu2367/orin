@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -38,6 +40,11 @@ from agentos.live_voice.engines import (
     transcribe_cohere_local,
     transcribe_openai_compatible,
     transcribe_openrouter,
+)
+from agentos.live_voice.fast_llm import (
+    FastVoiceTarget,
+    LiveVoiceFastResponder,
+    resolve_fast_voice_provider,
 )
 from agentos.live_voice.local_runtime import (
     ENGINE_SPECS,
@@ -86,6 +93,8 @@ from agentos.live_voice.wake_word import (
     build_wake_prompt_hint,
     match_wake_word,
 )
+
+logger = logging.getLogger(__name__)
 
 OPENROUTER_DEFAULT_STT_MODEL = "openai/whisper-large-v3-turbo"
 LIVE_VOICE_PREVIEW_CONVERSATION_ID = "voice-preview"
@@ -458,7 +467,9 @@ class LiveVoiceSession:
     arbitrator: AudioArbitrator = field(default_factory=AudioArbitrator)
     sprite_bank: AudioSpriteBank = field(default_factory=AudioSpriteBank)
     voice_config: VoiceConfig = field(default_factory=VoiceConfig)
-    recent_tts_texts: list[str] = field(default_factory=list)
+    voice_llm_provider: str | None = None
+    voice_llm_model: str | None = None
+    recent_tts_texts: list[str | tuple[str, float]] = field(default_factory=list)
     pcm_input_buffer: bytearray = field(default_factory=bytearray)
     next_chunk_seq: int = 0
     _cached_stt_pcm_len: int = 0
@@ -467,6 +478,24 @@ class LiveVoiceSession:
     @property
     def audio_epoch(self) -> int:
         return self.ledger.audio_epoch
+
+    def record_recent_tts_text(self, text: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        self.recent_tts_texts.append((cleaned, time.monotonic()))
+        if len(self.recent_tts_texts) > 8:
+            self.recent_tts_texts = self.recent_tts_texts[-8:]
+
+    def last_recent_tts_text(self) -> str | None:
+        for entry in reversed(self.recent_tts_texts):
+            if isinstance(entry, tuple) and len(entry) == 2:
+                txt = str(entry[0] or "").strip()
+            else:
+                txt = str(entry or "").strip()
+            if txt:
+                return txt
+        return None
 
     def clear_pcm_input(self) -> None:
         self.pcm_input_buffer.clear()
@@ -537,6 +566,13 @@ class LiveVoiceSession:
         raw_mode = str(payload.get("transcript_mode") or self.voice_config.transcript_mode or "clean").strip().lower()
         transcript_mode = "verbatim" if raw_mode == "verbatim" else "clean"
         tts_seed = _safe_int(payload.get("tts_seed"), self.voice_config.tts_seed, minimum=0, maximum=2_147_483_647)
+
+        if "voice_llm_provider" in payload:
+            raw_vprov = str(payload.get("voice_llm_provider") or "").strip().lower()
+            self.voice_llm_provider = raw_vprov or None
+        if "voice_llm_model" in payload:
+            raw_vmodel = str(payload.get("voice_llm_model") or "").strip()
+            self.voice_llm_model = raw_vmodel or None
 
         self.voice_config = VoiceConfig(
             tts_provider=tts_prov,
@@ -638,9 +674,7 @@ class LiveVoiceSession:
                 duration_ms=final_duration_ms,
                 word_timings=synth.word_timings,
             )
-            self.recent_tts_texts.append(ch.clean_text)
-            if len(self.recent_tts_texts) > 8:
-                self.recent_tts_texts = self.recent_tts_texts[-8:]
+            self.record_recent_tts_text(ch.clean_text)
 
             events.append(
                 {
@@ -672,6 +706,7 @@ class LiveVoiceSession:
         *,
         provider: str,
         encoding: str = "pcm16",
+        is_continuation: bool = False,
     ) -> dict[str, Any]:
         """Ledger + echo bookkeeping for one chunk synthesized by a real engine.
 
@@ -686,17 +721,22 @@ class LiveVoiceSession:
         else:
             payload = audio_bytes
             duration_ms = max(400, len(clean_text.split()) * 330)
-        entry = self.ledger.register_chunk(chunk_seq=seq, clean_text=clean_text, duration_ms=duration_ms)
-        self.recent_tts_texts.append(clean_text)
-        if len(self.recent_tts_texts) > 8:
-            self.recent_tts_texts = self.recent_tts_texts[-8:]
+        effective_text = "" if is_continuation else (clean_text or "")
+        entry = self.ledger.register_chunk(
+            chunk_seq=seq,
+            clean_text=effective_text,
+            duration_ms=duration_ms,
+            word_timings=[] if is_continuation else None,
+        )
+        if not is_continuation and effective_text.strip():
+            self.record_recent_tts_text(effective_text)
         event: dict[str, Any] = {
             "type": "tts.chunk",
             "audio_epoch": self.audio_epoch,
             "epoch": self.audio_epoch,
             "chunk_seq": seq,
-            "clean_text": clean_text,
-            "tts_text": clean_text,
+            "clean_text": effective_text,
+            "tts_text": effective_text,
             "boundary_kind": BoundaryKind.PERIOD.value,
             "sample_rate": sample_rate,
             "duration_ms": entry.duration_ms,
@@ -705,6 +745,8 @@ class LiveVoiceSession:
             "provider": provider,
             "model_id": self.voice_config.tts_model,
         }
+        if is_continuation:
+            event["is_continuation"] = True
         if encoding == "pcm16":
             event["pcm_base64"] = base64.b64encode(payload).decode("ascii")
         else:
@@ -1716,8 +1758,12 @@ def register_live_voice_routes(
                         sample_rate=int(ev["sample_rate"]),
                     )
                 )
+                orchestrator.on_tts_audio_sent(int(ev["audio_epoch"]))
             else:
                 await websocket.send_json(ev)
+                orchestrator.on_tts_audio_sent(
+                    int(ev.get("audio_epoch") or ev.get("epoch") or session.audio_epoch)
+                )
 
         background_cancel_tasks: set[asyncio.Task[Any]] = set()
 
@@ -1740,7 +1786,12 @@ def register_live_voice_routes(
             pending_tts_tasks.clear()
             last_scheduled_text.clear()
 
-        async def _stream_libra_clause(clause_text: str, target_epoch: int) -> bool:
+        async def _stream_libra_clause(
+            clause_text: str,
+            target_epoch: int,
+            *,
+            turn_id: str | None = None,
+        ) -> bool:
             """Stream PCM16 chunks incrementally from Libra-TTS, aborting immediately on epoch change."""
             if session.audio_epoch != target_epoch:
                 return False
@@ -1782,6 +1833,7 @@ def register_live_voice_routes(
                     loop.call_soon_threadsafe(chunk_queue.put_nowait, ("done", None))
 
             producer = loop.run_in_executor(None, _produce)
+            completed_normally = False
             try:
                 while True:
                     if session.audio_epoch != target_epoch:
@@ -1789,19 +1841,25 @@ def register_live_voice_routes(
                         return False
                     kind, payload_item = await chunk_queue.get()
                     if kind == "done":
+                        completed_normally = True
                         return True
                     if kind == "error":
+                        completed_normally = True
                         async with ws_send_lock:
                             if session.audio_epoch == target_epoch:
                                 await websocket.send_json({**payload_item.to_event("tts.error"), "text": clause_text})
                         return False
                     if kind == "unexpected":
+                        completed_normally = True
                         raise payload_item
                     pcm_bytes: bytes = payload_item.get("pcm_bytes") or b""
                     if not pcm_bytes:
                         continue
                     rate = int(payload_item.get("sample_rate") or 24000)
-                    chunk_text = str(payload_item.get("utterance_text") or clause_text)
+                    sub_idx = int(payload_item.get("sub_chunk_index", 0) or 0)
+                    is_first_sub = bool(payload_item.get("is_first_sub_chunk", sub_idx == 0))
+                    is_continuation = (not is_first_sub) or (sub_idx > 0)
+                    chunk_text = "" if is_continuation else str(payload_item.get("utterance_text") or clause_text)
                     async with ws_send_lock:
                         if session.audio_epoch != target_epoch:
                             stop_flag.set()
@@ -1812,11 +1870,17 @@ def register_live_voice_routes(
                             rate,
                             provider="libra_local",
                             encoding="pcm16",
+                            is_continuation=is_continuation,
                         )
-                        await _send_tts_event_unlocked(ev, pcm_bytes, "pcm16")
+                        await _send_tts_event_unlocked(
+                            ev,
+                            pcm_bytes,
+                            "pcm16",
+                            turn_id=turn_id,
+                        )
             finally:
                 stop_flag.set()
-                if not producer.done():
+                if not completed_normally and not producer.done():
                     _schedule_engine_cancel("libra_tts", target_epoch)
 
         async def _run_speak_pipeline(
@@ -1824,6 +1888,8 @@ def register_live_voice_routes(
             target_epoch: int,
             provider: str,
             instructions_arg: str | None,
+            *,
+            turn_id: str | None = None,
         ) -> None:
             async def _synth_clause(clause_text: str, prev_text: str | None) -> tuple[bytes, int, str]:
                 async with tts_pipeline_sem:
@@ -1847,7 +1913,11 @@ def register_live_voice_routes(
                         if session.audio_epoch != target_epoch:
                             break
                         try:
-                            ok = await _stream_libra_clause(clause_text, target_epoch)
+                            ok = await _stream_libra_clause(
+                                clause_text,
+                                target_epoch,
+                                turn_id=turn_id,
+                            )
                         except asyncio.CancelledError:
                             break
                         except VoiceEngineError as exc:
@@ -1915,7 +1985,12 @@ def register_live_voice_routes(
                                 provider=provider,
                                 encoding=encoding,
                             )
-                            await _send_tts_event_unlocked(ev, audio, encoding)
+                            await _send_tts_event_unlocked(
+                                ev,
+                                audio,
+                                encoding,
+                                turn_id=turn_id,
+                            )
                 finally:
                     for _c, c_task in clause_tasks:
                         if not c_task.done():
@@ -1932,7 +2007,10 @@ def register_live_voice_routes(
             turn_id: str | None,
         ) -> asyncio.Task[Any] | None:
             provider = session.voice_config.tts_provider
-            if provider in LOCAL_TTS_PROVIDERS or (provider in REAL_TTS_PROVIDERS and principal_for is not None):
+            if provider in LOCAL_TTS_PROVIDERS or (
+                provider in REAL_TTS_PROVIDERS
+                and (principal_for is not None or principal_for_websocket is not None)
+            ):
                 clean = re.sub(r"</?speak>", "", raw_text, flags=re.IGNORECASE).strip()[:2000]
                 clause_max = 120 if provider in LOCAL_TTS_PROVIDERS else 280
                 clause_min = 38 if provider in LOCAL_TTS_PROVIDERS else 80
@@ -1946,7 +2024,7 @@ def register_live_voice_routes(
                 prev_tail = (
                     last_scheduled_text[-1]
                     if last_scheduled_text
-                    else (session.recent_tts_texts[-1] if session.recent_tts_texts else None)
+                    else session.last_recent_tts_text()
                 )
                 clause_pairs: list[tuple[str, str | None]] = []
                 for clause in clauses:
@@ -1961,6 +2039,7 @@ def register_live_voice_routes(
                         target_epoch,
                         provider,
                         None,
+                        turn_id=turn_id,
                     )
                 )
                 pending_tts_tasks.add(pipeline_task)
@@ -1994,18 +2073,156 @@ def register_live_voice_routes(
                 )
 
         is_preview_session = str(conversation_id) == LIVE_VOICE_PREVIEW_CONVERSATION_ID
+        chat_app = None if is_preview_session else resolve_chat_application(services)
+
+        def _resolve_engine_and_cipher() -> tuple[Any, Any]:
+            if services is None:
+                return None, None
+            try:
+                from agentos.api.discord_routes import engine_from_services
+                from agentos.persistence.provider_secrets import ProviderSecretCipher
+
+                eng = getattr(services, "engine", None) or engine_from_services(services)
+                cipher = (
+                    getattr(services, "secret_cipher", None)
+                    or getattr(getattr(services, "provider_api_keys", None), "_cipher", None)
+                )
+                if cipher is None and eng is not None:
+                    try:
+                        cipher = ProviderSecretCipher.from_environment(required=False)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "Failed to initialize ProviderSecretCipher from environment for live voice fast-path: %s",
+                            exc,
+                        )
+                        cipher = None
+                return eng, cipher
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to resolve DB engine/cipher for live voice fast-path: %s",
+                    exc,
+                )
+                return None, None
+
+        db_engine, secret_cipher = _resolve_engine_and_cipher()
+        fast_responder: LiveVoiceFastResponder | None = None
+        fast_target_holder: list[FastVoiceTarget | None] = [None]
+        background_prewarm_tasks: set[asyncio.Task[Any]] = set()
+
+        def _schedule_bg(coro: Any) -> None:
+            task = asyncio.create_task(coro)
+            background_prewarm_tasks.add(task)
+            task.add_done_callback(background_prewarm_tasks.discard)
+
+        def _resolve_fast_target_sync(
+            preferred_provider: str | None = None,
+            preferred_model: str | None = None,
+        ) -> FastVoiceTarget | None:
+            if is_preview_session or db_engine is None or not user_id:
+                return None
+            conv_provider: str | None = None
+            conv_model_id: str | None = None
+            try:
+                from sqlalchemy import select
+                from agentos.persistence.postgres.schema import conversations
+
+                with db_engine.connect() as conn:
+                    row = conn.execute(
+                        select(conversations.c.provider, conversations.c.model_id)
+                        .where(conversations.c.conversation_id == str(conversation_id))
+                        .where(conversations.c.user_id == str(user_id))
+                        .limit(1)
+                    ).mappings().first()
+                if row is not None:
+                    conv_provider = str(row.get("provider") or "").strip() or None
+                    conv_model_id = str(row.get("model_id") or "").strip() or None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to load conversation provider/model for live voice fast-path (%s): %s",
+                    conversation_id,
+                    exc,
+                )
+            try:
+                return resolve_fast_voice_provider(
+                    db_engine,
+                    user_id=str(user_id),
+                    conversation_provider=conv_provider,
+                    conversation_model_id=conv_model_id,
+                    secret_cipher=secret_cipher,
+                    preferred_provider=preferred_provider,
+                    preferred_model=preferred_model,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to resolve live voice fast-path provider for conversation %s: %s",
+                    conversation_id,
+                    exc,
+                )
+                return None
+
+        def _schedule_prewarm() -> None:
+            prewarm_fn = getattr(engines_runtime, "prewarm_engine", None)
+            if callable(prewarm_fn):
+                if session.voice_config.stt_provider == "cohere_local":
+                    _schedule_bg(run_in_threadpool(prewarm_fn, "cohere_stt"))
+                if session.voice_config.tts_provider == "libra_local":
+                    _schedule_bg(run_in_threadpool(prewarm_fn, "libra_tts"))
+            target = fast_target_holder[0]
+            if fast_responder is not None and target is not None:
+                _schedule_bg(run_in_threadpool(fast_responder.prewarm, target))
+
+        initial_fast_target = await run_in_threadpool(_resolve_fast_target_sync, None, None)
+        if initial_fast_target is not None:
+            fast_target_holder[0] = initial_fast_target
+            fast_responder = LiveVoiceFastResponder()
+
+        async def _on_orchestrator_config_updated(cfg_payload: dict[str, Any]) -> None:
+            nonlocal fast_responder
+            should_resolve_fast = (
+                "voice_llm_provider" in cfg_payload
+                or "voice_llm_model" in cfg_payload
+                or (
+                    str(cfg_payload.get("orchestration") or "").strip().lower() == "server"
+                    and fast_target_holder[0] is None
+                )
+            )
+            if should_resolve_fast:
+                resolved = await run_in_threadpool(
+                    _resolve_fast_target_sync,
+                    orchestrator.voice_llm_provider,
+                    orchestrator.voice_llm_model,
+                )
+                fast_target_holder[0] = resolved
+                if resolved is not None and fast_responder is None:
+                    fast_responder = LiveVoiceFastResponder()
+                    orchestrator._fast_responder = fast_responder
+            _schedule_prewarm()
+
+        record_fast_turn_fn = (
+            getattr(chat_app, "record_fast_voice_turn", None)
+            if chat_app is not None
+            else None
+        )
         orchestrator = LiveSessionOrchestrator(
             session=session,
             conversation_id=conversation_id,
             user_id=user_id,
-            app_service=None if is_preview_session else resolve_chat_application(services),
+            app_service=chat_app,
             send_json=_ws_send,
             transcribe_fn=_transcribe_async,
             enqueue_speak_fn=_enqueue_speak_for_orchestrator,
             cancel_tts_fn=_cancel_pending_tts,
             schedule_engine_cancel_fn=_schedule_engine_cancel,
             on_barge_in_clear=_send_barge_in_clear,
+            fast_responder=fast_responder,
+            fast_target_fn=lambda: fast_target_holder[0],
+            record_fast_turn_fn=record_fast_turn_fn if callable(record_fast_turn_fn) else None,
+            engine=db_engine,
+            secret_cipher=secret_cipher,
+            on_config_updated=_on_orchestrator_config_updated,
         )
+
+        _schedule_prewarm()
 
         await _ws_send(
             {
@@ -2104,7 +2321,7 @@ def register_live_voice_routes(
                         prev_tail = (
                             last_scheduled_text[-1]
                             if last_scheduled_text
-                            else (session.recent_tts_texts[-1] if session.recent_tts_texts else None)
+                            else session.last_recent_tts_text()
                         )
                         clause_pairs: list[tuple[str, str | None]] = []
                         for clause in clauses:
@@ -2114,12 +2331,14 @@ def register_live_voice_routes(
                         if len(last_scheduled_text) > 16:
                             del last_scheduled_text[:-16]
                         instructions_arg = str(msg.get("instructions") or "") or None
+                        explicit_turn_id = str(msg.get("turn_id") or "").strip() or orchestrator.active_turn_id
                         pipeline_task = asyncio.create_task(
                             _run_speak_pipeline(
                                 clause_pairs,
                                 session.audio_epoch,
                                 provider,
                                 instructions_arg,
+                                turn_id=explicit_turn_id,
                             )
                         )
                         pending_tts_tasks.add(pipeline_task)
@@ -2338,6 +2557,11 @@ def register_live_voice_routes(
             return
         finally:
             orchestrator.close()
+            if fast_responder is not None:
+                try:
+                    fast_responder.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     register_dictation_routes(
         app,

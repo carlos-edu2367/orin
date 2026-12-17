@@ -30,11 +30,11 @@ export function setVoiceKeepAwake(ownerId: string, active: boolean): boolean {
   if (bridge && typeof bridge.setVoiceActive === 'function') {
     if (isNowActive) {
       if (!wasActive || active) {
-        void bridge.setVoiceActive(true)
+        void bridge.setVoiceActive(true, key)
       }
     } else {
       // Only turn off throttling exemption when NO owners remain active.
-      void bridge.setVoiceActive(false)
+      void bridge.setVoiceActive(false, key)
     }
   }
   return isNowActive

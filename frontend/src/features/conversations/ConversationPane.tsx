@@ -2447,6 +2447,7 @@ function ConversationPaneInner({
         !isPanel && isCodeSplit ? 'chat--code-split' : '',
         !isPanel && isCodeSplit && chatPaneResizing ? 'chat--resizing' : '',
         isPulseConversation ? 'chat--pulse-friendly' : '',
+        liveVoiceOpen ? 'chat--live-open' : '',
         className ?? '',
       ]
         .filter(Boolean)
@@ -2481,7 +2482,7 @@ function ConversationPaneInner({
       {!isPanel && inWorkspaceShell && portalHosts.pinnedBarEl && chatPinnedBar && createPortal(chatPinnedBar, portalHosts.pinnedBarEl)}
       {!isPanel && !inWorkspaceShell && (
         <>
-          <header className="chat__bar canvas-header canvas-header--glass" data-testid="canvas-header">
+          <header className="chat__bar canvas-header canvas-header--glass" data-testid="canvas-header" aria-hidden={liveVoiceOpen || undefined}>
             <div className="chat__bar-left canvas-header__left">{chatHeaderLeft}</div>
             <div className="chat__title canvas-header__center">{chatHeaderCenter}</div>
             <div className="chat__bar-actions canvas-header__right">
@@ -2518,7 +2519,7 @@ function ConversationPaneInner({
       )}
 
       {isPanel && (
-        <header className="conversation-pane__header" data-testid="conversation-pane-header">
+        <header className="conversation-pane__header" data-testid="conversation-pane-header" aria-hidden={liveVoiceOpen || undefined}>
           <h2 className="conversation-pane__title" title={headerTitle}>
             {headerTitle}
           </h2>
@@ -2530,7 +2531,7 @@ function ConversationPaneInner({
         </header>
       )}
 
-      <div className="chat__body" style={!isPanel && conversationMode === 'code' && workspaceDrawerOpen ? { position: 'relative' } : undefined}>
+      <div className="chat__body" aria-hidden={liveVoiceOpen || undefined} style={!isPanel && conversationMode === 'code' && workspaceDrawerOpen ? { position: 'relative' } : undefined}>
         <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {
           if (sceneOpen) return
           const element = event.currentTarget
@@ -3176,7 +3177,7 @@ function ConversationPaneInner({
         )
       })()}
 
-      {!loadFailure && <footer className="chat__foot" data-testid="chat-composer" data-at-bottom={atBottom || running || stopping}>
+      {!loadFailure && <footer className="chat__foot" data-testid="chat-composer" data-at-bottom={atBottom || running || stopping} aria-hidden={liveVoiceOpen || undefined}>
         {activity.connection === 'degraded' && (
           <p className="chat__connection" role="status">Atualizações em tempo real indisponíveis; tentando reconectar.</p>
         )}
@@ -3413,7 +3414,7 @@ function ConversationPaneInner({
         assistantBusy={running}
         workingStatusText={liveWorkingStatus}
         transcriptItems={liveVoiceTranscriptItems}
-        todos={activity.todos}
+        todos={(running || Boolean(latestDelegatedCodeSession)) && !todosHidden ? activity.todos : []}
         delegatedCodeSession={latestDelegatedCodeSession}
         onOpenCodeSession={(codeConvId) => {
           setLiveVoiceOpen(false)

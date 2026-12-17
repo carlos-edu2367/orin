@@ -20,6 +20,13 @@ import type { ConversationActivityEvent } from '../activityTypes'
 import { isInternalSystemMessage } from '../internalMessages'
 import type { LiveVoiceTranscriptItem } from '../LiveVoiceStage'
 
+const ACTIVE_DELEGATED_SESSION_STATUSES = new Set([
+  'running',
+  'queued',
+  'waiting',
+  'in_progress',
+])
+
 export type UseChatVoiceAndSceneOptions = {
   client: ApiClient
   conversationId: string
@@ -225,7 +232,7 @@ export function useChatVoiceAndScene({
           !isInternalSystemMessage(m) &&
           m.content.trim().length > 0,
       )
-      .slice(-6)
+      .slice(-12)
       .map((m) => {
         const rawCreatedAt =
           (m as { created_at?: string }).created_at ??
@@ -239,10 +246,13 @@ export function useChatVoiceAndScene({
       })
   }, [conversation?.turns, messages])
 
-  const latestDelegatedCodeSession = useMemo(
-    () => [...events].reverse().find((ev) => Boolean(ev.delegatedCodeSession))?.delegatedCodeSession ?? null,
-    [events],
-  )
+  const latestDelegatedCodeSession = useMemo(() => {
+    const latest =
+      [...events].reverse().find((ev) => Boolean(ev.delegatedCodeSession))?.delegatedCodeSession ?? null
+    if (!latest) return null
+    const status = String(latest.status ?? '').trim().toLowerCase()
+    return ACTIVE_DELEGATED_SESSION_STATUSES.has(status) ? latest : null
+  }, [events])
 
   const liveWorkingStatus = useMemo(() => {
     if (!running) return null

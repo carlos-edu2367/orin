@@ -8,6 +8,7 @@
  * clock-driven fallback in headless test environments (jsdom/Vitest).
  */
 
+import { isKeyboardCaptureEvent } from '../../keybindings/keyboardCapture'
 import { levelFromRms, StreamingResampler } from './liveAudio'
 
 export const PLAYBACK_SAMPLE_RATE = 24000
@@ -19,6 +20,8 @@ const DUCK_GAIN = 0.18
 const DUCK_RAMP_MS = 25
 const PROGRESS_INTERVAL_MS = 60
 const MAX_CHUNK_TEXT_ENTRIES = 64
+const WORKLET_PREBUFFER_MS = 24
+const WORKLET_IDLE_HANGOVER_MS = 160
 
 export type DecodedBinaryTtsFrame = {
   epoch: number
@@ -104,11 +107,12 @@ export function decodeBinaryTtsFrame(buffer: ArrayBuffer): DecodedBinaryTtsFrame
  *   - 25 ms smooth ducking ramp to 0.18 / back to 1.0,
  *   - sample-accurate `chunkSeq` + `playedMs` tracking and RMS level telemetry.
  */
-const PLAYBACK_WORKLET_SOURCE = `
+export const PLAYBACK_WORKLET_SOURCE = `
 class OrinPcmPlayer extends AudioWorkletProcessor {
   constructor() {
     super()
     this.queue = []
+    this.queuedSamples = 0
     this.active = null
     this.gain = 1.0
     this.targetGain = 1.0
@@ -116,8 +120,14 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
     this.fadeTotal = 0
     this.fadeRemaining = 0
     this.fadingOut = false
+    this.silentClear = false
     this.fadeStartGain = 1.0
     this.wasPlaying = false
+    this.primed = false
+    this.prebufferSamples = Math.max(128, Math.round(sampleRate * ${WORKLET_PREBUFFER_MS / 1000}))
+    this.prebufferWaitSamples = 0
+    this.idleHangoverSamples = Math.max(128, Math.round(sampleRate * ${WORKLET_IDLE_HANGOVER_MS / 1000}))
+    this.emptySamples = 0
     this.telemetryCounter = 0
     this.telemetryInterval = Math.max(1, Math.round((sampleRate * 0.04) / 128))
     this.level = 0
@@ -131,6 +141,7 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
         if (this.fadingOut || this.fadeRemaining > 0) {
           this.active = null
           this.fadingOut = false
+          this.silentClear = false
           this.fadeRemaining = 0
           this.gain = this.targetGain
         }
@@ -140,40 +151,53 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
           chunkSeq: msg.chunkSeq >>> 0,
           playedSamples: 0,
         })
+        this.queuedSamples += msg.samples.length
+        this.emptySamples = 0
       } else if (msg.type === 'duck') {
         this.targetGain = msg.ducked ? ${DUCK_GAIN} : 1.0
       } else if (msg.type === 'clear-fade') {
+        const silent = msg.silent !== false
         this.queue.length = 0
+        this.queuedSamples = 0
+        this.prebufferWaitSamples = 0
+        this.emptySamples = 0
+        this.primed = false
         if (this.active && !this.fadingOut) {
           this.fadingOut = true
+          this.silentClear = silent
           this.fadeTotal = Math.max(1, Math.round(sampleRate * ${FADE_OUT_MS / 1000}))
           this.fadeRemaining = this.fadeTotal
           this.fadeStartGain = this.gain
         } else if (!this.active) {
           this.fadingOut = false
+          this.silentClear = false
           this.fadeRemaining = 0
           this.targetGain = 1.0
           this.gain = 1.0
           if (this.wasPlaying) {
             this.wasPlaying = false
             this.level = 0
-            this.port.postMessage({ type: 'idle' })
+            if (!silent) {
+              this.port.postMessage({ type: 'idle' })
+            }
           }
         }
       } else if (msg.type === 'reset') {
         this.queue.length = 0
+        this.queuedSamples = 0
         this.active = null
         this.fadingOut = false
+        this.silentClear = false
         this.fadeRemaining = 0
+        this.primed = false
+        this.prebufferWaitSamples = 0
+        this.emptySamples = 0
         this.targetGain = 1.0
         this.gain = 1.0
         this.level = 0
         this.lastChunkSeq = -1
         this.lastPlayedMs = 0
-        if (this.wasPlaying) {
-          this.wasPlaying = false
-          this.port.postMessage({ type: 'idle' })
-        }
+        this.wasPlaying = false
       }
     }
   }
@@ -184,6 +208,7 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
       return null
     }
     this.active = this.queue.shift()
+    this.queuedSamples = Math.max(0, this.queuedSamples - this.active.samples.length)
     this.lastChunkSeq = this.active.chunkSeq
     this.lastPlayedMs = 0
     this.port.postMessage({ type: 'chunk-start', chunkSeq: this.active.chunkSeq })
@@ -194,7 +219,25 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
     const output = outputs[0]?.[0]
     if (!output) return true
     const frames = output.length
+
+    // Initial 24 ms jitter pre-buffer only when transitioning out of idle.
+    if (!this.primed && !this.active) {
+      if (this.queue.length === 0) {
+        for (let i = 0; i < frames; i += 1) output[i] = 0
+        return true
+      }
+      if (this.queuedSamples >= this.prebufferSamples || this.prebufferWaitSamples >= this.prebufferSamples) {
+        this.primed = true
+        this.prebufferWaitSamples = 0
+      } else {
+        this.prebufferWaitSamples += frames
+        for (let i = 0; i < frames; i += 1) output[i] = 0
+        return true
+      }
+    }
+
     let sumSq = 0
+    let silentInBlock = 0
 
     for (let i = 0; i < frames; i += 1) {
       if (!this.active) {
@@ -203,10 +246,12 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
 
       if (!this.active) {
         output[i] = 0
+        silentInBlock += 1
         continue
       }
 
       this.wasPlaying = true
+      this.emptySamples = 0
       const raw = this.active.samples[this.active.offset]
       this.active.offset += 1
       this.active.playedSamples += 1
@@ -235,13 +280,30 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
       sumSq += outSample * outSample
 
       if (this.fadingOut && this.fadeRemaining <= 0) {
+        const wasSilent = this.silentClear
         this.active = null
         this.queue.length = 0
+        this.queuedSamples = 0
         this.fadingOut = false
+        this.silentClear = false
+        this.primed = false
+        this.prebufferWaitSamples = 0
+        this.emptySamples = 0
         this.targetGain = 1.0
         this.gain = 1.0
+        this.wasPlaying = false
+        this.level = 0
         for (let j = i + 1; j < frames; j += 1) output[j] = 0
-        break
+        if (!wasSilent) {
+          this.port.postMessage({
+            type: 'telemetry',
+            level: 0,
+            chunkSeq: this.lastChunkSeq,
+            playedMs: this.lastPlayedMs,
+          })
+          this.port.postMessage({ type: 'idle' })
+        }
+        return true
       }
 
       if (this.active.offset >= this.active.samples.length) {
@@ -257,17 +319,26 @@ class OrinPcmPlayer extends AudioWorkletProcessor {
     }
     this.level = this.level * 0.55 + perceptual * 0.45
 
+    // Emit idle only after ${WORKLET_IDLE_HANGOVER_MS} ms consecutive empty queue to prevent false idle between chunks.
     if (!this.active && this.queue.length === 0 && this.wasPlaying) {
-      this.wasPlaying = false
-      this.level = 0
-      this.port.postMessage({
-        type: 'telemetry',
-        level: 0,
-        chunkSeq: this.lastChunkSeq,
-        playedMs: this.lastPlayedMs,
-      })
-      this.port.postMessage({ type: 'idle' })
-      return true
+      this.emptySamples += silentInBlock > 0 ? silentInBlock : frames
+      if (this.emptySamples >= this.idleHangoverSamples) {
+        this.wasPlaying = false
+        this.primed = false
+        this.prebufferWaitSamples = 0
+        this.emptySamples = 0
+        this.level = 0
+        this.port.postMessage({
+          type: 'telemetry',
+          level: 0,
+          chunkSeq: this.lastChunkSeq,
+          playedMs: this.lastPlayedMs,
+        })
+        this.port.postMessage({ type: 'idle' })
+        return true
+      }
+    } else if (this.active || this.queue.length > 0) {
+      this.emptySamples = 0
     }
 
     this.telemetryCounter += 1
@@ -345,8 +416,11 @@ export class AudioPlaybackWorklet {
   private analyserData: Uint8Array<ArrayBuffer> | null = null
 
   private mode: 'uninitialized' | 'initializing' | 'worklet' | 'buffer' | 'virtual' = 'uninitialized'
+  private initPromise: Promise<void> | null = null
   private pendingInitChunks: QueuedChunk[] = []
   private chunkTexts = new Map<number, string>()
+  private sinkId = ''
+  private removeInteractionResume: (() => void) | null = null
 
   private resampler: StreamingResampler | null = null
   private resamplerInputRate = 0
@@ -363,11 +437,104 @@ export class AudioPlaybackWorklet {
   // Fallback scheduling state (AudioBufferSourceNode & virtual jsdom timer)
   private nextStartTimeSec = 0
   private fallbackEntries: FallbackActiveEntry[] = []
+  private fadingOutEntries: FallbackActiveEntry[] = []
   private fallbackTimer: number | null = null
   private fadeTimer: number | null = null
 
   constructor(events: AudioPlaybackEvents = {}) {
     this.events = events
+  }
+
+  async prewarm(sinkId?: string): Promise<void> {
+    if (this.disposed) return
+    if (sinkId !== undefined) {
+      this.sinkId = !sinkId || sinkId === 'default' ? '' : sinkId
+    }
+    if (this.mode === 'uninitialized') {
+      this.initialize(true)
+    }
+    if (this.initPromise) {
+      await this.initPromise
+    }
+    if (this.disposed) return
+    const context = this.context
+    if (!context) return
+    if (sinkId !== undefined || this.sinkId) {
+      await this.applySinkId(context, this.sinkId)
+    }
+    if (context.state === 'suspended') {
+      await context.resume?.().catch?.(() => {})
+    }
+    if (!this.disposed && context.state === 'suspended') {
+      this.attachInteractionResume(context)
+    }
+  }
+
+  async setSinkId(deviceId: string): Promise<void> {
+    if (this.disposed) return
+    const normalized = !deviceId || deviceId === 'default' ? '' : deviceId
+    this.sinkId = normalized
+    await this.applySinkId(this.context, normalized)
+  }
+
+  private async applySinkId(context: AudioContext | null, sinkId: string): Promise<void> {
+    if (!context || this.disposed) return
+    const sinkCapable = context as AudioContext & { setSinkId?: (id: string) => Promise<void> }
+    if (typeof sinkCapable.setSinkId !== 'function') return
+    try {
+      await sinkCapable.setSinkId(sinkId)
+    } catch {
+      // Ignore unsupported or unavailable audio output devices gracefully.
+    }
+  }
+
+  private attachInteractionResume(context: AudioContext): void {
+    if (this.removeInteractionResume || this.disposed || typeof window === 'undefined') return
+    const resumeOnGesture = (event: Event) => {
+      if (event.type === 'keydown' && isKeyboardCaptureEvent(event)) return
+      if (!this.disposed && context.state === 'suspended') {
+        void context.resume?.().catch?.(() => {})
+      }
+      this.removeInteractionResume?.()
+    }
+    window.addEventListener('pointerdown', resumeOnGesture, { once: true, passive: true })
+    window.addEventListener('keydown', resumeOnGesture, { passive: true })
+    this.removeInteractionResume = () => {
+      window.removeEventListener('pointerdown', resumeOnGesture)
+      window.removeEventListener('keydown', resumeOnGesture)
+      this.removeInteractionResume = null
+    }
+  }
+
+  private stopEntries(entries: FallbackActiveEntry[]): void {
+    for (const entry of entries) {
+      try {
+        entry.source?.stop()
+        entry.source?.disconnect()
+      } catch {
+        // Already ended
+      }
+    }
+  }
+
+  private cancelPendingFadeAndRestoreGain(): void {
+    if (this.fadeTimer !== null) {
+      window.clearTimeout(this.fadeTimer)
+      this.fadeTimer = null
+    }
+    if (this.fadingOutEntries.length > 0) {
+      this.stopEntries(this.fadingOutEntries.splice(0))
+      if (this.gainNode && this.context) {
+        const now = this.context.currentTime
+        const target = this.isDucked ? DUCK_GAIN : 1.0
+        try {
+          this.gainNode.gain.cancelScheduledValues?.(now)
+          this.gainNode.gain.setValueAtTime?.(target, now)
+        } catch {
+          this.gainNode.gain.value = target
+        }
+      }
+    }
   }
 
   get playing(): boolean {
@@ -376,6 +543,14 @@ export class AudioPlaybackWorklet {
 
   get ducked(): boolean {
     return this.isDucked
+  }
+
+  get suspended(): boolean {
+    return Boolean(this.context && this.context.state === 'suspended')
+  }
+
+  isSuspended(): boolean {
+    return this.suspended
   }
 
   outputLevel(): number {
@@ -407,10 +582,7 @@ export class AudioPlaybackWorklet {
       }
     }
 
-    if (this.fadeTimer !== null) {
-      window.clearTimeout(this.fadeTimer)
-      this.fadeTimer = null
-    }
+    this.cancelPendingFadeAndRestoreGain()
 
     this.isPlaying = true
     if (this.currentChunkSeq < 0) {
@@ -463,8 +635,9 @@ export class AudioPlaybackWorklet {
     }
   }
 
-  clearWithFade(): void {
+  clearWithFade(options?: { silent?: boolean }): void {
     if (this.disposed) return
+    const silent = options?.silent !== false
     this.generation += 1
     this.pendingInitChunks.length = 0
     this.chunkTexts.clear()
@@ -475,6 +648,9 @@ export class AudioPlaybackWorklet {
       window.clearTimeout(this.fadeTimer)
       this.fadeTimer = null
     }
+    if (this.fadingOutEntries.length > 0) {
+      this.stopEntries(this.fadingOutEntries.splice(0))
+    }
 
     if (this.mode === 'worklet' && this.workletNode) {
       const wasPlaying = this.isPlaying
@@ -482,8 +658,8 @@ export class AudioPlaybackWorklet {
       this.level = 0
       this.currentChunkSeq = -1
       this.currentPlayedMs = 0
-      this.workletNode.port.postMessage({ type: 'clear-fade' })
-      if (wasPlaying) {
+      this.workletNode.port.postMessage({ type: 'clear-fade', silent })
+      if (!silent && wasPlaying) {
         this.events.onIdle?.()
       }
       return
@@ -498,6 +674,7 @@ export class AudioPlaybackWorklet {
 
     if (this.mode === 'buffer' && this.context && this.gainNode && this.fallbackEntries.length > 0) {
       const entriesToStop = this.fallbackEntries.splice(0)
+      this.fadingOutEntries.push(...entriesToStop)
       const now = this.context.currentTime
       const fadeSec = FADE_OUT_MS / 1000
       const param = this.gainNode.gain
@@ -510,13 +687,10 @@ export class AudioPlaybackWorklet {
       }
       const gen = this.generation
       const finishStop = () => {
+        this.stopEntries(entriesToStop)
         for (const entry of entriesToStop) {
-          try {
-            entry.source?.stop()
-            entry.source?.disconnect()
-          } catch {
-            // Already ended
-          }
+          const idx = this.fadingOutEntries.indexOf(entry)
+          if (idx >= 0) this.fadingOutEntries.splice(idx, 1)
         }
         if (this.gainNode && this.context && this.generation === gen) {
           try {
@@ -537,25 +711,17 @@ export class AudioPlaybackWorklet {
       }
       this.nextStartTimeSec = this.context.currentTime
     } else {
-      for (const entry of this.fallbackEntries) {
-        try {
-          entry.source?.stop()
-          entry.source?.disconnect()
-        } catch {
-          // Ignore
-        }
-      }
-      this.fallbackEntries.length = 0
+      this.stopEntries(this.fallbackEntries.splice(0))
       this.nextStartTimeSec = this.context?.currentTime ?? 0
     }
 
-    if (wasPlaying) {
+    if (!silent && wasPlaying) {
       this.events.onIdle?.()
     }
   }
 
   stop(): void {
-    this.clearWithFade()
+    this.clearWithFade({ silent: true })
   }
 
   dispose(): void {
@@ -569,20 +735,14 @@ export class AudioPlaybackWorklet {
     this.currentPlayedMs = 0
     this.pendingInitChunks.length = 0
     this.chunkTexts.clear()
+    this.removeInteractionResume?.()
     this.stopFallbackTimer()
     if (this.fadeTimer !== null) {
       window.clearTimeout(this.fadeTimer)
       this.fadeTimer = null
     }
-    for (const entry of this.fallbackEntries) {
-      try {
-        entry.source?.stop()
-        entry.source?.disconnect()
-      } catch {
-        // Ignore
-      }
-    }
-    this.fallbackEntries.length = 0
+    this.stopEntries(this.fadingOutEntries.splice(0))
+    this.stopEntries(this.fallbackEntries.splice(0))
     try {
       if (this.workletNode) {
         this.workletNode.port.onmessage = null
@@ -598,16 +758,18 @@ export class AudioPlaybackWorklet {
     this.gainNode = null
     this.analyser = null
     this.analyserData = null
+    this.initPromise = null
     if (this.context) {
       void this.context.close?.().catch?.(() => {})
       this.context = null
     }
   }
 
-  private initialize(): void {
+  private initialize(fromPrewarm = false): void {
     const Ctor = resolveAudioContextCtor()
     if (!Ctor) {
       this.mode = 'virtual'
+      this.initPromise = Promise.resolve()
       this.flushPending()
       return
     }
@@ -621,11 +783,22 @@ export class AudioPlaybackWorklet {
       }
     } catch {
       this.mode = 'virtual'
+      this.initPromise = Promise.resolve()
       this.flushPending()
       return
     }
 
     this.context = context
+    if (!fromPrewarm) {
+      if (this.sinkId) {
+        void this.applySinkId(context, this.sinkId)
+      }
+      if (context.state === 'suspended') {
+        void context.resume?.().catch?.(() => {})
+        this.attachInteractionResume(context)
+      }
+    }
+
     const canUseWorklet =
       Boolean(context.audioWorklet && typeof context.audioWorklet.addModule === 'function') &&
       typeof AudioWorkletNode !== 'undefined' &&
@@ -634,9 +807,8 @@ export class AudioPlaybackWorklet {
 
     if (canUseWorklet) {
       this.mode = 'initializing'
-      const initGen = this.generation
       const blobUrl = URL.createObjectURL(new Blob([PLAYBACK_WORKLET_SOURCE], { type: 'application/javascript' }))
-      void context.audioWorklet
+      this.initPromise = context.audioWorklet
         .addModule(blobUrl)
         .then(() => {
           URL.revokeObjectURL(blobUrl)
@@ -653,22 +825,20 @@ export class AudioPlaybackWorklet {
           if (this.isDucked) {
             node.port.postMessage({ type: 'duck', ducked: true })
           }
-          if (initGen === this.generation) {
-            this.flushPending()
-          }
+          // Always flush chunks queued after any clearWithFade() that happened during addModule().
+          this.flushPending()
         })
         .catch(() => {
           URL.revokeObjectURL(blobUrl)
           if (this.disposed || this.context !== context) return
           this.setupBufferFallback(context)
-          if (initGen === this.generation) {
-            this.flushPending()
-          }
+          this.flushPending()
         })
       return
     }
 
     this.setupBufferFallback(context)
+    this.initPromise = Promise.resolve()
     this.flushPending()
   }
 

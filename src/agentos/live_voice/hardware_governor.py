@@ -47,6 +47,35 @@ class VoiceHardwareProfile:
         return data
 
 
+@dataclass(frozen=True, slots=True)
+class LocalVoiceStackRecommendation:
+    """Updated hardware recommendation for Orin's local stack (`cohere_stt` + `libra_tts`)."""
+
+    mode: str
+    cohere_stt_backend: str
+    libra_tts_backend: str
+    has_cuda: bool
+    device_name: str | None
+    total_vram_gb: float
+    free_vram_gb: float
+    estimated_vram_gb: float
+    fallback_applied: bool = False
+    warnings: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def backends(self) -> dict[str, str]:
+        return {
+            "cohere_stt": self.cohere_stt_backend,
+            "libra_tts": self.libra_tts_backend,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["warnings"] = list(self.warnings)
+        data["backends"] = self.backends
+        return data
+
+
 def _default_hardware_probe() -> GPUDeviceInfo:
     cpu_cores = os.cpu_count() or 4
     ram_gb = 16.0
@@ -129,6 +158,12 @@ class VoiceHardwareGovernor:
     ESTIMATED_HIGH_PRESET_VRAM_GB: float = 3.4
     ESTIMATED_HYBRID_PRESET_VRAM_GB: float = 1.6
     ESTIMATED_CPU_PRESET_VRAM_GB: float = 0.0
+
+    # 3-tier VRAM thresholds for the Cohere 2 Nano + Libra-TTS local stack (e.g. RTX 4060 8 GB)
+    LOCAL_STACK_FULL_CUDA_MIN_FREE_VRAM_GB: float = 4.2
+    LOCAL_STACK_HYBRID_MIN_FREE_VRAM_GB: float = 2.2
+    LOCAL_STACK_FULL_CUDA_EST_VRAM_GB: float = 3.8
+    LOCAL_STACK_HYBRID_EST_VRAM_GB: float = 2.1
 
     def __init__(
         self,
@@ -262,18 +297,133 @@ class VoiceHardwareGovernor:
         self._last_oom_model = failed_model or "cuda_model"
         return self.recommend()
 
+    def recommend_local_stack(
+        self,
+        snapshot: GPUDeviceInfo | None = None,
+        *,
+        is_apple_silicon: bool = False,
+        prefer_hybrid_stt_cpu: bool = False,
+    ) -> LocalVoiceStackRecommendation:
+        """Recommend backends for `cohere_stt` + `libra_tts` across 3 VRAM tiers.
+
+        Tiers on CUDA GPUs (e.g. RTX 4060 8 GB):
+        - `free_vram_gb >= 4.2`: `cuda` + `cuda` (or hybrid `onnx` + `cuda` if `prefer_hybrid_stt_cpu=True`)
+        - `2.2 <= free_vram_gb < 4.2`: hybrid `cohere_stt=onnx` (CPU) + `libra_tts=cuda` (GPU)
+        - `free_vram_gb < 2.2` (or forced OOM fallback / no CUDA): `onnx` + `onnx` (or `onnx` + `mlx` on Apple Silicon)
+        """
+        info = snapshot if snapshot is not None else self.probe()
+
+        if self._forced_cpu_fallback:
+            return LocalVoiceStackRecommendation(
+                mode="cpu_onnx_fallback",
+                cohere_stt_backend="onnx",
+                libra_tts_backend="onnx",
+                has_cuda=info.has_cuda,
+                device_name=info.device_name,
+                total_vram_gb=info.total_vram_gb,
+                free_vram_gb=info.free_vram_gb,
+                estimated_vram_gb=0.0,
+                fallback_applied=True,
+                warnings=(
+                    f"Fallback automático para CPU/ONNX ativo após pressão de VRAM ({self._last_oom_model or 'CUDA OOM'}).",
+                ),
+            )
+
+        if not info.has_cuda or info.total_vram_gb <= 0.0:
+            if is_apple_silicon:
+                return LocalVoiceStackRecommendation(
+                    mode="apple_silicon_mlx",
+                    cohere_stt_backend="onnx",
+                    libra_tts_backend="mlx",
+                    has_cuda=False,
+                    device_name=info.device_name,
+                    total_vram_gb=0.0,
+                    free_vram_gb=0.0,
+                    estimated_vram_gb=0.0,
+                    fallback_applied=False,
+                    warnings=(),
+                )
+            return LocalVoiceStackRecommendation(
+                mode="cpu_onnx",
+                cohere_stt_backend="onnx",
+                libra_tts_backend="onnx",
+                has_cuda=False,
+                device_name=None,
+                total_vram_gb=0.0,
+                free_vram_gb=0.0,
+                estimated_vram_gb=0.0,
+                fallback_applied=True,
+                warnings=("GPU CUDA não detectada; usando Cohere ONNX + Libra ONNX em CPU.",),
+            )
+
+        if info.free_vram_gb >= self.LOCAL_STACK_FULL_CUDA_MIN_FREE_VRAM_GB:
+            if prefer_hybrid_stt_cpu:
+                return LocalVoiceStackRecommendation(
+                    mode="hybrid_stt_cpu_tts_cuda",
+                    cohere_stt_backend="onnx",
+                    libra_tts_backend="cuda",
+                    has_cuda=True,
+                    device_name=info.device_name,
+                    total_vram_gb=info.total_vram_gb,
+                    free_vram_gb=info.free_vram_gb,
+                    estimated_vram_gb=self.LOCAL_STACK_HYBRID_EST_VRAM_GB,
+                    fallback_applied=False,
+                    warnings=(),
+                )
+            return LocalVoiceStackRecommendation(
+                mode="full_cuda",
+                cohere_stt_backend="cuda",
+                libra_tts_backend="cuda",
+                has_cuda=True,
+                device_name=info.device_name,
+                total_vram_gb=info.total_vram_gb,
+                free_vram_gb=info.free_vram_gb,
+                estimated_vram_gb=self.LOCAL_STACK_FULL_CUDA_EST_VRAM_GB,
+                fallback_applied=False,
+                warnings=(),
+            )
+
+        if info.free_vram_gb >= self.LOCAL_STACK_HYBRID_MIN_FREE_VRAM_GB:
+            return LocalVoiceStackRecommendation(
+                mode="hybrid_stt_cpu_tts_cuda",
+                cohere_stt_backend="onnx",
+                libra_tts_backend="cuda",
+                has_cuda=True,
+                device_name=info.device_name,
+                total_vram_gb=info.total_vram_gb,
+                free_vram_gb=info.free_vram_gb,
+                estimated_vram_gb=self.LOCAL_STACK_HYBRID_EST_VRAM_GB,
+                fallback_applied=True,
+                warnings=(
+                    f"VRAM livre moderada ({info.free_vram_gb:.1f} GB); usando modo híbrido "
+                    "Cohere ONNX (CPU) + Libra-TTS CUDA (GPU).",
+                ),
+            )
+
+        return LocalVoiceStackRecommendation(
+            mode="cpu_onnx_fallback",
+            cohere_stt_backend="onnx",
+            libra_tts_backend="onnx",
+            has_cuda=True,
+            device_name=info.device_name,
+            total_vram_gb=info.total_vram_gb,
+            free_vram_gb=info.free_vram_gb,
+            estimated_vram_gb=0.0,
+            fallback_applied=True,
+            warnings=(
+                f"VRAM livre abaixo de {self.LOCAL_STACK_HYBRID_MIN_FREE_VRAM_GB:.1f} GB "
+                f"({info.free_vram_gb:.1f} GB); usando Cohere ONNX + Libra ONNX em CPU.",
+            ),
+        )
+
     def recommend_default_stack_backends(self, *, is_apple_silicon: bool = False) -> dict[str, str]:
         """Return recommended runtime backends for the default local stack (`cohere_stt` + `libra_tts`)."""
-        info = self.probe()
-        if info.has_cuda and not self._forced_cpu_fallback and info.free_vram_gb >= self.CRITICAL_MIN_FREE_VRAM_GB:
-            return {"cohere_stt": "cuda", "libra_tts": "cuda"}
-        if is_apple_silicon:
-            return {"cohere_stt": "onnx", "libra_tts": "mlx"}
-        return {"cohere_stt": "onnx", "libra_tts": "onnx"}
+        return self.recommend_local_stack(is_apple_silicon=is_apple_silicon).backends
 
 
 __all__ = [
     "GPUDeviceInfo",
+    "LocalVoiceStackRecommendation",
     "VoiceHardwareGovernor",
     "VoiceHardwareProfile",
 ]

@@ -486,10 +486,14 @@ def synthesize_libra_local_stream(
             default_language=default_language,
         ):
             pcm_bytes = base64.b64decode(str(chunk.get("pcm_base64") or ""))
+            sub_idx = int(chunk.get("sub_chunk_index", 0) or 0)
             yield {
                 **chunk,
                 "pcm_bytes": pcm_bytes,
                 "sample_rate": int(chunk.get("sample_rate") or 24000),
+                "sub_chunk_index": sub_idx,
+                "is_first_sub_chunk": bool(chunk.get("is_first_sub_chunk", sub_idx == 0)),
+                "is_final_sub_chunk": bool(chunk.get("is_final_sub_chunk", True)),
             }
     except LocalEngineError as exc:
         code = "local_tts_unavailable" if exc.code == "local_engine_not_installed" else "local_tts_failed"
