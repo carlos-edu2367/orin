@@ -70,6 +70,20 @@ ROLLOVER_RETRY_COOLDOWN_SECONDS = 5.0
 # Finalization timeout ceiling
 FINALIZE_TIMEOUT_SECONDS = 60.0
 
+# VoiceEngineError codes that represent deterministic failures on finalize.
+# These must NOT be marked retryable=True, otherwise the client loops in
+# "Finalizando transcrição..." retrying a broken/uninstalled engine.
+_NON_RETRYABLE_FINALIZE_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "local_engine_failed",
+        "local_engine_not_installed",
+        "stt_provider_unsupported",
+        "cloud_stt_no_key",
+        "cloud_stt_auth_error",
+        "stt_not_configured",
+    }
+)
+
 # Strict config validation patterns / allowlists
 _LANGUAGE_RE = re.compile(r"^(auto|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$")
 LOCAL_SIDECAR_ALLOWED_MODELS: frozenset[str] = frozenset(
@@ -1220,7 +1234,7 @@ def register_dictation_routes(
                     err_payload = exc.to_event("dictation.error")
                     err_payload.setdefault("hint", "")
                     err_payload["committed_text"] = session.committed_text
-                    err_payload["retryable"] = True
+                    err_payload["retryable"] = exc.code not in _NON_RETRYABLE_FINALIZE_ERROR_CODES
                     await _ws_send(err_payload)
                 return
             except Exception:

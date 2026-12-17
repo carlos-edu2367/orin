@@ -868,4 +868,110 @@ describe('VoiceConfigPanel (Phase 6)', () => {
       expect(loadLiveVoicePrefs().tts).toBe('auto')
     })
   })
+
+  it('supports hybrid STT CPU + TTS GPU mode and per-engine CPU/GPU toggle', async () => {
+    const user = userEvent.setup()
+
+    const fetchImpl = vi.fn<typeof fetch>((input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.endsWith('/v1/live-voice/engines/default-stack/install') && method === 'POST') {
+        const payload = makeCapabilitiesPayload({
+          hasCuda: true,
+          deviceName: 'NVIDIA RTX 4060',
+          cohereState: 'installed',
+          libraState: 'installed',
+        })
+        return Promise.resolve(
+          new Response(JSON.stringify(payload.default_stack), {
+            status: 202,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+      if (url.endsWith('/v1/live-voice/engines/cohere_stt/install') && method === 'POST') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              engine: 'cohere_stt',
+              label: 'Cohere Transcribe 2 Nano',
+              installed: false,
+              state: 'running',
+              step: 'packages',
+              message: 'Instalando…',
+              percent: 50,
+              device_mode: 'cpu',
+            }),
+            { status: 202, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (url.includes('/v1/live-voice/capabilities')) {
+        const payload = makeCapabilitiesPayload({
+          hasCuda: true,
+          deviceName: 'NVIDIA RTX 4060',
+          cohereState: 'idle',
+          libraState: 'idle',
+        })
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+    })
+
+    const client = makeClient(fetchImpl)
+    const { unmount } = render(
+      <I18nProvider initialLocale="pt-BR">
+        <VoiceConfigPanel mode="settings" client={client} />
+      </I18nProvider>,
+    )
+
+    await screen.findByTestId('voice-device-mode-hybrid')
+    await user.click(screen.getByTestId('voice-device-mode-hybrid'))
+    expect(screen.getByTestId('voice-device-mode-hybrid')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('voice-engine-device-cohere_stt-cpu')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('voice-engine-device-libra_tts-auto')).toHaveAttribute('aria-checked', 'true')
+
+    // Per-engine install button uses the selected per-engine device mode (CPU for Cohere STT)
+    await user.click(screen.getByTestId('voice-stack-install-cohere_stt-button'))
+    await waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringContaining('/v1/live-voice/engines/cohere_stt/install'),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ device_mode: 'cpu' }),
+        }),
+      )
+    })
+    unmount()
+
+    // Full hybrid stack install sends per-engine modes (STT CPU + TTS GPU)
+    fetchImpl.mockClear()
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <VoiceConfigPanel mode="settings" client={client} />
+      </I18nProvider>,
+    )
+    await screen.findByTestId('voice-device-mode-hybrid')
+    await user.click(screen.getByTestId('voice-device-mode-hybrid'))
+    await user.click(screen.getByTestId('voice-install-default-stack-button'))
+    await waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalledWith(
+        expect.stringContaining('/v1/live-voice/engines/default-stack/install'),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            device_mode: 'auto',
+            engine_device_modes: { cohere_stt: 'cpu', libra_tts: 'auto' },
+          }),
+        }),
+      )
+    })
+  })
 })

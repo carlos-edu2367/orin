@@ -65,6 +65,7 @@ const SAMPLE_HARD_TIMEOUT_MS = 25_000
 const MIC_TEST_AUTO_STOP_MS = 60_000
 const DEFAULT_STACK_GPU_SIZE_FALLBACK = '~3,4 GB + ~3,5 GB'
 const DEFAULT_STACK_CPU_SIZE_FALLBACK = '~350 MB + ~1,7 GB'
+const DEFAULT_STACK_HYBRID_SIZE_FALLBACK = '~3,9 GB (STT CPU · TTS GPU)'
 
 const STT_OPTIONS: ReadonlyArray<{ value: SttChoice; label: string }> = [
   { value: 'auto', label: 'Automático (Cohere local)' },
@@ -308,7 +309,8 @@ export function VoiceConfigPanel({
   const [stackActionError, setStackActionError] = useState<string | null>(null)
   const [uninstallingEngine, setUninstallingEngine] = useState<LocalEngineId | null>(null)
   const [confirmUninstallEngine, setConfirmUninstallEngine] = useState<LocalEngineId | null>(null)
-  const [selectedDeviceMode, setSelectedDeviceMode] = useState<EngineDeviceMode>('auto')
+  const [cohereDeviceMode, setCohereDeviceMode] = useState<EngineDeviceMode>('auto')
+  const [libraDeviceMode, setLibraDeviceMode] = useState<EngineDeviceMode>('auto')
   const [savedNotice, setSavedNotice] = useState(false)
   const [newTerm, setNewTerm] = useState('')
   const [newSpoken, setNewSpoken] = useState('')
@@ -371,13 +373,23 @@ export function VoiceConfigPanel({
         .then((nextCaps) => {
           if (signal?.aborted) return nextCaps
           setCaps(nextCaps)
-          if (!deviceModeUserTouchedRef.current && nextCaps.defaultStack?.deviceMode) {
-            setSelectedDeviceMode(nextCaps.defaultStack.deviceMode)
-          }
           const nextCohere =
             nextCaps.defaultStack?.engines.cohere_stt ?? nextCaps.stt.cohere_local.install
           const nextLibra =
             nextCaps.defaultStack?.engines.libra_tts ?? nextCaps.tts.libra_local.install
+          if (!deviceModeUserTouchedRef.current) {
+            const defaultMode = nextCaps.defaultStack?.deviceMode ?? 'auto'
+            const resolvedCohereMode =
+              nextCohere?.installed || nextCohere?.state === 'running'
+                ? nextCohere.deviceMode
+                : (nextCaps.defaultStack?.engineDeviceModes?.cohere_stt ?? defaultMode)
+            const resolvedLibraMode =
+              nextLibra?.installed || nextLibra?.state === 'running'
+                ? nextLibra.deviceMode
+                : (nextCaps.defaultStack?.engineDeviceModes?.libra_tts ?? defaultMode)
+            setCohereDeviceMode(resolvedCohereMode)
+            setLibraDeviceMode(resolvedLibraMode)
+          }
           const cohereDone =
             nextCohere?.installed === true || nextCaps.stt.cohere_local.available
           const libraDone =
@@ -550,11 +562,40 @@ export function VoiceConfigPanel({
       cohereInstall?.state === 'failed' ||
       libraInstall?.state === 'failed')
 
-  const installedStackDeviceMode: EngineDeviceMode = capabilities.defaultStack?.deviceMode ?? 'auto'
+  const installedCohereMode: EngineDeviceMode =
+    cohereInstall?.deviceMode ??
+    capabilities.defaultStack?.engineDeviceModes?.cohere_stt ??
+    capabilities.defaultStack?.deviceMode ??
+    'auto'
+  const installedLibraMode: EngineDeviceMode =
+    libraInstall?.deviceMode ??
+    capabilities.defaultStack?.engineDeviceModes?.libra_tts ??
+    capabilities.defaultStack?.deviceMode ??
+    'auto'
+  const selectedStackPreset: 'auto' | 'hybrid' | 'cpu' | 'custom' =
+    cohereDeviceMode === 'auto' && libraDeviceMode === 'auto'
+      ? 'auto'
+      : cohereDeviceMode === 'cpu' && libraDeviceMode === 'cpu'
+        ? 'cpu'
+        : cohereDeviceMode === 'cpu' && libraDeviceMode === 'auto'
+          ? 'hybrid'
+          : 'custom'
+  const installedStackPreset: 'auto' | 'hybrid' | 'cpu' | 'custom' =
+    installedCohereMode === 'auto' && installedLibraMode === 'auto'
+      ? 'auto'
+      : installedCohereMode === 'cpu' && installedLibraMode === 'cpu'
+        ? 'cpu'
+        : installedCohereMode === 'cpu' && installedLibraMode === 'auto'
+          ? 'hybrid'
+          : 'custom'
+  const cohereNeedsSwitch =
+    cohereInstalled && capabilities.hardware.hasCuda && cohereDeviceMode !== installedCohereMode
+  const libraNeedsSwitch =
+    libraInstalled && capabilities.hardware.hasCuda && libraDeviceMode !== installedLibraMode
   const isSwitchingDeviceMode =
     bothDefaultInstalled &&
     capabilities.hardware.hasCuda &&
-    selectedDeviceMode !== installedStackDeviceMode
+    (cohereNeedsSwitch || libraNeedsSwitch)
   const localStackActiveInPrefs =
     (prefs.stt === 'auto' || prefs.stt === 'cohere_local') &&
     (prefs.tts === 'auto' || prefs.tts === 'libra_local')
@@ -562,20 +603,22 @@ export function VoiceConfigPanel({
     capabilities.defaultStack?.sizeHintGpu || DEFAULT_STACK_GPU_SIZE_FALLBACK
   const stackSizeHintCpu =
     capabilities.defaultStack?.sizeHintCpu || DEFAULT_STACK_CPU_SIZE_FALLBACK
-  const effectiveTargetHwKind: 'cuda' | 'mlx' | 'onnx' =
-    selectedDeviceMode === 'cpu' ? 'onnx' : hwInfo.kind
+  const stackSizeHintHybrid =
+    capabilities.defaultStack?.sizeHintHybrid || DEFAULT_STACK_HYBRID_SIZE_FALLBACK
 
-  const cohereDisplayedSizeHint = cohereInstalled
-    ? cohereInstall?.sizeHint || fallbackSizeHint('cohere_stt', hwInfo.kind)
-    : selectedDeviceMode === 'cpu'
-      ? cohereInstall?.sizeHintCpu || fallbackSizeHint('cohere_stt', 'onnx')
-      : cohereInstall?.sizeHintGpu || cohereInstall?.sizeHint || fallbackSizeHint('cohere_stt', effectiveTargetHwKind)
+  const cohereDisplayedSizeHint =
+    cohereInstalled && !cohereNeedsSwitch
+      ? cohereInstall?.sizeHint || fallbackSizeHint('cohere_stt', hwInfo.kind)
+      : cohereDeviceMode === 'cpu'
+        ? cohereInstall?.sizeHintCpu || fallbackSizeHint('cohere_stt', 'onnx')
+        : cohereInstall?.sizeHintGpu || cohereInstall?.sizeHint || fallbackSizeHint('cohere_stt', hwInfo.kind)
 
-  const libraDisplayedSizeHint = libraInstalled
-    ? libraInstall?.sizeHint || fallbackSizeHint('libra_tts', hwInfo.kind)
-    : selectedDeviceMode === 'cpu'
-      ? libraInstall?.sizeHintCpu || fallbackSizeHint('libra_tts', 'onnx')
-      : libraInstall?.sizeHintGpu || libraInstall?.sizeHint || fallbackSizeHint('libra_tts', effectiveTargetHwKind)
+  const libraDisplayedSizeHint =
+    libraInstalled && !libraNeedsSwitch
+      ? libraInstall?.sizeHint || fallbackSizeHint('libra_tts', hwInfo.kind)
+      : libraDeviceMode === 'cpu'
+        ? libraInstall?.sizeHintCpu || fallbackSizeHint('libra_tts', 'onnx')
+        : libraInstall?.sizeHintGpu || libraInstall?.sizeHint || fallbackSizeHint('libra_tts', hwInfo.kind)
 
   const cohereBadge = engineBadge(cohereInstall, capabilities.stt.cohere_local.available)
   const libraBadge = engineBadge(libraInstall, capabilities.tts.libra_local.available)
@@ -684,13 +727,20 @@ export function VoiceConfigPanel({
     })
   }
 
-  async function handleInstallDefaultStack(deviceModeOverride?: EngineDeviceMode) {
-    const modeToUse = deviceModeOverride ?? selectedDeviceMode
+  async function handleInstallDefaultStack() {
+    const uniformMode: EngineDeviceMode | null =
+      cohereDeviceMode === libraDeviceMode ? cohereDeviceMode : null
     setStackActionError(null)
     setConfirmUninstallEngine(null)
     awaitingDefaultStackActivationRef.current = true
     try {
-      const status = await startDefaultStackInstall(client, modeToUse)
+      const status =
+        uniformMode !== null
+          ? await startDefaultStackInstall(client, uniformMode)
+          : await startDefaultStackInstall(client, 'auto', {
+              cohere_stt: cohereDeviceMode,
+              libra_tts: libraDeviceMode,
+            })
       deviceModeUserTouchedRef.current = false
       mergeDefaultStackStatus(status)
       if (status.installed) {
@@ -706,11 +756,24 @@ export function VoiceConfigPanel({
     }
   }
 
-  async function handleInstallEngine(engine: LocalEngineId) {
+  async function handleInstallEngine(
+    engine: LocalEngineId,
+    deviceModeOverride?: EngineDeviceMode,
+  ) {
+    const modeToUse: EngineDeviceMode =
+      deviceModeOverride ??
+      (engine === 'cohere_stt'
+        ? cohereDeviceMode
+        : engine === 'libra_tts'
+          ? libraDeviceMode
+          : selectedStackPreset === 'cpu'
+            ? 'cpu'
+            : 'auto')
     setStackActionError(null)
     setConfirmUninstallEngine(null)
     try {
-      const status = await startEngineInstall(client, engine, selectedDeviceMode)
+      const status = await startEngineInstall(client, engine, modeToUse)
+      deviceModeUserTouchedRef.current = false
       mergeSingleEngineStatus(engine, status)
     } catch (error) {
       if (error instanceof ApiError && error.serverMessage) {
@@ -1123,7 +1186,7 @@ export function VoiceConfigPanel({
             <div className="vcp-device-section__head">
               <span className="vcp-label">Onde rodar a voz local</span>
               <span className="vcp-hint">
-                GPU NVIDIA detectada — escolha CPU (ONNX) se quiser preservar 100% da VRAM.
+                GPU NVIDIA detectada — rode tudo na GPU, combine STT na CPU com TTS na GPU ou deixe tudo na CPU (0 VRAM).
               </span>
             </div>
             <div
@@ -1135,47 +1198,77 @@ export function VoiceConfigPanel({
               <button
                 type="button"
                 role="radio"
-                aria-checked={selectedDeviceMode === 'auto'}
+                aria-checked={selectedStackPreset === 'auto'}
                 disabled={defaultStackRunning}
                 data-testid="voice-device-mode-auto"
-                className={`vcp-device-option${selectedDeviceMode === 'auto' ? ' is-selected' : ''}`}
+                className={`vcp-device-option${selectedStackPreset === 'auto' ? ' is-selected' : ''}`}
                 onClick={() => {
                   deviceModeUserTouchedRef.current = true
-                  setSelectedDeviceMode('auto')
+                  setCohereDeviceMode('auto')
+                  setLibraDeviceMode('auto')
                 }}
               >
                 <span className="vcp-device-option__top">
                   <span className="vcp-device-option__title-row">
                     <span className="vcp-device-option__dot" aria-hidden="true" />
                     <strong className="vcp-device-option__title">GPU (CUDA)</strong>
-                    {bothDefaultInstalled && installedStackDeviceMode === 'auto' && (
+                    {bothDefaultInstalled && installedStackPreset === 'auto' && (
                       <span className="vcp-badge is-ok">Ativo</span>
                     )}
                   </span>
                   <span className="vcp-device-option__size">{stackSizeHintGpu}</span>
                 </span>
                 <span className="vcp-device-option__note">
-                  Máxima velocidade usando a GPU NVIDIA
+                  STT e TTS na GPU NVIDIA para máxima velocidade
                 </span>
               </button>
 
               <button
                 type="button"
                 role="radio"
-                aria-checked={selectedDeviceMode === 'cpu'}
+                aria-checked={selectedStackPreset === 'hybrid'}
                 disabled={defaultStackRunning}
-                data-testid="voice-device-mode-cpu"
-                className={`vcp-device-option${selectedDeviceMode === 'cpu' ? ' is-selected' : ''}`}
+                data-testid="voice-device-mode-hybrid"
+                className={`vcp-device-option${selectedStackPreset === 'hybrid' ? ' is-selected' : ''}`}
                 onClick={() => {
                   deviceModeUserTouchedRef.current = true
-                  setSelectedDeviceMode('cpu')
+                  setCohereDeviceMode('cpu')
+                  setLibraDeviceMode('auto')
+                }}
+              >
+                <span className="vcp-device-option__top">
+                  <span className="vcp-device-option__title-row">
+                    <span className="vcp-device-option__dot" aria-hidden="true" />
+                    <strong className="vcp-device-option__title">STT CPU + TTS GPU</strong>
+                    {bothDefaultInstalled && installedStackPreset === 'hybrid' && (
+                      <span className="vcp-badge is-ok">Ativo</span>
+                    )}
+                  </span>
+                  <span className="vcp-device-option__size">{stackSizeHintHybrid}</span>
+                </span>
+                <span className="vcp-device-option__note">
+                  Cohere STT leve na CPU (0 VRAM) e Libra-TTS rápido na GPU
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedStackPreset === 'cpu'}
+                disabled={defaultStackRunning}
+                data-testid="voice-device-mode-cpu"
+                className={`vcp-device-option${selectedStackPreset === 'cpu' ? ' is-selected' : ''}`}
+                onClick={() => {
+                  deviceModeUserTouchedRef.current = true
+                  setCohereDeviceMode('cpu')
+                  setLibraDeviceMode('cpu')
                 }}
               >
                 <span className="vcp-device-option__top">
                   <span className="vcp-device-option__title-row">
                     <span className="vcp-device-option__dot" aria-hidden="true" />
                     <strong className="vcp-device-option__title">CPU (ONNX · 0 VRAM)</strong>
-                    {bothDefaultInstalled && installedStackDeviceMode === 'cpu' && (
+                    {bothDefaultInstalled && installedStackPreset === 'cpu' && (
                       <span className="vcp-badge is-ok">Ativo</span>
                     )}
                   </span>
@@ -1193,7 +1286,7 @@ export function VoiceConfigPanel({
           {/* Cohere 2 Nano STT */}
           <article className="vcp-engine-tile" data-testid="voice-stack-engine-cohere_stt">
             <div className="vcp-engine-tile__top">
-              <div>
+              <div className="vcp-engine-tile__info">
                 <h4 className="vcp-engine-tile__name">Cohere Transcribe 2 Nano</h4>
                 <span className="vcp-engine-tile__meta">
                   Reconhecimento de fala (STT) · {cohereDisplayedSizeHint}
@@ -1206,6 +1299,46 @@ export function VoiceConfigPanel({
                 {cohereBadge.text}
               </span>
             </div>
+
+            {capabilities.hardware.hasCuda && (
+              <div className="vcp-engine-device-row">
+                <span className="vcp-engine-device-row__label">Execução do STT</span>
+                <div
+                  className="vcp-engine-device-toggle"
+                  role="radiogroup"
+                  aria-label="Onde rodar o Cohere Transcribe 2 Nano (STT)"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={cohereDeviceMode === 'auto'}
+                    disabled={defaultStackRunning || cohereInstall?.state === 'running'}
+                    data-testid="voice-engine-device-cohere_stt-auto"
+                    className={`vcp-engine-device-btn${cohereDeviceMode === 'auto' ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      deviceModeUserTouchedRef.current = true
+                      setCohereDeviceMode('auto')
+                    }}
+                  >
+                    GPU
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={cohereDeviceMode === 'cpu'}
+                    disabled={defaultStackRunning || cohereInstall?.state === 'running'}
+                    data-testid="voice-engine-device-cohere_stt-cpu"
+                    className={`vcp-engine-device-btn${cohereDeviceMode === 'cpu' ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      deviceModeUserTouchedRef.current = true
+                      setCohereDeviceMode('cpu')
+                    }}
+                  >
+                    CPU (0 VRAM)
+                  </button>
+                </div>
+              </div>
+            )}
 
             {(cohereInstall?.state === 'running' ||
               (cohereInstall && cohereInstall.percent > 0 && !cohereInstalled)) && (
@@ -1224,7 +1357,12 @@ export function VoiceConfigPanel({
                   />
                 </div>
                 <div className="vcp-progress__meta">
-                  <span className="vcp-progress__step">{formatStepMessage(cohereInstall)}</span>
+                  <span
+                    className="vcp-progress__step"
+                    title={formatStepMessage(cohereInstall)}
+                  >
+                    {formatStepMessage(cohereInstall)}
+                  </span>
                   <span className="vcp-progress__pct">{cohereInstall.percent}%</span>
                 </div>
               </div>
@@ -1243,12 +1381,25 @@ export function VoiceConfigPanel({
                   className="vcp-btn vcp-btn--ghost vcp-btn--sm"
                   data-testid="voice-stack-install-cohere_stt-button"
                   disabled={defaultStackRunning || cohereInstall?.state === 'running'}
-                  onClick={() => void handleInstallEngine('cohere_stt')}
+                  onClick={() => void handleInstallEngine('cohere_stt', cohereDeviceMode)}
                 >
                   {cohereInstall?.state === 'running' ? 'Instalando…' : 'Instalar apenas STT'}
                 </button>
               ) : (
-                renderUninstallAction('cohere_stt', 'Remover STT')
+                <>
+                  {cohereNeedsSwitch && (
+                    <button
+                      type="button"
+                      className="vcp-btn vcp-btn--ghost vcp-btn--sm"
+                      data-testid="voice-stack-switch-cohere_stt-button"
+                      disabled={defaultStackRunning || cohereInstall?.state === 'running'}
+                      onClick={() => void handleInstallEngine('cohere_stt', cohereDeviceMode)}
+                    >
+                      {cohereDeviceMode === 'cpu' ? 'Trocar STT para CPU' : 'Trocar STT para GPU'}
+                    </button>
+                  )}
+                  {renderUninstallAction('cohere_stt', 'Remover STT')}
+                </>
               )}
             </div>
           </article>
@@ -1256,7 +1407,7 @@ export function VoiceConfigPanel({
           {/* Libra-TTS */}
           <article className="vcp-engine-tile" data-testid="voice-stack-engine-libra_tts">
             <div className="vcp-engine-tile__top">
-              <div>
+              <div className="vcp-engine-tile__info">
                 <h4 className="vcp-engine-tile__name">Libra-TTS</h4>
                 <span className="vcp-engine-tile__meta">
                   Síntese de voz (TTS) · {libraDisplayedSizeHint}
@@ -1269,6 +1420,46 @@ export function VoiceConfigPanel({
                 {libraBadge.text}
               </span>
             </div>
+
+            {capabilities.hardware.hasCuda && (
+              <div className="vcp-engine-device-row">
+                <span className="vcp-engine-device-row__label">Execução do TTS</span>
+                <div
+                  className="vcp-engine-device-toggle"
+                  role="radiogroup"
+                  aria-label="Onde rodar o Libra-TTS (TTS)"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={libraDeviceMode === 'auto'}
+                    disabled={defaultStackRunning || libraInstall?.state === 'running'}
+                    data-testid="voice-engine-device-libra_tts-auto"
+                    className={`vcp-engine-device-btn${libraDeviceMode === 'auto' ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      deviceModeUserTouchedRef.current = true
+                      setLibraDeviceMode('auto')
+                    }}
+                  >
+                    GPU
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={libraDeviceMode === 'cpu'}
+                    disabled={defaultStackRunning || libraInstall?.state === 'running'}
+                    data-testid="voice-engine-device-libra_tts-cpu"
+                    className={`vcp-engine-device-btn${libraDeviceMode === 'cpu' ? ' is-selected' : ''}`}
+                    onClick={() => {
+                      deviceModeUserTouchedRef.current = true
+                      setLibraDeviceMode('cpu')
+                    }}
+                  >
+                    CPU (0 VRAM)
+                  </button>
+                </div>
+              </div>
+            )}
 
             {(libraInstall?.state === 'running' ||
               (libraInstall && libraInstall.percent > 0 && !libraInstalled)) && (
@@ -1287,7 +1478,12 @@ export function VoiceConfigPanel({
                   />
                 </div>
                 <div className="vcp-progress__meta">
-                  <span className="vcp-progress__step">{formatStepMessage(libraInstall)}</span>
+                  <span
+                    className="vcp-progress__step"
+                    title={formatStepMessage(libraInstall)}
+                  >
+                    {formatStepMessage(libraInstall)}
+                  </span>
                   <span className="vcp-progress__pct">{libraInstall.percent}%</span>
                 </div>
               </div>
@@ -1306,12 +1502,25 @@ export function VoiceConfigPanel({
                   className="vcp-btn vcp-btn--ghost vcp-btn--sm"
                   data-testid="voice-stack-install-libra_tts-button"
                   disabled={defaultStackRunning || libraInstall?.state === 'running'}
-                  onClick={() => void handleInstallEngine('libra_tts')}
+                  onClick={() => void handleInstallEngine('libra_tts', libraDeviceMode)}
                 >
                   {libraInstall?.state === 'running' ? 'Instalando…' : 'Instalar apenas TTS'}
                 </button>
               ) : (
-                renderUninstallAction('libra_tts', 'Remover TTS')
+                <>
+                  {libraNeedsSwitch && (
+                    <button
+                      type="button"
+                      className="vcp-btn vcp-btn--ghost vcp-btn--sm"
+                      data-testid="voice-stack-switch-libra_tts-button"
+                      disabled={defaultStackRunning || libraInstall?.state === 'running'}
+                      onClick={() => void handleInstallEngine('libra_tts', libraDeviceMode)}
+                    >
+                      {libraDeviceMode === 'cpu' ? 'Trocar TTS para CPU' : 'Trocar TTS para GPU'}
+                    </button>
+                  )}
+                  {renderUninstallAction('libra_tts', 'Remover TTS')}
+                </>
               )}
             </div>
           </article>
@@ -1323,11 +1532,15 @@ export function VoiceConfigPanel({
               type="button"
               className="vcp-btn vcp-btn--primary"
               data-testid="voice-switch-device-mode-button"
-              onClick={() => void handleInstallDefaultStack(selectedDeviceMode)}
+              onClick={() => void handleInstallDefaultStack()}
             >
-              {selectedDeviceMode === 'cpu'
+              {selectedStackPreset === 'cpu'
                 ? 'Trocar para CPU (0 VRAM)'
-                : 'Trocar para GPU (CUDA)'}
+                : selectedStackPreset === 'auto'
+                  ? 'Trocar para GPU (CUDA)'
+                  : selectedStackPreset === 'hybrid'
+                    ? 'Trocar para STT CPU + TTS GPU'
+                    : 'Aplicar configuração de GPU/CPU'}
             </button>
           ) : (
             <button
@@ -1335,7 +1548,7 @@ export function VoiceConfigPanel({
               className="vcp-btn vcp-btn--primary"
               data-testid="voice-install-default-stack-button"
               disabled={defaultStackRunning || bothDefaultInstalled}
-              onClick={() => void handleInstallDefaultStack(selectedDeviceMode)}
+              onClick={() => void handleInstallDefaultStack()}
             >
               {defaultStackRunning
                 ? `Instalando voz local (${capabilities.defaultStack?.percent ?? 0}%)…`
@@ -1344,12 +1557,16 @@ export function VoiceConfigPanel({
                     ? 'Voz local pronta e ativa'
                     : 'Voz local pronta'
                   : defaultStackFailed
-                    ? selectedDeviceMode === 'cpu'
+                    ? selectedStackPreset === 'cpu'
                       ? 'Tentar baixar na CPU (0 VRAM) novamente'
-                      : 'Tentar baixar e configurar novamente'
-                    : selectedDeviceMode === 'cpu'
+                      : selectedStackPreset === 'hybrid'
+                        ? 'Tentar baixar (STT CPU + TTS GPU) novamente'
+                        : 'Tentar baixar e configurar novamente'
+                    : selectedStackPreset === 'cpu'
                       ? 'Baixar e configurar na CPU (0 VRAM)'
-                      : 'Baixar e configurar voz local'}
+                      : selectedStackPreset === 'hybrid'
+                        ? 'Baixar (STT CPU + TTS GPU)'
+                        : 'Baixar e configurar voz local'}
             </button>
           )}
           <span className="vcp-hint">

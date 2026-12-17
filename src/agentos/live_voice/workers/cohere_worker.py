@@ -812,7 +812,10 @@ class _OnnxCohereEngine:
         )
 
         tokenizer_path = self.onnx_dir / "tokenizer.json"
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        raw_tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        if not hasattr(raw_tokenizer, "decode") and callable(getattr(raw_tokenizer, "compile", None)):
+            raw_tokenizer = raw_tokenizer.compile()
+        self.tokenizer = raw_tokenizer
 
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -830,6 +833,8 @@ class _OnnxCohereEngine:
             self.eos_token_id = int(raw_eos)
         else:
             self.eos_token_id = int(self._lookup_token_id(["<|endoftext|>", "<|eot|>", "</s>"], default=2) or 2)
+        # Validate tokenizer decode early during `load` warmup so broken tokenizer builds fail fast.
+        self.tokenizer.decode([self.eos_token_id], skip_special_tokens=True)
 
     def _lookup_token_id(self, candidates: list[str], default: int | None = None) -> int | None:
         for tok in candidates:

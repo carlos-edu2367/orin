@@ -1119,7 +1119,7 @@ def test_force_cpu_resolve_for_hardware_and_workers_env(monkeypatch: pytest.Monk
     )
     assert libra_cpu.backend_kind == "onnx"
     assert libra_cpu.torch_cuda_index is False
-    assert libra_cpu.packages == (f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}",)
+    assert libra_cpu.packages == ("tokenizers>=0.20,<1.0", f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}")
     assert "torch" not in libra_cpu.packages
 
     libra_mac_force_cpu = ENGINE_SPECS["libra_tts"].resolve_for_hardware(
@@ -1137,7 +1137,7 @@ def test_force_cpu_resolve_for_hardware_and_workers_env(monkeypatch: pytest.Monk
     )
     assert whisper_cpu.backend_kind == "cpu"
     assert whisper_cpu.torch_cuda_index is False
-    assert whisper_cpu.packages == ("faster-whisper==1.2.1",)
+    assert whisper_cpu.packages == ("faster-whisper==1.2.1", "tokenizers>=0.20,<1.0")
 
     chatterbox_cpu = ENGINE_SPECS["chatterbox"].resolve_for_hardware(
         has_cuda=True,
@@ -1435,5 +1435,93 @@ def test_red_team_m1_normalization_profile_off_preserves_raw_text(
 
         assert len(captured_texts) == 1
         assert captured_texts[0] == "R$ 1.250,50 às 14h30 <laugh>"
+    finally:
+        runtime.stop_all()
+
+
+def test_tokenizers_v1_compat_and_hybrid_stt_cpu_tts_gpu_install(
+    tmp_path: Path,
+    mock_workers_dir: Path,
+) -> None:
+    import types
+
+    from agentos.live_voice.local_runtime import ENGINE_SPECS
+    from agentos.live_voice.workers import libra_worker
+
+    # Both cohere_stt and libra_tts pin tokenizers<1.0 so fresh venvs avoid tokenizers 1.0 breaking API.
+    for eng_id in ("cohere_stt", "libra_tts", "whisper"):
+        spec = ENGINE_SPECS[eng_id]
+        cpu_resolved = spec.resolve_for_hardware(has_cuda=False, is_apple_silicon=False, force_cpu=True)
+        gpu_resolved = spec.resolve_for_hardware(has_cuda=True, is_apple_silicon=False, force_cpu=False)
+        assert any("tokenizers" in pkg and "<1.0" in pkg for pkg in cpu_resolved.packages), eng_id
+        assert any("tokenizers" in pkg and "<1.0" in pkg for pkg in gpu_resolved.packages), eng_id
+
+    # libra_worker compiles pre-existing tokenizers>=1.0 Tokenizer instances lacking .encode().
+    class _CompiledFake:
+        def encode(self, text: str, **_kw: Any) -> Any:
+            return types.SimpleNamespace(ids=[1, 2])
+
+    class _BuilderFake:
+        def compile(self) -> _CompiledFake:
+            return _CompiledFake()
+
+    fake_tts = types.SimpleNamespace(front=types.SimpleNamespace(tok=types.SimpleNamespace(tok=_BuilderFake())))
+    libra_worker._ensure_libra_tokenizer_compiled(fake_tts)
+    assert hasattr(fake_tts.front.tok.tok, "encode")
+
+    # Hybrid default stack install: STT on CPU, TTS on GPU (CUDA).
+    def fake_runner(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, "ok", "")
+
+    runtime = LocalEngineRuntime(
+        root=tmp_path / "engines",
+        runner=fake_runner,
+        gpu_probe=lambda: True,
+        apple_silicon_probe=lambda: False,
+    )
+    runtime.python_path = lambda _eng: Path(sys.executable)  # type: ignore[method-assign]
+    runtime.ensure_uv = lambda: Path("/usr/bin/uv")  # type: ignore[method-assign]
+
+    try:
+        started = runtime.start_default_stack_install(
+            device_mode="auto",
+            engine_device_modes={"cohere_stt": "cpu", "libra_tts": "auto"},
+        )
+        assert started["state"] == "running"
+        deadline = time.monotonic() + 15.0
+        while runtime.default_stack_status()["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        final = runtime.default_stack_status()
+        assert final["installed"] is True
+        assert final["engine_device_modes"] == {"cohere_stt": "cpu", "libra_tts": "auto"}
+        assert final["engines"]["cohere_stt"]["device_mode"] == "cpu"
+        assert final["engines"]["libra_tts"]["device_mode"] == "auto"
+        assert final["size_hint_hybrid"]
+
+        # Route forwards engine_device_modes to runtime.
+        recorded: list[tuple[str, dict[str, str] | None]] = []
+
+        def fake_start(
+            *,
+            device_mode: str = "auto",
+            engine_device_modes: dict[str, str] | None = None,
+        ) -> dict[str, Any]:
+            recorded.append((device_mode, engine_device_modes))
+            return runtime.default_stack_status()
+
+        runtime.start_default_stack_install = fake_start  # type: ignore[method-assign]
+        app = FastAPI()
+        register_live_voice_routes(app, runtime=runtime)
+        client = TestClient(app)
+        res = client.post(
+            "/v1/live-voice/engines/default-stack/install",
+            json={
+                "device_mode": "auto",
+                "engine_device_modes": {"cohere_stt": "cpu", "libra_tts": "auto"},
+            },
+        )
+        assert res.status_code == 202
+        assert recorded == [("auto", {"cohere_stt": "cpu", "libra_tts": "auto"})]
     finally:
         runtime.stop_all()

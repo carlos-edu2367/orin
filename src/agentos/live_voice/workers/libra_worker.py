@@ -275,6 +275,19 @@ def detect_backend() -> tuple[str, str]:
     return "onnx", "cpu"
 
 
+def _ensure_libra_tokenizer_compiled(tts: Any) -> None:
+    """Compile HuggingFace `tokenizers>=1.0` Tokenizer instances inside Libra-TTS if needed."""
+    front = getattr(tts, "front", None)
+    tok_wrapper = getattr(front, "tok", None) if front is not None else None
+    raw_tok = getattr(tok_wrapper, "tok", None) if tok_wrapper is not None else None
+    if (
+        raw_tok is not None
+        and not hasattr(raw_tok, "encode")
+        and callable(getattr(raw_tok, "compile", None))
+    ):
+        tok_wrapper.tok = raw_tok.compile()
+
+
 def _get_tts() -> Any:
     global _tts, _backend, _device
     if _tts is None:
@@ -283,6 +296,7 @@ def _get_tts() -> Any:
         from libra_tts import LibraTTS  # type: ignore[import-not-found]
 
         _tts = LibraTTS(backend=_backend)
+        _ensure_libra_tokenizer_compiled(_tts)
     return _tts
 
 

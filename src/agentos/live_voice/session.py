@@ -1001,6 +1001,7 @@ def _voice_capabilities(
 class EngineInstallRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device_mode: Literal["auto", "cpu"] = "auto"
+    engine_device_modes: dict[str, Literal["auto", "cpu"]] | None = None
 
 
 class VoiceClipUpload(BaseModel):
@@ -1206,9 +1207,15 @@ def register_live_voice_routes(
         payload: EngineInstallRequest | None = None,
     ) -> JSONResponse:
         device_mode = payload.device_mode if payload is not None else "auto"
+        engine_device_modes = payload.engine_device_modes if payload is not None else None
 
         def _start() -> dict[str, Any]:
             _mutable(request, "live_voice.install_default_stack")
+            if engine_device_modes is not None:
+                return engines_runtime.start_default_stack_install(
+                    device_mode=device_mode,
+                    engine_device_modes=dict(engine_device_modes),
+                )
             return engines_runtime.start_default_stack_install(device_mode=device_mode)
 
         return JSONResponse(await run_in_threadpool(_start), status_code=202)

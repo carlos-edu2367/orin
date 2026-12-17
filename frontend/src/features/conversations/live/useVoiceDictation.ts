@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../../api/client'
+import { ApiError } from '../../../api/errors'
 import {
   getLiveVoiceCapabilities,
   UNAVAILABLE_CAPABILITIES,
@@ -72,6 +73,7 @@ export type UseVoiceDictationResult = {
 
 const CAPABILITIES_TTL_MS = 15_000
 const FINALIZE_TIMEOUT_MS = 30_000
+const HTTP_FALLBACK_TIMEOUT_MS = 35_000
 const MAX_FALLBACK_PCM_SAMPLES = LIVE_SAMPLE_RATE * 120 // 120s HTTP fallback cap
 const MAX_QUEUED_PREOPEN_FRAMES = 90 // ~2.9s @ 32ms frames while WS handshake finishes
 
@@ -336,6 +338,10 @@ export function useVoiceDictation({
       fallbackStartedRef.current = true
       stopTimers()
       stopMic()
+      if (socketRef.current) {
+        socketRef.current.close()
+        socketRef.current = null
+      }
       const frames = pcmFramesRef.current
       const wasTruncated = fallbackTruncatedRef.current
       if (frames.length === 0) {
@@ -345,6 +351,11 @@ export function useVoiceDictation({
       const pcmBase64 = pcm16ToBase64(frames)
       const controller = new AbortController()
       abortRef.current = controller
+      let timedOut = false
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, HTTP_FALLBACK_TIMEOUT_MS)
       const provider = resolvedProviderRef.current
       try {
         const response = await transcribeAudio(
@@ -370,12 +381,28 @@ export function useVoiceDictation({
               }
             : undefined,
         )
-      } catch {
-        if (controller.signal.aborted || runIdRef.current !== runId) return
+      } catch (caught) {
+        if (runIdRef.current !== runId) return
+        if (timedOut) {
+          failDictation(
+            'A transcrição do ditado excedeu o tempo limite.',
+            'Verifique o motor STT em Configurações → Voz.',
+          )
+          return
+        }
+        if (controller.signal.aborted) return
+        const serverMsg =
+          caught instanceof ApiError && caught.serverMessage
+            ? caught.serverMessage
+            : caught instanceof Error && caught.message
+              ? caught.message
+              : null
         failDictation(
-          'Não foi possível concluir a transcrição do ditado.',
+          serverMsg || 'Não foi possível concluir a transcrição do ditado.',
           'Verifique o motor STT em Configurações → Voz.',
         )
+      } finally {
+        window.clearTimeout(timeoutId)
       }
     },
     [client, failDictation, finishWithText, stopMic, stopTimers],
@@ -798,6 +825,10 @@ export function useVoiceDictation({
       return
     }
 
+    if (socket) {
+      socket.close()
+      socketRef.current = null
+    }
     if (pcmFramesRef.current.length > 0) {
       await runHttpFallback(runId)
     } else {

@@ -50,6 +50,7 @@ COHERE_STT_ONNX_HF_REPO = "whisperian/cohere-transcribe-2.0-nano-onnx"
 DEFAULT_STACK_ENGINES: tuple[str, ...] = ("cohere_stt", "libra_tts")
 DEFAULT_STACK_SIZE_HINT_CPU = "~2,1 GB (CPU ONNX, 0 VRAM)"
 DEFAULT_STACK_SIZE_HINT_GPU = "~6,9 GB (GPU CUDA)"
+DEFAULT_STACK_SIZE_HINT_HYBRID = "~3,9 GB (STT CPU · TTS GPU)"
 
 DeviceMode = Literal["auto", "cpu"]
 
@@ -212,7 +213,7 @@ ENGINE_SPECS: dict[str, EngineSpec] = {
         packages=(
             "onnxruntime>=1.22.0",
             "numpy>=1.26",
-            "tokenizers>=0.20",
+            "tokenizers>=0.20,<1.0",
             "huggingface_hub>=0.24",
             "soundfile>=0.12",
         ),
@@ -222,13 +223,13 @@ ENGINE_SPECS: dict[str, EngineSpec] = {
             "soundfile",
             "numpy",
             "onnxruntime>=1.22.0",
-            "tokenizers>=0.20",
+            "tokenizers>=0.20,<1.0",
             "huggingface_hub>=0.24",
         ),
         onnx_packages=(
             "onnxruntime>=1.22.0",
             "numpy>=1.26",
-            "tokenizers>=0.20",
+            "tokenizers>=0.20,<1.0",
             "huggingface_hub>=0.24",
             "soundfile>=0.12",
         ),
@@ -242,10 +243,10 @@ ENGINE_SPECS: dict[str, EngineSpec] = {
         id="libra_tts",
         label="Libra-TTS",
         worker="libra_worker.py",
-        packages=(f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}",),
-        cuda_only_packages=("torch", f"libra-tts[cuda] @ {LIBRA_TTS_REPO_URL}"),
-        mlx_packages=(f"libra-tts @ {LIBRA_TTS_REPO_URL}",),
-        onnx_packages=(f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}",),
+        packages=("tokenizers>=0.20,<1.0", f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}"),
+        cuda_only_packages=("torch", "tokenizers>=0.20,<1.0", f"libra-tts[cuda] @ {LIBRA_TTS_REPO_URL}"),
+        mlx_packages=("tokenizers>=0.20,<1.0", f"libra-tts @ {LIBRA_TTS_REPO_URL}"),
+        onnx_packages=("tokenizers>=0.20,<1.0", f"libra-tts[onnx] @ {LIBRA_TTS_REPO_URL}"),
         torch_cuda_index=True,
         size_hint="~1,7 GB (CPU ONNX)",
         cuda_size_hint="~3,5 GB (GPU CUDA)",
@@ -257,7 +258,7 @@ ENGINE_SPECS: dict[str, EngineSpec] = {
         id="whisper",
         label="Whisper local",
         worker="whisper_worker.py",
-        packages=("faster-whisper==1.2.1",),
+        packages=("faster-whisper==1.2.1", "tokenizers>=0.20,<1.0"),
         # CTranslate2 loads cuBLAS/cuDNN at runtime; these wheels carry them.
         cuda_packages=("nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"),
         size_hint="~1,6 GB com o modelo",
@@ -735,13 +736,25 @@ class LocalEngineRuntime:
             "state": state,
             "percent": 100 if installed and not any_running else percent,
             "device_mode": stack_device_mode,
+            "engine_device_modes": {eng: item["device_mode"] for eng, item in engines.items()},
             "size_hint_cpu": DEFAULT_STACK_SIZE_HINT_CPU,
             "size_hint_gpu": DEFAULT_STACK_SIZE_HINT_GPU,
+            "size_hint_hybrid": DEFAULT_STACK_SIZE_HINT_HYBRID,
             "engines": engines,
         }
 
-    def start_default_stack_install(self, *, device_mode: str = "auto") -> dict[str, Any]:
+    def start_default_stack_install(
+        self,
+        *,
+        device_mode: str = "auto",
+        engine_device_modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         mode = _normalize_device_mode(device_mode)
+        overrides = engine_device_modes if isinstance(engine_device_modes, dict) else {}
+        per_engine_mode: dict[str, DeviceMode] = {
+            eng: _normalize_device_mode(overrides.get(eng, mode))
+            for eng in DEFAULT_STACK_ENGINES
+        }
         with self._lock:
             if self._default_stack_running:
                 return self.default_stack_status()
@@ -753,7 +766,7 @@ class LocalEngineRuntime:
             to_install = [
                 eng
                 for eng in DEFAULT_STACK_ENGINES
-                if eng not in already_running and self._needs_install_for_mode(eng, mode)
+                if eng not in already_running and self._needs_install_for_mode(eng, per_engine_mode[eng])
             ]
             if not to_install and not already_running:
                 return self.default_stack_status()
@@ -765,7 +778,7 @@ class LocalEngineRuntime:
                 job.message = "Na fila para instalação da stack local padrão…"
                 job.percent = INSTALL_STEP_PERCENTS["preparando"]
                 job.started_at = time.time()
-                job.device_mode = mode
+                job.device_mode = per_engine_mode[eng]
 
         def _install_stack() -> None:
             try:
@@ -774,9 +787,10 @@ class LocalEngineRuntime:
                     with self._install_lock_for(eng):
                         pass
                 for eng in to_install:
-                    if self._needs_install_for_mode(eng, mode):
-                        if mode != "auto":
-                            self._install(eng, device_mode=mode)
+                    target_mode = per_engine_mode[eng]
+                    if self._needs_install_for_mode(eng, target_mode):
+                        if target_mode != "auto":
+                            self._install(eng, device_mode=target_mode)
                         else:
                             self._install(eng)
             finally:

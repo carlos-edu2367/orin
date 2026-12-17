@@ -38,8 +38,10 @@ export type DefaultStackInstallStatus = {
   state: 'idle' | 'running' | 'installed' | 'failed'
   percent: number
   deviceMode: EngineDeviceMode
+  engineDeviceModes?: Partial<Record<LocalEngineId, EngineDeviceMode>>
   sizeHintCpu: string
   sizeHintGpu: string
+  sizeHintHybrid?: string
   engines: Partial<Record<LocalEngineId, EngineInstallStatus>>
 }
 
@@ -119,6 +121,12 @@ export function parseDefaultStackInstall(value: unknown): DefaultStackInstallSta
     const id = LOCAL_ENGINE_IDS.find((candidate) => candidate === key)
     if (id) engines[id] = parseEngineInstall(item)
   }
+  const rawEngineModes = record(data.engine_device_modes)
+  const engineDeviceModes: Partial<Record<LocalEngineId, EngineDeviceMode>> = {}
+  for (const [key, item] of Object.entries(rawEngineModes)) {
+    const id = LOCAL_ENGINE_IDS.find((candidate) => candidate === key)
+    if (id) engineDeviceModes[id] = parseDeviceMode(item)
+  }
   const percent =
     typeof data.percent === 'number' && Number.isFinite(data.percent)
       ? Math.max(0, Math.min(100, Math.round(data.percent)))
@@ -130,8 +138,10 @@ export function parseDefaultStackInstall(value: unknown): DefaultStackInstallSta
     state,
     percent,
     deviceMode: parseDeviceMode(data.device_mode),
+    engineDeviceModes: Object.keys(engineDeviceModes).length > 0 ? engineDeviceModes : undefined,
     sizeHintCpu: typeof data.size_hint_cpu === 'string' ? data.size_hint_cpu : '',
     sizeHintGpu: typeof data.size_hint_gpu === 'string' ? data.size_hint_gpu : '',
+    sizeHintHybrid: typeof data.size_hint_hybrid === 'string' ? data.size_hint_hybrid : undefined,
     engines,
   }
 }
@@ -237,11 +247,16 @@ export function getLiveVoiceCapabilities(client: ApiClient, signal?: AbortSignal
 export function startDefaultStackInstall(
   client: ApiClient,
   deviceMode: EngineDeviceMode = 'auto',
+  engineDeviceModes?: Partial<Record<LocalEngineId, EngineDeviceMode>>,
 ): Promise<DefaultStackInstallStatus> {
+  const body: Record<string, unknown> = { device_mode: deviceMode }
+  if (engineDeviceModes && Object.keys(engineDeviceModes).length > 0) {
+    body.engine_device_modes = engineDeviceModes
+  }
   return client.request({
     path: '/v1/live-voice/engines/default-stack/install',
     method: 'POST',
-    body: { device_mode: deviceMode },
+    body,
     expectedStatus: 202,
     intent: client.createMutationIntent(),
     parse: parseDefaultStackInstall,
