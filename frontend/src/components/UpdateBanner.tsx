@@ -13,6 +13,7 @@ export type DesktopUpdate = {
 
 const DISMISSED_KEY = 'orin.update.dismissed-attempt'
 const DISMISSED_SERVER_KEY = 'orin.update.dismissed-server-release'
+const DISMISSED_RELEASE_KEY = 'orin.update.dismissed-release'
 
 function readStorage(key: string): string | null {
   try { return window.localStorage.getItem(key) } catch { return null }
@@ -78,6 +79,8 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
   const [restarting, setRestarting] = useState<'idle' | 'restarting' | 'failed'>('idle')
   const [dismissed, setDismissed] = useState<string | null>(() => readStorage(DISMISSED_KEY))
   const [dismissedServer, setDismissedServer] = useState<string | null>(() => readStorage(DISMISSED_SERVER_KEY))
+  const [dismissedRelease, setDismissedRelease] = useState<string | null>(() => readStorage(DISMISSED_RELEASE_KEY))
+  const [dismissedFailure, setDismissedFailure] = useState(false)
   const { status, start, requestFailed } = useUpdateJob(client, canSelfUpdate)
 
   useEffect(() => {
@@ -177,6 +180,18 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
   const version = status?.version ?? announced?.latestVersion ?? ''
   const notice = attemptNotice(status, dismissed)
 
+  function dismissRelease(targetVersion: string): void {
+    const clean = targetVersion.trim()
+    if (!clean) return
+    writeStorage(DISMISSED_RELEASE_KEY, clean)
+    setDismissedRelease(clean)
+  }
+
+  async function handleStartDownload(): Promise<void> {
+    setDismissedFailure(false)
+    await start()
+  }
+
   if (restarting === 'restarting') {
     return (
       <Banner
@@ -187,6 +202,7 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
     )
   }
   if (state === 'ready' && version && version !== status?.current_version) {
+    if (dismissedRelease === version) return null
     const failedAttempt = status?.last_attempt?.status === 'failed' && status.last_attempt.version === version
       ? status.last_attempt
       : null
@@ -197,6 +213,8 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
           title={t('common.updateBanner.ready', { version })}
           hint={restarting === 'failed' ? t('common.errors.generic') : (failedAttempt.message ?? t('common.errors.tryAgain'))}
           notes={status?.notes ?? null}
+          dismissLabel={t('common.updateBanner.dismiss')}
+          onDismiss={() => dismissRelease(version)}
           action={
             <button className="button button--primary" type="button" onClick={() => void restart()}>
               {t('common.actions.retry')}
@@ -211,6 +229,8 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
         title={t('common.updateBanner.ready', { version })}
         hint={restarting === 'failed' ? t('common.errors.generic') : t('settings.privacyServer.versionLabel', { version })}
         notes={status?.notes ?? null}
+        dismissLabel={t('common.updateBanner.dismiss')}
+        onDismiss={() => dismissRelease(version)}
         action={
           <button className="button button--primary" type="button" onClick={() => void restart()}>
             {t('common.updateBanner.restartNow')}
@@ -234,13 +254,16 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
     )
   }
   if (state === 'failed') {
+    if (dismissedFailure) return null
     return (
       <Banner
         eyebrow={t('common.status.error')}
         title={status?.error?.message ?? t('common.errors.generic')}
         hint={status?.error?.hint ?? t('common.errors.tryAgain')}
+        dismissLabel={t('common.updateBanner.dismiss')}
+        onDismiss={() => setDismissedFailure(true)}
         action={
-          <button className="button button--primary" type="button" onClick={() => void start()}>
+          <button className="button button--primary" type="button" onClick={() => void handleStartDownload()}>
             {t('common.actions.retry')}
           </button>
         }
@@ -290,13 +313,16 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
     )
   }
   if (announced && announced.latestVersion !== status?.current_version && (state === 'idle' || state === 'up_to_date')) {
+    if (dismissedRelease === announced.latestVersion) return null
     return (
       <Banner
         eyebrow={t('settings.privacyServer.installationTitle')}
         title={t('common.updateBanner.available', { version: announced.latestVersion })}
         hint={requestFailed ? t('common.errors.generic') : t('settings.privacyServer.versionLabel', { version: announced.currentVersion })}
+        dismissLabel={t('common.updateBanner.dismiss')}
+        onDismiss={() => dismissRelease(announced.latestVersion)}
         action={
-          <button className="button button--primary" type="button" onClick={() => void start()}>
+          <button className="button button--primary" type="button" onClick={() => void handleStartDownload()}>
             {t('common.updateBanner.downloadNow')}
           </button>
         }
@@ -306,7 +332,7 @@ export function UpdateBanner({ client: providedClient }: { client?: ApiClient } 
   return null
 }
 
-function Banner({ eyebrow, title, hint, notes, progress, progressLabel, action }: {
+function Banner({ eyebrow, title, hint, notes, progress, progressLabel, action, onDismiss, dismissLabel }: {
   eyebrow: string
   title: string
   hint: string
@@ -314,6 +340,8 @@ function Banner({ eyebrow, title, hint, notes, progress, progressLabel, action }
   progress?: number | null
   progressLabel?: string
   action?: ReactNode
+  onDismiss?: () => void
+  dismissLabel?: string
 }) {
   return (
     <aside className="update-banner" role="status" aria-label={eyebrow} data-testid="update-banner">
@@ -331,7 +359,23 @@ function Banner({ eyebrow, title, hint, notes, progress, progressLabel, action }
         <span className="update-banner__hint">{hint}</span>
         {notes && <span className="update-banner__notes">{notes}</span>}
       </div>
-      {action}
+      {(action || onDismiss) && (
+        <div className="update-banner__controls">
+          {action}
+          {onDismiss && (
+            <button
+              type="button"
+              className="update-banner__close"
+              data-testid="update-banner-close"
+              aria-label={dismissLabel ?? 'Fechar'}
+              title={dismissLabel ?? 'Fechar'}
+              onClick={onDismiss}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
     </aside>
   )
 }
