@@ -409,7 +409,13 @@ class AgentInput(ToolInput):
     output_schema: dict[str, Any] | None = Field(None, description=OUTPUT_SCHEMA_DESCRIPTION)
     budget: dict[str, float] | None = Field(None, description=BUDGET_DESCRIPTION)
     run_in_background: bool | None = Field(None, description="Return immediately and notify on completion.")
-    resume: str | None = Field(None, description="Id of a previous subagent to continue.")
+    resume: str | None = Field(
+        None,
+        description=(
+            "agent_id of a subagent that already ran in this conversation, to continue it with everything it already read "
+            "and found. Prefer this over a new subagent for a follow-up in the same area."
+        ),
+    )
     name: str | None = Field(None, description="Name a teammate of an agent team, so the team can message it with SendMessage.")
     team_name: str | None = Field(None, description="The team the named teammate belongs to.")
     character_name: str | None = Field(None, description=CHARACTER_NAME_DESCRIPTION)
@@ -507,7 +513,7 @@ SPECS: tuple[ToolSpec, ...] = (
                 },
                 "additionalProperties": False,
             },
-            "agent_id": {**_TEXT, "description": "Optional agent_id from a previous run_subagent call to resume that subagent with its full prior context preserved."},
+            "agent_id": {**_TEXT, "description": "Optional agent_id from a previous run_subagent call to resume that subagent with its full prior context preserved. Prefer this over a new subagent for a follow-up in the same area."},
             "run_in_background": {"type": "boolean", "description": "When true, launch the subagent asynchronously in the background and return its agent_id immediately. Use check_subagent (or check_subagent(agent_ids=[...]) for several) to inspect or await its output."},
             "teammate_name": {**_TEXT, "description": "Optional name of a teammate (agent teams); a teammate always runs in the background and can be messaged with send_message."},
             "team_name": {**_TEXT, "description": "Optional team of the named teammate."},
@@ -519,7 +525,8 @@ SPECS: tuple[ToolSpec, ...] = (
         public_description=(
             "Delegate a self-contained task to a subagent. Types: 'Explore' (read-only search), 'Plan' "
             "(read-only design), 'general-purpose' (full toolset), 'fork' (inherits conversation). "
-            "Supports 'provider'/'model', 'access_mode' ('full'|'read_only'|'prompt_only') and 'attachments' (up to 12 files)."
+            "Supports 'provider'/'model', 'access_mode' ('full'|'read_only'|'prompt_only') and 'attachments' (up to 12 files). "
+            "Pass 'resume' with a previous agent_id to continue that subagent with its context instead of starting from zero."
         ),
         policy_tags=("mutates",),
         concurrency_safe=True,

@@ -40,6 +40,32 @@ def test_window_is_catalog_window_for_cli_bridge(
     assert worker._context_window_for(turn) == 1_000_000
 
 
+def test_text_protocol_turn_is_capped_even_when_text_cache_is_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI outside the validated range drops to the text protocol; its 1M window must not be used whole."""
+    worker = ChatWorker.__new__(ChatWorker)
+    monkeypatch.setattr(
+        worker,
+        "_catalog_row_for",
+        lambda _turn: {
+            "base_url": DEFAULT_CLAUDE_CLI_BRIDGE_URL,
+            "context_window": 1_000_000,
+        },
+    )
+    monkeypatch.setattr(provider_mod, "TEXT_CACHE_OK", True)
+    monkeypatch.setattr("agentos.providers.claude_cli.command.claude_cli_version", lambda *a, **k: (2, 1, 280))
+    monkeypatch.delenv("ORIN_CLAUDE_CLI_TEXT_CONTEXT_BUDGET", raising=False)
+    turn = {"user_id": "u1", "provider": "anthropic", "model_id": "claude-opus-5-5", "conversation_mode": "code"}
+    assert worker._context_window_for(turn) == 200_000
+    monkeypatch.setenv("ORIN_CLAUDE_CLI_TEXT_CONTEXT_BUDGET", "300000")
+    assert worker._context_window_for(turn) == 300_000
+    monkeypatch.delenv("ORIN_CLAUDE_CLI_TEXT_CONTEXT_BUDGET", raising=False)
+    monkeypatch.setattr("agentos.providers.claude_cli.command.claude_cli_version", lambda *a, **k: (2, 1, 309))
+    assert worker._context_window_for(turn) == 1_000_000  # native loop: the full window
+    assert provider_mod.text_protocol_context_cap({}) == 200_000
+
+
 def test_text_budget_applies_only_when_cache_not_ok(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

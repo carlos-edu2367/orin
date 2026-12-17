@@ -320,6 +320,78 @@ def test_claude_cli_version_does_not_cache_transient_timeout(
         return _Completed()
 
     monkeypatch.setattr("subprocess.run", flaky_run)
-    assert claude_cli_version("C:/fake/claude_flaky.exe") is None
+    # A cold-start timeout is retried in the same call (with a longer timeout) instead of reading as "no version",
+    # which would silently drop the turn to the text protocol.
     assert claude_cli_version("C:/fake/claude_flaky.exe") == (2, 1, 309)
     assert attempts == 2
+    assert claude_cli_version("C:/fake/claude_flaky.exe") == (2, 1, 309)
+    assert attempts == 2
+
+
+def test_claude_cli_version_falls_back_to_the_last_known_version_when_every_probe_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess as sp
+
+    clear_version_cache()
+    binary = tmp_path / "claude.exe"
+    binary.write_bytes(b"v1")
+    mode = {"ok": True}
+    timeouts: list[float] = []
+
+    class _Completed:
+        returncode = 0
+        stdout = "2.1.320 (Claude Code)\n"
+        stderr = ""
+
+    def run(cmd: list[str], **kwargs: Any) -> _Completed:
+        timeouts.append(kwargs.get("timeout"))
+        if not mode["ok"]:
+            raise sp.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout"))
+        return _Completed()
+
+    monkeypatch.setattr("subprocess.run", run)
+    assert claude_cli_version(str(binary)) == (2, 1, 320)
+    binary.write_bytes(b"v2-bigger")  # identity changes: the cache misses and the probe runs again
+    mode["ok"] = False
+    timeouts.clear()
+    assert claude_cli_version(str(binary)) == (2, 1, 320)
+    assert timeouts == [5.0, 15.0]
+    clear_version_cache()
+    assert claude_cli_version(str(binary)) is None
+
+
+def test_update_claude_cli_runs_update_without_shell_and_reports_versions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from agentos.providers.claude_cli import command as cmd_mod
+
+    clear_version_cache()
+    binary = tmp_path / "claude.exe"
+    binary.write_bytes(b"old")
+    calls: list[list[str]] = []
+    state = {"version": "2.1.280"}
+
+    class _Completed:
+        def __init__(self, stdout: str, returncode: int = 0) -> None:
+            self.stdout = stdout
+            self.stderr = ""
+            self.returncode = returncode
+
+    def run(cmd: list[str], **kwargs: Any) -> _Completed:
+        calls.append(list(cmd))
+        assert "shell" not in kwargs
+        if cmd[-1] == "update":
+            state["version"] = "2.1.320"
+            binary.write_bytes(b"new-binary")
+            return _Completed("Successfully updated from 2.1.280 to 2.1.320")
+        return _Completed(f"{state['version']} (Claude Code)\n")
+
+    monkeypatch.setattr("subprocess.run", run)
+    result = cmd_mod.update_claude_cli(binary=str(binary))
+    assert [str(binary), "update"] in calls
+    assert result["previous_version"] == "2.1.280"
+    assert result["version"] == "2.1.320"
+    assert result["updated"] is True and result["supported"] is True
+    assert "Successfully updated" in str(result["output_tail"])
+    assert cmd_mod.validated_range_label() == ">=2.1.309, <2.2"

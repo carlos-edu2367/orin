@@ -1505,14 +1505,26 @@ class ChatWorker:
                 cli_catalog_window=cli_catalog_window,
                 fixed_catalog_window=fixed_catalog_window,
             )
-            budget = _cli_provider_mod.text_context_budget()
-            if budget is not None:
+            # A turn on the text protocol (CLI older than the validated range, or a mode without native tools)
+            # always gets a ceiling: its cache barely holds, so the full window would be paid fresh every step.
+            # A turn without a mode cannot tell which protocol it will run on; it keeps the old rule (cap only
+            # when configured or when the text cache is not trusted).
+            knows_protocol = bool(
+                str(turn.get("conversation_mode") or "").strip()
+                or _cli_provider_mod.is_code_mode_value(turn.get("code_mode"))
+            )
+            budget = (
+                _cli_provider_mod.text_protocol_context_cap()
+                if knows_protocol
+                else _cli_provider_mod.text_context_budget()
+            )
+            if budget is not None and ew.tokens > budget:
                 is_native = _cli_provider_mod.native_tools_enabled(
                     conversation_mode=str(turn.get("conversation_mode") or ""),
                     code_mode=_cli_provider_mod.is_code_mode_value(turn.get("code_mode")),
                     version=_claude_cli_version(),
                 )
-                if not is_native and ew.tokens > budget:
+                if not is_native:
                     ew = _dc_replace(ew, tokens=budget)
             return ew
 

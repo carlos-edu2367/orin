@@ -295,4 +295,6 @@ def test_claude_cli_status_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
         "supported": True,
         "authenticated": True,
         "login_command": "claude auth login",
+        "update_command": "claude update",
+        "validated_range": ">=2.1.309, <2.2",
     }

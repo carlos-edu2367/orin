@@ -22,6 +22,12 @@ from agentos.agentic.cli_media_client import (
     _prepare_antigravity_stream_json_prompt,
 )
 from agentos.agentic.media_client import MediaGenerationError
+from agentos.providers.antigravity_cli.catalog import (
+    ANTIGRAVITY_MEDIA_MODEL_PREFERENCE,
+    antigravity_media_model_candidates,
+    clear_antigravity_models_cache,
+    is_model_unavailable_message,
+)
 from agentos.providers.antigravity_cli.command import (
     _write_owner_only_file,
     build_isolated_antigravity_env,
@@ -45,7 +51,7 @@ from agentos.providers.claude_cli.provider import kill_process_tree
 
 _LOGGER = logging.getLogger("agentos.agentic.media_transcriber")
 
-DEFAULT_TRANSCRIPTION_MODEL: str = "gemini-3.8-flash-medium"
+DEFAULT_TRANSCRIPTION_MODEL: str = ANTIGRAVITY_MEDIA_MODEL_PREFERENCE[0]
 DEFAULT_TRANSCRIPTION_TIMEOUT_SECONDS: float = 240.0
 MAX_TRANSCRIPT_CHARS: int = 60_000
 
@@ -121,6 +127,10 @@ class AgyMediaTranscriber(CliImageGenerationClient):
         )
 
     def _model(self) -> str:
+        """The explicitly configured Gemini model, or the default (the first entry of the preference list)."""
+        return self._configured_model() or DEFAULT_TRANSCRIPTION_MODEL
+
+    def _configured_model(self) -> str | None:
         raw = self._cli_model or str(
             self._source_env().get("ORIN_ANTIGRAVITY_TRANSCRIBE_MODEL") or ""
         ).strip()
@@ -131,7 +141,15 @@ class AgyMediaTranscriber(CliImageGenerationClient):
                 cleaned = None
             if cleaned and cleaned.lower().startswith("gemini-"):
                 return cleaned
-        return DEFAULT_TRANSCRIPTION_MODEL
+        return None
+
+    def _candidates(self, binary: str) -> list[str]:
+        return antigravity_media_model_candidates(
+            binary,
+            preferred=self._configured_model(),
+            env=self._env,
+            discover=self._popen_factory is None,
+        ) or [DEFAULT_TRANSCRIPTION_MODEL]
 
     def available(self) -> bool:
         return bool(self._binary or resolve_antigravity_binary(self._env))
@@ -154,8 +172,25 @@ class AgyMediaTranscriber(CliImageGenerationClient):
         if not binary:
             raise MediaTranscriptionError("O Google Antigravity CLI (agy) não está instalado.")
         resolved_kind = kind if kind in {"audio", "video"} else media_kind(source)
-        model = self._model()
+        candidates = self._candidates(str(binary))
+        last_error: MediaTranscriptionError | None = None
+        for model in candidates:
+            try:
+                return self._transcribe_with(source, str(binary), model, resolved_kind, question)
+            except MediaTranscriptionError as exc:
+                if not is_model_unavailable_message(str(exc)):
+                    raise
+                _LOGGER.warning("agy does not offer %s for transcription; trying the next model", model)
+                clear_antigravity_models_cache()
+                last_error = exc
+        raise MediaTranscriptionError(
+            f"Nenhum modelo Gemini de transcrição está disponível no agy instalado "
+            f"(tentados: {', '.join(candidates)}). Atualize o agy ou defina ORIN_ANTIGRAVITY_TRANSCRIBE_MODEL."
+        ) from last_error
 
+    def _transcribe_with(
+        self, source: Path, binary: str, model: str, resolved_kind: str, question: str
+    ) -> str:
         workdir = Path(tempfile.mkdtemp(prefix="orin-agy-asr-"))
         try:
             media_dir = workdir / "media"

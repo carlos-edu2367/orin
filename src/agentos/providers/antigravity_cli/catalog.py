@@ -262,6 +262,95 @@ def discover_antigravity_models(
     return tuple(discovered)
 
 
+# Short media jobs (audio/video transcription, image generation) run on a light Gemini model. agy changes its
+# catalog between releases (1.5.32 dropped every gemini-3.8-flash-* and argon), so a single hard-coded id breaks
+# them: the job picks the first of these the installed agy still offers, and retries the next on "invalid model".
+ANTIGRAVITY_MEDIA_MODEL_PREFERENCE: tuple[str, ...] = (
+    "gemini-4-hydrogen-medium",
+    "gemini-3.8-flash-medium",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+)
+_MEDIA_CANDIDATE_LIMIT = 4
+
+
+def live_antigravity_models(
+    binary: str | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 20.0,
+) -> tuple[CliModelInfo, ...] | None:
+    """Models the installed `agy` offers right now (cached), or None when `agy models` could not be read."""
+    if not binary:
+        return None
+    cached = get_cached_antigravity_models(binary)
+    if cached is not None:
+        return cached
+    found = discover_antigravity_models(binary, run_models_cmd=True, timeout=timeout, env=env)
+    if found is FALLBACK_ANTIGRAVITY_MODELS:
+        return None
+    return set_cached_antigravity_models(binary, found)
+
+
+def antigravity_media_model_candidates(
+    binary: str | None,
+    *,
+    preferred: str | None = None,
+    env: Mapping[str, str] | None = None,
+    discover: bool = True,
+) -> list[str]:
+    """Ordered Gemini models to try for a media job: the explicit choice, then the preference list.
+
+    When `agy models` answers, only models it offers are kept (plus any other Gemini it lists, as a last
+    resort); otherwise the whole preference list is returned and the caller falls through on "invalid model".
+    """
+    ordered: list[str] = []
+
+    def _add(slug: str | None) -> None:
+        cleaned = str(slug or "").strip()
+        if cleaned and cleaned.lower().startswith("gemini-") and cleaned not in ordered:
+            ordered.append(cleaned)
+
+    _add(preferred)
+    live = live_antigravity_models(binary, env=env) if discover else None
+    if live is None:
+        for slug in ANTIGRAVITY_MEDIA_MODEL_PREFERENCE:
+            _add(slug)
+        return ordered[: _MEDIA_CANDIDATE_LIMIT + (1 if preferred else 0)]
+    offered = {m.id for m in live}
+    if ordered and ordered[0] not in offered:
+        ordered.clear()
+    for slug in ANTIGRAVITY_MEDIA_MODEL_PREFERENCE:
+        if slug in offered:
+            _add(slug)
+    for info in live:
+        if "orchestrator" not in info.id:
+            _add(info.id)
+    if not ordered:
+        for slug in ANTIGRAVITY_MEDIA_MODEL_PREFERENCE:
+            _add(slug)
+    return ordered[:_MEDIA_CANDIDATE_LIMIT]
+
+
+def is_model_unavailable_message(text: str | None) -> bool:
+    """True when an agy error says the requested model does not exist in this install."""
+    lower = str(text or "").lower()
+    return any(
+        term in lower
+        for term in (
+            "invalid model selection",
+            "not recognized as a known model",
+            "model not found",
+            "not among the models available",
+            "unknown model",
+        )
+    )
+
+
 def context_window_for(
     model_id: str | None,
     models: Sequence[CliModelInfo] | None = None,
@@ -286,15 +375,19 @@ def context_window_for(
 
 __all__ = [
     "ANTIGRAVITY_IMAGE_MODEL",
+    "ANTIGRAVITY_MEDIA_MODEL_PREFERENCE",
     "ANTIGRAVITY_IMAGE_MODEL_ID",
     "ANTIGRAVITY_MODELS_CACHE_TTL_SECONDS",
     "DEFAULT_ANTIGRAVITY_CONTEXT_WINDOW",
     "FALLBACK_ANTIGRAVITY_MODELS",
     "_infer_supported_efforts",
     "antigravity_input_modalities",
+    "antigravity_media_model_candidates",
     "clear_antigravity_models_cache",
     "context_window_for",
     "discover_antigravity_models",
     "get_cached_antigravity_models",
+    "is_model_unavailable_message",
+    "live_antigravity_models",
     "set_cached_antigravity_models",
 ]

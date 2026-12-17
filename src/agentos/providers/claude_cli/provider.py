@@ -17,9 +17,14 @@ import weakref
 from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
-from agentos.agentic.provider_stream import NormalizedStreamItem, StreamKind
+from agentos.agentic.provider_stream import (
+    MALFORMED_TEXT_TOOL_CALL,
+    NormalizedStreamItem,
+    StreamKind,
+)
 from agentos.providers.claude_cli.command import (
     IDLE_TIMEOUT_SECONDS,
+    VALIDATED_CLI_RANGE,
     build_claude_command,
     build_isolated_claude_env,
     claude_cli_version,
@@ -84,6 +89,7 @@ _CIRCUIT_BREAKER_SECONDS: float = 600.0
 _CIRCUIT_LOCK = threading.Lock()
 _CIRCUIT_BREAKER_UNTIL: dict[str, float] = {}
 _WARNED_INVALID_NATIVE_FLAGS: set[str] = set()
+_WARNED_OUTDATED_VERSIONS: set[tuple[int, int, int]] = set()
 
 
 def clear_circuit_breaker() -> None:
@@ -247,6 +253,16 @@ def text_context_budget(env: Mapping[str, str] | None = None) -> int | None:
     return None
 
 
+def text_protocol_context_cap(env: Mapping[str, str] | None = None) -> int:
+    """Context ceiling of a turn that runs on the text protocol (the native tool loop is off).
+
+    The text protocol resends the whole transcript in one user message every step and its prefix cache only
+    half-holds (measured: ~45% hit against ~97% native), so a 1M window there means 680k fresh tokens per call.
+    The ceiling forces compaction early; `ORIN_CLAUDE_CLI_TEXT_CONTEXT_BUDGET` still overrides it.
+    """
+    return text_context_budget(env) or _FALLBACK_TEXT_BUDGET
+
+
 def is_code_mode_value(value: object) -> bool:
     """Return True only when `value` is boolean `True` or string `'code'` (never `'off'` or `'chat'`)."""
     if value is True:
@@ -283,6 +299,17 @@ def native_tools_enabled(
     if not NATIVE_LOOP_VALIDATED:
         return False
     if not is_version_validated(version):
+        if version is not None:
+            with _CIRCUIT_LOCK:
+                warn_outdated = version not in _WARNED_OUTDATED_VERSIONS
+                _WARNED_OUTDATED_VERSIONS.add(version)
+            if warn_outdated:
+                _LOGGER.warning(
+                    "Claude CLI %s is outside the validated range %s: turns run on the text protocol "
+                    "(no native tools, weak prompt cache). Run 'claude update'.",
+                    ".".join(str(part) for part in version),
+                    ", ".join(VALIDATED_CLI_RANGE),
+                )
         return False
 
     if is_code_mode_value(code_mode):
@@ -1232,12 +1259,25 @@ class ClaudeCliProvider:
                 finish_reason = FinishReason.LENGTH
             else:
                 finish_reason = FinishReason.STOP
+            malformed = (
+                tool_parser.malformed_calls
+                if not emitted_any_tool_call and finish_reason is FinishReason.STOP
+                else []
+            )
+            if malformed:
+                _LOGGER.warning(
+                    "claude_cli text protocol dropped %d malformed tool call block(s): %s",
+                    len(malformed),
+                    "; ".join(malformed[:3]),
+                )
             yield NormalizedStreamItem(
                 StreamKind.FINISH,
                 sequence,
                 finish_reason=finish_reason,
                 usage=final_usage,
                 cost=zero_cost,
+                error_code=MALFORMED_TEXT_TOOL_CALL if malformed else None,
+                text="; ".join(dict.fromkeys(malformed[:3])) if malformed else None,
             )
         finally:
             if fallback_wiring is not None:

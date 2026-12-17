@@ -24,7 +24,12 @@ from agentos.providers.models import ProviderError, ProviderErrorCategory, Retry
 from .action_loop import ActionLoop, MalformedToolCall
 from .events import AgentActivityEventType
 from .provider_errors import describe_provider_failure, is_tools_unsupported_error
-from .provider_stream import ANTHROPIC_REQUIRED_MAX_TOKENS, NormalizedStreamItem, StreamKind
+from .provider_stream import (
+    ANTHROPIC_REQUIRED_MAX_TOKENS,
+    MALFORMED_TEXT_TOOL_CALL,
+    NormalizedStreamItem,
+    StreamKind,
+)
 from .speak_stream import SpeakParseResult, SpeakStreamParser
 from .text_sanitize import new_assistant_text_stream
 from .contract import ContractError, TaskContract, parse as parse_contract, synthesize as synthesize_contract
@@ -107,6 +112,14 @@ LAST_STEP_NOTICE = (
 PROMISE_NUDGE_REMINDER = (
     "Your previous reply promised a next action instead of executing it. "
     "Either invoke the needed tool right now or provide the concrete final answer directly."
+)
+MALFORMED_TOOL_CALL_RETRIES = 2
+MALFORMED_TOOL_CALL_REMINDER = (
+    "Your previous reply tried to call a tool, but the call block could not be read, so no tool ran: {reason}. "
+    "Emit the call again, outside any code fence, in the exact format "
+    '<orin_tool_call>{{"name": "<tool_name>", "arguments": {{...}}}}</orin_tool_call>, '
+    "using only a tool that is available now and a valid JSON object for arguments. "
+    "If no tool is needed, answer the user directly."
 )
 NATIVE_COMPLETION_CHECKLIST_REMINDER = (
     "Before concluding this native turn, verify your completion checklist: "
@@ -1217,6 +1230,7 @@ class AgenticTurnRuntime:
         reactive_compacted = False
         empty_response_retries = 0
         promise_nudge_retries = 0
+        malformed_call_retries = 0
         total_tokens = 0
         total_cost = Decimal("0")
         model_turns = 0
@@ -1433,6 +1447,7 @@ class AgenticTurnRuntime:
             call_cached_input_tokens = 0
             call_cache_in_input = True  # the Anthropic API reports the cache reads outside ``input_tokens``
             finish = None
+            malformed_call_reason: str | None = None
             retryable_error = False
             rate_limited = False
             context_overflow_error = False
@@ -1635,6 +1650,8 @@ class AgenticTurnRuntime:
                     elif event.kind is StreamKind.FINISH:
                         flush_thinking_buffer()
                         finish = event.finish_reason
+                        if event.error_code == MALFORMED_TEXT_TOOL_CALL:
+                            malformed_call_reason = str(event.text or "").strip() or "invalid call block"
                     elif event.kind is StreamKind.RATE_LIMIT:
                         rate_limited = True
                     elif event.kind is StreamKind.ERROR and event.error:
@@ -2001,6 +2018,27 @@ class AgenticTurnRuntime:
                 continue
             has_text = bool("".join(text_parts).strip())
             is_subagent = hasattr(self.store, "text") and hasattr(self.store, "agent_id")
+            if (
+                malformed_call_reason
+                and not final_iteration
+                and malformed_call_retries < MALFORMED_TOOL_CALL_RETRIES
+            ):
+                # A text-protocol call block that could not be read used to vanish, ending the turn empty.
+                # Tell the model what was wrong so it can issue the call again.
+                malformed_call_retries += 1
+                self._effect_finished(
+                    turn, provider_effect_id, state="APPLIED",
+                    private_result={"outcome": "malformed_tool_call"},
+                )
+                if has_text:
+                    messages.append({"role": "assistant", "content": "".join(text_parts)})
+                messages.append({
+                    "role": "user",
+                    "content": system_reminder(MALFORMED_TOOL_CALL_REMINDER.format(reason=malformed_call_reason[:400])),
+                    "_reminder": True,
+                })
+                self._life(turn, "running")
+                continue
             if not has_text and (not is_subagent or bool(thinking_parts) or (action_count > 0 and empty_response_retries < 2)):
                 empty_response_retries += 1
                 self._effect_finished(turn, provider_effect_id, state="APPLIED", private_result={"outcome": "empty"})

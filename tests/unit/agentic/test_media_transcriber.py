@@ -163,3 +163,56 @@ def test_the_media_reader_wiring_refuses_a_model_that_does_not_hear(tmp_path: Pa
         tmp_path / "run2", media_dir=media, model="gemini-3.8-flash-medium", instructions="Transcribe."
     )
     assert (tmp_path / "run2" / ".agents" / MEDIA_GATE_CONFIG_FILENAME) in wiring.files
+
+
+def test_a_model_the_installed_agy_no_longer_offers_falls_through_to_the_next(tmp_path: Path) -> None:
+    """agy 1.5.32 dropped gemini-3.8-flash-*: an "invalid model" answer moves on to the next candidate."""
+    report = tmp_path / "report.json"
+    script = tmp_path / "fake_agy_models.py"
+    script.write_text(
+        textwrap.dedent(
+            f'''
+            import json, sys
+            from pathlib import Path
+            argv = sys.argv[1:]
+            if argv[:1] == ["models"]:
+                sys.exit(1)
+            model = argv[argv.index("--model") + 1]
+            log = Path({str(report)!r})
+            seen = json.loads(log.read_text(encoding="utf-8")) if log.is_file() else []
+            log.write_text(json.dumps(seen + [model]), encoding="utf-8")
+            sys.stdin.read()
+            def emit(p):
+                print(json.dumps(p), flush=True)
+            emit({{"event": "init", "conversation_id": "c", "init": {{"model": model}}}})
+            if model != "gemini-4-hydrogen-low":
+                emit({{"event": "result", "result": {{"conversation_id": "c", "status": "ERROR",
+                      "error": f'invalid model selection: model {{model}} is not recognized as a known model'}}}})
+                sys.exit(1)
+            emit({{"event": "result", "result": {{"conversation_id": "c", "status": "SUCCESS", "response": "oi",
+                  "duration_seconds": 0.1, "num_turns": 1, "usage": {{"input_tokens": 1, "output_tokens": 1}}}}}})
+            '''
+        ),
+        encoding="utf-8",
+    )
+    source = _audio(tmp_path)
+    text = AgyMediaTranscriber(binary=str(script), timeout_seconds=60).transcribe(source)
+    assert text == "oi"
+    tried = json.loads(report.read_text(encoding="utf-8"))
+    assert tried[-1] == "gemini-4-hydrogen-low"
+    assert tried[0] == DEFAULT_TRANSCRIPTION_MODEL and len(tried) >= 2
+
+
+def test_media_candidates_follow_what_agy_models_lists(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentos.providers.antigravity_cli import catalog
+
+    offered = tuple(
+        m for m in catalog.FALLBACK_ANTIGRAVITY_MODELS if not m.id.startswith(("gemini-3.8-flash", "gemini-4-argon"))
+    )
+    monkeypatch.setattr(catalog, "live_antigravity_models", lambda binary, env=None: offered)
+    picked = catalog.antigravity_media_model_candidates("agy", preferred="gemini-3.8-flash-medium")
+    assert "gemini-3.8-flash-medium" not in picked
+    assert picked[0] == "gemini-4-hydrogen-medium"
+    monkeypatch.setattr(catalog, "live_antigravity_models", lambda binary, env=None: None)
+    assert catalog.antigravity_media_model_candidates("agy")[0] == "gemini-4-hydrogen-medium"
+    assert catalog.is_model_unavailable_message("Invalid model selection (--model x)")

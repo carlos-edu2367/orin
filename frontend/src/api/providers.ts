@@ -419,6 +419,8 @@ export type ClaudeCliStatus = {
   supported: boolean
   authenticated: boolean
   login_command: string
+  update_command: string
+  validated_range: string | null
 }
 
 function parseClaudeCliStatus(value: unknown): ClaudeCliStatus {
@@ -435,6 +437,11 @@ function parseClaudeCliStatus(value: unknown): ClaudeCliStatus {
       typeof data.login_command === 'string' && data.login_command.length > 0
         ? data.login_command
         : 'claude login',
+    update_command:
+      typeof data.update_command === 'string' && data.update_command.length > 0
+        ? data.update_command
+        : 'claude update',
+    validated_range: nullableString(data.validated_range),
   }
 }
 
@@ -443,6 +450,41 @@ export function getClaudeCliStatus(client: ApiClient, signal?: AbortSignal): Pro
     path: '/v1/providers/claude-cli/status',
     signal,
     parse: parseClaudeCliStatus,
+  })
+}
+
+export type ClaudeCliUpdateResult = {
+  exitCode: number | null
+  previousVersion: string | null
+  version: string | null
+  updated: boolean
+  supported: boolean
+  outputTail: string
+  status: ClaudeCliStatus
+}
+
+function parseClaudeCliUpdateResult(value: unknown): ClaudeCliUpdateResult {
+  const data = record(value)
+  if (typeof data.supported !== 'boolean') throw invalidResponseError()
+  return {
+    exitCode: typeof data.exit_code === 'number' ? data.exit_code : null,
+    previousVersion: nullableString(data.previous_version),
+    version: nullableString(data.version),
+    updated: data.updated === true,
+    supported: data.supported,
+    outputTail: typeof data.output_tail === 'string' ? data.output_tail : '',
+    status: parseClaudeCliStatus(data.status),
+  }
+}
+
+/** Runs `claude update` on this machine; an outdated CLI makes Orin fall back to the text protocol. */
+export function updateClaudeCli(client: ApiClient, intent = client.createMutationIntent()): Promise<ClaudeCliUpdateResult> {
+  return client.request({
+    path: '/v1/providers/claude-cli/update',
+    method: 'POST',
+    intent,
+    timeoutMs: 330_000,
+    parse: parseClaudeCliUpdateResult,
   })
 }
 

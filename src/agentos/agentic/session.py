@@ -3315,6 +3315,47 @@ class TurnSession:
         if text:
             (reminders if reminders is not None else self._reminders).add("agents", text, key="defined-agents")
 
+    def _subagent_reuse_hint(
+        self, *, agent_id: str, clean: str, kind: str | None, description: str, resumed: bool
+    ) -> str:
+        """How to continue this subagent, and, on a fresh start, which finished ones of the same kind it could reuse.
+
+        Without the id in the text the model never saw it (it lived only in the payload), so every follow-up
+        started a new subagent from zero and redid the whole codebase search.
+        """
+        kind_key = str(kind or clean or "").strip().lower()
+        with self._subagent_lock:
+            current = self._subagent_records.get(agent_id)
+            if current is not None:
+                current["reuse_kind"] = kind_key
+                if str(description or "").strip():
+                    current["last_description"] = str(description).strip()[:120]
+            others = [
+                (aid, dict(rec))
+                for aid, rec in self._subagent_records.items()
+                if aid != agent_id
+                and aid in self._subagent_histories
+                and str(rec.get("reuse_kind") or "") == kind_key
+            ]
+        hint = (
+            f'\n\n[agent_id="{agent_id}". To follow up on this work (fix, extend or check something it found), '
+            f'call the Agent tool (run_subagent) again with resume="{agent_id}" instead of starting a new subagent: '
+            "it keeps everything it already read and found.]"
+        )
+        if resumed or not others:
+            return hint
+        listed = "; ".join(
+            f'{rec.get("name") or aid} (resume="{aid}"'
+            + (f', last task: {rec.get("last_description")}' if rec.get("last_description") else "")
+            + ")"
+            for aid, rec in others[-3:]
+        )
+        return (
+            f"{hint}\n[This started a new subagent with no context, but this conversation already has subagents of "
+            f"the same kind that finished and keep their context: {listed}. When the next task is in the same area, "
+            "resume one of them instead.]"
+        )
+
     def _find_subagent_record_by_id(self, agent_id: str) -> dict[str, object] | None:
         with self._subagent_lock:
             cached = self._subagent_records.get(agent_id)
@@ -5520,6 +5561,13 @@ class TurnSession:
                 )
             else:
                 content = f"{clean} reported:\n\n{answer}"
+            content += self._subagent_reuse_hint(
+                agent_id=agent_id,
+                clean=clean,
+                kind=builtin_key if builtin_spec is not None else clean,
+                description=description,
+                resumed=bool(resumed_agent_id),
+            )
             if active_wt is not None:
                 wt_finalized = True
                 wt_parent_tools = (

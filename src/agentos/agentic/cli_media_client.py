@@ -20,6 +20,10 @@ from agentos.agentic.media_client import (
     MediaGenerationError,
     normalize_reference_image,
 )
+from agentos.providers.antigravity_cli.catalog import (
+    ANTIGRAVITY_MEDIA_MODEL_PREFERENCE,
+    antigravity_media_model_candidates,
+)
 from agentos.providers.antigravity_cli.command import (
     _is_symlink_or_junction,
     _write_owner_only_file,
@@ -52,7 +56,7 @@ VIRTUAL_CLI_IMAGE_MODEL_IDS: frozenset[str] = frozenset(
 )
 
 DEFAULT_CODEX_IMAGE_CLI_MODEL: str = "gpt-6-luna"
-DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL: str = "gemini-3.8-flash-medium"
+DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL: str = ANTIGRAVITY_MEDIA_MODEL_PREFERENCE[0]
 DEFAULT_CLI_IMAGE_TIMEOUT_SECONDS: float = 240.0
 
 _SAFE_SESSION_DIR_RE = re.compile(r"\A[A-Za-z0-9._\-]{1,128}\Z")
@@ -430,7 +434,13 @@ class CliImageGenerationClient:
                 ) from exc
             if cleaned and cleaned not in VIRTUAL_CLI_IMAGE_MODEL_IDS:
                 return cleaned
-        return DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL
+        # The first light Gemini the installed agy still offers (its catalog changes between releases).
+        candidates = antigravity_media_model_candidates(
+            self._binary or resolve_antigravity_binary(self._env),
+            env=self._env,
+            discover=self._popen_factory is None,
+        )
+        return candidates[0] if candidates else DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL
 
     def _resolve_antigravity_brain_root(self) -> Path:
         if self._antigravity_brain_dir is not None:

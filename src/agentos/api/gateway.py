@@ -3537,6 +3537,24 @@ def create_app(services: ApiServices) -> FastAPI:
 
         return await run_in_threadpool(_sync)
 
+    @app.post("/v1/providers/claude-cli/update")
+    async def update_claude_cli(request: Request) -> JSONResponse:
+        """Run `claude update`: a CLI below the validated range drops every turn to the text protocol."""
+        def _sync() -> JSONResponse:
+            principal = principal_for(request, mutable=True)
+            services.security.check_rate_limit(principal, action="provider.install", origin=request.headers.get("origin"))
+            services.security.authorize(principal, action="provider.install", resource_id="anthropic", purpose="provider.install")
+            from agentos.providers.claude_cli import command as claude_command
+
+            try:
+                result = claude_command.update_claude_cli()
+            except Exception as exc:  # the message is ours (not found, timeout, spawn failure)
+                return JSONResponse({"error": {"code": "CLAUDE_CLI_UPDATE_FAILED", "message": str(exc)[:400], "retryable": False}}, status_code=502)
+            _reset_cli_status_cache()
+            return JSONResponse({**result, "status": _inspect_claude_cli_status()})
+
+        return await run_in_threadpool(_sync)
+
     @app.post("/v1/providers/nvidia/test")
     async def test_nvidia_connection(payload: ProviderSetupRequest, request: Request) -> JSONResponse:
         def _sync() -> JSONResponse:
@@ -4764,6 +4782,8 @@ def _inspect_claude_cli_status() -> dict[str, object]:
         "supported": supported,
         "authenticated": authenticated,
         "login_command": "claude auth login",
+        "update_command": "claude update",
+        "validated_range": claude_command.validated_range_label(),
     }
 
 

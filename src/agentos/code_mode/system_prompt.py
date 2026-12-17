@@ -150,6 +150,12 @@ def render_code_system_prompt(options: CodePromptOptions) -> str:
                 f"Several {t('run_subagent')} calls in the same response run in parallel. "
                 "A subagent does not see this conversation unless it is a fork, so give it everything it needs."
             )
+        using.append(
+            f"- Reuse subagents: every {t('run_subagent')} result ends with its agent_id. For a follow-up in the same area "
+            f"(fix what it found, extend its search, review its change), call {t('run_subagent')} with resume=\"<agent_id>\" "
+            "instead of starting a new one: it keeps every file it read and every finding, while a new subagent starts "
+            "from zero and repeats the whole search. Start a new one only for an unrelated area or a different specialist."
+        )
     if has("ask_user"):
         using.append(f"- Use {t('ask_user')} only when a decision or a missing detail truly blocks progress, then stop and wait for the answer.")
     if has("use_skill"):

@@ -101,6 +101,7 @@ import { TurnTimeline } from './TurnTimeline'
 import { WorkspaceFilePreview, type WorkspaceFileReference } from './WorkspaceFileCard'
 import { activityReducer, createActivityState } from './activityReducer'
 import { GoalBanner } from '../pipelines/GoalBanner'
+import { ClaudeCliOutdatedBanner } from './ClaudeCliOutdatedBanner'
 import { PipelineProjectionContext } from '../pipelines/PipelineRunCard'
 import { isGoalEvent } from '../pipelines/pipelineProjection'
 import { applyAgentMessageEvent, recordOptimisticAgentMessage, type AgentMessagesState } from './agentMessages'
@@ -3191,6 +3192,7 @@ function ConversationPaneInner({
         />
         {commandNotice && <p className="chat__command-notice" role="status">{commandNotice}</p>}
         <GoalBanner client={client} conversationId={conversationId} refreshKey={goalRefreshKey} />
+        <ClaudeCliOutdatedBanner client={client} provider={effectiveChatProvider} />
         <BtwCard
           state={btw.state}
           conversationId={conversationId}
