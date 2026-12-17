@@ -1005,9 +1005,11 @@ class NativeTurnHandle:
         )
         dangerous = [kind for kind in bad_kinds if kind not in recoverable]
         if not dangerous:
+            self._end_reason = f"builtin_detour:{bad_kinds[0]}"
             self.refuse_tools(f"built-in tool: {bad_kinds[0]}")
             self.close()
             raise CliBuiltinToolDetour(bad_kinds[0])
+        self._end_reason = f"security_abort:{dangerous[0]}"
         self.refuse_tools(f"forbidden item: {dangerous[0]}")
         self.close()
         raise CliSecurityAbort(
@@ -1034,6 +1036,7 @@ class NativeTurnHandle:
             init = self._parser.init
             if init is not None:
                 if init.api_key_source.lower() != "none":
+                    self._end_reason = "security_abort:api_key_source"
                     self.close()
                     raise CliSecurityAbort(
                         f"Claude CLI reported apiKeySource='{init.api_key_source}' instead of 'none'. "
@@ -1049,6 +1052,7 @@ class NativeTurnHandle:
                             or tool_item.startswith(f"mcp_{self._server_name}_")
                         )
                     ):
+                        self._end_reason = f"security_abort:init_tool:{tool_item}"
                         self.refuse_tools(f"unauthorized init tool: {tool_item}")
                         self.close()
                         raise CliSecurityAbort(

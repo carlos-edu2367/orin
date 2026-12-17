@@ -63,6 +63,11 @@ ORIN_PC_TOOL_NAMES: frozenset[str] = frozenset({
 # deferred behind ToolSearch and sit outside the static phase tables: the runtime adds them to what it publishes.
 GOAL_TOOL_NAMES: frozenset[str] = frozenset({"get_goal", "update_goal"})
 
+# ``manage_session`` exists only on non-Code companion sessions (Chat/Friend/Pulse) and is the primary orchestration
+# tool for Discord/Pulse turns; keep it eagerly loaded wherever it is present on the toolset so the model does not
+# have to route every session control call through ``call_mcp_tool``.
+FRIEND_EAGER_TOOL_NAMES: frozenset[str] = frozenset({"manage_session"})
+
 FOLLOW_UP_TOOLS: Mapping[str, tuple[str, ...]] = {
     "run_command": ("read_process_output", "stop_process", "preview_open"),
     "powershell": ("read_process_output", "stop_process", "preview_open"),

@@ -261,6 +261,48 @@ def main() -> int:
 
         # agy's own read-only tool next to an Orin tool, as Gemini did (manage_task list + mcp_orin_Bash):
         # called again on a resumed turn only with BENIGN_BUILTIN_ALWAYS.
+        if "BUILTIN_MCP_WRAPPER" in prompt_text and "does not exist here" not in prompt_text:
+            _emit(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "conversation_id": conv_id,
+                        "step_index": step_idx,
+                        "state": "ERROR",
+                        "step_type": "tool",
+                        "tool_name": "call_mcp_tool",
+                        "tool_info": {
+                            "name": "call_mcp_tool",
+                            "parameters": {
+                                "server": "orin",
+                                "tool": "manage_session",
+                                "arguments": {"action": "send_message"},
+                            },
+                            "error": {
+                                "type": "TOOL_ERROR",
+                                "message": "invalid arguments: missing properties 'ServerName', 'ToolName', 'Arguments'",
+                            },
+                        },
+                    },
+                }
+            )
+            step_idx += 1
+            _emit(
+                {
+                    "event": "result",
+                    "result": {
+                        "conversation_id": conv_id,
+                        "status": "SUCCESS",
+                        "response": "should not reach caller",
+                        "duration_seconds": 0.1,
+                        "num_turns": turn_idx,
+                        "usage": {"input_tokens": 10, "output_tokens": 1, "thinking_tokens": 0,
+                                  "cache_read_tokens": 0, "total_tokens": 11},
+                    },
+                }
+            )
+            continue
+
         if "BENIGN_BUILTIN" in prompt_text and (
             "BENIGN_BUILTIN_ALWAYS" in prompt_text or "does not exist here" not in prompt_text
         ):

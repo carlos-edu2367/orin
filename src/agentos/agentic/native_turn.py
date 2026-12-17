@@ -74,7 +74,12 @@ from .context_overflow import (
     strip_synthetic_error_from_messages,
     strip_synthetic_error_from_parts,
 )
-from .tool_deferral import ALWAYS_LOADED_CODE_TOOLS, GOAL_TOOL_NAMES, ORIN_PC_TOOL_NAMES
+from .tool_deferral import (
+    ALWAYS_LOADED_CODE_TOOLS,
+    FRIEND_EAGER_TOOL_NAMES,
+    GOAL_TOOL_NAMES,
+    ORIN_PC_TOOL_NAMES,
+)
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
 from .reminders import VOLATILE_REMINDER_CHARS, render_reminders, system_reminder
@@ -158,7 +163,12 @@ def builtin_tool_reminder(tool_name: str, alternatives: Sequence[str], *, prefix
         f"Use only the tools of the `orin` MCP server (their names start with `{prefix}`) and do not call "
         f"`{tool}` or any other tool outside that list again.",
     ]
-    if named:
+    if tool == "call_mcp_tool" and named:
+        lines.append(
+            f"For what `{tool}` does, use {', '.join(named)} "
+            "(with lowercase `server`, `tool`, `arguments` — never the CLI's unprefixed `call_mcp_tool` with `ServerName`/`ToolName`)."
+        )
+    elif named:
         lines.append(f"For what `{tool}` does, use {', '.join(named)}.")
     else:
         lines.append("Nothing replaces it here: go on with the task using the tools you have.")
@@ -1081,6 +1091,7 @@ class RuntimeToolExecutor(ToolExecutor):
                     always_load=(
                         not self.tool_search_dispatcher
                         or int_name in ALWAYS_LOADED_CODE_TOOLS
+                        or int_name in FRIEND_EAGER_TOOL_NAMES
                         or int_name in GOAL_TOOL_NAMES
                         or int_name in ORIN_PC_TOOL_NAMES
                         or int_name == "call_mcp_tool"
@@ -4891,6 +4902,13 @@ class NativeTurnRunner:
                     return self.runtime._cancel(
                         self.turn, process_count, executor.action_count
                     )
+                _LOGGER.warning(
+                    "native turn %s failing with PROVIDER_STREAM_FAILED after %d process(es) (%s: %s)",
+                    self.turn_id,
+                    process_count,
+                    type(exc).__name__,
+                    str(exc)[:300],
+                )
                 return self.runtime._fail(
                     self.turn,
                     "PROVIDER_STREAM_FAILED",

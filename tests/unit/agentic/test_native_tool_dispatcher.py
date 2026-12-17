@@ -1136,4 +1136,33 @@ def test_cli_r6_call_mcp_tool_specifier_and_policy_wildcards(tmp_path: Path) -> 
         ex_i.close()
 
 
+def test_friend_companion_keeps_manage_session_eagerly_loaded(tmp_path):
+    store = FakeStore()
+    store.turn["code_mode"] = None
+    store.turn["mode"] = "friend"
+    tools = AgentToolset(
+        ConversationWorkspace(tmp_path / "friend-eager", "c-friend"),
+        code_mode_active=False,
+        public_tool_names=False,
+        permission_mode="full_autonomy",
+        chat_store=object(),
+        project_user_id="local-user",
+    )
+    tools.set_allow_deferral(False)
+    runtime = AgenticTurnRuntime(
+        store=store,
+        provider=FakeNativeProvider(),
+        toolset=tools,
+        limits=AgenticLimits(max_iterations=20, max_actions=20, context_window_tokens=1_000_000),
+    )
+    executor = RuntimeToolExecutor(runtime, store.turn, allow_deferral=False, tool_search_dispatcher=True)
+    try:
+        specs = executor.list_tools()
+        manage_spec = next(s for s in specs if internal_name(s.name) == "manage_session")
+        assert manage_spec.always_load is True
+    finally:
+        executor.close()
+
+
+
 

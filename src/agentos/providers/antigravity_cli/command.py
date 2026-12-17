@@ -550,10 +550,12 @@ def _media_note_from_gate_config(
 ANTIGRAVITY_TOOL_DISCOVERY_NOTE = (
     "# Orin tool discovery\n"
     "Only a small core of Orin tools is loaded eagerly. For any other tool, call "
-    "ToolSearch with its name or task keywords. For native results call "
-    "CallMcpTool(server=\"orin\", tool=<returned name>, arguments={...}); "
-    "for external MCP results use their returned server slug. This also works when a tool "
-    "is missing from your declarations; do not switch to an unrelated MCP for workspace operations."
+    "Orin's MCP search tool (`mcp_orin_ToolSearch` / `mcp_orin_search_mcp_tools`) with its name or task keywords. "
+    "Then invoke results with Orin's MCP call tool (`mcp_orin_CallMcpTool` / `mcp_orin_call_mcp_tool`, passing "
+    "server=\"orin\", tool=<returned name>, arguments={...} for native results, or the returned server slug for "
+    "external MCP results). NEVER call the CLI's own unprefixed `call_mcp_tool` (which takes ServerName/ToolName): "
+    "it is disabled and will stop the process. This also works when a tool is missing from your declarations; "
+    "do not switch to an unrelated MCP for workspace operations."
 )
 
 _SYSTEM_HISTORY_MARKERS: tuple[str, ...] = (

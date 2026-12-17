@@ -382,7 +382,9 @@ class McpTools(McpResourceTools):
         if getattr(self, "_native_tool_dispatcher", False):
             note_text = (
                 "Orin tools are available on demand, even if absent from your tool declarations. "
-                "For tool_kind=native call call_mcp_tool(server=\"orin\", tool=<name>, arguments={...}); "
+                "For tool_kind=native call Orin's MCP tool call_mcp_tool "
+                "(prefixed as mcp_orin_call_mcp_tool / mcp_orin_CallMcpTool — never a CLI built-in) "
+                "with server=\"orin\", tool=<name>, arguments={...}; "
                 "for external MCP tools use their returned server slug. Do not substitute another MCP for Orin workspace tools."
             )
             payload["note"] = public_text(note_text) if self.name_translator is not None else note_text

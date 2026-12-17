@@ -249,7 +249,7 @@ class DiscordRestClient:
         method: str,
         path: str,
         *,
-        json_body: Mapping[str, Any] | None = None,
+        json_body: Mapping[str, Any] | Sequence[Any] | None = None,
         data: Mapping[str, Any] | None = None,
         files: Any = None,
     ) -> Any:
@@ -263,7 +263,11 @@ class DiscordRestClient:
                 request_kwargs["data"] = dict(data or {})
                 request_kwargs["files"] = files
             elif json_body is not None:
-                request_kwargs["json"] = dict(json_body)
+                request_kwargs["json"] = (
+                    dict(json_body)
+                    if isinstance(json_body, Mapping)
+                    else list(json_body)
+                )
 
             response = await client.request(method.upper(), url, **request_kwargs)
 

@@ -355,3 +355,26 @@ async def test_voice_reply_sanitization_injected_tts_and_graceful_fallback() -> 
         tts_fn=fake_tts,
     )
     assert empty is None
+
+
+@pytest.mark.anyio
+async def test_register_application_commands_sends_json_list_body() -> None:
+    captured: list[tuple[str, str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((request.method, str(request.url), json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json=[{"id": "1", "name": "status"}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        rest = DiscordRestClient(bot_token="bot-token-test", client=http_client)
+        registered = await rest.register_application_commands(
+            "1571176678527606784",
+            [{"name": "status", "description": "Show status", "type": 1, "options": [], "dm_permission": True}],
+        )
+
+    assert registered == [{"id": "1", "name": "status"}]
+    assert len(captured) == 1
+    method, url, body = captured[0]
+    assert method == "PUT"
+    assert url.endswith("/applications/1571176678527606784/commands")
+    assert isinstance(body, list) and body[0]["name"] == "status"

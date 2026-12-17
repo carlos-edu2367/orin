@@ -93,6 +93,10 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
 #       (`allowNonWorkspaceAccess: false`, `read_file(*)` denied in its settings).
 #   list_resources, read_resource: read the resources of agy's MCP servers, which are only Orin's
 #       (`inheritMcp: false`).
+#   call_mcp_tool: agy's built-in lazy-MCP wrapper (`ServerName`/`ToolName`/`Arguments`) collides in name with
+#       Orin's own `mcp_orin_call_mcp_tool` / `mcp_orin_CallMcpTool`; with `inheritMcp: false`, Orin is the
+#       only MCP server agy knows, and the process is stopped with `refuse_tools` as soon as the call is
+#       announced, so resuming from history redirects the model to Orin's prefixed MCP tool cleanly.
 #   list_permissions, list_plugin_accounts: read agy's own settings and plugin account list.
 #   wait, wait_5_seconds, finish: wait or end agy's task; no effect.
 #   ask_question, ask_permission, ask_custom_permission: ask through agy's UI, which a headless run has
@@ -107,10 +111,11 @@ FORBIDDEN_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
 # capture_browser_*, click_browser_pixel, execute_browser_javascript, list_browser_pages), the network
 # (read_url_content, search_web, search_marketplace), agy's own subagents (invoke_subagent,
 # define_subagent, manage_subagents, browser_subagent), notebooks (notebook_edit, notebook_execution),
-# other MCP calls (call_mcp_tool), workflows and messages (run_workflow, schedule, send_message,
+# workflows and messages (run_workflow, schedule, send_message,
 # manage_inbox) and any tool not named in the list (forbidden_builtin_tool).
 RECOVERABLE_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
     {
+        "call_mcp_tool",
         "manage_task",
         "command_status",
         "list_dir",
@@ -134,6 +139,7 @@ RECOVERABLE_ANTIGRAVITY_BUILTIN_TOOLS: frozenset[str] = frozenset(
 
 # Which Orin tools (internal names) do what a recoverable agy tool was called for; the resume note names them.
 ANTIGRAVITY_BUILTIN_TOOL_ALTERNATIVES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("call_mcp_tool", ("call_mcp_tool",)),
     ("manage_task", ("read_process_output", "stop_process", "task_list")),
     ("command_status", ("read_process_output",)),
     ("list_dir", ("list_files",)),

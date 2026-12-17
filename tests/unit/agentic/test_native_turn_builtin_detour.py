@@ -122,3 +122,85 @@ def test_a_refused_native_read_file_keeps_it_for_media() -> None:
     assert "ABSOLUTE path" in text
     assert "`mcp_orin_Read`, `mcp_orin_ViewFile`" in text
     assert "did not run" in text
+
+
+@pytest.mark.parametrize(
+    ("public_names", "expected_tool"),
+    [
+        (False, "`mcp_orin_call_mcp_tool`"),
+        (True, "`mcp_orin_CallMcpTool`"),
+    ],
+)
+def test_builtin_call_mcp_tool_resumes_and_redirects_to_orin_prefixed_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    public_names: bool,
+    expected_tool: str,
+) -> None:
+    """Regression (17/12/2026, turn_c342f6e9): Discord Friend turns on agy called built-in `call_mcp_tool`
+    and aborted immediately with PROVIDER_STREAM_FAILED instead of resuming with `mcp_orin_call_mcp_tool`."""
+    from agentos.agentic.agent_tools import AgentToolset
+    from agentos.providers.antigravity_cli.stream import (
+        ANTIGRAVITY_BUILTIN_TOOL_ALTERNATIVES,
+        RECOVERABLE_ANTIGRAVITY_BUILTIN_TOOLS,
+    )
+
+    assert "call_mcp_tool" in RECOVERABLE_ANTIGRAVITY_BUILTIN_TOOLS
+    assert dict(ANTIGRAVITY_BUILTIN_TOOL_ALTERNATIVES)["call_mcp_tool"] == ("call_mcp_tool",)
+
+    clear_circuit_breaker()
+    workdir = tmp_path / f"agy-workdir-{public_names}"
+    monkeypatch.setattr(native_turn_module, "_resolve_native_cwd", lambda adapter_name="claude": workdir)
+    monkeypatch.setattr("agentos.agentic.runtime.STREAM_RESUME_BACKOFF_SECONDS", (0.0,), raising=False)
+    store = _Store("BUILTIN_MCP_WRAPPER: send adjustment to session")
+    provider = _Provider()
+    toolset = AgentToolset(
+        ConversationWorkspace(tmp_path, f"c-{public_names}"),
+        code_mode_active=public_names,
+        public_tool_names=public_names,
+        permission_mode="full_autonomy",
+    )
+    runtime = AgenticTurnRuntime(
+        store=store,
+        provider=provider,
+        toolset=toolset,
+        limits=AgenticLimits(max_iterations=10, max_actions=10, context_window_tokens=1_000_000),
+    )
+
+    with caplog.at_level("INFO"):
+        result = runtime.run("t1", turn=store.turn)
+
+    assert result.state == "completed", (result, store.finished, store.effects_finished)
+    assert len(provider.started) == 2
+    resumed = _user_text(provider.started[1])
+    assert "`call_mcp_tool` does not exist here" in resumed
+    assert expected_tool in resumed
+    assert "lowercase `server`, `tool`, `arguments`" in resumed
+    assert "PONG_AGY" in "".join(store.deltas)
+    assert any("end_reason=builtin_detour:call_mcp_tool" in rec.message for rec in caplog.records)
+
+
+def test_dangerous_builtin_logs_security_abort_end_reason_and_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("INFO"):
+        result, _store, provider = _run(tmp_path, monkeypatch, "Run FORBIDDEN_BUILTIN now")
+
+    assert result.state == "failed"
+    assert len(provider.started) == 1
+    assert any("end_reason=security_abort:run_command" in rec.message for rec in caplog.records)
+    assert any(
+        "PROVIDER_STREAM_FAILED" in rec.message and "CliSecurityAbort" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_antigravity_tool_discovery_note_forbids_unprefixed_call_mcp_tool() -> None:
+    from agentos.providers.antigravity_cli.command import ANTIGRAVITY_TOOL_DISCOVERY_NOTE
+
+    assert "mcp_orin_call_mcp_tool" in ANTIGRAVITY_TOOL_DISCOVERY_NOTE
+    assert "mcp_orin_CallMcpTool" in ANTIGRAVITY_TOOL_DISCOVERY_NOTE
+    assert "NEVER call the CLI's own unprefixed `call_mcp_tool`" in ANTIGRAVITY_TOOL_DISCOVERY_NOTE
