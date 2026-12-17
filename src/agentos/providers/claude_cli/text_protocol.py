@@ -893,6 +893,9 @@ class ToolCallStreamParser:
         )
         self.stopped: bool = False
         self.saw_unclosed_tool_call: bool = False
+        # Why each closed call block produced no call (unreadable JSON, a tool not offered now). Without this the
+        # block was dropped silently and the turn ended empty; the runtime now tells the model and lets it retry.
+        self.malformed_calls: list[str] = []
         self._buf: str = ""
         self._active_close_tokens: tuple[str, ...] | None = None
         self._active_call_id: str | None = None
@@ -938,12 +941,21 @@ class ToolCallStreamParser:
                     )
                 ]
         events: list[TextProtocolEvent] = []
+        if not objs and inner_xml.strip():
+            self.malformed_calls.append(
+                "the block content is not a valid JSON object with \"name\" and \"arguments\""
+            )
         for idx, obj in enumerate(objs):
             raw_name = str(
                 obj.get("name") or obj.get("tool") or obj.get("function") or fallback_name or ""
             ).strip()
             resolved = _resolve_allowed_tool_name(raw_name, self._allowed_names)
             if resolved is None:
+                self.malformed_calls.append(
+                    f"the tool {raw_name[:80]!r} does not exist or is not available now"
+                    if raw_name
+                    else "the call does not name the tool (missing \"name\")"
+                )
                 continue
             has_envelope = any(k in obj for k in ("name", "tool", "function", "arguments", "input", "parameters"))
             if has_envelope:

@@ -254,6 +254,14 @@ def resolve_claude_binary(env: Mapping[str, str] | None = None) -> str | None:
 def clear_version_cache() -> None:
     """Clear the cached CLI version map."""
     _VERSION_CACHE.clear()
+    _LAST_KNOWN_VERSION.clear()
+
+
+# Retries of a `claude --version` that timed out or printed nothing: a slow cold start (antivirus scan, busy
+# disk) must not read as "no version", which silently drops the turn to the text protocol.
+_VERSION_PROBE_TIMEOUTS: tuple[float, ...] = (5.0, 15.0)
+# Last version read for a path, whatever its mtime/size: used when every probe fails transiently.
+_LAST_KNOWN_VERSION: dict[str, tuple[int, int, int]] = {}
 
 
 def claude_cli_version(
@@ -262,7 +270,11 @@ def claude_cli_version(
     timeout: float = 5.0,
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, int, int] | None:
-    """Return the parsed `(major, minor, patch)` of `claude --version`, cached per binary."""
+    """Return the parsed `(major, minor, patch)` of `claude --version`, cached per binary.
+
+    A probe that times out or prints no version is retried once with a longer timeout; when both fail the
+    last version read for the same path is returned (not cached), so a slow start does not demote the turn.
+    """
     resolved = binary or resolve_claude_binary(env)
     if not resolved:
         return None
@@ -270,6 +282,22 @@ def claude_cli_version(
     if cache_key in _VERSION_CACHE:
         return _VERSION_CACHE[cache_key]
 
+    timeouts = (float(timeout), *(t for t in _VERSION_PROBE_TIMEOUTS[1:] if t > float(timeout)))
+    for attempt_timeout in timeouts:
+        parsed = _probe_claude_version(resolved, env=env, timeout=attempt_timeout)
+        if parsed is not None:
+            _VERSION_CACHE[cache_key] = parsed
+            _LAST_KNOWN_VERSION[str(resolved)] = parsed
+            return parsed
+    return _LAST_KNOWN_VERSION.get(str(resolved))
+
+
+def _probe_claude_version(
+    resolved: str,
+    *,
+    env: Mapping[str, str] | None,
+    timeout: float,
+) -> tuple[int, int, int] | None:
     isolated_env = build_isolated_claude_env(merge_with_system_env(env))
     creationflags = (
         getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -302,9 +330,7 @@ def claude_cli_version(
     match = _VERSION_RE.search(output)
     if not match:
         return None
-    parsed = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    _VERSION_CACHE[cache_key] = parsed
-    return parsed
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
 def is_version_validated(version: tuple[int, int, int] | None) -> bool:
@@ -326,6 +352,72 @@ def _resolve_binary_compat(env: Mapping[str, str] | None = None) -> str | None:
     if callable(patched) and patched is not _CANONICAL_RESOLVE_BINARY:
         return patched(env)
     return resolve_claude_binary(env)
+
+
+def validated_range_label() -> str:
+    """Human text of `VALIDATED_CLI_RANGE`, e.g. ``>=2.1.309, <2.2``."""
+    return ", ".join(VALIDATED_CLI_RANGE)
+
+
+def update_claude_cli(
+    *,
+    binary: str | None = None,
+    timeout: float = 300.0,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, object]:
+    """Run `claude update` (no shell) and report the version before and after.
+
+    An outdated CLI silently drops every turn to the text protocol (no native tools, ~45% prompt cache); this is
+    what the interface's "Atualizar" button runs. A `.cmd`/`.bat` npm shim goes through `cmd.exe /d /s /c` with the
+    path as its own argument, like the other CLI shims.
+    """
+    resolved = binary or _resolve_binary_compat(env)
+    if not resolved:
+        raise ProviderTransportError(
+            "Claude Code CLI executable ('claude') was not found on this machine. "
+            "Install it with 'npm i -g @anthropic-ai/claude-code'."
+        )
+    before = claude_cli_version(resolved, env=env)
+    isolated_env = build_isolated_claude_env(merge_with_system_env(env))
+    low = str(resolved).lower()
+    if os.name == "nt" and low.endswith((".cmd", ".bat")):
+        comspec = isolated_env.get("COMSPEC") or os.environ.get("COMSPEC") or "cmd.exe"
+        cmd = [comspec, "/d", "/s", "/c", str(resolved), "update"]
+    elif low.endswith(".ps1"):
+        raise ProviderTransportError(
+            "Claude Code CLI was found only as a PowerShell shim; run 'claude update' in a terminal."
+        )
+    else:
+        cmd = [str(resolved), "update"]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        completed = subprocess.run(
+            cmd,
+            env=isolated_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=creationflags,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ProviderTransportError(f"'claude update' did not finish within {int(timeout)}s.") from exc
+    except OSError as exc:
+        raise ProviderTransportError(f"Failed to execute 'claude update': {exc}") from exc
+    clear_version_cache()
+    after = claude_cli_version(resolved, env=env)
+    output = f"{completed.stdout or ''}\n{completed.stderr or ''}".strip()
+    return {
+        "exit_code": completed.returncode,
+        "previous_version": ".".join(str(p) for p in before) if before else None,
+        "version": ".".join(str(p) for p in after) if after else None,
+        "updated": bool(after and before and after > before),
+        "supported": is_version_validated(after),
+        "output_tail": output[-800:],
+    }
 
 
 def check_claude_cli_status(

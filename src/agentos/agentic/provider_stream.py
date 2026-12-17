@@ -57,6 +57,11 @@ def _default_client_timeout(provider: str, base_url: str) -> httpx.Timeout:
     return httpx.Timeout(DEFAULT_HTTP_TIMEOUT_SECONDS)
 
 
+# FINISH error_code of a text-protocol step whose tool call block could not be read: the runtime tells the
+# model what was wrong (FINISH.text) and lets it retry instead of ending the turn with nothing.
+MALFORMED_TEXT_TOOL_CALL = "MALFORMED_TEXT_TOOL_CALL"
+
+
 class StreamKind(StrEnum):
     TEXT = "text"
     TEXT_DELTA = "text"
@@ -1268,6 +1273,7 @@ class HTTPProviderStreamTransport:
 
 
 __all__ = [
+    "MALFORMED_TEXT_TOOL_CALL",
     "ANTHROPIC_REQUIRED_MAX_TOKENS",
     "DEFAULT_HTTP_TIMEOUT_SECONDS",
     "HTTPProviderStreamTransport",

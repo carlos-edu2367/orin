@@ -15,6 +15,7 @@ from agentos.agentic.cli_media_client import (
     ANTIGRAVITY_IMAGE_MODEL_ID,
     CODEX_IMAGE_MODEL_ID,
     CliImageGenerationClient,
+    DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL,
     detect_image_extension,
 )
 from agentos.agentic.media_client import MAX_MEDIA_DOWNLOAD_BYTES, MediaGenerationError
@@ -353,7 +354,7 @@ def test_antigravity_image_generation_success_and_isolation(tmp_path: Path) -> N
     assert "--dangerously-skip-permissions" not in argv
     assert "--agent" in argv and argv[argv.index("--agent") + 1] == "orin"
     assert "--settings" in argv
-    assert "--model" in argv and argv[argv.index("--model") + 1] == "gemini-3.8-flash-medium"
+    assert "--model" in argv and argv[argv.index("--model") + 1] == DEFAULT_ANTIGRAVITY_IMAGE_CLI_MODEL
     assert "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json"
     assert "--output-format" in argv and argv[argv.index("--output-format") + 1] == "stream-json"
     assert "--disable-slash-commands" in argv

@@ -270,6 +270,8 @@ INSTANCE = {
     ("GET", "/v1/providers/omniroute/runtime"), ("PUT", "/v1/providers/omniroute/runtime"), ("POST", "/v1/providers/omniroute/runtime/actions"),
     # Whether a vendor CLI is installed and signed in is a fact about this machine, not about a profile.
     *{("GET", f"/v1/providers/{cli}/status") for cli in ("openai-codex", "codex-cli", "google-antigravity", "antigravity-cli", "claude-cli")},
+    # Updating the Claude Code CLI changes this machine's binary, not a profile's data.
+    ("POST", "/v1/providers/claude-cli/update"),
     # Bound to a single-use state value created by the profile that started the sign-in.
     ("GET", "/v1/mcp/oauth/callback"),
     # W7: host settings files (local profile only; a shared server answers 404 to every one of them).
