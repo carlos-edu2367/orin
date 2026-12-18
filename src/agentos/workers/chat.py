@@ -631,6 +631,7 @@ class ChatWorker:
                         turn_id=str(turn.get("turn_id") or "") or None,
                         failed=bool(failed),
                         error_message=error_message or code,
+                        turn_tainted=bool(turn.get("initial_turn_tainted") or turn.get("tainted")),
                     )
             except Exception:
                 _LOGGER.debug(
@@ -3126,6 +3127,8 @@ class ChatWorker:
     def _hydrate_code_mode(self, turn: dict[str, object]) -> dict[str, object]:
         """Attach durable Code run policy to the otherwise generic chat turn."""
         if turn.get("code_mode") != "code":
+            if str(turn.get("initiator_kind") or "person").strip().lower() == "pulse":
+                return {**turn, "interactive_permissions": False}
             return turn
         try:
             with self.store._engine.begin() as connection:

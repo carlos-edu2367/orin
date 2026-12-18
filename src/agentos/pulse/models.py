@@ -101,6 +101,9 @@ VALID_INITIATIVE_STATES: tuple[str, ...] = (
     "cancelled",
     "failed",
 )
+TERMINAL_INITIATIVE_STATES: frozenset[str] = frozenset(
+    {"approved", "rejected", "cancelled", "completed", "failed", "snoozed"}
+)
 VALID_INITIATIVE_URGENCIES: tuple[str, ...] = ("immediate", "normal", "digest")
 VALID_FEEDBACK_SIGNALS: tuple[str, ...] = (
     "approve",
@@ -203,6 +206,7 @@ class PulseInstance:
     last_deep_reflected_at: datetime | None = None
     last_cycle: dict[str, Any] | None = None
     pending_initiatives_count: int = 0
+    awaiting_user_initiatives_count: int = 0
     active_objectives_count: int = 0
     suggested_objectives_count: int = 0
 
@@ -256,6 +260,7 @@ class PulseInstance:
             "last_deep_reflected_at": _iso(self.last_deep_reflected_at),
             "last_cycle": dict(self.last_cycle) if isinstance(self.last_cycle, dict) else None,
             "pending_initiatives_count": self.pending_initiatives_count,
+            "awaiting_user_initiatives_count": self.awaiting_user_initiatives_count,
             "active_objectives_count": self.active_objectives_count,
             "suggested_objectives_count": self.suggested_objectives_count,
         }

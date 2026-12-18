@@ -1042,8 +1042,9 @@ def test_schedule_failure_proposal_uses_title_and_conversation_link() -> None:
     assert len(props) == 1
     assert "Monitor de CPA Editores" in props[0].title
     assert "sched_raw_xyz" not in props[0].title
-    assert "/conversations/conv_agenda_cpa" in props[0].proactive_message
+    assert "/chats/conv_agenda_cpa" in props[0].proactive_message
     assert props[0].source_links[0]["conversation_id"] == "conv_agenda_cpa"
+    assert props[0].source_links[0]["url"] == "/chats/conv_agenda_cpa"
 
 
 # ---------------------------------------------------------------------------

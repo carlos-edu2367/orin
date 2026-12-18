@@ -109,6 +109,8 @@ export type PulseInstance = {
   quiet_hours: Record<string, unknown> | null
   primary_conversation_id: string | null
   pending_initiatives_count: number
+  /** Only what waits on the person (approval or a ready proposal); absent on older servers. */
+  awaiting_user_initiatives_count?: number
   active_objectives_count: number
   suggested_objectives_count: number
   last_cycle?: PulseLastCycle | null
@@ -638,6 +640,9 @@ export function parsePulseInstance(value: unknown): PulseInstance {
         : null,
     primary_conversation_id: asNullableString(data.primary_conversation_id),
     pending_initiatives_count: asNumber(data.pending_initiatives_count, 0),
+    ...(typeof data.awaiting_user_initiatives_count === 'number'
+      ? { awaiting_user_initiatives_count: asNumber(data.awaiting_user_initiatives_count, 0) }
+      : {}),
     active_objectives_count: asNumber(data.active_objectives_count, 0),
     suggested_objectives_count: asNumber(data.suggested_objectives_count, 0),
     ...(parsedLastCycle !== undefined ? { last_cycle: parsedLastCycle } : {}),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+import json
 import logging
 from pathlib import Path
 import re
@@ -239,6 +240,12 @@ class PulseOrchestrator:
                 f"Isolated Worktree Branch: {worktree_branch} "
                 "(do not modify the user's active branch; never push or open PR automatically)."
             )
+        lines.append(
+            "Background Pulse task rules: You are running in an unattended background Pulse task. "
+            "Do NOT ask questions to the user or wait for interactive input. "
+            "If required information or a decision is missing, finish immediately explaining in 1-2 concise sentences "
+            "what is missing, starting with the prefix `BLOQUEADO:`."
+        )
         lines.append("")
         lines.append(body)
         return "\n".join(lines)[:15000]
@@ -375,10 +382,12 @@ class PulseOrchestrator:
         error_message: str | None = None,
         assistant_text: str | None = None,
         tool_records: Sequence[Mapping[str, Any]] | None = None,
+        turn_tainted: bool | None = None,
         now: datetime | None = None,
     ) -> Any | None:
         """Close out a completed/failed Pulse orchestrated turn, including P1-3 external objective check hook."""
         ts = now or _utcnow()
+        conv_history_meta: list[dict[str, Any]] = []
         with self._engine.connect() as conn:
             init_row = (
                 conn.execute(
@@ -411,6 +420,48 @@ class PulseOrchestrator:
                 ).scalar()
                 resolved_assistant = str(last_asst or "").strip()
 
+            raw_metas = list(
+                conn.execute(
+                    select(conversation_messages.c.metadata_json)
+                    .where(
+                        conversation_messages.c.conversation_id == conversation_id,
+                        conversation_messages.c.user_id == user_id,
+                        conversation_messages.c.metadata_json.is_not(None),
+                    )
+                    .order_by(conversation_messages.c.sequence.desc())
+                    .limit(100)
+                )
+                .scalars()
+                .all()
+            )
+            # Also query directly for any older tainted message beyond the latest 100.
+            extra_tainted_metas = (
+                conn.execute(
+                    select(conversation_messages.c.metadata_json)
+                    .where(
+                        conversation_messages.c.conversation_id == conversation_id,
+                        conversation_messages.c.user_id == user_id,
+                        conversation_messages.c.metadata_json.is_not(None),
+                        conversation_messages.c.metadata_json.contains("tainted"),
+                    )
+                    .order_by(conversation_messages.c.sequence.desc())
+                    .limit(20)
+                )
+                .scalars()
+                .all()
+            )
+            raw_metas.extend(extra_tainted_metas)
+            for raw_m in raw_metas:
+                if isinstance(raw_m, str) and raw_m.strip():
+                    try:
+                        parsed_m = json.loads(raw_m)
+                        if isinstance(parsed_m, dict):
+                            conv_history_meta.append(parsed_m)
+                    except ValueError:
+                        pass
+                elif isinstance(raw_m, Mapping):
+                    conv_history_meta.append(dict(raw_m))
+
             records: list[Mapping[str, Any]] = []
             if tool_records is not None:
                 records = [dict(r) for r in tool_records if isinstance(r, Mapping)]
@@ -429,12 +480,20 @@ class PulseOrchestrator:
                     tool_stmt = tool_stmt.where(conversation_tool_records.c.turn_id == turn_id)
                 db_tools = (
                     conn.execute(
-                        tool_stmt.order_by(conversation_tool_records.c.sequence.asc()).limit(20)
+                        tool_stmt.order_by(conversation_tool_records.c.sequence.asc()).limit(200)
                     )
                     .mappings()
                     .all()
                 )
                 records = [dict(r) for r in db_tools]
+
+        from agentos.permissions.taint import is_turn_tainted
+
+        effective_tainted = bool(
+            initiative.tainted
+            or turn_tainted
+            or is_turn_tainted(conv_history_meta, records)
+        )
 
         meta = initiative.metadata if isinstance(initiative.metadata, Mapping) else {}
         is_objective_check = bool(meta.get("objective_check_run"))
@@ -442,14 +501,32 @@ class PulseOrchestrator:
 
         if not is_objective_check or not objective_id:
             new_state = "failed" if failed else "ready"
+            updated_init = initiative
             try:
-                self._store.update_initiative(
+                update_kwargs: dict[str, Any] = {"state": new_state}
+                if effective_tainted and not initiative.tainted:
+                    update_kwargs["tainted"] = True
+                updated_init = self._store.update_initiative(
                     user_id,
                     initiative.initiative_id,
-                    state=new_state,
+                    **update_kwargs,
                 )
             except Exception:
                 _LOGGER.warning("Could not update orchestrated initiative state=%s", initiative.initiative_id, exc_info=True)
+
+            # Deliver a concise result message into the Pulse primary chat (once per initiative)
+            # so orchestrated turn outcomes are visible directly in Pulse chat & mirrored to Discord.
+            if not (isinstance(meta.get("chat_result_message_id"), str) and meta["chat_result_message_id"].strip()):
+                self.deliver_orchestrated_result_to_chat(
+                    user_id=user_id,
+                    initiative=updated_init,
+                    conversation_id=conversation_id,
+                    failed=failed,
+                    assistant_text=resolved_assistant,
+                    error_message=error_message,
+                    tainted=effective_tainted,
+                    now=ts,
+                )
             return None
 
         from .link_previews import validate_public_http_url
@@ -585,6 +662,213 @@ class PulseOrchestrator:
             initiative_id=initiative.initiative_id,
             now=ts,
         )
+
+    @staticmethod
+    def _extract_blocked_reason(assistant_text: str) -> str | None:
+        """Detect a ``BLOQUEADO:`` prefix/marker and return a concise 1-2 sentence explanation."""
+        raw = str(assistant_text or "").strip()
+        if not raw:
+            return None
+        match = re.search(
+            r"(?:^|\n)\s*(?:[*_`>#-]\s*)*BLOQUEADO\s*:\s*(.+)",
+            raw,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if not match:
+            return None
+        rest = match.group(1).strip()
+        if not rest:
+            return None
+        from .proactive_delivery import strip_markdown_preview
+
+        cleaned = strip_markdown_preview(rest, max_chars=400)
+        return cleaned or None
+
+    def deliver_orchestrated_result_to_chat(
+        self,
+        *,
+        user_id: str,
+        initiative: PulseInitiative,
+        conversation_id: str,
+        failed: bool,
+        assistant_text: str,
+        error_message: str | None,
+        tainted: bool | None = None,
+        now: datetime,
+        prefix_line: str = "",
+    ) -> dict[str, object] | None:
+        """Deliver a concise outcome summary for a finished orchestrated turn into the Pulse primary chat."""
+        try:
+            pulse_obj = self._store.get_pulse(user_id, initiative.pulse_id)
+        except Exception:
+            _LOGGER.debug(
+                "Could not load pulse=%s for orchestrated result delivery",
+                initiative.pulse_id,
+                exc_info=True,
+            )
+            return None
+
+        from agentos.i18n.messages import translate
+        from agentos.redaction import redact_text
+
+        from .models import TERMINAL_INITIATIVE_STATES
+        from .pending_reconciler import (
+            build_orchestrated_result_actions,
+            mark_initiatives_chat_delivered,
+        )
+        from .proactive_delivery import deliver_proactive_chat_message, strip_markdown_preview
+        from .task_events import extract_final_sentences
+
+        locale = (
+            "en"
+            if str(pulse_obj.response_language or "").strip().lower().startswith("en")
+            else "pt-BR"
+        )
+        clean_title = " ".join(initiative.title.split()).strip()[:160]
+        source_links: list[dict[str, Any]] = [
+            {
+                "conversation_id": conversation_id,
+                "url": f"/chats/{conversation_id}",
+                "title": clean_title or "Conversa",
+            }
+        ]
+        open_label = translate("pulse.orchestrated_result.open_conversation", locale=locale)
+        link_line = f"[{open_label}](/chats/{conversation_id})"
+
+        redacted_assistant = redact_text(assistant_text) if assistant_text else ""
+        redacted_error = redact_text(error_message) if error_message else ""
+        blocked_reason = None if failed else self._extract_blocked_reason(redacted_assistant)
+        is_tainted = bool(initiative.tainted if tainted is None else (initiative.tainted or tainted))
+
+        msg_meta: dict[str, Any] = {
+            "source_initiative_id": initiative.initiative_id,
+            "pulse_message_role": "result",
+            "orchestrated_conversation_id": conversation_id,
+            "source_links": source_links,
+            "task_report": True,
+        }
+        if is_tainted:
+            msg_meta["tainted"] = True
+
+        if blocked_reason:
+            msg_meta["blocked_reason"] = blocked_reason
+            blocked_line = translate(
+                "pulse.orchestrated_result.blocked_body",
+                locale=locale,
+                reason=blocked_reason,
+            )
+            parts: list[str] = [f"**{clean_title}**"]
+            if is_tainted:
+                taint_prefix = translate("pulse.orchestrated_result.tainted_prefix", locale=locale)
+                taint_note = translate("pulse.taint_approval_required", locale=locale)
+                parts.append(f"{taint_prefix} {blocked_line}")
+                parts.append(f"_{taint_note}_")
+            else:
+                parts.append(blocked_line)
+            parts.append(link_line)
+            content = "\n".join(parts)
+            if initiative.state not in TERMINAL_INITIATIVE_STATES:
+                msg_meta["proactive_actions"] = {
+                    "action_group_id": f"actgrp_{uuid.uuid4().hex[:12]}",
+                    "initiative_id": initiative.initiative_id,
+                    "objective_id": initiative.objective_id,
+                    "prompt": translate("pulse.orchestrated_result.blocked_prompt", locale=locale),
+                    "options": [
+                        {
+                            "id": "opt_reply_here",
+                            "label": translate("pulse.orchestrated_result.reply_here_chip", locale=locale),
+                            "decision": "open",
+                            "action_type": "send_reply",
+                            "style": "primary",
+                            "payload": {
+                                "initiative_id": initiative.initiative_id,
+                                "text": translate(
+                                    "pulse.orchestrated_result.reply_here_text",
+                                    locale=locale,
+                                    title=clean_title[:80],
+                                    initiative_id=initiative.initiative_id,
+                                ),
+                            },
+                        },
+                        {
+                            "id": "opt_dismiss",
+                            "label": translate("pulse.orchestrated_result.dismiss_chip", locale=locale),
+                            "decision": "reject",
+                            "action_type": "reject_initiative",
+                            "style": "secondary",
+                            "payload": {"initiative_id": initiative.initiative_id},
+                        },
+                    ],
+                    "resolved_option_id": None,
+                    "resolved_at": None,
+                    "resolved_via": None,
+                    "resolved_by_message_id": None,
+                }
+        else:
+            raw_source = (redacted_error or redacted_assistant) if failed else redacted_assistant
+            extracted = extract_final_sentences(raw_source, max_chars=600) if raw_source else ""
+            summary = strip_markdown_preview(extracted or raw_source, max_chars=600)
+            if not summary:
+                summary = translate(
+                    "pulse.orchestrated_result.empty_failed"
+                    if failed
+                    else "pulse.orchestrated_result.empty_ready",
+                    locale=locale,
+                )
+            header = translate(
+                "pulse.orchestrated_result.failed_header"
+                if failed
+                else "pulse.orchestrated_result.ready_header",
+                locale=locale,
+                title=clean_title,
+            )
+            if is_tainted:
+                taint_prefix = translate("pulse.orchestrated_result.tainted_prefix", locale=locale)
+                taint_note = translate("pulse.taint_approval_required", locale=locale)
+                body_block = f"{taint_prefix} {summary}\n\n_{taint_note}_"
+            else:
+                body_block = summary
+            content = f"{header}\n{body_block}\n{link_line}"
+            if not failed and initiative.state not in TERMINAL_INITIATIVE_STATES:
+                msg_meta["proactive_actions"] = build_orchestrated_result_actions(
+                    initiative,
+                    effective_language=locale,
+                )
+
+        if prefix_line:
+            content = f"{prefix_line}\n\n{content}"
+
+        try:
+            delivery = deliver_proactive_chat_message(
+                self._engine,
+                user_id=user_id,
+                pulse=pulse_obj,
+                content=content,
+                metadata=msg_meta,
+                source_links=source_links,
+                message_kind="task_report",
+                now=now,
+            )
+        except Exception:
+            _LOGGER.warning(
+                "Could not deliver orchestrated result to Pulse chat for initiative=%s",
+                initiative.initiative_id,
+                exc_info=True,
+            )
+            return None
+
+        if delivery is not None and delivery.get("message_id"):
+            mark_initiatives_chat_delivered(
+                self._store,
+                user_id,
+                [initiative],
+                message_id=str(delivery["message_id"]),
+                delivered_at=now,
+                is_result=True,
+            )
+        return delivery
+
+    _deliver_orchestrated_result_to_chat = deliver_orchestrated_result_to_chat
 
 
 __all__ = ["PulseOrchestrator"]

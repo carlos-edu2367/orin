@@ -359,6 +359,7 @@ class PulseStore:
         row: Mapping[str, Any],
         *,
         pending_initiatives_count: int = 0,
+        awaiting_user_initiatives_count: int = 0,
         active_objectives_count: int = 0,
         suggested_objectives_count: int = 0,
     ) -> PulseInstance:
@@ -428,6 +429,7 @@ class PulseStore:
             last_deep_reflected_at=_ensure_utc(row.get("last_deep_reflected_at")),
             last_cycle=last_cycle,
             pending_initiatives_count=pending_initiatives_count,
+            awaiting_user_initiatives_count=awaiting_user_initiatives_count,
             active_objectives_count=active_objectives_count,
             suggested_objectives_count=suggested_objectives_count,
         )
@@ -734,24 +736,37 @@ class PulseStore:
 
             pulse_ids = [str(r["pulse_id"]) for r in rows]
 
-            pending_counts = {
-                str(r[0]): int(r[1])
-                for r in conn.execute(
-                    select(pulse_initiatives.c.pulse_id, func.count())
-                    .where(
-                        pulse_initiatives.c.user_id == uid,
-                        pulse_initiatives.c.pulse_id.in_(pulse_ids),
-                        or_(
-                            pulse_initiatives.c.state.in_(("evaluating", "running", "awaiting_approval")),
-                            and_(
-                                pulse_initiatives.c.state == "ready",
-                                pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
-                            ),
+            awaiting_user_expr = or_(
+                pulse_initiatives.c.state == "awaiting_approval",
+                and_(
+                    pulse_initiatives.c.state == "ready",
+                    pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
+                ),
+            )
+            pending_counts: dict[str, int] = {}
+            awaiting_user_counts: dict[str, int] = {}
+            for r in conn.execute(
+                select(
+                    pulse_initiatives.c.pulse_id,
+                    func.count(),
+                    func.coalesce(func.sum(case((awaiting_user_expr, 1), else_=0)), 0),
+                )
+                .where(
+                    pulse_initiatives.c.user_id == uid,
+                    pulse_initiatives.c.pulse_id.in_(pulse_ids),
+                    or_(
+                        pulse_initiatives.c.state.in_(("evaluating", "running", "awaiting_approval")),
+                        and_(
+                            pulse_initiatives.c.state == "ready",
+                            pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
                         ),
-                    )
-                    .group_by(pulse_initiatives.c.pulse_id)
-                ).all()
-            }
+                    ),
+                )
+                .group_by(pulse_initiatives.c.pulse_id)
+            ).all():
+                pid_key = str(r[0])
+                pending_counts[pid_key] = int(r[1])
+                awaiting_user_counts[pid_key] = int(r[2] or 0)
 
             obj_rows = conn.execute(
                 select(pulse_objectives.c.pulse_id, pulse_objectives.c.status, func.count())
@@ -774,6 +789,7 @@ class PulseStore:
                 self._row_to_instance(
                     r,
                     pending_initiatives_count=pending_counts.get(str(r["pulse_id"]), 0),
+                    awaiting_user_initiatives_count=awaiting_user_counts.get(str(r["pulse_id"]), 0),
                     active_objectives_count=active_obj_counts.get(str(r["pulse_id"]), 0),
                     suggested_objectives_count=suggested_obj_counts.get(str(r["pulse_id"]), 0),
                 )
@@ -2483,22 +2499,32 @@ class PulseStore:
             )
         return self.get_initiative(uid, initiative_id)
 
-    def get_initiative(self, user_id: str, initiative_id: str) -> PulseInitiative:
+    def get_initiative(
+        self,
+        user_id: str,
+        initiative_id: str,
+        *,
+        conn: Connection | None = None,
+        for_update: bool = False,
+    ) -> PulseInitiative:
         uid = self._validate_user_id(user_id)
-        with self._engine.connect() as conn:
-            row = (
-                conn.execute(
-                    select(pulse_initiatives).where(
-                        pulse_initiatives.c.initiative_id == initiative_id,
-                        pulse_initiatives.c.user_id == uid,
-                    )
-                )
-                .mappings()
-                .first()
-            )
+        stmt = select(pulse_initiatives).where(
+            pulse_initiatives.c.initiative_id == initiative_id,
+            pulse_initiatives.c.user_id == uid,
+        )
+        if for_update and self._engine.dialect.name != "sqlite":
+            stmt = stmt.with_for_update()
+
+        def _fetch(active_conn: Connection) -> PulseInitiative:
+            row = active_conn.execute(stmt).mappings().first()
             if row is None:
                 raise PulseNotFoundError(f"Initiative not found: {initiative_id}")
             return self._row_to_initiative(row)
+
+        if conn is not None:
+            return _fetch(conn)
+        with self._engine.connect() as owned_conn:
+            return _fetch(owned_conn)
 
     def update_initiative(
         self,
@@ -2600,6 +2626,71 @@ class PulseStore:
                 )
                 .values(**values)
             )
+        return self.get_initiative(uid, initiative_id)
+
+    def merge_initiative_metadata(
+        self,
+        user_id: str,
+        initiative_id: str,
+        updates: Mapping[str, Any],
+        *,
+        remove_keys: Sequence[str] = (),
+        conn: Connection | None = None,
+    ) -> PulseInitiative:
+        """Atomically merge keys into ``pulse_initiatives.metadata_json`` without clobbering concurrent writes."""
+        uid = self._validate_user_id(user_id)
+        now_db = _db_dt(self._engine, _utcnow())
+
+        def _apply(active_conn: Connection) -> None:
+            existing = (
+                active_conn.execute(
+                    select(pulse_initiatives.c.metadata_json).where(
+                        pulse_initiatives.c.initiative_id == initiative_id,
+                        pulse_initiatives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if existing is None:
+                raise PulseNotFoundError(f"Initiative not found: {initiative_id}")
+            current_meta = _loads_json_dict(existing.get("metadata_json"))
+            if not isinstance(current_meta, dict):
+                current_meta = {}
+            for key in remove_keys:
+                current_meta.pop(str(key), None)
+            for key, val in (updates or {}).items():
+                current_meta[str(key)] = val
+            active_conn.execute(
+                update(pulse_initiatives)
+                .where(
+                    pulse_initiatives.c.initiative_id == initiative_id,
+                    pulse_initiatives.c.user_id == uid,
+                )
+                .values(
+                    metadata_json=_dumps_json(current_meta),
+                    updated_at=now_db,
+                )
+            )
+
+        if conn is not None:
+            _apply(conn)
+            row = (
+                conn.execute(
+                    select(pulse_initiatives).where(
+                        pulse_initiatives.c.initiative_id == initiative_id,
+                        pulse_initiatives.c.user_id == uid,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                raise PulseNotFoundError(f"Initiative not found: {initiative_id}")
+            return self._row_to_initiative(row)
+
+        with self._engine.begin() as owned_conn:
+            _apply(owned_conn)
         return self.get_initiative(uid, initiative_id)
 
     def transition_initiative_state(

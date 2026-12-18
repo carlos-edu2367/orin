@@ -1,0 +1,99 @@
+/* Central do Orin — decision list and filters.
+   Scoped under the popover so these rules win over the base rules in agentos.css regardless
+   of stylesheet order. Tokens only (var(--orin-*)). */
+
+/* Long paths in decision summaries wrap inside the card instead of widening the popover. */
+.orin-activity-center__popover .orin-activity-center__body {
+  overflow-x: hidden;
+}
+
+.orin-activity-center__popover .orin-activity-center__body > *,
+.orin-activity-center__popover .orin-activity-center__card {
+  min-width: 0;
+}
+
+.orin-activity-center__popover .orin-activity-center__update-title {
+  overflow-wrap: anywhere;
+}
+
+.orin-activity-center__popover .orin-activity-center__summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--orin-text-primary);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.orin-activity-center__popover .orin-activity-center__card--decision {
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.orin-activity-center__popover .orin-activity-center__card--decision .orin-activity-center__card-head {
+  justify-content: flex-start;
+}
+
+.orin-activity-center__popover .orin-activity-center__card--decision .orin-activity-center__update-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orin-activity-center__popover .orin-activity-center__card--decision .orin-activity-center__btn {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+/* Decision filters: themed controls instead of the browser's native look. */
+.orin-activity-center__popover .orin-activity-center__filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.orin-activity-center__popover .orin-activity-center__field {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--orin-border);
+  border-radius: 7px;
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.orin-activity-center__popover .orin-activity-center__field--search {
+  grid-column: 1 / -1;
+}
+
+.orin-activity-center__popover .orin-activity-center__field::placeholder {
+  color: var(--orin-text-muted);
+}
+
+.orin-activity-center__popover .orin-activity-center__field:hover {
+  border-color: var(--orin-border-strong);
+}
+
+.orin-activity-center__popover .orin-activity-center__field:focus-visible {
+  outline: none;
+  border-color: var(--orin-accent-border);
+  box-shadow: var(--orin-focus-ring);
+}
+
+.orin-activity-center__popover .orin-activity-center__field option {
+  background: var(--orin-surface-1);
+  color: var(--orin-text-primary);
+}
+
+.orin-activity-center__popover .orin-activity-center__filters .orin-activity-center__btn {
+  height: 28px;
+  padding: 0 10px;
+}

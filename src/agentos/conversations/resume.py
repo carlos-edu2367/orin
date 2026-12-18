@@ -1,6 +1,7 @@
 """Turn resume and current-turn history replay helpers for PostgresChatStore."""
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -37,6 +38,93 @@ MAX_WORKER_AUTO_RESUMES = 2
 WORKER_AUTO_RESUME_REASON = "worker_auto_resumed"
 
 
+def _frame_tainted_history_messages(
+    store,
+    turn: Mapping[str, object],
+    history: list[dict[str, object]],
+) -> None:
+    """Frame messages persisted with ``metadata.tainted=True`` as untrusted data and tag ``_tainted=True``."""
+    conversation_id = str(turn.get("conversation_id") or "").strip()
+    if not conversation_id or not history:
+        return
+    sequences = {
+        int(item["_sequence"])
+        for item in history
+        if isinstance(item, Mapping)
+        and isinstance(item.get("_sequence"), int)
+        and not isinstance(item.get("_sequence"), bool)
+    }
+    if not sequences:
+        return
+    engine = getattr(store, "_engine", None)
+    if engine is None:
+        return
+    with engine.connect() as c:
+        rows = (
+            c.execute(
+                select(
+                    conversation_messages.c.sequence,
+                    conversation_messages.c.message_id,
+                    conversation_messages.c.metadata_json,
+                ).where(
+                    conversation_messages.c.conversation_id == conversation_id,
+                    conversation_messages.c.sequence.in_(sequences),
+                    conversation_messages.c.metadata_json.is_not(None),
+                )
+            )
+            .mappings()
+            .all()
+        )
+    if not rows:
+        return
+    tainted_by_seq: dict[int, tuple[str, str]] = {}
+    for row in rows:
+        raw_meta = row.get("metadata_json")
+        meta: dict[str, object] = {}
+        if isinstance(raw_meta, str) and raw_meta.strip():
+            try:
+                loaded = json.loads(raw_meta)
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except ValueError:
+                continue
+        elif isinstance(raw_meta, Mapping):
+            meta = dict(raw_meta)
+        if meta.get("tainted") is True:
+            role_tag = str(meta.get("pulse_message_role") or "").strip().lower()
+            msg_id = str(row.get("message_id") or "").strip()
+            tainted_by_seq[int(row["sequence"])] = (role_tag, msg_id)
+    if not tainted_by_seq:
+        return
+    from agentos.permissions.taint import frame_untrusted_content
+
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        seq = item.get("_sequence")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq not in tainted_by_seq:
+            continue
+        item["_tainted"] = True
+        raw_content = item.get("content")
+        if not isinstance(raw_content, str):
+            continue
+        if raw_content.strip() and not raw_content.lstrip().startswith("[untrusted external content from "):
+            role_tag, msg_id = tainted_by_seq[seq]
+            source_label = (
+                "pulse external result"
+                if role_tag == "result"
+                else "pulse untrusted message"
+            )
+            nonce_seed = msg_id or f"{conversation_id}:{seq}"
+            stable_nonce = hashlib.sha256(nonce_seed.encode("utf-8")).hexdigest()[:16]
+            item["content"] = frame_untrusted_content(
+                raw_content,
+                source_label=source_label,
+                tag_prefix="pulse-data",
+                nonce=stable_nonce,
+            )
+
+
 def append_resumed_turn_history(
     store,
     turn: Mapping[str, object],
@@ -45,6 +133,7 @@ def append_resumed_turn_history(
     rehydration_budget_tokens: int = 0,
 ) -> None:
     """Append the current turn's tool trajectory, partial assistant text, and resume note when resumed."""
+    _frame_tainted_history_messages(store, turn, history)
     current_turn_id = str(turn.get("turn_id") or "")
     if not current_turn_id:
         return

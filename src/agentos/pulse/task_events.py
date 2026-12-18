@@ -933,7 +933,7 @@ def build_task_finished_proposals(
                 source_links.append(
                     {
                         "conversation_id": cid,
-                        "url": f"/conversations/{cid}",
+                        "url": f"/chats/{cid}",
                         "title": str(item.get("title") or "Conversa")[:120],
                     }
                 )
@@ -966,8 +966,8 @@ def build_task_finished_proposals(
             )
             conv_id = str(first.get("conversation_id") or "").strip()
             link_line = (
-                f"\n[Abrir conversa](/conversations/{conv_id})" if conv_id else ""
-            ) if is_pt else (f"\n[Open conversation](/conversations/{conv_id})" if conv_id else "")
+                f"\n[Abrir conversa](/chats/{conv_id})" if conv_id else ""
+            ) if is_pt else (f"\n[Open conversation](/chats/{conv_id})" if conv_id else "")
 
             if status in _FAILURE_STATUSES:
                 paused_note = (
@@ -1076,7 +1076,7 @@ def build_task_finished_proposals(
                         status_tag = f"status {istatus}"
                 else:
                     status_tag = istatus
-                conv_link = f" ([ver](/conversations/{cid}))" if cid else ""
+                conv_link = f" ([ver](/chats/{cid}))" if cid else ""
                 line = f"- **{ititle}** ({status_tag}): {snippet}{conv_link}" if snippet else f"- **{ititle}** ({status_tag}){conv_link}"
                 bullet_lines.append(line)
             proactive_msg = "\n".join(bullet_lines)

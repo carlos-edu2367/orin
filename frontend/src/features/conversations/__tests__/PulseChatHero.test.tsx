@@ -138,4 +138,30 @@ describe('PulseChatHero & proactive anchor attribution', () => {
     expect(block).not.toMatch(/(^|\n)\s*opacity:/)
     expect(pulseChatCss).toMatch(/\.pulse-chat-hero__status \{\s*opacity: calc\(1 - var\(--pulse-hero-progress/)
   })
+
+  it('says how many things wait for the person in the chat instead of only bouncing', () => {
+    const { rerender } = render(
+      <I18nProvider initialLocale="pt-BR">
+        <PulseChatHero displayName="Pulse" family="plush" preset="cloud" state="alert" pendingCount={1} />
+      </I18nProvider>,
+    )
+    expect(screen.getByTestId('pulse-chat-hero-status')).toHaveTextContent(
+      '1 coisa esperando você aqui no chat',
+    )
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <PulseChatHero displayName="Pulse" family="plush" preset="cloud" state="alert" pendingCount={3} />
+      </I18nProvider>,
+    )
+    expect(screen.getByTestId('pulse-chat-hero-status')).toHaveTextContent(
+      '3 coisas esperando você aqui no chat',
+    )
+    // A live turn still wins over the pending line.
+    rerender(
+      <I18nProvider initialLocale="pt-BR">
+        <PulseChatHero displayName="Pulse" family="plush" preset="cloud" state="thinking" running pendingCount={3} />
+      </I18nProvider>,
+    )
+    expect(screen.getByTestId('pulse-chat-hero-status')).toHaveTextContent('pensando')
+  })
 })

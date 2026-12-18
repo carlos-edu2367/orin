@@ -23,6 +23,12 @@ export function pulseAvatarLayoutId(pulseId?: string | null): string {
   return `orin-pulse-avatar:${normalized || 'primary'}`
 }
 
+/** Initiatives that wait on the person. Falls back to the broader pending count on older servers. */
+export function awaitingUserCount(pulse: PulseInstance | null | undefined): number {
+  if (!pulse) return 0
+  return pulse.awaiting_user_initiatives_count ?? pulse.pending_initiatives_count ?? 0
+}
+
 export function derivePulseSemanticState(
   pulse: PulseInstance | null | undefined,
 ): PulseSemanticState {
@@ -30,7 +36,7 @@ export function derivePulseSemanticState(
   if (pulse.status === 'paused' || pulse.status === 'sleeping') {
     return 'paused'
   }
-  if ((pulse.pending_initiatives_count ?? 0) > 0) {
+  if (awaitingUserCount(pulse) > 0) {
     return 'needs_approval'
   }
   return 'idle'

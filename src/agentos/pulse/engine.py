@@ -75,6 +75,7 @@ from .models import (
     PulseContextSnapshot,
     PulseCycleResult,
     PulseError,
+    PulseInitiative,
     PulseInstance,
     PulseObjective,
     PulseValidationError,
@@ -83,6 +84,13 @@ from .models import (
 )
 from .objective_checker import ObjectiveCheckEvidence, ObjectiveCheckExecutor, ObjectiveCheckResult
 from .orchestrator import PulseOrchestrator
+from .pending_reconciler import (
+    build_reconciled_actions_for_single,
+    is_initiative_delivered_in_chat,
+    list_delivered_initiative_ids_in_chat,
+    mark_initiatives_chat_delivered,
+    reconcile_pending_initiatives,
+)
 from .proactive_delivery import deliver_proactive_chat_message, format_proactive_message_text
 from .soul_sync import PulseSoulSync
 from .store import (
@@ -371,6 +379,13 @@ _PRIVILEGED_PROPOSAL_METADATA_KEYS: tuple[str, ...] = (
     "task_report",
     "never_orchestrate",
     "pulse_anchor",
+    "snooze_count",
+    "pre_snooze_state",
+    "snooze_reopened_at",
+    "chat_message_id",
+    "chat_delivered_at",
+    "chat_result_message_id",
+    "chat_result_delivered_at",
 )
 
 
@@ -1274,9 +1289,9 @@ def _build_deterministic_system_proposals(
             turn_id = str(meta.get("turn_id") or "").strip()
             conv_id = str(meta.get("conversation_id") or "").strip()
             conv_link = (
-                f"\n[Abrir conversa](/conversations/{conv_id})"
+                f"\n[Abrir conversa](/chats/{conv_id})"
                 if (is_pt and conv_id)
-                else (f"\n[Open conversation](/conversations/{conv_id})" if conv_id else "")
+                else (f"\n[Open conversation](/chats/{conv_id})" if conv_id else "")
             )
             if is_pt:
                 title = f"Tarefa aguardando sua resposta: {conv_title}"[:120]
@@ -1301,7 +1316,7 @@ def _build_deterministic_system_proposals(
                     dedupe_key=f"system:waiting_user:{turn_id or conv_title}",
                     tainted=False,
                     source_links=(
-                        ({"conversation_id": conv_id, "url": f"/conversations/{conv_id}", "title": conv_title},)
+                        ({"conversation_id": conv_id, "url": f"/chats/{conv_id}", "title": conv_title},)
                         if conv_id
                         else ()
                     ),
@@ -1328,9 +1343,9 @@ def _build_deterministic_system_proposals(
             err = str(meta.get("last_error") or "").strip()
             paused = str(meta.get("auto_paused_reason") or "").strip()
             conv_link = (
-                f"\n[Abrir conversa](/conversations/{conv_id})"
+                f"\n[Abrir conversa](/chats/{conv_id})"
                 if (is_pt and conv_id)
-                else (f"\n[Open conversation](/conversations/{conv_id})" if conv_id else "")
+                else (f"\n[Open conversation](/chats/{conv_id})" if conv_id else "")
             )
             if is_pt:
                 title = f"Agendamento falhou ({failures}x): {display_title}"[:120]
@@ -1362,7 +1377,7 @@ def _build_deterministic_system_proposals(
                     dedupe_key=f"system:schedule_failed:{sched_id}:{failures}",
                     tainted=False,
                     source_links=(
-                        ({"conversation_id": conv_id, "url": f"/conversations/{conv_id}", "title": display_title},)
+                        ({"conversation_id": conv_id, "url": f"/chats/{conv_id}", "title": display_title},)
                         if conv_id
                         else ()
                     ),
@@ -1573,6 +1588,113 @@ class PulseEngine:
             ).scalars().all()
             return frozenset(str(pid) for pid in rows if pid)
 
+    def _has_any_discord_delivery_for_items(
+        self,
+        user_id: str,
+        items: Sequence[PulseInitiative],
+    ) -> bool:
+        router = self._notification_router
+        if router is None:
+            return False
+        dstore = getattr(router, "_delivery_store", None)
+        check_fn = getattr(dstore, "has_discord_delivery_for_initiative", None)
+        if not callable(check_fn):
+            return False
+        for item in items:
+            try:
+                if check_fn(user_id, item.initiative_id):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _deliver_daily_digest_to_chat(
+        self,
+        user_id: str,
+        pulse: PulseInstance,
+        digest_card: PulseInitiative,
+        digest_initiatives: Sequence[PulseInitiative],
+        *,
+        ui_locale: str,
+        now: datetime,
+        discord_already_dispatched: bool,
+    ) -> bool:
+        in_quiet = bool(pulse.quiet_hours) and is_in_quiet_hours(pulse.quiet_hours, now)
+        chat_enabled = ProactivePacingConfig.from_pulse(pulse).proactive_chat_enabled
+        if in_quiet or not chat_enabled:
+            return False
+
+        item_ids = [item.initiative_id for item in digest_initiatives]
+        delivered_in_chat = list_delivered_initiative_ids_in_chat(
+            self._engine,
+            user_id,
+            pulse.primary_conversation_id,
+            initiative_ids=item_ids,
+        )
+        undelivered_items = [
+            item
+            for item in digest_initiatives
+            if not is_initiative_delivered_in_chat(item, delivered_in_chat)
+        ]
+        if not undelivered_items:
+            return False
+
+        title = str(digest_card.title or translate("pulse.daily_digest_title", locale=ui_locale)).strip()
+        chat_items = undelivered_items[:8]
+        chat_bullets: list[str] = []
+        for idx, item in enumerate(chat_items, start=1):
+            item_title = str(item.title or "").strip()
+            snippet = " ".join(str(item.summary_markdown or "").split()).strip()[:140]
+            chat_bullets.append(
+                f"{idx}. **{item_title}** — {snippet}"
+                if snippet and snippet.lower() != item_title.lower()
+                else f"{idx}. **{item_title}**"
+            )
+        chat_content = f"**{title}**\n" + "\n".join(chat_bullets)
+        chat_meta: dict[str, Any] = {
+            "daily_digest_initiative_id": digest_card.initiative_id,
+            "reconciled_pending": True,
+        }
+        if discord_already_dispatched:
+            chat_meta["discord_already_dispatched"] = True
+        if any(bool(item.tainted) for item in chat_items):
+            chat_meta["tainted"] = True
+        if len(chat_items) == 1:
+            chat_meta["source_initiative_id"] = chat_items[0].initiative_id
+            chat_meta["proactive_actions"] = build_reconciled_actions_for_single(
+                chat_items[0],
+                effective_language=ui_locale,
+            )
+        else:
+            chat_meta["source_initiative_ids"] = [item.initiative_id for item in chat_items]
+        try:
+            chat_delivery = deliver_proactive_chat_message(
+                self._engine,
+                user_id=user_id,
+                pulse=pulse,
+                content=chat_content,
+                metadata=chat_meta,
+                message_kind="proactive",
+                now=now,
+            )
+            if chat_delivery is not None and chat_delivery.get("message_id"):
+                mark_initiatives_chat_delivered(
+                    self._store,
+                    user_id,
+                    [digest_card, *chat_items],
+                    message_id=str(chat_delivery["message_id"]),
+                    delivered_at=now,
+                )
+                return True
+        except Exception:
+            _LOGGER.warning(
+                "Daily digest chat delivery failed for user=%s pulse=%s",
+                user_id,
+                pulse.pulse_id,
+                exc_info=True,
+            )
+        return False
+
     def _consolidate_daily_digest(
         self,
         user_id: str,
@@ -1581,21 +1703,101 @@ class PulseEngine:
         ui_locale: str,
         now: datetime,
     ) -> str | None:
-        """Create at most one daily_digest card per UTC day summarizing pending digest initiatives."""
+        """Create at most one daily_digest card per UTC day summarizing pending digest initiatives.
+
+        If a digest card was already created earlier today during Quiet Hours without chat
+        delivery, delivers it to the Pulse primary chat once Quiet Hours end.
+        """
         date_utc = now.strftime("%Y-%m-%d")
         digest_key = f"digest:{pulse.pulse_id}:{date_utc}"
+        in_quiet = bool(pulse.quiet_hours) and is_in_quiet_hours(pulse.quiet_hours, now)
+
         if self._store.has_recent_dedupe_key(pulse.pulse_id, digest_key, within_days=1, now=now):
+            if in_quiet:
+                return None
+            with self._engine.connect() as conn:
+                existing_card_row = (
+                    conn.execute(
+                        select(pulse_initiatives)
+                        .where(
+                            pulse_initiatives.c.user_id == user_id,
+                            pulse_initiatives.c.pulse_id == pulse.pulse_id,
+                            pulse_initiatives.c.kind == "daily_digest",
+                            pulse_initiatives.c.dedupe_key == digest_key,
+                        )
+                        .order_by(pulse_initiatives.c.created_at.desc())
+                        .limit(1)
+                    )
+                    .mappings()
+                    .first()
+                )
+            if existing_card_row is None:
+                return None
+            existing_card = self._store._row_to_initiative(existing_card_row)
+            card_meta = existing_card.metadata if isinstance(existing_card.metadata, Mapping) else {}
+            if isinstance(card_meta.get("chat_message_id"), str) and card_meta["chat_message_id"].strip():
+                return None
+
+            with self._engine.connect() as conn:
+                pending_rows = (
+                    conn.execute(
+                        select(pulse_initiatives)
+                        .where(
+                            pulse_initiatives.c.user_id == user_id,
+                            pulse_initiatives.c.pulse_id == pulse.pulse_id,
+                            pulse_initiatives.c.urgency == "digest",
+                            pulse_initiatives.c.kind.notin_(("daily_digest", "feed_item")),
+                            pulse_initiatives.c.state.in_(("ready", "awaiting_approval")),
+                        )
+                        .order_by(pulse_initiatives.c.created_at.desc())
+                        .limit(15)
+                    )
+                    .mappings()
+                    .all()
+                )
+            if not pending_rows:
+                return None
+            pending_items = [self._store._row_to_initiative(r) for r in pending_rows]
+            discord_already = bool(card_meta.get("discord_already_dispatched")) or self._has_any_discord_delivery_for_items(
+                user_id, pending_items
+            )
+            if not discord_already and self._notification_router is not None:
+                try:
+                    dispatch_res = self._notification_router.dispatch_daily_digest(
+                        user_id,
+                        pulse,
+                        [dict(r) for r in pending_rows],
+                        now=now,
+                    )
+                    if isinstance(dispatch_res, Mapping) and dispatch_res.get("discord_sent"):
+                        discord_already = True
+                        self._store.merge_initiative_metadata(
+                            user_id,
+                            existing_card.initiative_id,
+                            {"discord_already_dispatched": True},
+                        )
+                except Exception:
+                    _LOGGER.warning(
+                        "NotificationRouter.dispatch_daily_digest failed for user=%s pulse=%s",
+                        user_id,
+                        pulse.pulse_id,
+                        exc_info=True,
+                    )
+            self._deliver_daily_digest_to_chat(
+                user_id,
+                pulse,
+                existing_card,
+                pending_items,
+                ui_locale=ui_locale,
+                now=now,
+                discord_already_dispatched=discord_already,
+            )
             return None
 
         with self._engine.connect() as conn:
             rows = (
                 conn.execute(
-                    select(
-                        pulse_initiatives.c.initiative_id,
-                        pulse_initiatives.c.title,
-                        pulse_initiatives.c.summary_markdown,
-                        pulse_initiatives.c.tainted,
-                    )
+                    select(pulse_initiatives)
                     .where(
                         pulse_initiatives.c.user_id == user_id,
                         pulse_initiatives.c.pulse_id == pulse.pulse_id,
@@ -1612,13 +1814,14 @@ class PulseEngine:
         if not rows:
             return None
 
+        digest_initiatives = [self._store._row_to_initiative(r) for r in rows]
         title = translate("pulse.daily_digest_title", locale=ui_locale)
         bullets = []
         any_tainted = False
-        for row in rows:
-            any_tainted = any_tainted or bool(row.get("tainted"))
-            item_title = str(row.get("title") or "").strip()
-            snippet = " ".join(str(row.get("summary_markdown") or "").split()).strip()[:160]
+        for item in digest_initiatives:
+            any_tainted = any_tainted or bool(item.tainted)
+            item_title = str(item.title or "").strip()
+            snippet = " ".join(str(item.summary_markdown or "").split()).strip()[:160]
             bullets.append(f"- **{item_title}**: {snippet}" if snippet else f"- **{item_title}**")
 
         summary_md = "\n".join(bullets)
@@ -1631,9 +1834,10 @@ class PulseEngine:
             state="ready",
             urgency="digest",
             summary_markdown=summary_md,
-            why_now=f"Consolidated {len(rows)} queued digest item(s) for {date_utc}.",
+            why_now=f"Consolidated {len(digest_initiatives)} queued digest item(s) for {date_utc}.",
             topic_tags=("digest", "summary"),
             tainted=any_tainted,
+            metadata={"digest_item_ids": [item.initiative_id for item in digest_initiatives]},
             created_at=now,
         )
         self._store.emit_event(
@@ -1653,14 +1857,17 @@ class PulseEngine:
             },
             created_at=now,
         )
-        if self._notification_router is not None:
+        discord_digest_handled = self._has_any_discord_delivery_for_items(user_id, digest_initiatives)
+        if not in_quiet and self._notification_router is not None:
             try:
-                self._notification_router.dispatch_daily_digest(
+                dispatch_res = self._notification_router.dispatch_daily_digest(
                     user_id,
                     pulse,
                     [dict(r) for r in rows],
                     now=now,
                 )
+                if isinstance(dispatch_res, Mapping) and dispatch_res.get("discord_sent"):
+                    discord_digest_handled = True
             except Exception:
                 _LOGGER.warning(
                     "NotificationRouter.dispatch_daily_digest failed for user=%s pulse=%s",
@@ -1668,6 +1875,27 @@ class PulseEngine:
                     pulse.pulse_id,
                     exc_info=True,
                 )
+        if discord_digest_handled:
+            try:
+                self._store.merge_initiative_metadata(
+                    user_id,
+                    created.initiative_id,
+                    {"discord_already_dispatched": True},
+                )
+            except Exception:
+                pass
+
+        # Deliver the consolidated digest to the Pulse primary chat when outside Quiet Hours
+        # and proactive chat is enabled, marking included items so pending_reconciler never duplicates them.
+        self._deliver_daily_digest_to_chat(
+            user_id,
+            pulse,
+            created,
+            digest_initiatives,
+            ui_locale=ui_locale,
+            now=now,
+            discord_already_dispatched=discord_digest_handled,
+        )
         return created.initiative_id
 
     def _invoke_default_reflection(
@@ -1969,6 +2197,35 @@ class PulseEngine:
                     )
                     return 0, 0
 
+            def _run_pending_reconciler(
+                rec_lang: str,
+                last_user_chat_at: datetime | None = None,
+            ) -> int:
+                try:
+                    _renew_lease()
+                    rec_res = reconcile_pending_initiatives(
+                        self._engine,
+                        self._store,
+                        user_id,
+                        pulse,
+                        effective_language=rec_lang,
+                        now=utc_now,
+                        pacing_config=pacing_config,
+                        last_user_chat_at=last_user_chat_at,
+                        on_progress=_renew_lease,
+                    )
+                    return len(rec_res.delivered_message_ids)
+                except _CycleLeaseLostError:
+                    raise
+                except Exception:
+                    _LOGGER.warning(
+                        "PendingReconciler failed during Pulse cycle for user=%s pulse=%s",
+                        user_id,
+                        pulse.pulse_id,
+                        exc_info=True,
+                    )
+                    return 0
+
             # Zero-LLM Delta Gate: skip reflection entirely when nothing changed.
             # On periodic deep context checks (deep=True, force_reflect=False), also skip LLM
             # if the user has no recent context UNLESS opt-in web curation is enabled with a populated dossier.
@@ -1992,11 +2249,24 @@ class PulseEngine:
                         )
                         if digest_id:
                             created_digests.append(digest_id)
+                    reconciled_delivered = _run_pending_reconciler(_gm_lang)
                     self._store.record_last_cycle(
                         user_id,
                         pulse.pulse_id,
-                        outcome="delivered" if goal_mining_delivered > 0 else "silent",
-                        note="metas atualizadas" if goal_mining_delivered > 0 else "sem sinais novos",
+                        outcome=(
+                            "delivered"
+                            if (goal_mining_delivered > 0 or reconciled_delivered > 0)
+                            else "silent"
+                        ),
+                        note=(
+                            "metas atualizadas"
+                            if goal_mining_delivered > 0
+                            else (
+                                "pendências entregues no chat"
+                                if reconciled_delivered > 0
+                                else "sem sinais novos"
+                            )
+                        ),
                         at=utc_now,
                     )
                     return PulseCycleResult(
@@ -2039,11 +2309,27 @@ class PulseEngine:
                             )
                             if digest_id:
                                 created_digests.append(digest_id)
+                        reconciled_delivered = _run_pending_reconciler(
+                            _eff_lang,
+                            last_user_chat_at=context_snapshot.last_pulse_user_message_at,
+                        )
                         self._store.record_last_cycle(
                             user_id,
                             pulse.pulse_id,
-                            outcome="delivered" if goal_mining_delivered > 0 else "silent",
-                            note="metas atualizadas" if goal_mining_delivered > 0 else "sem sinais novos",
+                            outcome=(
+                                "delivered"
+                                if (goal_mining_delivered > 0 or reconciled_delivered > 0)
+                                else "silent"
+                            ),
+                            note=(
+                                "metas atualizadas"
+                                if goal_mining_delivered > 0
+                                else (
+                                    "pendências entregues no chat"
+                                    if reconciled_delivered > 0
+                                    else "sem sinais novos"
+                                )
+                            ),
                             at=utc_now,
                         )
                         return PulseCycleResult(
@@ -3053,6 +3339,14 @@ class PulseEngine:
                             )
                             if chat_delivery is not None:
                                 chat_messages_delivered += 1
+                                if chat_delivery.get("message_id"):
+                                    mark_initiatives_chat_delivered(
+                                        self._store,
+                                        user_id,
+                                        [created_init],
+                                        message_id=str(chat_delivery["message_id"]),
+                                        delivered_at=utc_now,
+                                    )
                         except Exception:
                             _LOGGER.warning(
                                 "Proactive chat message delivery failed for user=%s pulse=%s initiative=%s",
@@ -3258,6 +3552,15 @@ class PulseEngine:
                 )
                 if digest_id:
                     initiatives_created.append(digest_id)
+
+            chat_messages_delivered += _run_pending_reconciler(
+                effective_language,
+                last_user_chat_at=(
+                    context_snapshot.last_pulse_user_message_at
+                    if context_snapshot is not None
+                    else None
+                ),
+            )
 
             update_kwargs: dict[str, Any] = {
                 "last_observed_at": utc_now,
@@ -3540,6 +3843,13 @@ class PulseEngine:
                 ext_event_payload["conversation_id"] = str(chat_delivery["conversation_id"])
             if chat_delivery.get("message_id"):
                 ext_event_payload["message_id"] = str(chat_delivery["message_id"])
+                mark_initiatives_chat_delivered(
+                    self._store,
+                    user_id,
+                    [created_init],
+                    message_id=str(chat_delivery["message_id"]),
+                    delivered_at=utc_now,
+                )
         self._store.emit_event(
             user_id,
             pulse.pulse_id,

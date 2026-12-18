@@ -12,6 +12,19 @@ from agentos.agentic.tools.spec import ToolSpec, ToolInput
 
 MAX_OPTION_PREVIEW_CHARS = 480
 
+_PULSE_ASK_USER_REFUSAL_MESSAGE = (
+    "Você está numa tarefa de fundo do Pulse: não pergunte ao usuário; "
+    "se faltar informação, encerre explicando em 1-2 frases o que falta (prefixo BLOQUEADO:)."
+)
+
+
+def _is_pulse_background_toolset(toolset: Any) -> bool:
+    return str(getattr(toolset, "_initiator_kind", "person") or "person").strip().lower() == "pulse"
+
+
+def _ask_user_available(toolset: Any) -> bool:
+    return not _is_pulse_background_toolset(toolset)
+
 
 class AskUserTools:
     """Mixed into ``AgentToolset``; ``self`` is the toolset."""
@@ -23,6 +36,13 @@ class AskUserTools:
         normalized version from the durable activity stream and returns answers
         as an ordinary, authenticated conversation message.
         """
+        if _is_pulse_background_toolset(self):
+            return ToolOutcome(
+                "failed",
+                "Pergunta ao usuário bloqueada em tarefa de fundo do Pulse",
+                _PULSE_ASK_USER_REFUSAL_MESSAGE,
+                {"blocked": True, "reason": "pulse_non_interactive", "tool_kind": "user_input"},
+            )
         if not isinstance(questions, list) or not 1 <= len(questions) <= 8:
             raise AgentToolError("questions must contain between 1 and 8 items.")
         normalized: list[dict[str, object]] = []
@@ -137,6 +157,7 @@ SPECS: tuple[ToolSpec, ...] = (
         input_model=AskUserQuestionInput,
         public_description='Ask the user 1-4 multiple-choice questions when you are blocked on a decision only they can make, then stop and wait for the answer.',
         policy_tags=("user_input",),
+        available=_ask_user_available,
         order=200,
     ),
 )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import logging
 from typing import Any, Literal
 from uuid import uuid4
@@ -22,6 +22,7 @@ from agentos.persistence.postgres.agent_memory import PostgresAgentMemoryStore
 from agentos.pulse.action_resolver import (
     PulseActionConflictError,
     PulseActionResolver,
+    apply_snooze,
     approve_and_dispatch_initiative,
     needs_orchestration_on_approve,
 )
@@ -781,6 +782,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
             pulse = store.get_pulse(principal.user_id, initiative.pulse_id)
             now = datetime.now(UTC)
             dispatched = False
+            snooze_dismissed = False
 
             if payload.decision == "approve":
                 pulse_engine = _pulse_engine_for(services)
@@ -796,23 +798,20 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                     now=now,
                 )
             elif payload.decision == "snooze":
-                snoozed_until = (
-                    payload.snoozed_until
-                    if payload.snoozed_until is not None
-                    else now + timedelta(minutes=payload.snooze_minutes or 60)
-                )
-                updated = store.transition_initiative_state(
+                updated, snooze_plan = apply_snooze(
+                    store,
                     principal.user_id,
                     initiative_id,
-                    expected_states=("evaluating", "running", "awaiting_approval", "ready", "snoozed"),
-                    new_state="snoozed",
-                    snoozed_until=snoozed_until,
+                    now=now,
+                    requested_minutes=payload.snooze_minutes,
+                    requested_until=payload.snoozed_until,
                     resolved_via=payload.resolved_via,
                 )
                 if updated is None:
                     raise PulseConflictError(
                         "Initiative is already in a terminal state and cannot be snoozed."
                     )
+                snooze_dismissed = snooze_plan.dismiss
             elif payload.decision == "reject":
                 updated = store.transition_initiative_state(
                     principal.user_id,
@@ -872,13 +871,14 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                     },
                 )
             else:
+                effective_decision = "cancel" if snooze_dismissed else payload.decision
                 store.emit_event(
                     principal.user_id,
                     initiative.pulse_id,
                     "pulse.initiative.resolved",
                     {
                         "initiative_id": updated.initiative_id,
-                        "decision": payload.decision,
+                        "decision": effective_decision,
                         "state": updated.state,
                         "resolved_via": updated.resolved_via,
                         "tainted": updated.tainted,
@@ -893,7 +893,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                             principal.user_id,
                             pulse,
                             updated,
-                            decision=payload.decision,
+                            decision=effective_decision,
                             resolved_via=resolved_via,
                             resolved_at=now,
                             emit_event=False,
@@ -910,7 +910,7 @@ def register_pulse_routes(app: FastAPI, services: Any, principal_for: Any) -> No
                         principal.user_id,
                         pulse,
                         updated,
-                        payload.decision,
+                        effective_decision,
                         resolved_via,
                         now,
                     )

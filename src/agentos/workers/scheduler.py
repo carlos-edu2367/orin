@@ -318,7 +318,43 @@ def _maybe_flush_notifications(
     if not callable(flush_fn):
         return False
 
-    state["future"] = executor.submit(lambda: flush_fn(now=datetime.now(UTC)))
+    state["future"] = executor.submit(flush_fn, now=datetime.now(UTC))
+    state["next_run_mono"] = now_mono + max(1.0, float(interval_seconds))
+    return True
+
+
+def _maybe_mirror_discord_chat(
+    router: object | None,
+    executor: ThreadPoolExecutor,
+    state: dict[str, object],
+    *,
+    now_mono: float,
+    interval_seconds: float = PULSE_NOTIFICATION_FLUSH_INTERVAL_SECONDS,
+) -> bool:
+    """Non-blocking periodic mirror of Pulse chat messages to Discord on its own Future."""
+    if router is None:
+        return False
+    in_flight = state.get("future")
+    if isinstance(in_flight, Future):
+        if not in_flight.done():
+            return False
+        try:
+            in_flight.result()
+        except Exception:
+            logging.getLogger("agentos.workers.scheduler").exception(
+                "background discord chat mirror failed"
+            )
+        state["future"] = None
+
+    next_run_mono = float(state.get("next_run_mono") or 0.0)
+    if now_mono < next_run_mono:
+        return False
+
+    mirror_fn = getattr(router, "mirror_chat_messages", None)
+    if not callable(mirror_fn):
+        return False
+
+    state["future"] = executor.submit(mirror_fn, now=datetime.now(UTC))
     state["next_run_mono"] = now_mono + max(1.0, float(interval_seconds))
     return True
 
@@ -502,12 +538,14 @@ def run_scheduler_loop(
     next_pulse_prune_mono = 0.0
     pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     notif_flush_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
+    discord_mirror_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     optimize_state: dict[str, object] = {
         "future": None,
         "next_run_mono": time.monotonic() + OPTIMIZE_INITIAL_DELAY_SECONDS,
     }
     _resolve_pulse_runtime_security(pulse_state)
     pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
+    discord_mirror_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-discord-mirror")
     maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-db-optimize")
     lint_state = InstructionLintState()
     next_prune_mono = 0.0
@@ -538,6 +576,12 @@ def run_scheduler_loop(
                     notification_router,
                     pulse_executor,
                     notif_flush_state,
+                    now_mono=time.monotonic(),
+                )
+                _maybe_mirror_discord_chat(
+                    notification_router,
+                    discord_mirror_executor,
+                    discord_mirror_state,
                     now_mono=time.monotonic(),
                 )
                 _maybe_optimize_database(
@@ -574,6 +618,10 @@ def run_scheduler_loop(
     finally:
         try:
             pulse_executor.shutdown(wait=False)
+        except Exception:
+            pass
+        try:
+            discord_mirror_executor.shutdown(wait=False)
         except Exception:
             pass
         try:

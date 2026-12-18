@@ -18,6 +18,8 @@ export type PulseChatHeroProps = {
   lastCycle?: PulseLastCycle | null
   workingDetail?: string | null
   running?: boolean
+  /** Initiatives waiting on the person; the Pulse lists them in this chat. */
+  pendingCount?: number
   layoutId?: string
   scrollContainerRef?: RefObject<HTMLElement | null>
   onCollapsedChange?: (collapsed: boolean) => void
@@ -54,6 +56,7 @@ export function PulseChatHero({
   lastCycle,
   workingDetail,
   running = false,
+  pendingCount = 0,
   layoutId,
   scrollContainerRef,
   onCollapsedChange,
@@ -122,6 +125,10 @@ export function PulseChatHero({
       return t('pulse.chat.hero.thinking')
     }
 
+    const pending = Math.max(0, Math.floor(pendingCount ?? 0))
+    if (pending === 1) return t('pulse.chat.hero.pendingOne')
+    if (pending > 1) return t('pulse.chat.hero.pendingMany', { count: String(pending) })
+
     if (!lastCycle || !lastCycle.at) {
       return null
     }
@@ -140,7 +147,7 @@ export function PulseChatHero({
       default:
         return t('pulse.chat.hero.silentAt', { time })
     }
-  }, [lastCycle, locale, running, state, t, workingDetail])
+  }, [lastCycle, locale, pendingCount, running, state, t, workingDetail])
 
   return (
     <header

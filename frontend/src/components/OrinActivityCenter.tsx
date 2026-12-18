@@ -46,6 +46,7 @@ import {
 } from '../features/pulse/pulseMessageNotice'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { PulseAvatar, resolvePulseAvatarIdentity, type PulseSemanticState } from './PulseAvatar'
+import './orinActivityCenter.css'
 
 const LAST_SEEN_STORAGE_KEY = 'orin.activityCenter.lastSeen'
 const POLL_INTERVAL_MS = 12_000
@@ -567,6 +568,13 @@ function extractPendingApprovalsFromConversation(
   return items
 }
 
+const PULSE_DISPATCH_TITLE_PREFIX = '[Pulse Initiative Dispatch'
+
+/** Sessions the Pulse orchestrator opens for an initiative (see pulse/orchestrator.py). */
+export function isPulseDispatchConversationTitle(title: string | null | undefined): boolean {
+  return typeof title === 'string' && title.trimStart().startsWith(PULSE_DISPATCH_TITLE_PREFIX)
+}
+
 export function OrinActivityCenter({
   client,
   activeConversationId,
@@ -1005,6 +1013,12 @@ export function OrinActivityCenter({
         continue
       }
 
+      // Background work the Pulse dispatched for one of its initiatives: the Pulse reports the
+      // outcome in its own chat, so the raw dispatch session is not a "Novidade" here.
+      if (isPulseDispatchConversationTitle(entry.title)) {
+        continue
+      }
+
       const stamp = sessionVersionStamp(entry)
       const wasRunningInBackground = activeBackgroundIdsRef.current.has(entry.conversationId)
       const seenStamp = lastSeen[entry.conversationId]
@@ -1197,9 +1211,13 @@ export function OrinActivityCenter({
   const totalCount = pendingCount + unreadUpdates.length
   const hasAttention = totalCount > 0
   const statusDot: 'online' | 'none' = hasAttention ? 'online' : 'none'
+  // The mascot only asks for attention when something is actually blocked on the person
+  // (a pending approval). Sessions that finished in the background show up in the badge and
+  // the status dot; making the Pulse character bounce for them read as "the Pulse has
+  // something pending" when it did not.
   const mappedPulseState: PulseSemanticState = celebrating
     ? 'celebrating'
-    : hasAttention || pendingCount > 0
+    : pendingCount > 0
       ? 'needs_approval'
       : runningCount > 0
         ? 'orchestrating'
@@ -1886,15 +1904,18 @@ export function OrinActivityCenter({
                       Exportar CSV
                     </button>
                   </div>
-                  <div className="orin-activity-center__actions" data-testid="activity-global-filters">
+                  <div className="orin-activity-center__filters" data-testid="activity-global-filters">
                     <input
                       type="text"
+                      className="orin-activity-center__field orin-activity-center__field--search"
+                      aria-label="Filtrar ferramenta"
                       placeholder="Filtrar ferramenta"
                       value={globalFilterTool}
                       onChange={(e) => setGlobalFilterTool(e.target.value)}
                       data-testid="activity-filter-tool"
                     />
                     <select
+                      className="orin-activity-center__field"
                       aria-label="Filtrar decisão"
                       value={globalFilterDecision}
                       onChange={(e) => setGlobalFilterDecision(e.target.value)}
@@ -1906,6 +1927,7 @@ export function OrinActivityCenter({
                       <option value="deny">Negadas</option>
                     </select>
                     <select
+                      className="orin-activity-center__field"
                       aria-label="Filtrar origem"
                       value={globalFilterInitiator}
                       onChange={(e) => setGlobalFilterInitiator(e.target.value)}
@@ -1940,7 +1962,7 @@ export function OrinActivityCenter({
                         }))
                       : auditRows
                     ).map((row) => (
-                      <li key={row.id} className="orin-activity-center__card">
+                      <li key={row.id} className="orin-activity-center__card orin-activity-center__card--decision">
                         <div className="orin-activity-center__card-head">
                           <span className="orin-activity-center__kind-pill">
                             {row.toolName ?? 'ferramenta'}

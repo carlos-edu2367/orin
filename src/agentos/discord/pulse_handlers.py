@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 import logging
 from typing import Any
 
 from agentos.conversations.chat import PostgresChatStore
 from agentos.i18n.messages import translate
+from agentos.pulse.action_resolver import (
+    apply_snooze,
+    needs_orchestration_on_approve,
+)
 from agentos.pulse.feedback import PulseFeedbackService
 from agentos.pulse.models import PulseNotFoundError
 from agentos.pulse.orchestrator import PulseOrchestrator
@@ -43,23 +47,8 @@ _RESOLVABLE_INITIATIVE_STATES: tuple[str, ...] = (
     "ready",
     "snoozed",
 )
-_NON_ORCHESTRATED_KINDS: frozenset[str] = frozenset({"daily_digest", "objective_suggestion"})
-
-
 def _needs_orchestration_on_approve(initiative: Any) -> bool:
-    if getattr(initiative, "orchestrated_conversation_id", None):
-        return False
-    state = str(getattr(initiative, "state", "") or "").strip().lower()
-    if state == "awaiting_approval":
-        return True
-    if state == "snoozed":
-        kind = str(getattr(initiative, "kind", "") or "").strip().lower()
-        return bool(
-            getattr(initiative, "tainted", False)
-            or getattr(initiative, "actions_schema", ())
-            or (kind and kind not in _NON_ORCHESTRATED_KINDS)
-        )
-    return False
+    return needs_orchestration_on_approve(initiative)
 
 
 def resolve_discord_target_for_pulse(
@@ -436,7 +425,44 @@ async def handle_pulse_interaction(
 
         # Terminal / state-transition decisions: approve, snooze, reject
         should_dispatch = _needs_orchestration_on_approve(initiative)
-        if action == "approve":
+        effective_decision = action
+        effective_resolved_via = "discord"
+        if action == "snooze":
+            feedback_signal = "snooze"
+            try:
+                updated, snooze_plan = await asyncio.to_thread(
+                    apply_snooze,
+                    pulse_store,
+                    user_id,
+                    initiative_id,
+                    now=now,
+                    resolved_via="discord",
+                    expected_states=_RESOLVABLE_INITIATIVE_STATES,
+                )
+            except Exception:
+                _LOGGER.warning(
+                    "Transactional snooze failed on initiative=%s",
+                    initiative_id,
+                    exc_info=True,
+                )
+                try:
+                    await rest_client.ack_interaction(
+                        interaction_id,
+                        interaction_token,
+                        response_type=4,
+                        data={"content": translate("discord.could_not_complete", locale=ui_locale), "flags": 64},
+                    )
+                except Exception:
+                    _LOGGER.debug("Could not send error ACK after failed snooze", exc_info=True)
+                return {
+                    "status": "error",
+                    "action": action,
+                    "initiative_id": initiative_id,
+                }
+            if snooze_plan.dismiss:
+                effective_decision = "cancel"
+                effective_resolved_via = snooze_plan.resolved_via or "snoozed_out"
+        elif action == "approve":
             expected_states = _APPROVABLE_INITIATIVE_STATES
             new_state = "approved"
             transition_kwargs: dict[str, Any] = {
@@ -444,14 +470,14 @@ async def handle_pulse_interaction(
                 "resolved_at": now,
             }
             feedback_signal = "approve"
-        elif action == "snooze":
-            expected_states = _RESOLVABLE_INITIATIVE_STATES
-            new_state = "snoozed"
-            transition_kwargs = {
-                "resolved_via": "discord",
-                "snoozed_until": now + timedelta(minutes=60),
-            }
-            feedback_signal = "snooze"
+            updated = await asyncio.to_thread(
+                pulse_store.transition_initiative_state,
+                user_id,
+                initiative_id,
+                expected_states=expected_states,
+                new_state=new_state,
+                **transition_kwargs,
+            )
         elif action == "reject":
             expected_states = _RESOLVABLE_INITIATIVE_STATES
             new_state = "rejected"
@@ -460,6 +486,14 @@ async def handle_pulse_interaction(
                 "resolved_at": now,
             }
             feedback_signal = "not_relevant"
+            updated = await asyncio.to_thread(
+                pulse_store.transition_initiative_state,
+                user_id,
+                initiative_id,
+                expected_states=expected_states,
+                new_state=new_state,
+                **transition_kwargs,
+            )
         else:
             await rest_client.ack_interaction(
                 interaction_id,
@@ -469,14 +503,6 @@ async def handle_pulse_interaction(
             )
             return {"status": "unsupported_action", "action": action}
 
-        updated = await asyncio.to_thread(
-            pulse_store.transition_initiative_state,
-            user_id,
-            initiative_id,
-            expected_states=expected_states,
-            new_state=new_state,
-            **transition_kwargs,
-        )
         if updated is None:
             if message_id:
                 await asyncio.to_thread(
@@ -549,8 +575,8 @@ async def handle_pulse_interaction(
                     user_id=user_id,
                     channel_id=channel_id,
                     message_id=message_id,
-                    decision=action,
-                    resolved_via="discord",
+                    decision=effective_decision,
+                    resolved_via=effective_resolved_via,
                     resolved_at=now,
                     locale=ui_locale,
                     existing_embeds=existing_embeds,
@@ -566,8 +592,8 @@ async def handle_pulse_interaction(
                     user_id,
                     pulse,
                     updated,
-                    decision=action,
-                    resolved_via="discord",
+                    decision=effective_decision,
+                    resolved_via=effective_resolved_via,
                     resolved_at=now,
                     emit_event=True,
                     skip_message_ids={message_id} if message_id else None,
@@ -582,9 +608,9 @@ async def handle_pulse_interaction(
                 "pulse.initiative.resolved",
                 {
                     "initiative_id": updated.initiative_id,
-                    "decision": action,
+                    "decision": effective_decision,
                     "state": updated.state,
-                    "resolved_via": "discord",
+                    "resolved_via": effective_resolved_via,
                     "tainted": updated.tainted,
                     "dispatched": dispatched,
                 },

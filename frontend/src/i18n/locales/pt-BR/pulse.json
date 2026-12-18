@@ -561,7 +561,9 @@
       "workingOn": "trabalhando em {{detail}}",
       "speaking": "respondendo…",
       "paused": "em pausa",
-      "needsApproval": "aguardando sua decisão"
+      "needsApproval": "aguardando sua decisão",
+      "pendingOne": "1 coisa esperando você aqui no chat",
+      "pendingMany": "{{count}} coisas esperando você aqui no chat"
     }
   },
   "toast": {

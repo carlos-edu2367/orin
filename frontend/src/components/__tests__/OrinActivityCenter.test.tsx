@@ -9,7 +9,7 @@ import {
   resetSharedPulseNoticeDeduplicatorForTests,
 } from '../../features/pulse/pulseMessageNotice'
 import { PulseLiveContext } from '../../features/pulse/PulseLiveContext'
-import { OrinActivityCenter } from '../OrinActivityCenter'
+import { OrinActivityCenter, isPulseDispatchConversationTitle } from '../OrinActivityCenter'
 
 function LocationDisplay() {
   const location = useLocation()
@@ -667,6 +667,10 @@ describe('OrinActivityCenter (Caso 4)', () => {
 
     // Green dot now lights up for unread background completion
     expect(await screen.findByTestId('orin-mascot-status-dot')).toBeInTheDocument()
+    // ...but the Pulse character does not bounce for it: only real approvals ask for attention.
+    expect(
+      within(screen.getByTestId('orin-activity-center-trigger')).getByTestId('pulse-avatar'),
+    ).not.toHaveAttribute('data-pulse-state', 'needs_approval')
 
     await user.click(screen.getByTestId('orin-activity-center-trigger'))
     const popover = await screen.findByTestId('orin-activity-center-popover')
@@ -1410,5 +1414,14 @@ describe('OrinActivityCenter (Caso 4)', () => {
         originalEventSource
       resetSharedPulseNoticeDeduplicatorForTests()
     }
+  })
+
+  it('keeps the Pulse orchestrator dispatch sessions out of "Novidades" (the Pulse reports them in its chat)', () => {
+    expect(
+      isPulseDispatchConversationTitle('[Pulse Initiative Dispatch — Pulse (main)] Initiative ID: init_09069c6e'),
+    ).toBe(true)
+    expect(isPulseDispatchConversationTitle('  [Pulse Initiative Dispatch — Nova (nova)]')).toBe(true)
+    expect(isPulseDispatchConversationTitle('melhorias pulse')).toBe(false)
+    expect(isPulseDispatchConversationTitle(null)).toBe(false)
   })
 })

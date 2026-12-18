@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import inspect
@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
 from agentos.conversations.sequence import conversation_write_lock
+from agentos.i18n.messages import translate
 from agentos.persistence.postgres.schema import (
     conversation_messages,
     pulse_action_resolutions,
@@ -43,6 +44,7 @@ from .store import PulseStore
 _LOGGER = logging.getLogger("agentos.pulse.action_resolver")
 
 _NON_ORCHESTRATED_KINDS = frozenset({"daily_digest", "objective_suggestion", "feed_item"})
+_EXPLICIT_ORCHESTRATED_KINDS = frozenset({"code_preparation", "investigation"})
 _MUTATING_OR_EXTERNAL_ACTION_TYPES = frozenset(
     {
         "approve_initiative",
@@ -132,21 +134,205 @@ class _LeaseLostError(RuntimeError):
     """Internal rollback sentinel raised when fencing token / state_version check affects 0 rows."""
 
 
+SNOOZE_ESCALATION_MINUTES: tuple[int, ...] = (60, 240, 1440)
+MAX_SNOOZE_COUNT: int = len(SNOOZE_ESCALATION_MINUTES)
+_SNOOZABLE_INITIATIVE_STATES: tuple[str, ...] = (
+    "evaluating",
+    "running",
+    "awaiting_approval",
+    "ready",
+    "snoozed",
+)
+
+
+@dataclass(frozen=True)
+class SnoozePlan:
+    """Resolved outcome of a snooze action (escalated backoff or 4th-snooze dismissal)."""
+
+    dismiss: bool
+    new_state: str
+    snooze_count: int
+    pre_snooze_state: str
+    snooze_minutes: int
+    snoozed_until: datetime | None
+    resolved_via: str | None = None
+
+
 def needs_orchestration_on_approve(initiative: Any) -> bool:
     """Shared predicate determining whether approving an initiative requires dispatching PulseOrchestrator."""
     if getattr(initiative, "orchestrated_conversation_id", None):
         return False
+    raw_meta = getattr(initiative, "metadata", None)
+    meta = raw_meta if isinstance(raw_meta, Mapping) else {}
     state = str(getattr(initiative, "state", "") or "").strip().lower()
     if state == "awaiting_approval":
         return True
     if state == "snoozed":
+        pre_state = str(meta.get("pre_snooze_state") or "").strip().lower()
+        if pre_state == "awaiting_approval":
+            return True
+        if pre_state == "ready":
+            return False
+        # Legacy fallback without pre_snooze_state: never dispatch informational /
+        # deterministic / explicitly non-orchestrated items; when in doubt, default to ready.
+        if (
+            bool(meta.get("never_orchestrate"))
+            or bool(meta.get("informational_only"))
+            or bool(meta.get("deterministic_system"))
+        ):
+            return False
         kind = str(getattr(initiative, "kind", "") or "").strip().lower()
+        if kind in _NON_ORCHESTRATED_KINDS:
+            return False
         return bool(
             getattr(initiative, "tainted", False)
             or getattr(initiative, "actions_schema", ())
-            or (kind and kind not in _NON_ORCHESTRATED_KINDS)
+            or kind in _EXPLICIT_ORCHESTRATED_KINDS
         )
     return False
+
+
+def resolve_pre_snooze_state(initiative: Any) -> str:
+    """Determine the pre-snooze state ('awaiting_approval' or 'ready') to save and restore."""
+    state = str(getattr(initiative, "state", "") or "").strip().lower()
+    if state in ("awaiting_approval", "ready"):
+        return state
+    raw_meta = getattr(initiative, "metadata", None)
+    if isinstance(raw_meta, Mapping):
+        saved = str(raw_meta.get("pre_snooze_state") or "").strip().lower()
+        if saved in ("awaiting_approval", "ready"):
+            return saved
+    return "awaiting_approval" if needs_orchestration_on_approve(initiative) else "ready"
+
+
+def compute_snooze_plan(
+    initiative: Any,
+    *,
+    now: datetime,
+    requested_minutes: int | None = None,
+    requested_until: datetime | None = None,
+) -> SnoozePlan:
+    """Compute escalated snooze duration (1h -> 4h -> 24h) or dismissal on the 4th snooze."""
+    raw_meta = getattr(initiative, "metadata", None)
+    meta = raw_meta if isinstance(raw_meta, Mapping) else {}
+    try:
+        current_count = max(0, int(meta.get("snooze_count") or 0))
+    except (TypeError, ValueError):
+        current_count = 0
+    next_count = current_count + 1
+    pre_state = resolve_pre_snooze_state(initiative)
+
+    if next_count > MAX_SNOOZE_COUNT:
+        return SnoozePlan(
+            dismiss=True,
+            new_state="cancelled",
+            snooze_count=next_count,
+            pre_snooze_state=pre_state,
+            snooze_minutes=0,
+            snoozed_until=None,
+            resolved_via="snoozed_out",
+        )
+
+    escalated_min = SNOOZE_ESCALATION_MINUTES[next_count - 1]
+    if requested_until is not None:
+        until_utc = requested_until if requested_until.tzinfo is not None else requested_until.replace(tzinfo=UTC)
+        diff_min = max(5, min(43_200, int(round((until_utc - now).total_seconds() / 60.0))))
+        if next_count > 1 and diff_min < escalated_min:
+            snooze_min = escalated_min
+            until_utc = now + timedelta(minutes=snooze_min)
+        else:
+            snooze_min = diff_min
+    elif requested_minutes is not None:
+        req_clamped = max(5, min(43_200, int(requested_minutes)))
+        snooze_min = req_clamped if next_count == 1 else max(escalated_min, req_clamped)
+        until_utc = now + timedelta(minutes=snooze_min)
+    else:
+        snooze_min = escalated_min
+        until_utc = now + timedelta(minutes=snooze_min)
+
+    return SnoozePlan(
+        dismiss=False,
+        new_state="snoozed",
+        snooze_count=next_count,
+        pre_snooze_state=pre_state,
+        snooze_minutes=snooze_min,
+        snoozed_until=until_utc,
+        resolved_via=None,
+    )
+
+
+def apply_snooze(
+    store: PulseStore,
+    user_id: str,
+    initiative_id: str,
+    *,
+    now: datetime | None = None,
+    requested_minutes: int | None = None,
+    requested_until: datetime | None = None,
+    resolved_via: str = "api",
+    expected_states: Sequence[str] = _SNOOZABLE_INITIATIVE_STATES,
+    conn: Connection | None = None,
+) -> tuple[PulseInitiative | None, SnoozePlan]:
+    """Atomically re-read, plan, transition, and persist snooze metadata in one transaction.
+
+    Re-reads the initiative inside the active transaction so consecutive or concurrent snoozes
+    never compute ``snooze_count`` from a stale snapshot. Transitions the initiative state and
+    merges ``pre_snooze_state`` / ``snooze_count`` on the exact same connection, propagating any
+    exception so the transaction rolls back cleanly.
+    """
+    utc_now = _utcnow(now)
+
+    def _run(active_conn: Connection) -> tuple[PulseInitiative | None, SnoozePlan]:
+        fresh = store.get_initiative(
+            user_id,
+            initiative_id,
+            conn=active_conn,
+            for_update=True,
+        )
+        plan = compute_snooze_plan(
+            fresh,
+            now=utc_now,
+            requested_minutes=requested_minutes,
+            requested_until=requested_until,
+        )
+        if plan.dismiss:
+            transitioned = store.transition_initiative_state(
+                user_id,
+                initiative_id,
+                expected_states=expected_states,
+                new_state="cancelled",
+                snoozed_until=None,
+                resolved_via=plan.resolved_via or "snoozed_out",
+                resolved_at=utc_now,
+                conn=active_conn,
+            )
+        else:
+            transitioned = store.transition_initiative_state(
+                user_id,
+                initiative_id,
+                expected_states=expected_states,
+                new_state="snoozed",
+                snoozed_until=plan.snoozed_until,
+                resolved_via=resolved_via,
+                conn=active_conn,
+            )
+        if transitioned is None:
+            return None, plan
+        updated = store.merge_initiative_metadata(
+            user_id,
+            initiative_id,
+            {
+                "pre_snooze_state": plan.pre_snooze_state,
+                "snooze_count": plan.snooze_count,
+            },
+            conn=active_conn,
+        )
+        return updated, plan
+
+    if conn is not None:
+        return _run(conn)
+    with store._engine.begin() as owned_conn:
+        return _run(owned_conn)
 
 
 def _call_dispatch_initiative(
@@ -968,31 +1154,54 @@ class PulseActionResolver:
                         )
 
                     elif action_type == "snooze_initiative":
-                        snooze_min = max(5, min(10080, int(payload.get("snooze_minutes") or 60)))
-                        snoozed_until = utc_now + timedelta(minutes=snooze_min)
+                        raw_req_min = payload.get("snooze_minutes")
+                        req_min = (
+                            max(5, min(10080, int(raw_req_min)))
+                            if raw_req_min is not None
+                            else None
+                        )
                         if updated_init is not None:
-                            transitioned = self._store.transition_initiative_state(
+                            updated_snoozed, plan = apply_snooze(
+                                self._store,
                                 user_id,
                                 updated_init.initiative_id,
-                                expected_states=("evaluating", "running", "awaiting_approval", "ready", "snoozed"),
-                                new_state="snoozed",
-                                snoozed_until=snoozed_until,
+                                now=utc_now,
+                                requested_minutes=req_min,
                                 resolved_via=clean_via,
                                 conn=conn,
                             )
-                            if transitioned is not None:
-                                updated_init = transitioned
+                            if updated_snoozed is not None:
+                                updated_init = updated_snoozed
                             feedback_record = ("snooze", updated_init.initiative_id, updated_init.topic_tags)
-                            side_effect_ctx = {
-                                "initiative_id": updated_init.initiative_id,
-                                "decision": "snooze",
-                                "resolved_via": clean_via,
-                            }
-                        assistant_bubble = (
-                            f"Snoozed for {snooze_min} minutes."
-                            if lang_en
-                            else f"Adiado por {snooze_min} minutos."
-                        )
+                            if plan.dismiss:
+                                side_effect_ctx = {
+                                    "initiative_id": updated_init.initiative_id,
+                                    "decision": "cancel",
+                                    "resolved_via": plan.resolved_via or "snoozed_out",
+                                }
+                                assistant_bubble = translate(
+                                    "pulse.action.snoozed_out",
+                                    locale="en" if lang_en else "pt-BR",
+                                )
+                            else:
+                                side_effect_ctx = {
+                                    "initiative_id": updated_init.initiative_id,
+                                    "decision": "snooze",
+                                    "resolved_via": clean_via,
+                                }
+                                snooze_min = plan.snooze_minutes
+                                assistant_bubble = (
+                                    f"Snoozed for {snooze_min} minutes."
+                                    if lang_en
+                                    else f"Adiado por {snooze_min} minutos."
+                                )
+                        else:
+                            snooze_min = req_min or 60
+                            assistant_bubble = (
+                                f"Snoozed for {snooze_min} minutes."
+                                if lang_en
+                                else f"Adiado por {snooze_min} minutos."
+                            )
 
                     elif action_type == "update_objective_tracking":
                         if updated_obj is None:
@@ -1425,8 +1634,14 @@ class PulseActionResolver:
 
 __all__ = [
     "ActionInspection",
+    "MAX_SNOOZE_COUNT",
     "PulseActionConflictError",
     "PulseActionResolver",
+    "SNOOZE_ESCALATION_MINUTES",
+    "SnoozePlan",
+    "apply_snooze",
     "approve_and_dispatch_initiative",
+    "compute_snooze_plan",
     "needs_orchestration_on_approve",
+    "resolve_pre_snooze_state",
 ]

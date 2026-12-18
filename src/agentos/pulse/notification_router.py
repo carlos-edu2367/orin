@@ -6,12 +6,15 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+import hashlib
 import json
 import logging
+import re
 import secrets
+import time
 from typing import Any
 
-from sqlalchemy import delete, insert, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -29,11 +32,17 @@ from agentos.i18n.messages import translate
 from agentos.i18n.store import UserLanguageStore
 from agentos.mobile_push.dispatcher import MobilePushDispatcher, should_deliver_for_policy
 from agentos.mobile_push.presence import PresenceStore
-from agentos.persistence.postgres.schema import pulse_notification_deliveries
+from agentos.persistence.postgres.schema import (
+    conversation_messages,
+    pulse_events,
+    pulse_instances,
+    pulse_notification_deliveries,
+)
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 from agentos.pulse.decision import is_in_quiet_hours
 from agentos.pulse.models import PulseInitiative, PulseInstance, PulseNotFoundError
 from agentos.pulse.store import PulseStore
+from agentos.redaction import redact_text
 
 _LOGGER = logging.getLogger("agentos.pulse.notification_router")
 
@@ -42,6 +51,70 @@ TERMINAL_INITIATIVE_STATES: frozenset[str] = frozenset(
 )
 TERMINAL_DELIVERY_STATUSES: tuple[str, ...] = ("sent", "resolved", "failed", "suppressed")
 PENDING_DELIVERY_STATUSES: tuple[str, ...] = ("pending", "grace_delayed", "queued_digest")
+DISCORD_CHAT_MIRROR_CURSOR = "discord_chat_mirror"
+CHAT_MIRROR_EVENT_PREFIX = "chatmsg:"
+DISCORD_MAX_CONTENT_CHARS = 2000
+CHAT_MIRROR_MAX_RETRIES = 3
+CHAT_MIRROR_RETRY_BACKOFF_SECONDS: tuple[int, ...] = (60, 300)
+CHAT_MIRROR_TIMEOUT_SECONDS = 10.0
+CHAT_MIRROR_MIN_EVENT_AGE_SECONDS = 60
+CHAT_MIRROR_RUN_BUDGET_SECONDS = 20.0
+CHAT_MIRROR_STALE_SENDING_MINUTES = 10
+CHAT_MIRROR_MAX_EVENT_ERRORS = 3
+
+_SECRET_TOKEN_RE = re.compile(
+    r"(?:(?:Bot|Bearer)\s+[A-Za-z0-9._\-]{12,}|[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{10,})"
+)
+_RELATIVE_APP_MARKDOWN_LINK_RE = re.compile(
+    r"\[([^\]]+)\]\((/(?:chats|pulse|conversations|projects|objectives)[^)\s]*)\)"
+)
+
+
+def _sanitize_error_message(exc: BaseException | str) -> str:
+    if isinstance(exc, BaseException):
+        raw = f"{type(exc).__name__}: {exc}"
+    else:
+        raw = str(exc or "unknown_error")
+    sanitized = _SECRET_TOKEN_RE.sub("[REDACTED]", raw)
+    return sanitized.strip()[:300] or "unknown_error"
+
+
+def _rewrite_relative_app_links(text: str, *, locale: str = "pt-BR") -> str:
+    suffix = "(in Orin)" if str(locale or "").strip().lower().startswith("en") else "(no Orin)"
+
+    def _replace(match: re.Match[str]) -> str:
+        label = " ".join(match.group(1).split()).strip()
+        return f"{label} {suffix}" if label else suffix
+
+    return _RELATIVE_APP_MARKDOWN_LINK_RE.sub(_replace, text)
+
+
+def _format_discord_chat_mirror_content(
+    pulse_name: str,
+    content: str,
+    *,
+    locale: str = "pt-BR",
+) -> str:
+    clean_body = _rewrite_relative_app_links(str(content or "").strip(), locale=locale)
+    if not clean_body:
+        return ""
+    clean_name = " ".join(str(pulse_name or "").split()).strip()
+    if clean_name and not clean_body.startswith(f"**{clean_name}**"):
+        formatted = f"**{clean_name}**\n{clean_body}"
+    else:
+        formatted = clean_body
+    if len(formatted) <= DISCORD_MAX_CONTENT_CHARS:
+        return formatted
+    return formatted[: DISCORD_MAX_CONTENT_CHARS - 1].rstrip() + "…"
+
+
+def _chat_mirror_event_id(message_id: str) -> str:
+    clean_mid = str(message_id or "").strip()
+    candidate = f"{CHAT_MIRROR_EVENT_PREFIX}{clean_mid}"
+    if len(candidate) <= 64:
+        return candidate
+    digest = hashlib.sha256(clean_mid.encode("utf-8")).hexdigest()[:48]
+    return f"{CHAT_MIRROR_EVENT_PREFIX}{digest}"
 
 
 def _utc(value: datetime | None = None, *, clock: Callable[[], datetime] = utcnow) -> datetime:
@@ -123,6 +196,7 @@ class NotificationDeliveryStore:
         channel_kind: str,
         target_ref: str,
         initiative_id: str | None = None,
+        event_id: str | None = None,
         urgency: str = "normal",
         status: str = "pending",
         payload_summary: Mapping[str, Any] | None = None,
@@ -147,6 +221,12 @@ class NotificationDeliveryStore:
             else None
         )
 
+        explicit_event_id = str(event_id).strip()[:64] if event_id and str(event_id).strip() else None
+        if explicit_event_id is not None:
+            existing_by_ev = self.get_delivery_by_event_id(clean_uid, explicit_event_id)
+            if existing_by_ev is not None:
+                return existing_by_ev
+
         # Idempotent check on partial unique (user_id, initiative_id, channel_kind, target_ref).
         if clean_iid is not None:
             existing = self._find_by_initiative_target(clean_uid, clean_iid, clean_channel, clean_target)
@@ -154,13 +234,13 @@ class NotificationDeliveryStore:
                 return existing
 
         delivery_id = f"pnd_{secrets.token_hex(12)}"
-        event_id = f"ev_{secrets.token_urlsafe(24)}"
+        resolved_event_id = explicit_event_id or f"ev_{secrets.token_urlsafe(24)}"
         values = {
             "delivery_id": delivery_id,
             "user_id": clean_uid,
             "pulse_id": clean_pid,
             "initiative_id": clean_iid,
-            "event_id": event_id,
+            "event_id": resolved_event_id,
             "channel_kind": clean_channel,
             "urgency": clean_urgency,
             "target_ref": clean_target,
@@ -190,6 +270,10 @@ class NotificationDeliveryStore:
                 )
             return _row_to_delivery(row)
         except IntegrityError:
+            if explicit_event_id is not None:
+                existing_by_ev = self.get_delivery_by_event_id(clean_uid, explicit_event_id)
+                if existing_by_ev is not None:
+                    return existing_by_ev
             if clean_iid is not None:
                 existing = self._find_by_initiative_target(clean_uid, clean_iid, clean_channel, clean_target)
                 if existing is not None:
@@ -416,6 +500,146 @@ class NotificationDeliveryStore:
                     updated_at=ts_db,
                 )
             )
+
+    def mark_failed_with_retry(
+        self,
+        delivery_id: str,
+        error: str,
+        *,
+        payload_summary: Mapping[str, Any],
+        scheduled_after: datetime | None,
+        now: datetime | None = None,
+    ) -> None:
+        ts_db = _db_dt(self._engine, _utc(now, clock=self._clock))
+        sched_db = _db_dt(self._engine, scheduled_after)
+        summary_json = json.dumps(dict(payload_summary), ensure_ascii=False, sort_keys=True)
+        with self._engine.begin() as conn:
+            conn.execute(
+                update(pulse_notification_deliveries)
+                .where(pulse_notification_deliveries.c.delivery_id == delivery_id)
+                .values(
+                    status="failed",
+                    last_error=str(error or "unknown_error")[:1000],
+                    payload_summary_json=summary_json,
+                    scheduled_after=sched_db,
+                    updated_at=ts_db,
+                )
+            )
+
+    def has_discord_delivery_for_initiative(self, user_id: str, initiative_id: str) -> bool:
+        clean_uid = str(user_id or "").strip()
+        clean_iid = str(initiative_id or "").strip()
+        if not clean_uid or not clean_iid:
+            return False
+        with self._engine.connect() as conn:
+            found = conn.execute(
+                select(pulse_notification_deliveries.c.delivery_id)
+                .where(
+                    pulse_notification_deliveries.c.user_id == clean_uid,
+                    pulse_notification_deliveries.c.initiative_id == clean_iid,
+                    pulse_notification_deliveries.c.channel_kind == "discord",
+                )
+                .limit(1)
+            ).scalar()
+        return found is not None
+
+    def requeue_stale_sending_chat_mirrors(
+        self,
+        *,
+        stale_minutes: int = CHAT_MIRROR_STALE_SENDING_MINUTES,
+        now: datetime | None = None,
+    ) -> int:
+        """Recover chat-mirror deliveries stuck in ``sending`` beyond ``stale_minutes``."""
+        ts = _utc(now, clock=self._clock)
+        cutoff = _db_dt(self._engine, ts - timedelta(minutes=max(1, int(stale_minutes))))
+        ts_db = _db_dt(self._engine, ts)
+        recovered = 0
+        with self._engine.begin() as conn:
+            stuck_rows = (
+                conn.execute(
+                    select(
+                        pulse_notification_deliveries.c.delivery_id,
+                        pulse_notification_deliveries.c.payload_summary_json,
+                    ).where(
+                        pulse_notification_deliveries.c.channel_kind == "discord",
+                        pulse_notification_deliveries.c.initiative_id.is_(None),
+                        pulse_notification_deliveries.c.event_id.like(f"{CHAT_MIRROR_EVENT_PREFIX}%"),
+                        pulse_notification_deliveries.c.status == "sending",
+                        pulse_notification_deliveries.c.updated_at <= cutoff,
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for row in stuck_rows:
+                summary = _parse_json(row.get("payload_summary_json"))
+                attempts = int(summary.get("attempts") or 0) + 1
+                summary["attempts"] = attempts
+                next_sched = ts_db if attempts < CHAT_MIRROR_MAX_RETRIES else None
+                err = "stale_sending_recovered" if next_sched is not None else "stale_sending_exhausted"
+                res = conn.execute(
+                    update(pulse_notification_deliveries)
+                    .where(
+                        pulse_notification_deliveries.c.delivery_id == row["delivery_id"],
+                        pulse_notification_deliveries.c.status == "sending",
+                    )
+                    .values(
+                        status="failed",
+                        last_error=err,
+                        payload_summary_json=json.dumps(summary, ensure_ascii=False, sort_keys=True),
+                        scheduled_after=next_sched,
+                        updated_at=ts_db,
+                    )
+                )
+                if res.rowcount:
+                    recovered += 1
+        return recovered
+
+    def list_due_chat_mirror_deliveries(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 50,
+        after_created_at: datetime | None = None,
+        after_delivery_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        ts_db = _db_dt(self._engine, _utc(now, clock=self._clock))
+        stmt = select(pulse_notification_deliveries).where(
+            pulse_notification_deliveries.c.channel_kind == "discord",
+            pulse_notification_deliveries.c.initiative_id.is_(None),
+            pulse_notification_deliveries.c.event_id.like(f"{CHAT_MIRROR_EVENT_PREFIX}%"),
+            or_(
+                pulse_notification_deliveries.c.status == "pending",
+                and_(
+                    pulse_notification_deliveries.c.status == "failed",
+                    pulse_notification_deliveries.c.scheduled_after.is_not(None),
+                    pulse_notification_deliveries.c.scheduled_after <= ts_db,
+                ),
+            ),
+        )
+        if after_created_at is not None and after_delivery_id:
+            after_ts_db = _db_dt(self._engine, after_created_at)
+            stmt = stmt.where(
+                or_(
+                    pulse_notification_deliveries.c.created_at > after_ts_db,
+                    and_(
+                        pulse_notification_deliveries.c.created_at == after_ts_db,
+                        pulse_notification_deliveries.c.delivery_id > str(after_delivery_id),
+                    ),
+                )
+            )
+        with self._engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    stmt.order_by(
+                        pulse_notification_deliveries.c.created_at.asc(),
+                        pulse_notification_deliveries.c.delivery_id.asc(),
+                    ).limit(max(1, min(200, int(limit))))
+                )
+                .mappings()
+                .all()
+            )
+        return [_row_to_delivery(r) for r in rows]
 
     def mark_suppressed(
         self,
@@ -664,7 +888,12 @@ class PulseNotificationRouter:
     # Dual-topology Discord async execution (B4)
     # ------------------------------------------------------------------
 
-    def _run_async(self, coro_factory: Callable[[], Any]) -> Any:
+    def _run_async(self, coro_factory: Callable[[], Any], *, timeout: float = 20.0) -> Any:
+        effective_timeout = max(0.1, float(timeout))
+
+        async def _bounded() -> Any:
+            return await asyncio.wait_for(coro_factory(), timeout=effective_timeout)
+
         bridge_loop = getattr(self._discord_bridge, "_loop", None) if self._discord_bridge is not None else None
         if bridge_loop is not None and bridge_loop.is_running():
             try:
@@ -672,8 +901,12 @@ class PulseNotificationRouter:
             except RuntimeError:
                 current_loop = None
             if current_loop is not bridge_loop:
-                future = asyncio.run_coroutine_threadsafe(coro_factory(), bridge_loop)
-                return future.result(timeout=20.0)
+                future = asyncio.run_coroutine_threadsafe(_bounded(), bridge_loop)
+                try:
+                    return future.result(timeout=effective_timeout + 1.0)
+                except BaseException:
+                    future.cancel()
+                    raise
 
         try:
             asyncio.get_running_loop()
@@ -682,10 +915,10 @@ class PulseNotificationRouter:
             in_running_loop = False
 
         if not in_running_loop:
-            return asyncio.run(coro_factory())
+            return asyncio.run(_bounded())
 
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-notif-discord") as pool:
-            return pool.submit(lambda: asyncio.run(coro_factory())).result(timeout=20.0)
+            return pool.submit(lambda: asyncio.run(_bounded())).result(timeout=effective_timeout + 1.0)
 
     def _live_bridge_rest_client(
         self,
@@ -1629,6 +1862,602 @@ class PulseNotificationRouter:
             "mobile_dismissed": mobile_dismissed,
         }
 
+    def _load_chat_message_row(self, user_id: str, message_id: str) -> Mapping[str, Any] | None:
+        clean_mid = str(message_id or "").strip()
+        if not clean_mid:
+            return None
+        with self._engine.connect() as conn:
+            return (
+                conn.execute(
+                    select(
+                        conversation_messages.c.message_id,
+                        conversation_messages.c.conversation_id,
+                        conversation_messages.c.content,
+                        conversation_messages.c.metadata_json,
+                    ).where(
+                        conversation_messages.c.message_id == clean_mid,
+                        conversation_messages.c.user_id == user_id,
+                    )
+                )
+                .mappings()
+                .first()
+            )
+
+    def _deliver_discord_chat_mirror_row(
+        self,
+        delivery: dict[str, Any],
+        pulse: PulseInstance,
+        *,
+        content: str,
+        now: datetime,
+        timeout: float = CHAT_MIRROR_TIMEOUT_SECONDS,
+    ) -> str:
+        user_id = delivery["user_id"]
+        locale = (
+            "en"
+            if str(pulse.response_language or "").strip().lower().startswith("en")
+            else "pt-BR"
+        )
+        formatted = _format_discord_chat_mirror_content(pulse.display_name, content, locale=locale)
+        if not formatted:
+            self._delivery_store.mark_suppressed(delivery["delivery_id"], now=now)
+            return "suppressed"
+
+        async def _send() -> tuple[str | None, str | None]:
+            rest_client, should_close, channel_id = await self._acquire_discord_client_and_channel(
+                user_id,
+                pulse.pulse_id,
+            )
+            if rest_client is None or not channel_id:
+                return None, None
+            try:
+                sent = await rest_client.send_message(channel_id, content=formatted)
+                return channel_id, str(sent.get("id") or "").strip() or None
+            finally:
+                if should_close:
+                    await rest_client.aclose()
+
+        summary = dict(delivery.get("payload_summary") or {})
+        try:
+            ext_channel_id, ext_message_id = self._run_async(_send, timeout=max(0.2, float(timeout)))
+        except Exception as exc:
+            safe_err = _sanitize_error_message(exc)
+            attempts = int(summary.get("attempts") or 0) + 1
+            summary["attempts"] = attempts
+            next_sched: datetime | None = None
+            if attempts < CHAT_MIRROR_MAX_RETRIES:
+                backoff_idx = min(attempts - 1, len(CHAT_MIRROR_RETRY_BACKOFF_SECONDS) - 1)
+                next_sched = now + timedelta(seconds=CHAT_MIRROR_RETRY_BACKOFF_SECONDS[backoff_idx])
+            _LOGGER.warning(
+                "Discord chat mirror failed for user=%s pulse=%s delivery_id=%s attempt=%d/%d: %s",
+                user_id,
+                pulse.pulse_id,
+                delivery["delivery_id"],
+                attempts,
+                CHAT_MIRROR_MAX_RETRIES,
+                safe_err,
+            )
+            self._delivery_store.mark_failed_with_retry(
+                delivery["delivery_id"],
+                safe_err,
+                payload_summary=summary,
+                scheduled_after=next_sched,
+                now=now,
+            )
+            return "failed"
+
+        if not ext_channel_id or not ext_message_id:
+            attempts = int(summary.get("attempts") or 0) + 1
+            summary["attempts"] = attempts
+            next_sched = None
+            if attempts < CHAT_MIRROR_MAX_RETRIES:
+                backoff_idx = min(attempts - 1, len(CHAT_MIRROR_RETRY_BACKOFF_SECONDS) - 1)
+                next_sched = now + timedelta(seconds=CHAT_MIRROR_RETRY_BACKOFF_SECONDS[backoff_idx])
+            self._delivery_store.mark_failed_with_retry(
+                delivery["delivery_id"],
+                "discord_target_unavailable",
+                payload_summary=summary,
+                scheduled_after=next_sched,
+                now=now,
+            )
+            return "failed"
+
+        self._delivery_store.mark_sent(
+            delivery["delivery_id"],
+            external_channel_id=ext_channel_id,
+            external_message_id=ext_message_id,
+            sent_at=now,
+        )
+        return "sent"
+
+    def mirror_chat_messages(
+        self,
+        *,
+        now: datetime | None = None,
+        limit: int = 50,
+        min_event_age_seconds: float = CHAT_MIRROR_MIN_EVENT_AGE_SECONDS,
+        budget_seconds: float = CHAT_MIRROR_RUN_BUDGET_SECONDS,
+    ) -> dict[str, int]:
+        """Mirror proactive Pulse chat messages (``pulse.message.delivered``) to connected Discord targets.
+
+        Cross-process, idempotent via ``pulse_notification_deliveries.event_id = 'chatmsg:<message_id>'``,
+        deduplicated against Discord initiative cards (holding events < 60s to close Stage 5 races),
+        cursor-initialized without dumping historical backlog, bounded by a per-run time budget,
+        aborting a pulse on first transport failure, and isolating per-pulse/per-event failures.
+        """
+        ts = _utc(now, clock=self._clock)
+        deadline = time.monotonic() + max(0.5, float(budget_seconds))
+        age_gate = max(0.0, float(min_event_age_seconds))
+        stats: dict[str, int] = {
+            "sent": 0,
+            "queued": 0,
+            "skipped": 0,
+            "failed": 0,
+            "initialized": 0,
+            "recovered": 0,
+        }
+
+        # Phase 0: Recover chat-mirror deliveries stuck in `sending` > 10 minutes.
+        try:
+            stats["recovered"] = self._delivery_store.requeue_stale_sending_chat_mirrors(now=ts)
+        except Exception:
+            _LOGGER.warning("Failed to recover stale sending chat mirror deliveries", exc_info=True)
+
+        transport_failed_pulses: set[tuple[str, str]] = set()
+        batch_limit = max(1, min(200, int(limit)))
+
+        # Phase 1: Drain queued quiet-hours or retry-due chat mirror deliveries in paginated batches
+        # ordered by (created_at ASC, delivery_id ASC) so >50 queued rows never starve newer entries.
+        after_created_at: datetime | None = None
+        after_delivery_id: str | None = None
+        while time.monotonic() < deadline:
+            due_rows = self._delivery_store.list_due_chat_mirror_deliveries(
+                now=ts,
+                limit=batch_limit,
+                after_created_at=after_created_at,
+                after_delivery_id=after_delivery_id,
+            )
+            if not due_rows:
+                break
+            for row in due_rows:
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    user_id = row["user_id"]
+                    pulse_id = row["pulse_id"]
+                    if (user_id, pulse_id) in transport_failed_pulses:
+                        continue
+                    try:
+                        pulse = self._pulse_store.get_pulse(user_id, pulse_id)
+                    except PulseNotFoundError:
+                        self._delivery_store.mark_suppressed(row["delivery_id"], now=ts)
+                        stats["skipped"] += 1
+                        continue
+
+                    if (
+                        bool(pulse.quiet_hours)
+                        and is_in_quiet_hours(pulse.quiet_hours, ts)
+                        and str(row.get("urgency") or "normal").lower() != "immediate"
+                    ):
+                        continue
+
+                    if self._collect_discord_target_ref(user_id, pulse_id) is None:
+                        self._delivery_store.mark_suppressed(row["delivery_id"], now=ts)
+                        stats["skipped"] += 1
+                        continue
+
+                    summary = dict(row.get("payload_summary") or {})
+                    if int(summary.get("attempts") or 0) >= CHAT_MIRROR_MAX_RETRIES:
+                        continue
+
+                    msg_id = str(summary.get("message_id") or "").strip()
+                    msg_row = self._load_chat_message_row(user_id, msg_id) if msg_id else None
+                    msg_meta = _parse_json(msg_row.get("metadata_json")) if msg_row is not None else {}
+                    msg_role = str(
+                        summary.get("pulse_message_role") or msg_meta.get("pulse_message_role") or ""
+                    ).strip().lower()
+                    source_init_id = (
+                        str(summary.get("source_initiative_id") or msg_meta.get("source_initiative_id") or "").strip()
+                        or None
+                    )
+                    if source_init_id:
+                        try:
+                            linked_init = self._pulse_store.get_initiative(user_id, source_init_id)
+                        except PulseNotFoundError:
+                            linked_init = None
+                        if linked_init is not None and linked_init.state in TERMINAL_INITIATIVE_STATES:
+                            self._delivery_store.mark_suppressed(
+                                row["delivery_id"],
+                                resolved_via=linked_init.resolved_via,
+                                resolved_at=linked_init.resolved_at or ts,
+                                now=ts,
+                            )
+                            stats["skipped"] += 1
+                            continue
+                        if msg_role != "result" and self._delivery_store.has_discord_delivery_for_initiative(
+                            user_id,
+                            source_init_id,
+                        ):
+                            self._delivery_store.mark_suppressed(row["delivery_id"], now=ts)
+                            stats["skipped"] += 1
+                            continue
+
+                    claimed = self._delivery_store.claim_delivery(
+                        row["delivery_id"],
+                        allowed_statuses=("pending", "failed"),
+                        now=ts,
+                    )
+                    if claimed is None:
+                        continue
+
+                    content = (
+                        str(msg_row.get("content") or "").strip()
+                        if msg_row is not None
+                        else str(summary.get("preview") or "").strip()
+                    )
+                    if not content:
+                        self._delivery_store.mark_suppressed(claimed["delivery_id"], now=ts)
+                        stats["skipped"] += 1
+                        continue
+
+                    remaining_budget = max(0.2, deadline - time.monotonic())
+                    outcome = self._deliver_discord_chat_mirror_row(
+                        claimed,
+                        pulse,
+                        content=content,
+                        now=ts,
+                        timeout=min(CHAT_MIRROR_TIMEOUT_SECONDS, remaining_budget),
+                    )
+                    if outcome == "sent":
+                        stats["sent"] += 1
+                    elif outcome == "failed":
+                        stats["failed"] += 1
+                        transport_failed_pulses.add((user_id, pulse_id))
+                    else:
+                        stats["skipped"] += 1
+                except Exception:
+                    _LOGGER.warning(
+                        "Phase 1 Discord chat mirror failed for delivery=%s pulse=%s",
+                        row.get("delivery_id"),
+                        row.get("pulse_id"),
+                        exc_info=True,
+                    )
+                    stats["failed"] += 1
+
+            if len(due_rows) < batch_limit or time.monotonic() >= deadline:
+                break
+            last_row = due_rows[-1]
+            after_created_at = last_row.get("created_at")
+            after_delivery_id = last_row.get("delivery_id")
+            if after_created_at is None or not after_delivery_id:
+                break
+
+        # Phase 2: Consume new pulse.message.delivered events per pulse via cursor (isolated per pulse).
+        with self._engine.connect() as conn:
+            pulse_pairs = conn.execute(
+                select(pulse_instances.c.user_id, pulse_instances.c.pulse_id)
+            ).all()
+
+        for raw_uid, raw_pid in pulse_pairs:
+            if time.monotonic() >= deadline:
+                break
+            user_id = str(raw_uid)
+            pulse_id = str(raw_pid)
+            if (user_id, pulse_id) in transport_failed_pulses:
+                continue
+            try:
+                self._mirror_pulse_chat_events(
+                    user_id=user_id,
+                    pulse_id=pulse_id,
+                    ts=ts,
+                    deadline=deadline,
+                    batch_limit=batch_limit,
+                    age_gate=age_gate,
+                    stats=stats,
+                    transport_failed_pulses=transport_failed_pulses,
+                )
+            except Exception:
+                _LOGGER.warning(
+                    "Discord chat mirror pulse iteration failed for user=%s pulse=%s",
+                    user_id,
+                    pulse_id,
+                    exc_info=True,
+                )
+
+        return stats
+
+    def _mirror_pulse_chat_events(
+        self,
+        *,
+        user_id: str,
+        pulse_id: str,
+        ts: datetime,
+        deadline: float,
+        batch_limit: int,
+        age_gate: float,
+        stats: dict[str, int],
+        transport_failed_pulses: set[tuple[str, str]],
+    ) -> None:
+        cursor = dict(self._pulse_store.get_cursor(pulse_id, DISCORD_CHAT_MIRROR_CURSOR) or {})
+        if "last_event_id" not in cursor:
+            with self._engine.connect() as conn:
+                max_id = conn.execute(
+                    select(func.coalesce(func.max(pulse_events.c.id), 0)).where(
+                        pulse_events.c.user_id == user_id,
+                        pulse_events.c.pulse_id == pulse_id,
+                    )
+                ).scalar()
+            self._pulse_store.set_cursor(
+                user_id,
+                pulse_id,
+                DISCORD_CHAT_MIRROR_CURSOR,
+                {"last_event_id": int(max_id or 0), "initialized_at": ts.isoformat()},
+                last_delta_count=0,
+            )
+            stats["initialized"] += 1
+            return
+
+        last_event_id = int(cursor.get("last_event_id") or 0)
+        with self._engine.connect() as conn:
+            event_rows = (
+                conn.execute(
+                    select(
+                        pulse_events.c.id,
+                        pulse_events.c.payload_json,
+                        pulse_events.c.created_at,
+                    )
+                    .where(
+                        pulse_events.c.user_id == user_id,
+                        pulse_events.c.pulse_id == pulse_id,
+                        pulse_events.c.event_type == "pulse.message.delivered",
+                        pulse_events.c.id > last_event_id,
+                    )
+                    .order_by(pulse_events.c.id.asc())
+                    .limit(batch_limit)
+                )
+                .mappings()
+                .all()
+            )
+        if not event_rows:
+            return
+
+        target_ref = self._collect_discord_target_ref(user_id, pulse_id)
+        if target_ref is None:
+            max_seen_id = int(event_rows[-1]["id"])
+            self._pulse_store.set_cursor(
+                user_id,
+                pulse_id,
+                DISCORD_CHAT_MIRROR_CURSOR,
+                {"last_event_id": max_seen_id, "updated_at": ts.isoformat()},
+                last_delta_count=0,
+            )
+            stats["skipped"] += len(event_rows)
+            return
+
+        try:
+            pulse = self._pulse_store.get_pulse(user_id, pulse_id)
+        except PulseNotFoundError:
+            return
+
+        in_quiet = bool(pulse.quiet_hours) and is_in_quiet_hours(pulse.quiet_hours, ts)
+        highest_id = last_event_id
+        failed_event_id = cursor.get("failed_event_id")
+        failed_event_attempts = int(cursor.get("failed_event_attempts") or 0)
+        cursor_error_dirty = False
+
+        for ev in event_rows:
+            if time.monotonic() >= deadline:
+                break
+            ev_id = int(ev["id"])
+            payload = _parse_json(ev.get("payload_json"))
+
+            # M1: Do not process or advance cursor past events younger than age_gate (60s)
+            # so Stage 5 can finish dispatch_initiative before the mirror inspects the event.
+            raw_ev_ts = ev.get("created_at")
+            ev_ts: datetime | None = None
+            if isinstance(raw_ev_ts, datetime):
+                ev_ts = aware(raw_ev_ts).astimezone(UTC)
+            else:
+                raw_occ = payload.get("occurred_at")
+                if isinstance(raw_occ, str) and raw_occ.strip():
+                    try:
+                        ev_ts = aware(datetime.fromisoformat(raw_occ.strip())).astimezone(UTC)
+                    except ValueError:
+                        ev_ts = None
+            if age_gate > 0 and ev_ts is not None and (ts - ev_ts).total_seconds() < age_gate:
+                break
+
+            try:
+                msg_id = str(payload.get("message_id") or "").strip()
+                if not msg_id:
+                    highest_id = max(highest_id, ev_id)
+                    stats["skipped"] += 1
+                    continue
+
+                msg_row = self._load_chat_message_row(user_id, msg_id)
+                content = (
+                    str(msg_row.get("content") or "").strip()
+                    if msg_row is not None
+                    else str(payload.get("preview") or "").strip()
+                )
+                msg_meta = _parse_json(msg_row.get("metadata_json")) if msg_row is not None else {}
+                if not content:
+                    highest_id = max(highest_id, ev_id)
+                    stats["skipped"] += 1
+                    continue
+
+                if msg_meta.get("discord_already_dispatched") is True:
+                    highest_id = max(highest_id, ev_id)
+                    stats["skipped"] += 1
+                    continue
+
+                msg_role = str(msg_meta.get("pulse_message_role") or "").strip().lower()
+                source_init_id = str(msg_meta.get("source_initiative_id") or "").strip() or None
+                linked_init: PulseInitiative | None = None
+                if source_init_id:
+                    try:
+                        linked_init = self._pulse_store.get_initiative(user_id, source_init_id)
+                    except PulseNotFoundError:
+                        linked_init = None
+
+                if msg_role != "result" and source_init_id:
+                    if self._delivery_store.has_discord_delivery_for_initiative(
+                        user_id,
+                        source_init_id,
+                    ):
+                        highest_id = max(highest_id, ev_id)
+                        stats["skipped"] += 1
+                        continue
+                    # M1 defense-in-depth: if initiative was just created in Stage 5 and dispatch_initiative
+                    # may still be in flight, wait without advancing cursor.
+                    if (
+                        age_gate > 0
+                        and linked_init is not None
+                        and linked_init.created_at is not None
+                        and (ts - aware(linked_init.created_at).astimezone(UTC)).total_seconds() < age_gate
+                    ):
+                        break
+
+                raw_multi = msg_meta.get("source_initiative_ids")
+                source_init_ids = (
+                    [str(x).strip() for x in raw_multi if isinstance(x, str) and x.strip()]
+                    if isinstance(raw_multi, list)
+                    else []
+                )
+                if source_init_ids and all(
+                    self._delivery_store.has_discord_delivery_for_initiative(user_id, iid)
+                    for iid in source_init_ids
+                ):
+                    highest_id = max(highest_id, ev_id)
+                    stats["skipped"] += 1
+                    continue
+
+                event_key = _chat_mirror_event_id(msg_id)
+                if self._delivery_store.get_delivery_by_event_id(user_id, event_key) is not None:
+                    highest_id = max(highest_id, ev_id)
+                    stats["skipped"] += 1
+                    continue
+
+                msg_kind = str(payload.get("kind") or "proactive").strip().lower()
+                is_immediate = (
+                    msg_kind == "system_alert"
+                    or str(msg_meta.get("urgency") or "").strip().lower() == "immediate"
+                )
+                if (
+                    not is_immediate
+                    and linked_init is not None
+                    and str(linked_init.urgency or "").strip().lower() == "immediate"
+                ):
+                    is_immediate = True
+                urgency = "immediate" if is_immediate else "normal"
+
+                summary: dict[str, Any] = {
+                    "kind": "chat_mirror",
+                    "message_id": msg_id,
+                    "conversation_id": str(payload.get("conversation_id") or ""),
+                    "message_kind": msg_kind,
+                    "pulse_id": pulse.pulse_id,
+                    "pulse_name": pulse.display_name,
+                    "preview": redact_text(content)[:280],
+                    "attempts": 0,
+                }
+                if source_init_id:
+                    summary["source_initiative_id"] = source_init_id
+                if msg_role:
+                    summary["pulse_message_role"] = msg_role
+
+                created = self._delivery_store.create_delivery(
+                    user_id=user_id,
+                    pulse_id=pulse.pulse_id,
+                    initiative_id=None,
+                    event_id=event_key,
+                    channel_kind="discord",
+                    target_ref=target_ref,
+                    urgency=urgency,
+                    status="pending",
+                    payload_summary=summary,
+                    now=ts,
+                )
+                highest_id = max(highest_id, ev_id)
+
+                if in_quiet and urgency != "immediate":
+                    stats["queued"] += 1
+                    continue
+
+                claimed = self._delivery_store.claim_delivery(
+                    created["delivery_id"],
+                    allowed_statuses=("pending",),
+                    now=ts,
+                )
+                if claimed is None:
+                    stats["skipped"] += 1
+                    continue
+
+                remaining_budget = max(0.2, deadline - time.monotonic())
+                outcome = self._deliver_discord_chat_mirror_row(
+                    claimed,
+                    pulse,
+                    content=content,
+                    now=ts,
+                    timeout=min(CHAT_MIRROR_TIMEOUT_SECONDS, remaining_budget),
+                )
+                if outcome == "sent":
+                    stats["sent"] += 1
+                elif outcome == "failed":
+                    stats["failed"] += 1
+                    transport_failed_pulses.add((user_id, pulse_id))
+                    break
+                else:
+                    stats["skipped"] += 1
+            except Exception as exc:
+                safe_err = _sanitize_error_message(exc)
+                if failed_event_id == ev_id:
+                    failed_event_attempts += 1
+                else:
+                    failed_event_id = ev_id
+                    failed_event_attempts = 1
+                cursor_error_dirty = True
+                if failed_event_attempts >= CHAT_MIRROR_MAX_EVENT_ERRORS:
+                    _LOGGER.warning(
+                        "Skipping poisoned pulse_event id=%s for user=%s pulse=%s after %d errors: %s",
+                        ev_id,
+                        user_id,
+                        pulse_id,
+                        failed_event_attempts,
+                        safe_err,
+                    )
+                    highest_id = max(highest_id, ev_id)
+                    failed_event_id = None
+                    failed_event_attempts = 0
+                    stats["skipped"] += 1
+                    continue
+                _LOGGER.warning(
+                    "Discord chat mirror error on pulse_event id=%s for user=%s pulse=%s (%d/%d): %s",
+                    ev_id,
+                    user_id,
+                    pulse_id,
+                    failed_event_attempts,
+                    CHAT_MIRROR_MAX_EVENT_ERRORS,
+                    safe_err,
+                )
+                break
+
+        if highest_id > last_event_id or cursor_error_dirty:
+            new_cursor: dict[str, Any] = {
+                "last_event_id": highest_id,
+                "updated_at": ts.isoformat(),
+            }
+            if failed_event_id is not None and failed_event_attempts > 0 and failed_event_id > highest_id:
+                new_cursor["failed_event_id"] = failed_event_id
+                new_cursor["failed_event_attempts"] = failed_event_attempts
+            self._pulse_store.set_cursor(
+                user_id,
+                pulse_id,
+                DISCORD_CHAT_MIRROR_CURSOR,
+                new_cursor,
+                last_delta_count=len(event_rows),
+            )
+
     def prune_stale_data(
         self,
         *,
@@ -1655,6 +2484,10 @@ class PulseNotificationRouter:
 
 
 __all__ = [
+    "CHAT_MIRROR_EVENT_PREFIX",
+    "CHAT_MIRROR_MAX_RETRIES",
+    "DISCORD_CHAT_MIRROR_CURSOR",
+    "DISCORD_MAX_CONTENT_CHARS",
     "NotificationDeliveryStore",
     "PENDING_DELIVERY_STATUSES",
     "PulseNotificationRouter",

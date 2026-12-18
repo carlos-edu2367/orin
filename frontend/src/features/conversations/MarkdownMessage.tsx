@@ -1,6 +1,7 @@
 import { isValidElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { Link, useInRouterContext } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
 import { ActivityCard } from './ActivityCard'
 import { copyTextToClipboard } from '../../utils/clipboard'
@@ -20,6 +21,19 @@ export type MarkdownMessageProps = {
   onPreview?: WorkspaceFilePreviewHandler
   onPreviewWorkspaceFile?: (path: string, label?: string) => void
   openExternalLinksInNewTab?: boolean
+}
+
+/** App routes the Pulse links to from its messages (e.g. a finished task's conversation). */
+const INTERNAL_APP_ROUTE = /^\/(?:chats|pulse|projects)\/[A-Za-z0-9_\-./]+$/
+
+export function isInternalAppRoute(href: string | undefined): href is string {
+  return typeof href === 'string' && INTERNAL_APP_ROUTE.test(href) && !href.includes('..')
+}
+
+/** Navigates inside the app instead of reloading it; falls back to a plain link outside a router. */
+function InternalAppLink({ href, children }: { href: string; children: ReactNode }) {
+  const inRouter = useInRouterContext()
+  return inRouter ? <Link to={href}>{children}</Link> : <a href={href}>{children}</a>
 }
 
 function extractTextContent(node: ReactNode): string {
@@ -156,6 +170,9 @@ const MarkdownSegmentView = memo(function MarkdownSegmentView({
       a: ({ href, children }) => {
         const reference = href ? parseWorkspaceReference(href, conversationId ?? '') : null
         if (!reference) {
+          if (isInternalAppRoute(href)) {
+            return <InternalAppLink href={href}>{children}</InternalAppLink>
+          }
           const isExternalHttp = Boolean(openExternalLinksInNewTab && href && /^https?:\/\//i.test(href))
           return isExternalHttp ? (
             <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>

@@ -71,6 +71,7 @@ import type { MentionAgent } from './FileMentionPicker'
 import { usePulseLive } from '../pulse/PulseLiveContext'
 import { PulseStudioDrawer } from '../pulse/PulseStudioDrawer'
 import {
+  awaitingUserCount,
   derivePulseSemanticState,
   emitPulseUpdatedEvent,
   pulseAvatarLayoutId,
@@ -1145,9 +1146,7 @@ function ConversationPaneInner({
     awaitingTurnApproval:
       isPulseConversation && (liveTurnAwaitingAnswer || openQuestionTurnIds.size > 0),
     pulseStatus: isPulseConversation ? activePulse?.status : undefined,
-    pendingInitiativesCount: isPulseConversation
-      ? activePulse?.pending_initiatives_count
-      : undefined,
+    pendingInitiativesCount: isPulseConversation ? awaitingUserCount(activePulse) : undefined,
     turnFailedOrCancelled:
       isPulseConversation &&
       (stopping || activity.status === 'failed' || activity.status === 'cancelled'),
@@ -2692,7 +2691,9 @@ function ConversationPaneInner({
             }
           }
         }}>
-          {!sceneOpen && !loadFailure && (
+          {/* The Pulse chat keeps its character pinned at the top instead; the sticky prompt
+              would sit on top of it (and Pulse exchanges are short enough not to need it). */}
+          {!sceneOpen && !loadFailure && !showPulseChatHero && (
             <StickyUserMessage
               scrollRef={scrollRef}
               reducedMotion={Boolean(reduced)}
@@ -2744,6 +2745,7 @@ function ConversationPaneInner({
               lastCycle={activePulse?.last_cycle ?? null}
               workingDetail={livePulseWorkingDetail}
               running={running}
+              pendingCount={awaitingUserCount(activePulse)}
               layoutId={!liveVoiceOpen ? pulseAvatarLayoutId(activePulse?.pulse_id) : undefined}
               scrollContainerRef={scrollRef}
               onOpenStudio={() => setPulseStudioOpen(true)}
