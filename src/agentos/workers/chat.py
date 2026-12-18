@@ -186,6 +186,8 @@ CONTEXT_WINDOW_RESERVE_CEILING = 64_000
 # five-minute deadline cut off ordinary multi-step file work mid-task.
 TURN_DEADLINE = timedelta(seconds=3600)
 HEARTBEAT_REFRESH_SECONDS = 10.0
+HEARTBEAT_RETRY_BACKOFF_SECONDS = 2.0
+HEARTBEAT_RETRY_BACKOFF_MAX_SECONDS = 8.0
 
 
 def _retry_limits(turn: Mapping[str, object]) -> dict[str, object]:
@@ -564,6 +566,7 @@ class ChatWorker:
         self._hook_engine = HookEngine(enabled=self._capabilities.plugin_hooks)
         self._state_lock = threading.Lock()
         self._last_heartbeat_mono: float | None = None
+        self._heartbeat_consecutive_failures: int = 0
         self._read_states = ConversationReadStates()
         self._scheduled_chats = None
         if mcp_pool is not None:
@@ -748,25 +751,48 @@ class ChatWorker:
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()
-        previous_mono: float | None = None
         with self._state_lock:
             due = (
                 self._last_heartbeat_mono is None
                 or now_mono - self._last_heartbeat_mono >= HEARTBEAT_REFRESH_SECONDS
             )
             if due:
-                previous_mono = self._last_heartbeat_mono
                 self._last_heartbeat_mono = now_mono
         if due:
             try:
-                self.store.heartbeat("chat-worker")
-            except Exception:
-                _LOGGER.warning("chat-worker heartbeat write failed; will retry on next check", exc_info=True)
+                if _callable_accepts_kwarg(self.store.heartbeat, "fast"):
+                    self.store.heartbeat("chat-worker", fast=True)
+                else:
+                    self.store.heartbeat("chat-worker")
+            except Exception as exc:
+                failed_mono = time.monotonic()
                 with self._state_lock:
+                    self._heartbeat_consecutive_failures += 1
+                    failures = self._heartbeat_consecutive_failures
+                    backoff = min(
+                        HEARTBEAT_RETRY_BACKOFF_SECONDS * (2 ** (failures - 1)),
+                        HEARTBEAT_RETRY_BACKOFF_MAX_SECONDS,
+                    )
                     if self._last_heartbeat_mono == now_mono:
-                        self._last_heartbeat_mono = previous_mono
+                        self._last_heartbeat_mono = (
+                            failed_mono - HEARTBEAT_REFRESH_SECONDS + backoff
+                        )
+                if failures == 1:
+                    _LOGGER.warning(
+                        "chat-worker heartbeat write failed; will retry in %.1fs",
+                        backoff,
+                        exc_info=True,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "chat-worker heartbeat write failed (attempt %d): %s; will retry in %.1fs",
+                        failures,
+                        exc,
+                        backoff,
+                    )
             else:
                 with self._state_lock:
+                    self._heartbeat_consecutive_failures = 0
                     if self._last_heartbeat_mono == now_mono:
                         self._last_heartbeat_mono = time.monotonic()
 
@@ -778,6 +804,7 @@ class ChatWorker:
         self.store.heartbeat("chat-worker")
         with self._state_lock:
             self._last_heartbeat_mono = time.monotonic()
+            self._heartbeat_consecutive_failures = 0
         turn = self.store.claim(turn_id)
         if turn is None:
             return

@@ -470,8 +470,8 @@ describe('ThemeContext & initThemeDom', () => {
           <span data-testid="eb">{String(showEffortBoost)}</span>
           <button type="button" onClick={() => setChatWidth('wide')}>Wide</button>
           <button type="button" onClick={() => setChatFontSize('large')}>LargeFont</button>
-          <button type="button" onClick={() => setChatToolContrast('standard')}>StandardContrast</button>
-          <button type="button" onClick={() => setUserMessageStyle('bubble')}>Bubble</button>
+          <button type="button" onClick={() => setChatToolContrast('enhanced')}>EnhancedContrast</button>
+          <button type="button" onClick={() => setUserMessageStyle('bar')}>Bar</button>
           <button type="button" onClick={() => setTodoBarPlacement('composer')}>ComposerTodo</button>
           <button type="button" onClick={() => setShowEffortBoost(true)}>BoostOn</button>
         </div>
@@ -484,10 +484,12 @@ describe('ThemeContext & initThemeDom', () => {
       </ThemeProvider>,
     )
 
-    expect(document.documentElement.getAttribute('data-chat-width')).toBe('full')
-    expect(document.documentElement.getAttribute('data-chat-font')).toBe('comfort')
-    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('enhanced')
-    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bar')
+    // Classic look by default: compact column, 15px text, plain tool rows, bubble user messages
+    expect(document.documentElement.getAttribute('data-chat-width')).toBe('compact')
+    expect(screen.getByTestId('cw')).toHaveTextContent('compact')
+    expect(document.documentElement.getAttribute('data-chat-font')).toBe('default')
+    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('standard')
+    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bubble')
     expect(document.documentElement.getAttribute('data-todo-bar-placement')).toBe('agent-map')
     expect(screen.getByTestId('eb')).toHaveTextContent('false')
 
@@ -506,14 +508,14 @@ describe('ThemeContext & initThemeDom', () => {
     expect(document.documentElement.getAttribute('data-chat-width')).toBe('compact')
 
     await user.click(screen.getByRole('button', { name: 'LargeFont' }))
-    await user.click(screen.getByRole('button', { name: 'StandardContrast' }))
-    await user.click(screen.getByRole('button', { name: 'Bubble' }))
+    await user.click(screen.getByRole('button', { name: 'EnhancedContrast' }))
+    await user.click(screen.getByRole('button', { name: 'Bar' }))
     await user.click(screen.getByRole('button', { name: 'ComposerTodo' }))
     await user.click(screen.getByRole('button', { name: 'BoostOn' }))
 
     expect(document.documentElement.getAttribute('data-chat-font')).toBe('large')
-    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('standard')
-    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bubble')
+    expect(document.documentElement.getAttribute('data-chat-contrast')).toBe('enhanced')
+    expect(document.documentElement.getAttribute('data-user-message-style')).toBe('bar')
     expect(document.documentElement.getAttribute('data-todo-bar-placement')).toBe('composer')
     expect(screen.getByTestId('eb')).toHaveTextContent('true')
   })

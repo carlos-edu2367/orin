@@ -75,7 +75,13 @@
     "overview": "Visão geral da conversa",
     "overviewShort": "Visão geral",
     "scene": "Cena",
-    "viewSwitchLabel": "Visualização da conversa"
+    "viewSwitchLabel": "Visualização da conversa",
+    "chatLayoutLabel": "Layout do chat",
+    "chatLayoutCompact": "Compacto",
+    "chatLayoutStretched": "Esticado",
+    "chatStyleLabel": "Estilo do chat",
+    "chatStyleClassic": "Clássico",
+    "chatStyleCards": "Cards"
   },
   "pinned": {
     "barLabel": "Conversas fixadas",

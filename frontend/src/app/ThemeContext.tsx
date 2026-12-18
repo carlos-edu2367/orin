@@ -30,7 +30,14 @@ const VALID_AMBIENTS: readonly ThemeAmbient[] = ['on', 'off']
 const VALID_REDUCE_MOTION = ['true', 'false'] as const
 export const VALID_GLASS_INTENSITIES = ['subtle', 'standard', 'vivid'] as const
 export const VALID_CHAT_WIDTHS: readonly ChatWidth[] = ['compact', 'wide', 'full']
+/** The centered 760px column is the default; `full` (stretched) is opt-in. */
+export const DEFAULT_CHAT_WIDTH: ChatWidth = 'compact'
 export const VALID_CHAT_FONT_SIZES: readonly ChatFontSize[] = ['default', 'comfort', 'large']
+// Defaults keep the classic chat look (15px text, plain tool rows, bubble user messages);
+// the comfort styles from 1.4.5 (cards, full-width user strip, larger text) are opt-in.
+export const DEFAULT_CHAT_FONT_SIZE: ChatFontSize = 'default'
+export const DEFAULT_CHAT_TOOL_CONTRAST: ChatToolContrast = 'standard'
+export const DEFAULT_USER_MESSAGE_STYLE: UserMessageStyle = 'bubble'
 export const VALID_CHAT_TOOL_CONTRASTS: readonly ChatToolContrast[] = ['standard', 'enhanced']
 export const VALID_USER_MESSAGE_STYLES: readonly UserMessageStyle[] = ['bubble', 'bar']
 export const VALID_TODO_BAR_PLACEMENTS: readonly TodoBarPlacement[] = ['agent-map', 'composer']
@@ -80,10 +87,10 @@ export type ChatComfortAttributes = {
 export function applyChatComfortAttributes(attrs?: ChatComfortAttributes): void {
   if (typeof document === 'undefined' || !document.documentElement) return
   const root = document.documentElement
-  const chatWidth = attrs?.chatWidth ?? readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, 'full')
-  const chatFontSize = attrs?.chatFontSize ?? readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, 'comfort')
-  const chatToolContrast = attrs?.chatToolContrast ?? readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, 'enhanced')
-  const userMessageStyle = attrs?.userMessageStyle ?? readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, 'bar')
+  const chatWidth = attrs?.chatWidth ?? readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, DEFAULT_CHAT_WIDTH)
+  const chatFontSize = attrs?.chatFontSize ?? readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, DEFAULT_CHAT_FONT_SIZE)
+  const chatToolContrast = attrs?.chatToolContrast ?? readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, DEFAULT_CHAT_TOOL_CONTRAST)
+  const userMessageStyle = attrs?.userMessageStyle ?? readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, DEFAULT_USER_MESSAGE_STYLE)
   const todoBarPlacement = attrs?.todoBarPlacement ?? readValid(TODO_BAR_PLACEMENT_KEY, VALID_TODO_BAR_PLACEMENTS, 'agent-map')
 
   root.setAttribute('data-chat-width', chatWidth)
@@ -178,16 +185,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => readValid(GLASS_KEY, VALID_GLASS_INTENSITIES, 'standard'),
   )
   const [chatWidth, setChatWidthState] = useState<ChatWidth>(
-    () => readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, 'full'),
+    () => readValid(CHAT_WIDTH_KEY, VALID_CHAT_WIDTHS, DEFAULT_CHAT_WIDTH),
   )
   const [chatFontSize, setChatFontSizeState] = useState<ChatFontSize>(
-    () => readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, 'comfort'),
+    () => readValid(CHAT_FONT_KEY, VALID_CHAT_FONT_SIZES, DEFAULT_CHAT_FONT_SIZE),
   )
   const [chatToolContrast, setChatToolContrastState] = useState<ChatToolContrast>(
-    () => readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, 'enhanced'),
+    () => readValid(CHAT_CONTRAST_KEY, VALID_CHAT_TOOL_CONTRASTS, DEFAULT_CHAT_TOOL_CONTRAST),
   )
   const [userMessageStyle, setUserMessageStyleState] = useState<UserMessageStyle>(
-    () => readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, 'bar'),
+    () => readValid(USER_MESSAGE_STYLE_KEY, VALID_USER_MESSAGE_STYLES, DEFAULT_USER_MESSAGE_STYLE),
   )
   const [todoBarPlacement, setTodoBarPlacementState] = useState<TodoBarPlacement>(
     () => readValid(TODO_BAR_PLACEMENT_KEY, VALID_TODO_BAR_PLACEMENTS, 'agent-map'),
@@ -354,28 +361,28 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   )
 
   const setChatWidth = useCallback((next: ChatWidth) => {
-    const validNext = VALID_CHAT_WIDTHS.includes(next) ? next : 'full'
+    const validNext = VALID_CHAT_WIDTHS.includes(next) ? next : DEFAULT_CHAT_WIDTH
     setChatWidthState(validNext)
     writeStorage(CHAT_WIDTH_KEY, validNext)
     applyChatComfortAttributes({ chatWidth: validNext })
   }, [])
 
   const setChatFontSize = useCallback((next: ChatFontSize) => {
-    const validNext = VALID_CHAT_FONT_SIZES.includes(next) ? next : 'comfort'
+    const validNext = VALID_CHAT_FONT_SIZES.includes(next) ? next : DEFAULT_CHAT_FONT_SIZE
     setChatFontSizeState(validNext)
     writeStorage(CHAT_FONT_KEY, validNext)
     applyChatComfortAttributes({ chatFontSize: validNext })
   }, [])
 
   const setChatToolContrast = useCallback((next: ChatToolContrast) => {
-    const validNext = VALID_CHAT_TOOL_CONTRASTS.includes(next) ? next : 'enhanced'
+    const validNext = VALID_CHAT_TOOL_CONTRASTS.includes(next) ? next : DEFAULT_CHAT_TOOL_CONTRAST
     setChatToolContrastState(validNext)
     writeStorage(CHAT_CONTRAST_KEY, validNext)
     applyChatComfortAttributes({ chatToolContrast: validNext })
   }, [])
 
   const setUserMessageStyle = useCallback((next: UserMessageStyle) => {
-    const validNext = VALID_USER_MESSAGE_STYLES.includes(next) ? next : 'bar'
+    const validNext = VALID_USER_MESSAGE_STYLES.includes(next) ? next : DEFAULT_USER_MESSAGE_STYLE
     setUserMessageStyleState(validNext)
     writeStorage(USER_MESSAGE_STYLE_KEY, validNext)
     applyChatComfortAttributes({ userMessageStyle: validNext })
@@ -490,10 +497,10 @@ export function useTheme(): ThemeContextValue {
       ambient: 'on',
       reduceMotion: false,
       glassIntensity: 'standard',
-      chatWidth: 'full',
-      chatFontSize: 'comfort',
-      chatToolContrast: 'enhanced',
-      userMessageStyle: 'bar',
+      chatWidth: DEFAULT_CHAT_WIDTH,
+      chatFontSize: DEFAULT_CHAT_FONT_SIZE,
+      chatToolContrast: DEFAULT_CHAT_TOOL_CONTRAST,
+      userMessageStyle: DEFAULT_USER_MESSAGE_STYLE,
       todoBarPlacement: 'agent-map',
       showEffortBoost: false,
       setMode: () => {},

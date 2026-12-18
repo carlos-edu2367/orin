@@ -5345,12 +5345,18 @@ class PostgresChatStore:
     def resume_turn(self, conversation_id: str, turn_id: str, user_id: str, *, reason: str = "user_resumed") -> dict[str, object]:
         return _resume_paused_turn(self, conversation_id, turn_id, user_id, reason=reason)
 
-    def heartbeat(self, component: str) -> None:
-        max_attempts = 3 if self._engine.dialect.name == "sqlite" else 1
+    def heartbeat(self, component: str, *, fast: bool = False) -> None:
+        is_sqlite = self._engine.dialect.name == "sqlite"
+        if is_sqlite:
+            max_attempts = 2 if fast else 3
+            busy_timeout_ms: int | None = 2000 if fast else None
+        else:
+            max_attempts = 1
+            busy_timeout_ms = None
         for attempt in range(max_attempts):
             now = datetime.now(UTC)
             try:
-                with sqlite_immediate_begin(self._engine) as c:
+                with sqlite_immediate_begin(self._engine, busy_timeout_ms=busy_timeout_ms) as c:
                     updated = c.execute(
                         update(runtime_heartbeats)
                         .where(runtime_heartbeats.c.component == component)

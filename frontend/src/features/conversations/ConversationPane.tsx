@@ -1164,16 +1164,10 @@ function ConversationPaneInner({
     : running
       ? 'orchestrating'
       : derivePulseSemanticState(activePulse)
-  const [collapsedHeroConvId, setCollapsedHeroConvId] = useState<string | null>(null)
-  const pulseHeroCollapsed = Boolean(conversationId && collapsedHeroConvId === conversationId)
-  const handlePulseHeroCollapsedChange = useCallback(
-    (collapsed: boolean) => {
-      setCollapsedHeroConvId(collapsed ? conversationId : null)
-    },
-    [conversationId],
-  )
   const showPulseChatHero = !isPanel && isPulseConversation && !sceneOpen
-  const isPulseHeroVisible = showPulseChatHero && !pulseHeroCollapsed
+  // The hero is sticky at the top of the Pulse chat (it shrinks on scroll but never leaves),
+  // so the header pill keeps the Pulse identity hidden whenever the hero is shown.
+  const isPulseHeroVisible = showPulseChatHero
   const showNewActivityButton = newActivityCount > 0 && !atBottom && !sceneOpen
   const composerFootRef = useRef<HTMLElement | null>(null)
   const newActivityButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -2750,13 +2744,8 @@ function ConversationPaneInner({
               lastCycle={activePulse?.last_cycle ?? null}
               workingDetail={livePulseWorkingDetail}
               running={running}
-              layoutId={
-                !liveVoiceOpen && !pulseHeroCollapsed
-                  ? pulseAvatarLayoutId(activePulse?.pulse_id)
-                  : undefined
-              }
+              layoutId={!liveVoiceOpen ? pulseAvatarLayoutId(activePulse?.pulse_id) : undefined}
               scrollContainerRef={scrollRef}
-              onCollapsedChange={handlePulseHeroCollapsedChange}
               onOpenStudio={() => setPulseStudioOpen(true)}
             />
           )}

@@ -425,7 +425,9 @@ export class ClayRig {
     s.lean.target = pose.lean
     s.tilt.target = pose.tilt
     s.yaw.target = this.pointerX * 0.32 * pointer
-    s.pitch.target = -this.pointerY * 0.16 * pointer
+    // pointerY grows downward on screen, and a positive rotation.x tips the face down, so a
+    // pointer above the avatar (negative y) must give a negative pitch to look up.
+    s.pitch.target = this.pointerY * 0.16 * pointer
     s.eyeWide.target = pose.eyeWide
     const scanX = live ? Math.sin(this.time * 0.9) * 0.032 * s.scan.value : 0
     s.gazeX.target = pose.gazeX + this.glanceX + scanX + this.pointerX * 0.034 * pointer

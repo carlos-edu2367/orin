@@ -244,7 +244,10 @@ def build_isolated_antigravity_env(
                 isolated.pop(forbidden, None)
 
         if profile_home is not None:
-            profile_str = str(Path(profile_home).expanduser())
+            profile_path = Path(profile_home).expanduser()
+            if profile_path.is_symlink():
+                raise ValueError("profile_home must not be a symlink")
+            profile_str = str(profile_path)
             isolated["HOME"] = profile_str
             isolated["USERPROFILE"] = profile_str
             isolated["XDG_CONFIG_HOME"] = str(Path(profile_str) / ".config")

@@ -10,8 +10,16 @@ ACCOUNT_KINDS: frozenset[str] = frozenset({"local_default", "local_isolated", "s
 ROUTING_MODES: frozenset[str] = frozenset({"auto", "fixed"})
 CONVERSATION_MODES: frozenset[str] = frozenset({"inherit", "auto", "fixed"})
 ACCOUNT_STATUSES: frozenset[str] = frozenset(
-    {"active", "cooldown", "exhausted", "auth_required", "unreachable"}
+    {"active", "cooldown", "exhausted", "auth_required", "unreachable", "error"}
 )
+
+
+class ProxyDecryptionError(RuntimeError):
+    """Raised when an account has a configured proxy whose ciphertext cannot be decrypted."""
+
+
+class CliAccountUnavailableError(RuntimeError):
+    """Raised when configured CLI accounts exist for a provider but none can execute the turn."""
 
 DEFAULT_WEEKLY_SWITCH_PCT: int = 85
 DEFAULT_FIVE_HOUR_SWITCH_PCT: int = 80

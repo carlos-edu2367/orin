@@ -1,5 +1,6 @@
 import { useEffect, useRef, type FormEvent, type RefObject } from 'react'
 import type { Project } from '../../../api/projects'
+import { useTheme } from '../../../app/ThemeContext'
 import type { ResolvedExperienceMode } from '../../../app/UserPreferencesContext'
 import { useI18n } from '../../../i18n'
 import type { ContextUsage } from '../activityTypes'
@@ -85,6 +86,15 @@ export function ChatHeaderOverflowMenu({
   hasScheduledOrigin = false,
 }: ChatHeaderOverflowMenuProps) {
   const { t } = useI18n()
+  const { chatWidth, setChatWidth, chatToolContrast, setChatToolContrast, setUserMessageStyle } =
+    useTheme()
+  const chatStretched = chatWidth !== 'compact'
+  const chatCards = chatToolContrast === 'enhanced'
+  const selectChatStyle = (cards: boolean) => {
+    // "Cards" is the 1.4.5 comfort look (tool cards + full-width user strip); "Classic" the original.
+    setChatToolContrast(cards ? 'enhanced' : 'standard')
+    setUserMessageStyle(cards ? 'bar' : 'bubble')
+  }
   const menuRef = useRef<HTMLDivElement>(null)
   const isCodeMode = conversationMode === 'code'
   const isPulseMode = conversationMode === 'friend' || conversationMode === 'pulse'
@@ -383,6 +393,71 @@ export function ChatHeaderOverflowMenu({
               }}
             >
               <span>{t('header.overflow.scene')}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* The Pulse chat always keeps a centered column, so the layout switch only applies elsewhere. */}
+        {!isPulseMode && (
+          <div className="chat-header-overflow__view-row">
+            <span className="chat-header-overflow__view-label">
+              {t('header.overflow.chatLayoutLabel')}
+            </span>
+            <div
+              role="group"
+              aria-label={t('header.overflow.chatLayoutLabel')}
+              data-testid="chat-layout-switch"
+              className="chat__view-switch"
+            >
+              <button
+                type="button"
+                className={!chatStretched ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
+                data-testid="chat-layout-compact"
+                aria-pressed={!chatStretched}
+                onClick={() => setChatWidth('compact')}
+              >
+                <span>{t('header.overflow.chatLayoutCompact')}</span>
+              </button>
+              <button
+                type="button"
+                className={chatStretched ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
+                data-testid="chat-layout-stretched"
+                aria-pressed={chatStretched}
+                onClick={() => setChatWidth('full')}
+              >
+                <span>{t('header.overflow.chatLayoutStretched')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="chat-header-overflow__view-row">
+          <span className="chat-header-overflow__view-label">
+            {t('header.overflow.chatStyleLabel')}
+          </span>
+          <div
+            role="group"
+            aria-label={t('header.overflow.chatStyleLabel')}
+            data-testid="chat-style-switch"
+            className="chat__view-switch"
+          >
+            <button
+              type="button"
+              className={!chatCards ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
+              data-testid="chat-style-classic"
+              aria-pressed={!chatCards}
+              onClick={() => selectChatStyle(false)}
+            >
+              <span>{t('header.overflow.chatStyleClassic')}</span>
+            </button>
+            <button
+              type="button"
+              className={chatCards ? 'chat__team-toggle-btn is-active' : 'chat__team-toggle-btn'}
+              data-testid="chat-style-cards"
+              aria-pressed={chatCards}
+              onClick={() => selectChatStyle(true)}
+            >
+              <span>{t('header.overflow.chatStyleCards')}</span>
             </button>
           </div>
         </div>

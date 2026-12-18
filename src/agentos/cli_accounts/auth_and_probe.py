@@ -21,9 +21,13 @@ from agentos.providers.antigravity_cli.command import (
 )
 from agentos.quota.active_probe import parse_agy_usage
 
-from .models import CliAccountRecord
+from .models import CliAccountRecord, ProxyDecryptionError
 from .remote_ssh import build_remote_python_exec_argv, probe_ssh_routes
-from .security import extract_oauth_code, validate_remote_path
+from .security import (
+    extract_oauth_code,
+    validate_isolated_profile_dir,
+    validate_remote_path,
+)
 
 _OAUTH_URL_RE = re.compile(r"https://accounts\.google\.com/o/oauth2/[^\s\"'<>]+")
 _SIGNED_IN_EMAIL_RE = re.compile(r"Signed in as\s+([^\s()]+@[^\s()]+)", re.IGNORECASE)
@@ -252,17 +256,54 @@ def build_local_account_env(
     if account.account_kind == "local_default":
         return build_isolated_antigravity_env(base_env)
     if account.account_kind == "local_isolated":
-        profile_dir = str(account.config.get("profile_dir") or "").strip()
-        if not profile_dir:
+        if account.has_proxy and not (proxy_url and str(proxy_url).strip()):
+            raise ProxyDecryptionError(
+                "Proxy is configured for this account but could not be decrypted; refusing direct connection."
+            )
+        raw_profile_dir = str(account.config.get("profile_dir") or "").strip()
+        if not raw_profile_dir:
             raise ValueError("local_isolated account is missing profile_dir")
-        Path(profile_dir).mkdir(parents=True, exist_ok=True)
+        safe_profile_dir = validate_isolated_profile_dir(
+            raw_profile_dir,
+            provider=account.provider,
+            account_id=account.id,
+            allow_legacy=True,
+        )
+        profile_path = Path(safe_profile_dir)
+        profile_path.mkdir(parents=True, exist_ok=True)
         return build_isolated_antigravity_env(
             base_env,
-            profile_home=profile_dir,
+            profile_home=profile_path,
             force_file_token_storage=True,
             proxy_url=proxy_url,
         )
     raise ValueError(f"build_local_account_env does not apply to {account.account_kind}")
+
+
+def has_local_antigravity_login(
+    *,
+    env: dict[str, str] | None = None,
+    run_fn: Callable[..., Any] = subprocess.run,
+) -> bool:
+    """Return True when the local host has `agy` installed and an active local login."""
+    binary = resolve_antigravity_binary(env)
+    if not binary:
+        return False
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    isolated_env = build_isolated_antigravity_env(env)
+    try:
+        st = run_fn(
+            [binary, "login", "--status"],
+            capture_output=True,
+            text=True,
+            env=isolated_env,
+            timeout=5,
+            creationflags=creationflags,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    combined = f"{getattr(st, 'stdout', '') or ''} {getattr(st, 'stderr', '') or ''}"
+    return getattr(st, "returncode", 1) == 0 and "signed in" in combined.lower()
 
 
 @dataclass

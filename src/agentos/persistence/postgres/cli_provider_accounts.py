@@ -26,13 +26,17 @@ from agentos.cli_accounts.models import (
     ROUTING_MODES,
     CliAccountRecord,
     ConversationAccountBinding,
+    ProxyDecryptionError,
     RoutingPreferences,
 )
 from agentos.cli_accounts.security import (
     mask_proxy_url,
     normalize_cli_account_provider,
+    redact_proxy_urls_in_data,
+    redact_proxy_urls_in_text,
     validate_account_config,
     validate_account_kind,
+    validate_isolated_profile_dir,
     validate_label,
     validate_proxy_url,
 )
@@ -82,7 +86,7 @@ class PostgresCliProviderAccountStore:
             return None
         return self._cipher.encrypt(proxy_url, scope=user_id)
 
-    def _decrypt_proxy(self, user_id: str, ciphertext: str | None) -> str | None:
+    def _decrypt_proxy_for_display(self, user_id: str, ciphertext: str | None) -> str | None:
         if not ciphertext:
             return None
         try:
@@ -90,10 +94,26 @@ class PostgresCliProviderAccountStore:
         except Exception:  # noqa: BLE001
             return None
 
+    def _decrypt_proxy_strict(self, user_id: str, ciphertext: str | None) -> str | None:
+        if not ciphertext:
+            return None
+        try:
+            plaintext = self._cipher.decrypt(ciphertext, scope=user_id)
+        except Exception as exc:  # noqa: BLE001
+            raise ProxyDecryptionError(
+                "Proxy credentials could not be decrypted; reconfigure the proxy for this account."
+            ) from exc
+        clean = str(plaintext or "").strip()
+        if not clean:
+            raise ProxyDecryptionError(
+                "Proxy credentials decrypted to an empty value; reconfigure the proxy for this account."
+            )
+        return clean
+
     def _row_to_record(self, row: Any) -> CliAccountRecord:
         user_id = str(row["user_id"])
         raw_ct = row["proxy_url_ciphertext"]
-        decrypted_proxy = self._decrypt_proxy(user_id, str(raw_ct) if raw_ct else None)
+        decrypted_proxy = self._decrypt_proxy_for_display(user_id, str(raw_ct) if raw_ct else None)
         return CliAccountRecord(
             id=str(row["id"]),
             user_id=user_id,
@@ -107,7 +127,7 @@ class PostgresCliProviderAccountStore:
             cooldown_until=_as_aware(row["cooldown_until"]),
             config=_parse_json_dict(row["config_json"]) or {},
             has_proxy=bool(raw_ct),
-            proxy_url_masked=mask_proxy_url(decrypted_proxy) if raw_ct else None,
+            proxy_url_masked=(mask_proxy_url(decrypted_proxy) or "***") if raw_ct else None,
             last_quota=_parse_json_dict(row["last_quota_json"]),
             last_health=_parse_json_dict(row["last_health_json"]),
             last_error=str(row["last_error"]) if row["last_error"] else None,
@@ -193,7 +213,7 @@ class PostgresCliProviderAccountStore:
                     cli_provider_accounts.c.provider == norm_provider,
                 )
             ).scalar_one_or_none()
-        return self._decrypt_proxy(clean_user, str(ct) if ct else None)
+        return self._decrypt_proxy_strict(clean_user, str(ct) if ct else None)
 
     def create_account(
         self,
@@ -337,11 +357,17 @@ class PostgresCliProviderAccountStore:
                 values["config_json"] = json.dumps(clean_cfg, ensure_ascii=False)
             if clear_proxy:
                 values["proxy_url_ciphertext"] = None
+                if str(row["status"]) == "error":
+                    values["status"] = "active" if row["email"] else "auth_required"
+                    values["last_error"] = None
             elif proxy_url is not None:
                 clean_proxy = validate_proxy_url(proxy_url)
                 if clean_proxy and kind != "local_isolated":
                     raise ValueError("proxy_url is only supported on local_isolated accounts")
                 values["proxy_url_ciphertext"] = self._encrypt_proxy(clean_user, clean_proxy)
+                if str(row["status"]) == "error":
+                    values["status"] = "active" if row["email"] else "auth_required"
+                    values["last_error"] = None
 
             conn.execute(
                 update(cli_provider_accounts)
@@ -395,10 +421,23 @@ class PostgresCliProviderAccountStore:
                 cfg = _parse_json_dict(row["config_json"]) or {}
                 raw_dir = str(cfg.get("profile_dir") or "").strip()
                 if raw_dir:
-                    candidate = Path(raw_dir).expanduser().resolve()
-                    # Safety: only purge managed cli-accounts subdirectories, never arbitrary user folders.
-                    if "cli-accounts" in candidate.parts and candidate != Path.home().resolve():
-                        profile_to_purge = candidate
+                    try:
+                        validated_dir = validate_isolated_profile_dir(
+                            raw_dir,
+                            provider=norm_provider,
+                            account_id=clean_id,
+                            require_exact=True,
+                            # Accounts created by the first version of PR #6 live in the legacy
+                            # ~/.orin/cli-accounts/<provider>/<id>; purge that exact folder too so
+                            # its OAuth tokens do not stay on disk. require_exact keeps it scoped.
+                            allow_legacy=True,
+                        )
+                        candidate = Path(validated_dir)
+                        if not candidate.is_symlink():
+                            profile_to_purge = candidate
+                    except ValueError:
+                        # Safety: never purge anything that is not the exact derived profile dir.
+                        profile_to_purge = None
 
             conn.execute(
                 delete(cli_provider_accounts).where(
@@ -479,7 +518,7 @@ class PostgresCliProviderAccountStore:
                     .values(position=idx)
                 )
 
-        if profile_to_purge is not None and profile_to_purge.exists():
+        if profile_to_purge is not None and not profile_to_purge.is_symlink() and profile_to_purge.exists():
             shutil.rmtree(profile_to_purge, ignore_errors=True)
 
     def update_runtime_state(
@@ -518,11 +557,13 @@ class PostgresCliProviderAccountStore:
         if last_quota is not None:
             values["last_quota_json"] = json.dumps(last_quota, ensure_ascii=False)
         if last_health is not None:
-            values["last_health_json"] = json.dumps(last_health, ensure_ascii=False)
+            sanitized_health = redact_proxy_urls_in_data(last_health)
+            values["last_health_json"] = json.dumps(sanitized_health, ensure_ascii=False)
         if clear_error:
             values["last_error"] = None
         elif last_error is not None:
-            values["last_error"] = str(last_error)[:500]
+            sanitized_error = redact_proxy_urls_in_text(str(last_error)) or ""
+            values["last_error"] = sanitized_error[:500]
 
         with self._engine.begin() as conn:
             if not sa_inspect(conn).has_table("cli_provider_accounts"):

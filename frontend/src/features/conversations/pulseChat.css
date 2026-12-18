@@ -515,11 +515,22 @@
   padding: 12px 12px 10px;
   margin: 0 auto 4px;
   text-align: center;
+  /* Stays pinned above the conversation: scrolling only shrinks it, it never scrolls away. */
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  /* Solid behind the avatar and name so messages scrolling underneath do not show through;
+     only the bottom edge fades into the thread. */
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface) 80%, transparent 100%);
   transform-origin: 50% 0%;
-  transform: translate3d(0, calc(var(--pulse-hero-progress, 0) * -10px), 0)
-    scale(calc(1 - var(--pulse-hero-progress, 0) * 0.24));
+  transform: translate3d(0, calc(var(--pulse-hero-progress, 0) * -6px), 0)
+    scale(calc(1 - var(--pulse-hero-progress, 0) * 0.36));
+  will-change: transform;
+}
+
+/* The status line fades out as the hero shrinks; avatar and name stay. */
+.pulse-chat-hero__status {
   opacity: calc(1 - var(--pulse-hero-progress, 0));
-  will-change: transform, opacity;
 }
 
 .pulse-chat-hero--reduced-motion {

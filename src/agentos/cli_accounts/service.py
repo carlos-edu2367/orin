@@ -4,7 +4,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Callable
+import threading
+from typing import Any, Callable, Sequence
 
 from sqlalchemy.engine import Engine
 
@@ -14,18 +15,36 @@ from agentos.persistence.provider_secrets import ProviderSecretCipher
 from .auth_and_probe import (
     AccountProbeResult,
     CliAccountLoginManager,
+    has_local_antigravity_login,
     probe_account_status_and_quota,
 )
 from .models import (
     AccountSelectionDecision,
     CliAccountRecord,
+    CliAccountUnavailableError,
     ConversationAccountBinding,
+    ProxyDecryptionError,
     RoutingPreferences,
     SshRouteSpec,
 )
 from .remote_ssh import probe_ssh_routes
 from .routing import resolve_account_decision
-from .security import normalize_cli_account_provider
+from .security import (
+    normalize_cli_account_provider,
+    redact_proxy_urls_in_data,
+    validate_isolated_profile_dir,
+)
+
+
+_PROXY_DECRYPT_ERROR_MESSAGE = (
+    "Proxy configurado não pôde ser decifrado; reconfigure o proxy da conta antes de continuar."
+)
+
+
+def _provider_display_name(provider: str) -> str:
+    if provider == "google-antigravity":
+        return "Antigravity"
+    return provider
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +72,7 @@ class CliAccountService:
         login_manager: CliAccountLoginManager | None = None,
         probe_fn: Callable[..., AccountProbeResult] = probe_account_status_and_quota,
         ssh_probe_fn: Callable[..., Any] = probe_ssh_routes,
+        local_login_check_fn: Callable[[], bool] = has_local_antigravity_login,
     ) -> None:
         from agentos.persistence.postgres.cli_provider_accounts import (
             PostgresCliProviderAccountStore,
@@ -62,6 +82,80 @@ class CliAccountService:
         self._login_manager = login_manager or CliAccountLoginManager()
         self._probe_fn = probe_fn
         self._ssh_probe_fn = ssh_probe_fn
+        self._local_login_check_fn = local_login_check_fn
+        self._enabled_accounts_cache_lock = threading.Lock()
+        self._enabled_accounts_cache: dict[tuple[str, str], bool] = {}
+
+    def _cache_key(self, user_id: str, provider: str) -> tuple[str, str]:
+        try:
+            norm_provider = normalize_cli_account_provider(provider)
+        except ValueError:
+            norm_provider = str(provider or "").strip().lower()
+        return (str(user_id or "").strip(), norm_provider)
+
+    def _record_enabled_accounts_state(
+        self,
+        user_id: str,
+        provider: str,
+        accounts: Sequence[CliAccountRecord],
+    ) -> None:
+        key = self._cache_key(user_id, provider)
+        has_enabled = any(acc.enabled for acc in accounts)
+        with self._enabled_accounts_cache_lock:
+            self._enabled_accounts_cache[key] = has_enabled
+
+    def _refresh_enabled_accounts_cache(self, user_id: str, provider: str) -> None:
+        try:
+            norm_provider = normalize_cli_account_provider(provider)
+            accounts = self._store.list_accounts(user_id, norm_provider)
+        except Exception:  # noqa: BLE001 - cache refresh is best-effort
+            return
+        self._record_enabled_accounts_state(user_id, norm_provider, accounts)
+
+    def has_cached_enabled_accounts(self, user_id: str, provider: str) -> bool:
+        key = self._cache_key(user_id, provider)
+        with self._enabled_accounts_cache_lock:
+            return bool(self._enabled_accounts_cache.get(key, False))
+
+    def _decrypt_account_proxy_strict(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        account: CliAccountRecord,
+    ) -> str | None:
+        if account.account_kind != "local_isolated" and not account.has_proxy:
+            return None
+        try:
+            proxy_url = self._store.decrypt_proxy_url(user_id, provider, account.id)
+        except ProxyDecryptionError as exc:
+            self._mark_proxy_error(user_id=user_id, provider=provider, account_id=account.id)
+            raise ProxyDecryptionError(_PROXY_DECRYPT_ERROR_MESSAGE) from exc
+        if account.has_proxy and not (proxy_url and proxy_url.strip()):
+            self._mark_proxy_error(user_id=user_id, provider=provider, account_id=account.id)
+            raise ProxyDecryptionError(_PROXY_DECRYPT_ERROR_MESSAGE)
+        return proxy_url
+
+    def _mark_proxy_error(
+        self,
+        *,
+        user_id: str,
+        provider: str,
+        account_id: str,
+    ) -> CliAccountRecord | None:
+        now_iso = datetime.now(UTC).isoformat()
+        return self._store.update_runtime_state(
+            user_id=user_id,
+            provider=provider,
+            account_id=account_id,
+            status="error",
+            last_health={
+                "ok": False,
+                "error": _PROXY_DECRYPT_ERROR_MESSAGE,
+                "checked_at": now_iso,
+            },
+            last_error=_PROXY_DECRYPT_ERROR_MESSAGE,
+        )
 
     @property
     def store(self) -> Any:
@@ -77,6 +171,7 @@ class CliAccountService:
     ) -> dict[str, Any]:
         norm_provider = normalize_cli_account_provider(provider)
         accounts = self._store.list_accounts(user_id, norm_provider)
+        self._record_enabled_accounts_state(user_id, norm_provider, accounts)
         prefs = self._store.get_routing_prefs(user_id, norm_provider)
         binding = self._store.get_conversation_binding(user_id, norm_provider, conversation_id)
         decision = resolve_account_decision(accounts, prefs, binding, model=model)
@@ -118,6 +213,7 @@ class CliAccountService:
                 provider=record.provider,
                 primary_account_id=record.id,
             )
+        self._refresh_enabled_accounts_cache(user_id, record.provider)
         return record
 
     def update_account(
@@ -133,7 +229,7 @@ class CliAccountService:
         proxy_url: str | None = None,
         clear_proxy: bool = False,
     ) -> CliAccountRecord:
-        return self._store.update_account(
+        updated = self._store.update_account(
             user_id=user_id,
             provider=provider,
             account_id=account_id,
@@ -144,6 +240,8 @@ class CliAccountService:
             proxy_url=proxy_url,
             clear_proxy=clear_proxy,
         )
+        self._refresh_enabled_accounts_cache(user_id, updated.provider)
+        return updated
 
     def delete_account(
         self,
@@ -159,6 +257,7 @@ class CliAccountService:
             account_id=account_id,
             purge_profile_dir=purge_profile_dir,
         )
+        self._refresh_enabled_accounts_cache(user_id, provider)
 
     def update_routing(
         self,
@@ -229,7 +328,29 @@ class CliAccountService:
         account = self._store.get_account(user_id, norm_provider, account_id)
         if account is None:
             raise ApplicationNotFoundError("CLI account not found")
-        proxy_url = self._store.decrypt_proxy_url(user_id, norm_provider, account_id)
+        try:
+            proxy_url = self._decrypt_account_proxy_strict(
+                user_id=user_id,
+                provider=norm_provider,
+                account=account,
+            )
+        except ProxyDecryptionError as exc:
+            updated = self._store.get_account(user_id, norm_provider, account_id) or account
+            result = AccountProbeResult(
+                ok=False,
+                authenticated=False,
+                email=updated.email,
+                status="error",
+                quota=updated.last_quota,
+                health=updated.last_health or {"ok": False, "error": str(exc)},
+                error=str(exc),
+            )
+            return redact_proxy_urls_in_data(
+                {
+                    "result": result.to_dict(),
+                    "account": updated.to_public_dict(),
+                }
+            )
         result = self._probe_fn(account, proxy_url=proxy_url)
         updated = self._store.update_runtime_state(
             user_id=user_id,
@@ -243,10 +364,12 @@ class CliAccountService:
             last_error=result.error,
             clear_error=(result.error is None),
         )
-        return {
-            "result": result.to_dict(),
-            "account": (updated or account).to_public_dict(),
-        }
+        return redact_proxy_urls_in_data(
+            {
+                "result": result.to_dict(),
+                "account": (updated or account).to_public_dict(),
+            }
+        )
 
     def refresh_all_quotas(
         self,
@@ -256,11 +379,17 @@ class CliAccountService:
         conversation_id: str | None = None,
     ) -> dict[str, Any]:
         norm_provider = normalize_cli_account_provider(provider)
-        accounts = [acc for acc in self._store.list_accounts(user_id, norm_provider) if acc.enabled]
+        all_accounts = self._store.list_accounts(user_id, norm_provider)
+        self._record_enabled_accounts_state(user_id, norm_provider, all_accounts)
+        accounts = [acc for acc in all_accounts if acc.enabled]
         if accounts:
             def _probe_one(acc: CliAccountRecord) -> None:
                 try:
-                    proxy_url = self._store.decrypt_proxy_url(user_id, norm_provider, acc.id)
+                    proxy_url = self._decrypt_account_proxy_strict(
+                        user_id=user_id,
+                        provider=norm_provider,
+                        account=acc,
+                    )
                     res = self._probe_fn(acc, proxy_url=proxy_url)
                     self._store.update_runtime_state(
                         user_id=user_id,
@@ -274,6 +403,9 @@ class CliAccountService:
                         last_error=res.error,
                         clear_error=(res.error is None),
                     )
+                except ProxyDecryptionError:
+                    # Already marked as status="error" without leaking secrets; never probe without proxy.
+                    return
                 except Exception as exc:  # noqa: BLE001 - best-effort per-account refresh
                     self._store.update_runtime_state(
                         user_id=user_id,
@@ -303,8 +435,17 @@ class CliAccountService:
         account = self._store.get_account(user_id, norm_provider, account_id)
         if account is None:
             raise ApplicationNotFoundError("CLI account not found")
-        proxy_url = self._store.decrypt_proxy_url(user_id, norm_provider, account_id)
-        return self._login_manager.start_login(account, proxy_url=proxy_url)
+        try:
+            proxy_url = self._decrypt_account_proxy_strict(
+                user_id=user_id,
+                provider=norm_provider,
+                account=account,
+            )
+        except ProxyDecryptionError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return redact_proxy_urls_in_data(
+            self._login_manager.start_login(account, proxy_url=proxy_url)
+        )
 
     def complete_login(
         self,
@@ -326,7 +467,14 @@ class CliAccountService:
             code_or_url=code_or_url,
         )
         # Probe immediately after OAuth exchange to capture email + fresh quota.
-        proxy_url = self._store.decrypt_proxy_url(user_id, norm_provider, account_id)
+        try:
+            proxy_url = self._decrypt_account_proxy_strict(
+                user_id=user_id,
+                provider=norm_provider,
+                account=account,
+            )
+        except ProxyDecryptionError as exc:
+            raise RuntimeError(str(exc)) from exc
         probe_res = self._probe_fn(account, proxy_url=proxy_url)
         final_email = probe_res.email or login_res.get("email") or account.email
         final_status = "active" if (probe_res.authenticated or login_res.get("ok")) else "auth_required"
@@ -359,34 +507,92 @@ class CliAccountService:
 
         Returns ``None`` when the user has not configured any CLI accounts so callers keep
         their exact single-account host default behavior with zero overhead.
+        Raises ``CliAccountUnavailableError`` when accounts are configured for this provider
+        but none can safely execute the turn (never silently falling back to the host login
+        unless ``fallback_to_local=True`` and a local host login is available for remote failover).
         """
         if not self._store.has_tables():
+            self._record_enabled_accounts_state(user_id, provider, ())
             return None
         try:
             norm_provider = normalize_cli_account_provider(provider)
         except ValueError:
             return None
         accounts = self._store.list_accounts(user_id, norm_provider)
+        self._record_enabled_accounts_state(user_id, norm_provider, accounts)
         if not accounts:
             return None
 
+        display = _provider_display_name(norm_provider)
         prefs: RoutingPreferences = self._store.get_routing_prefs(user_id, norm_provider)
         binding: ConversationAccountBinding | None = self._store.get_conversation_binding(
             user_id, norm_provider, conversation_id
         )
-        decision = resolve_account_decision(accounts, prefs, binding, model=model)
-        if not decision.ordered_candidates:
+        enabled_accounts = [acc for acc in accounts if acc.enabled]
+        if not enabled_accounts:
+            if (
+                binding is not None
+                and binding.mode == "fixed"
+                and binding.fixed_account_id
+            ):
+                by_id = {acc.id: acc for acc in accounts}
+                pinned = by_id.get(binding.fixed_account_id)
+                pinned_label = pinned.label if pinned is not None else binding.fixed_account_id
+                raise CliAccountUnavailableError(
+                    f"Nenhuma conta do {display} disponível: a conta fixada para esta conversa ({pinned_label}) está desabilitada ou indisponível."
+                )
             return None
 
+        decision = resolve_account_decision(accounts, prefs, binding, model=model)
+        if not decision.ordered_candidates:
+            raise CliAccountUnavailableError(
+                f"Nenhuma conta do {display} disponível: nenhuma conta elegível encontrada."
+            )
+
         primary_choice = decision.ordered_candidates[0]
+        failure_reasons: list[str] = []
+        attempted_remote = False
+        attempted_local_default = False
+
         for idx, candidate in enumerate(decision.ordered_candidates):
             fallback_from = primary_choice.id if idx > 0 else None
             if candidate.is_local:
-                proxy_url = (
-                    self._store.decrypt_proxy_url(user_id, norm_provider, candidate.id)
-                    if candidate.account_kind == "local_isolated"
-                    else None
-                )
+                if candidate.account_kind == "local_default":
+                    attempted_local_default = True
+                proxy_url: str | None = None
+                if candidate.account_kind == "local_isolated":
+                    raw_profile_dir = str(candidate.config.get("profile_dir") or "").strip()
+                    try:
+                        validate_isolated_profile_dir(
+                            raw_profile_dir,
+                            provider=norm_provider,
+                            account_id=candidate.id,
+                            allow_legacy=True,
+                        )
+                    except ValueError as exc:
+                        self._store.update_runtime_state(
+                            user_id=user_id,
+                            provider=norm_provider,
+                            account_id=candidate.id,
+                            status="error",
+                            last_error=f"Diretório de perfil inválido: {exc}",
+                        )
+                        failure_reasons.append(f"{candidate.label}: diretório de perfil inválido")
+                        continue
+                    try:
+                        proxy_url = self._decrypt_account_proxy_strict(
+                            user_id=user_id,
+                            provider=norm_provider,
+                            account=candidate,
+                        )
+                    except ProxyDecryptionError as exc:
+                        failure_reasons.append(f"{candidate.label}: {exc}")
+                        continue
+                if candidate.status == "error" and not candidate.has_proxy:
+                    failure_reasons.append(
+                        f"{candidate.label}: {candidate.last_error or 'conta em estado de erro'}"
+                    )
+                    continue
                 route_name = "local_fallback" if fallback_from else "local"
                 return ResolvedTurnAccount(
                     decision=decision,
@@ -399,7 +605,14 @@ class CliAccountService:
                     fallback_from_account_id=fallback_from,
                 )
 
+            if candidate.status == "error":
+                failure_reasons.append(
+                    f"{candidate.label}: {candidate.last_error or 'conta em estado de erro'}"
+                )
+                continue
+
             # SSH remote candidate: probe configured routes in order (primary -> fallback_routes)
+            attempted_remote = True
             probe = self._ssh_probe_fn(candidate.ssh_routes())
             now_iso = datetime.now(UTC).isoformat()
             if probe.ok and probe.route is not None:
@@ -421,16 +634,31 @@ class CliAccountService:
                     fallback_from_account_id=fallback_from,
                 )
 
+            err_msg = probe.error or "rota SSH inacessível"
             self._store.update_runtime_state(
                 user_id=user_id,
                 provider=norm_provider,
                 account_id=candidate.id,
                 status="unreachable",
                 last_health={**probe.to_dict(), "checked_at": now_iso},
-                last_error=probe.error or "SSH route unreachable",
+                last_error=err_msg,
             )
+            failure_reasons.append(f"{candidate.label}: {err_msg}")
 
-        return None
+        # Only allow host-local fallback when remote accounts failed, fallback_to_local is enabled,
+        # no configured local_default already failed, and a local host login is actually present.
+        if (
+            prefs.fallback_to_local
+            and attempted_remote
+            and not attempted_local_default
+            and self._local_login_check_fn()
+        ):
+            return None
+
+        reason_summary = "; ".join(failure_reasons) or "nenhuma conta acessível"
+        raise CliAccountUnavailableError(
+            f"Nenhuma conta do {display} disponível: {reason_summary}"
+        )
 
     def record_turn_outcome(
         self,

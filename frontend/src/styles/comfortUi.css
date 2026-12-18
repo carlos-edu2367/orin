@@ -11,8 +11,8 @@
 
 /* ---------- 1. Conversation Width (Full / Wide / Compact) ---------- */
 
-html[data-chat-width="full"] .chat:not(.conversation-pane--panel) .chat__thread,
-html[data-chat-width="full"] .chat--pulse-friendly .chat__thread {
+/* The Pulse chat keeps its own centered reading column (pulseChat.css) in every mode. */
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .chat__thread {
   width: 100%;
   max-width: none;
   padding-left: 28px;
@@ -20,31 +20,30 @@ html[data-chat-width="full"] .chat--pulse-friendly .chat__thread {
   box-sizing: border-box;
 }
 
-html[data-chat-width="full"] .chat:not(.conversation-pane--panel) > .chat__foot {
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) > .chat__foot {
   padding-left: 28px;
   padding-right: 28px;
   box-sizing: border-box;
 }
 
-html[data-chat-width="full"] .chat:not(.conversation-pane--panel) > .chat__foot > * {
+html[data-chat-width="full"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) > .chat__foot > * {
   width: 100%;
   max-width: none;
 }
 
-html[data-chat-width="full"] .sticky-user-message__anchor {
+html[data-chat-width="full"] .chat:not(.chat--pulse-friendly) .sticky-user-message__anchor {
   width: 100%;
   max-width: none;
   --sticky-user-message-gutter: 28px;
 }
 
-html[data-chat-width="full"] .chat--pulse-friendly .bubble--assistant,
 html[data-chat-width="full"] .activity-block,
 html[data-chat-width="full"] .code-changed-files-card.is-expanded {
   max-width: 100%;
 }
 
 /* Slightly tighter side padding when Code split workbench is open */
-html[data-chat-width="full"] .chat.chat--code-split .chat__thread,
+html[data-chat-width="full"] .chat.chat--code-split:not(.chat--pulse-friendly) .chat__thread,
 html[data-chat-width="full"] .chat.chat--code-split > .chat__foot {
   padding-left: 18px;
   padding-right: 18px;
@@ -55,15 +54,13 @@ html[data-chat-width="full"] .chat.chat--code-split .sticky-user-message__anchor
 }
 
 /* Wide mode (1060px) */
-html[data-chat-width="wide"] .chat:not(.conversation-pane--panel) .chat__thread,
-html[data-chat-width="wide"] .chat--pulse-friendly .chat__thread,
-html[data-chat-width="wide"] .chat:not(.conversation-pane--panel) > .chat__foot > *,
-html[data-chat-width="wide"] .sticky-user-message__anchor {
+html[data-chat-width="wide"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .chat__thread,
+html[data-chat-width="wide"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) > .chat__foot > *,
+html[data-chat-width="wide"] .chat:not(.chat--pulse-friendly) .sticky-user-message__anchor {
   width: min(100%, 1060px);
   max-width: 1060px;
 }
 
-html[data-chat-width="wide"] .chat--pulse-friendly .bubble--assistant,
 html[data-chat-width="wide"] .activity-block,
 html[data-chat-width="wide"] .code-changed-files-card.is-expanded {
   max-width: 100%;

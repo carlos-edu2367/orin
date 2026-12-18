@@ -130,4 +130,12 @@ describe('PulseChatHero & proactive anchor attribution', () => {
     expect(anchorEl).toHaveAttribute('data-anchor-kind', 'objective')
     expect(anchorEl).toHaveTextContent('por causa de meta Reclamação de acesso')
   })
+
+  it('keeps the hero pinned above the Pulse chat: sticky at the top, shrinking on scroll without fading out', () => {
+    const block = pulseChatCss.match(/\n\.pulse-chat-hero \{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toContain('position: sticky')
+    expect(block).toMatch(/top: 0;/)
+    expect(block).not.toMatch(/(^|\n)\s*opacity:/)
+    expect(pulseChatCss).toMatch(/\.pulse-chat-hero__status \{\s*opacity: calc\(1 - var\(--pulse-hero-progress/)
+  })
 })

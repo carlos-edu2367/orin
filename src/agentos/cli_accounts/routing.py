@@ -63,7 +63,7 @@ def is_account_in_cooldown(account: CliAccountRecord, *, now: datetime) -> bool:
 def is_account_eligible(account: CliAccountRecord, *, now: datetime) -> bool:
     if not account.enabled:
         return False
-    if account.status in {"auth_required", "exhausted"}:
+    if account.status in {"auth_required", "exhausted", "error"}:
         return False
     if account.status == "cooldown" and is_account_in_cooldown(account, now=now):
         return False
@@ -114,7 +114,7 @@ def _order_failover_candidates(
     others = [
         acc
         for acc in accounts
-        if acc.id not in seen and acc.enabled and acc.status != "auth_required"
+        if acc.id not in seen and acc.enabled and acc.status not in {"auth_required", "error"}
     ]
     # Prefer eligible accounts ordered by lowest quota usage, then position.
     eligible_others = sorted(
@@ -131,7 +131,12 @@ def _order_failover_candidates(
     # include any enabled local account even if temporarily marked over-threshold.
     if fallback_to_local and chosen.is_remote:
         for acc in sorted(accounts, key=lambda a: a.position):
-            if acc.id not in seen and acc.enabled and acc.is_local and acc.status != "auth_required":
+            if (
+                acc.id not in seen
+                and acc.enabled
+                and acc.is_local
+                and acc.status not in {"auth_required", "error"}
+            ):
                 ordered.append(acc)
                 seen.add(acc.id)
 

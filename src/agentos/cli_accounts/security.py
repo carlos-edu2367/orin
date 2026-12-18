@@ -17,8 +17,12 @@ from .models import (
 _SAFE_SSH_HOST_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:\-]{0,254}\Z")
 _SAFE_SSH_USER_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\Z")
 _SAFE_ROUTE_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\Z")
+_SAFE_ACCOUNT_ID_RE = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 _ALLOWED_PROXY_SCHEMES: frozenset[str] = frozenset({"http", "https", "socks5", "socks5h"})
 _FORBIDDEN_SHELL_CHARS: frozenset[str] = frozenset({"\n", "\r", "\x00", ";", "&", "|", "`", "$"})
+_PROXY_URL_WITH_CREDS_RE = re.compile(
+    r"(?i)\b(?:https?|socks5h?)://[^\s\"'<>@]+@[^\s\"'<>]+"
+)
 
 
 def _has_control_chars(value: str) -> bool:
@@ -147,24 +151,104 @@ def mask_proxy_url(value: str | None) -> str | None:
     return f"{parsed.scheme}://{host}{port}"
 
 
-def default_isolated_profile_dir(provider: str, account_id: str) -> Path:
-    """Return a dedicated isolated profile directory inside Orin's data directory."""
+def redact_proxy_urls_in_text(value: str | None) -> str | None:
+    """Redact credentials inside any proxy URLs embedded in error or health strings."""
+    if value is None:
+        return None
+    text = str(value)
+    if not text:
+        return text
+    return _PROXY_URL_WITH_CREDS_RE.sub(
+        lambda m: mask_proxy_url(m.group(0)) or "***",
+        text,
+    )
+
+
+def redact_proxy_urls_in_data(value: Any) -> Any:
+    """Recursively redact embedded proxy URL credentials in JSON-serializable structures."""
+    if isinstance(value, str):
+        return redact_proxy_urls_in_text(value)
+    if isinstance(value, dict):
+        return {k: redact_proxy_urls_in_data(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_proxy_urls_in_data(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_proxy_urls_in_data(item) for item in value)
+    return value
+
+
+def _orin_data_dir() -> Path:
+    env_dir = str(os.getenv("ORIN_DATA_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
     try:
         from agentos.installation import orin_paths
 
-        base = orin_paths().data_dir
+        paths = orin_paths()
+        data = getattr(paths, "data", None) or getattr(paths, "data_dir", None)
+        if data is not None:
+            return Path(data)
     except Exception:  # noqa: BLE001 - safe fallback in isolated unit tests
-        env_dir = str(os.getenv("ORIN_DATA_DIR") or "").strip()
-        base = Path(env_dir) if env_dir else (Path.home() / ".orin")
-    return base / "cli-accounts" / provider / account_id
+        pass
+    return Path.home() / ".orin"
 
 
-def validate_isolated_profile_dir(value: object) -> str:
-    """Ensure an isolated local profile path never collides with the host user's default HOME."""
+def _legacy_isolated_profile_dir(provider: str, account_id: str) -> Path:
+    """Return the legacy profile dir derived by PR #6 before `orin_paths().data` was fixed."""
+    norm_provider = normalize_cli_account_provider(provider)
+    clean_id = str(account_id or "").strip()
+    if not clean_id or not _SAFE_ACCOUNT_ID_RE.fullmatch(clean_id):
+        raise ValueError("invalid account_id for isolated profile_dir")
+    return Path.home() / ".orin" / "cli-accounts" / norm_provider / clean_id
+
+
+def _check_no_symlinks_under(base: Path, target: Path) -> None:
+    """Reject symlinks on `target` itself or any path component strictly below `base`."""
+    if target.is_symlink():
+        raise ValueError("local_isolated profile_dir must not be a symlink")
+    base_norm = os.path.normcase(os.path.abspath(str(base)))
+    base_resolved_norm = os.path.normcase(os.path.abspath(str(base.resolve())))
+    cur = target
+    seen: set[str] = set()
+    while True:
+        cur_abs = os.path.normcase(os.path.abspath(str(cur)))
+        if cur_abs in seen or cur_abs in {base_norm, base_resolved_norm}:
+            break
+        seen.add(cur_abs)
+        if cur.is_symlink():
+            raise ValueError("local_isolated profile_dir must not traverse a symlink")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+
+
+def default_isolated_profile_dir(provider: str, account_id: str) -> Path:
+    """Return a dedicated isolated profile directory inside Orin's data directory."""
+    norm_provider = normalize_cli_account_provider(provider)
+    clean_id = str(account_id or "").strip()
+    if not clean_id or not _SAFE_ACCOUNT_ID_RE.fullmatch(clean_id):
+        raise ValueError("invalid account_id for isolated profile_dir")
+    base = _orin_data_dir()
+    return base / "cli-accounts" / norm_provider / clean_id
+
+
+def validate_isolated_profile_dir(
+    value: object,
+    *,
+    provider: str | None = None,
+    account_id: str | None = None,
+    require_exact: bool = False,
+    allow_legacy: bool = False,
+) -> str:
+    """Ensure an isolated local profile path is not a symlink and stays within its managed folder."""
     raw = str(value or "").strip()
     if not raw or len(raw) > 512 or raw.startswith("-") or _has_control_chars(raw):
         raise ValueError("invalid profile_dir")
-    resolved = Path(raw).expanduser().resolve()
+    raw_path = Path(raw).expanduser()
+    if raw_path.is_symlink():
+        raise ValueError("local_isolated profile_dir must not be a symlink")
+    resolved = raw_path.resolve()
     home_resolved = Path.home().resolve()
     if resolved == home_resolved:
         raise ValueError(
@@ -173,6 +257,44 @@ def validate_isolated_profile_dir(value: object) -> str:
     if resolved == (home_resolved / ".gemini") or resolved == (home_resolved / ".gemini" / "antigravity-cli"):
         raise ValueError(
             "local_isolated profile_dir must not overlap the default ~/.gemini directory"
+        )
+    if provider is not None or account_id is not None:
+        if not provider or not account_id:
+            raise ValueError("both provider and account_id are required to validate a managed profile_dir")
+        expected = default_isolated_profile_dir(provider, account_id)
+        base = _orin_data_dir()
+        candidates: list[tuple[Path, Path]] = [(base, expected)]
+        if allow_legacy:
+            legacy_expected = _legacy_isolated_profile_dir(provider, account_id)
+            legacy_base = Path.home() / ".orin"
+            if legacy_expected.resolve() != expected.resolve():
+                candidates.append((legacy_base, legacy_expected))
+
+        matched_base: Path | None = None
+        matched_expected: Path | None = None
+        relative_match = False
+        for cand_base, cand_expected in candidates:
+            cand_expected_resolved = cand_expected.resolve()
+            if resolved.is_relative_to(cand_expected_resolved):
+                relative_match = True
+                if not require_exact or resolved == cand_expected_resolved:
+                    matched_base = cand_base
+                    matched_expected = cand_expected
+                    break
+
+        if matched_base is not None and matched_expected is not None:
+            _check_no_symlinks_under(matched_base, matched_expected)
+            _check_no_symlinks_under(matched_base, raw_path)
+            return str(resolved)
+
+        _check_no_symlinks_under(base, expected)
+        _check_no_symlinks_under(base, raw_path)
+        if require_exact and relative_match:
+            raise ValueError(
+                "local_isolated profile_dir must exactly match the managed account directory"
+            )
+        raise ValueError(
+            "local_isolated profile_dir must stay within the managed account directory"
         )
     return str(resolved)
 
@@ -190,11 +312,14 @@ def validate_account_config(
         return {}
 
     if account_kind == "local_isolated":
-        raw_dir = cfg.get("profile_dir")
-        if raw_dir is not None and str(raw_dir).strip():
-            profile_dir = validate_isolated_profile_dir(raw_dir)
-        else:
-            profile_dir = str(default_isolated_profile_dir(provider, account_id).resolve())
+        # Always ignore any client-supplied profile_dir and derive strictly from (provider, account_id).
+        derived = default_isolated_profile_dir(provider, account_id)
+        profile_dir = validate_isolated_profile_dir(
+            str(derived),
+            provider=provider,
+            account_id=account_id,
+            require_exact=True,
+        )
         return {"profile_dir": profile_dir}
 
     if account_kind == "ssh_remote":

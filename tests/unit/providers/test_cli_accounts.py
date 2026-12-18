@@ -663,3 +663,762 @@ def test_cli_accounts_rest_api_end_to_end(tmp_path: Path) -> None:
     ov_after = client.get("/v1/providers/google-antigravity/accounts").json()
     assert len(ov_after["accounts"]) == 1
     assert ov_after["routing"]["mode"] == "auto"
+
+
+def test_m1_profile_dir_ignores_client_input_isolates_two_users_rejects_symlinks_and_purges_safely(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M1: client-supplied profile_dir is ignored, cross-user targeting and symlink escapes fail, purge stays exact."""
+    from sqlalchemy import update as sa_update
+    from agentos.cli_accounts.auth_and_probe import build_local_account_env
+    from agentos.cli_accounts.security import default_isolated_profile_dir
+
+    monkeypatch.setenv("ORIN_DATA_DIR", str(tmp_path))
+    engine = create_local_engine(f"sqlite:///{(tmp_path / 'm1_two_users.db').as_posix()}")
+    metadata.create_all(engine)
+    try:
+        svc = CliAccountService(engine, cipher=_make_cipher())
+        security = InMemorySecurityService()
+        security.add_pat(
+            "pat-user-a",
+            AuthenticatedPrincipal(user_id="user-a", credential_ref="pat-a", scopes=frozenset({"api"})),
+        )
+        security.add_pat(
+            "pat-user-b",
+            AuthenticatedPrincipal(user_id="user-b", credential_ref="pat-b", scopes=frozenset({"api"})),
+        )
+        app = create_app(ApiServices(security=security, cli_accounts=svc))
+        client_a = TestClient(app, headers={"Authorization": "Bearer pat-user-a"})
+        client_b = TestClient(app, headers={"Authorization": "Bearer pat-user-b"})
+
+        # User A creates an isolated account while trying to pass an arbitrary profile_dir.
+        arbitrary_dir = tmp_path / "arbitrary-outside"
+        arbitrary_dir.mkdir(parents=True, exist_ok=True)
+        ra = client_a.post(
+            "/v1/providers/google-antigravity/accounts",
+            json={
+                "label": "Conta A",
+                "account_kind": "local_isolated",
+                "config": {"profile_dir": str(arbitrary_dir)},
+            },
+        )
+        assert ra.status_code == 201, ra.text
+        acc_a = ra.json()["account"]
+        expected_a = default_isolated_profile_dir("google-antigravity", acc_a["id"]).resolve()
+        assert Path(acc_a["config"]["profile_dir"]).resolve() == expected_a
+        expected_a.mkdir(parents=True, exist_ok=True)
+        secret_a = expected_a / "oauth_creds.json"
+        secret_a.write_text('{"token":"user-a-secret"}', encoding="utf-8")
+
+        # User B tries to point create AND PATCH at User A's profile_dir.
+        rb = client_b.post(
+            "/v1/providers/google-antigravity/accounts",
+            json={
+                "label": "Conta B",
+                "account_kind": "local_isolated",
+                "config": {"profile_dir": str(expected_a)},
+            },
+        )
+        assert rb.status_code == 201, rb.text
+        acc_b = rb.json()["account"]
+        expected_b = default_isolated_profile_dir("google-antigravity", acc_b["id"]).resolve()
+        assert Path(acc_b["config"]["profile_dir"]).resolve() == expected_b
+        assert expected_b != expected_a
+
+        rb_patch = client_b.patch(
+            f"/v1/providers/google-antigravity/accounts/{acc_b['id']}",
+            json={"config": {"profile_dir": str(expected_a)}},
+        )
+        assert rb_patch.status_code == 200, rb_patch.text
+        assert Path(rb_patch.json()["account"]["config"]["profile_dir"]).resolve() == expected_b
+
+        # Tampering DB config_json to point B to A's dir or cli-accounts root must be refused on use and purge.
+        with engine.begin() as conn:
+            conn.execute(
+                sa_update(cli_provider_accounts)
+                .where(cli_provider_accounts.c.id == acc_b["id"])
+                .values(config_json=json.dumps({"profile_dir": str(expected_a)}))
+            )
+        tampered_b = svc.store.get_account("user-b", "google-antigravity", acc_b["id"])
+        assert tampered_b is not None
+        with pytest.raises(ValueError, match="managed account directory"):
+            build_local_account_env(tampered_b)
+
+        # Purge on tampered account must NOT delete User A's folder.
+        del_tampered = client_b.delete(
+            f"/v1/providers/google-antigravity/accounts/{acc_b['id']}?purge_profile_dir=true"
+        )
+        assert del_tampered.status_code == 204
+        assert expected_a.exists() and secret_a.exists()
+
+        # Tampering to parent cli-accounts dir must also NOT wipe cli-accounts.
+        rb2 = client_b.post(
+            "/v1/providers/google-antigravity/accounts",
+            json={"label": "Conta B2", "account_kind": "local_isolated"},
+        )
+        assert rb2.status_code == 201
+        acc_b2_id = rb2.json()["account"]["id"]
+        with engine.begin() as conn:
+            conn.execute(
+                sa_update(cli_provider_accounts)
+                .where(cli_provider_accounts.c.id == acc_b2_id)
+                .values(config_json=json.dumps({"profile_dir": str(tmp_path / "cli-accounts")}))
+            )
+        assert (
+            client_b.delete(
+                f"/v1/providers/google-antigravity/accounts/{acc_b2_id}?purge_profile_dir=true"
+            ).status_code
+            == 204
+        )
+        assert expected_a.exists() and secret_a.exists()
+
+        # Legitimate purge removes ONLY B3's exact derived directory and leaves A untouched.
+        rb3 = client_b.post(
+            "/v1/providers/google-antigravity/accounts",
+            json={"label": "Conta B3", "account_kind": "local_isolated"},
+        )
+        assert rb3.status_code == 201
+        acc_b3_id = rb3.json()["account"]["id"]
+        expected_b3 = default_isolated_profile_dir("google-antigravity", acc_b3_id).resolve()
+        expected_b3.mkdir(parents=True, exist_ok=True)
+        (expected_b3 / "marker.txt").write_text("b3", encoding="utf-8")
+        assert (
+            client_b.delete(
+                f"/v1/providers/google-antigravity/accounts/{acc_b3_id}?purge_profile_dir=true"
+            ).status_code
+            == 204
+        )
+        assert not expected_b3.exists()
+        assert expected_a.exists() and secret_a.exists()
+
+        # Symlink rejection on validate_isolated_profile_dir and build_isolated_antigravity_env.
+        rb4 = client_b.post(
+            "/v1/providers/google-antigravity/accounts",
+            json={"label": "Conta B4", "account_kind": "local_isolated"},
+        )
+        assert rb4.status_code == 201
+        acc_b4_id = rb4.json()["account"]["id"]
+        expected_b4 = default_isolated_profile_dir("google-antigravity", acc_b4_id)
+        expected_b4.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            expected_b4.symlink_to(expected_a, target_is_directory=True)
+            symlink_created = True
+        except OSError:
+            symlink_created = False
+        if symlink_created:
+            with pytest.raises(ValueError, match="symlink"):
+                validate_isolated_profile_dir(
+                    str(expected_b4),
+                    provider="google-antigravity",
+                    account_id=acc_b4_id,
+                )
+            with pytest.raises(ValueError, match="symlink"):
+                build_isolated_antigravity_env({}, profile_home=expected_b4)
+        else:
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(self_path: Path) -> bool:
+                if str(self_path) == str(expected_b4):
+                    return True
+                return orig_is_symlink(self_path)
+
+            monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+            with pytest.raises(ValueError, match="symlink"):
+                validate_isolated_profile_dir(
+                    str(expected_b4),
+                    provider="google-antigravity",
+                    account_id=acc_b4_id,
+                )
+            with pytest.raises(ValueError, match="symlink"):
+                build_isolated_antigravity_env({}, profile_home=expected_b4)
+    finally:
+        engine.dispose()
+
+
+def test_m2_proxy_decrypt_failure_fails_closed_and_redacts_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M2 + MINOR bonus: proxy decryption failure marks status=error and never runs without proxy; credentials redacted."""
+    from agentos.cli_accounts.auth_and_probe import build_local_account_env
+    from agentos.cli_accounts.models import CliAccountUnavailableError, ProxyDecryptionError
+    from agentos.providers.claude_cli.errors import ProviderTransportError
+
+    monkeypatch.setenv("ORIN_DATA_DIR", str(tmp_path))
+    engine = _make_engine()
+    cipher_old = ProviderSecretCipher("old-master-key-111")
+    cipher_new = ProviderSecretCipher("rotated-master-key-222")
+
+    store_old = PostgresCliProviderAccountStore(engine, cipher=cipher_old)
+    acc = store_old.create_account(
+        user_id="user-proxy",
+        provider="google-antigravity",
+        label="Isolada Proxy",
+        account_kind="local_isolated",
+        proxy_url="socks5://alice:UltraSecret99@10.0.0.9:1080",
+        email="iso@example.com",
+    )
+
+    # Bonus MINOR: last_error and last_health redact proxy credentials before persisting.
+    updated_redacted = store_old.update_runtime_state(
+        user_id="user-proxy",
+        provider="google-antigravity",
+        account_id=acc.id,
+        last_error="agy failed via socks5://alice:UltraSecret99@10.0.0.9:1080 timeout",
+        last_health={"ok": False, "detail": "http://bob:PassWord!@10.0.0.8:8080 refused"},
+    )
+    assert updated_redacted is not None
+    assert "UltraSecret99" not in (updated_redacted.last_error or "")
+    assert "socks5://***@10.0.0.9:1080" in (updated_redacted.last_error or "")
+    assert "PassWord!" not in json.dumps(updated_redacted.last_health)
+    assert "http://***@10.0.0.8:8080" in json.dumps(updated_redacted.last_health)
+
+    # Key rotation: store_new cannot decrypt proxy_url_ciphertext -> must raise ProxyDecryptionError.
+    probe_called = {"count": 0}
+
+    def fail_if_probed(*_args, **_kwargs):
+        probe_called["count"] += 1
+        raise AssertionError("probe_fn must never run without decrypted proxy")
+
+    svc_rotated = CliAccountService(
+        engine,
+        cipher=cipher_new,
+        probe_fn=fail_if_probed,
+        local_login_check_fn=lambda: True,
+    )
+    with pytest.raises(ProxyDecryptionError):
+        svc_rotated.store.decrypt_proxy_url("user-proxy", "google-antigravity", acc.id)
+
+    # test_account marks status="error" without calling probe_fn or leaking secrets.
+    test_res = svc_rotated.test_account(
+        user_id="user-proxy",
+        provider="google-antigravity",
+        account_id=acc.id,
+    )
+    assert probe_called["count"] == 0
+    assert test_res["result"]["status"] == "error"
+    assert test_res["account"]["status"] == "error"
+    assert "UltraSecret99" not in json.dumps(test_res)
+
+    # resolve_turn_execution refuses to run without proxy (even when local_login_check_fn=True).
+    with pytest.raises(CliAccountUnavailableError, match="Nenhuma conta do Antigravity disponível"):
+        svc_rotated.resolve_turn_execution(
+            user_id="user-proxy",
+            provider="google-antigravity",
+        )
+    refreshed = svc_rotated.store.get_account("user-proxy", "google-antigravity", acc.id)
+    assert refreshed is not None
+    assert refreshed.status == "error"
+    assert refreshed.last_error and "UltraSecret99" not in refreshed.last_error
+
+    # Defense-in-depth: build_local_account_env also refuses has_proxy=True with proxy_url=None.
+    with pytest.raises(ProxyDecryptionError):
+        build_local_account_env(refreshed, proxy_url=None)
+
+    # native_loop must fail closed and NEVER spawn agy without proxy.
+    spawned = {"count": 0}
+
+    def fail_if_spawned(*_args, **_kwargs):
+        spawned["count"] += 1
+        raise AssertionError("agy must never be spawned when proxy decryption fails")
+
+    provider = ClaudeCliProvider(
+        binary="fake-agy",
+        model="gemini-4-neon-xhigh",
+        adapter=AntigravityCliAdapter(),
+        popen_factory=fail_if_spawned,
+        cli_account_service=svc_rotated,
+        account_user_id="user-proxy",
+        account_provider_id="google-antigravity",
+    )
+    req = NativeTurnRequest(
+        system_prompt="test",
+        prior_history="",
+        user_content=[{"type": "text", "text": "ping"}],
+        executor=SimpleNamespace(list_tools=lambda: [], is_known_tool=lambda _n: False, call_tool=lambda _r: None),
+        model="gemini-4-neon-xhigh",
+        effort="high",
+        max_turns=2,
+        cwd=tmp_path,
+        conversation_id="conv-proxy-fail",
+        user_id="user-proxy",
+        workspace_root=tmp_path,
+        deadline_monotonic=1e12,
+        cancel_check=lambda: False,
+    )
+    with pytest.raises(ProviderTransportError, match="Nenhuma conta do Antigravity disponível"):
+        start_native_turn_for_provider(provider, req)
+    assert spawned["count"] == 0
+
+
+def test_m3_resolution_explicit_error_vs_no_accounts_and_local_fallback(tmp_path: Path) -> None:
+    """M3: no accounts -> None; enabled accounts unreachable -> explicit error; fallback_to_local=True -> uses local."""
+    from agentos.cli_accounts.models import CliAccountUnavailableError
+    from agentos.providers.claude_cli.errors import NativeLoopUnavailable, ProviderTransportError
+
+    engine = _make_engine()
+
+    def failing_ssh_probe(_routes):
+        return SshRouteProbeResult(ok=False, route=None, latency_ms=None, error="Connection timed out")
+
+    # 1. No accounts configured -> returns None (identical to default single-account behavior).
+    svc_empty = CliAccountService(
+        engine,
+        cipher=_make_cipher(),
+        ssh_probe_fn=failing_ssh_probe,
+        local_login_check_fn=lambda: False,
+    )
+    assert (
+        svc_empty.resolve_turn_execution(
+            user_id="user-m3",
+            provider="google-antigravity",
+        )
+        is None
+    )
+
+    # 2. Remote account enabled + fallback_to_local=False -> explicit error, never falls back to host.
+    acc_remote = svc_empty.create_account(
+        user_id="user-m3",
+        provider="google-antigravity",
+        label="VPS 1",
+        account_kind="ssh_remote",
+        config={"ssh_host": "vps-down"},
+        email="vps@example.com",
+    )
+    svc_empty.store.save_routing_prefs(
+        user_id="user-m3",
+        provider="google-antigravity",
+        fallback_to_local=False,
+    )
+    with pytest.raises(CliAccountUnavailableError, match="Nenhuma conta do Antigravity disponível"):
+        svc_empty.resolve_turn_execution(
+            user_id="user-m3",
+            provider="google-antigravity",
+        )
+
+    # In native_loop, the error is surfaced as ProviderTransportError (NOT NativeLoopUnavailable)
+    # and never falls back to spawning local host binary.
+    spawned = {"count": 0}
+
+    def fail_if_spawned(*_args, **_kwargs):
+        spawned["count"] += 1
+        raise AssertionError("must not fall back to local host binary")
+
+    provider = ClaudeCliProvider(
+        binary="fake-agy",
+        model="gemini-4-neon-xhigh",
+        adapter=AntigravityCliAdapter(),
+        popen_factory=fail_if_spawned,
+        cli_account_service=svc_empty,
+        account_user_id="user-m3",
+        account_provider_id="google-antigravity",
+    )
+    req = NativeTurnRequest(
+        system_prompt="test",
+        prior_history="",
+        user_content=[{"type": "text", "text": "ping"}],
+        executor=SimpleNamespace(list_tools=lambda: [], is_known_tool=lambda _n: False, call_tool=lambda _r: None),
+        model="gemini-4-neon-xhigh",
+        effort="high",
+        max_turns=2,
+        cwd=tmp_path,
+        conversation_id="conv-m3",
+        user_id="user-m3",
+        workspace_root=tmp_path,
+        deadline_monotonic=1e12,
+        cancel_check=lambda: False,
+    )
+    with pytest.raises(ProviderTransportError) as exc_info:
+        start_native_turn_for_provider(provider, req)
+    assert not isinstance(exc_info.value, NativeLoopUnavailable)
+    assert "Nenhuma conta do Antigravity disponível" in str(exc_info.value)
+    assert "Connection timed out" in str(exc_info.value)
+    assert spawned["count"] == 0
+
+    # 3. fallback_to_local=True WITHOUT local login and without local account -> still explicit error.
+    svc_empty.store.save_routing_prefs(
+        user_id="user-m3",
+        provider="google-antigravity",
+        fallback_to_local=True,
+    )
+    with pytest.raises(CliAccountUnavailableError, match="Nenhuma conta do Antigravity disponível"):
+        svc_empty.resolve_turn_execution(
+            user_id="user-m3",
+            provider="google-antigravity",
+        )
+
+    # 4. fallback_to_local=True WITH local host login -> allows host local fallback (returns None).
+    svc_with_host_login = CliAccountService(
+        engine,
+        cipher=_make_cipher(),
+        ssh_probe_fn=failing_ssh_probe,
+        local_login_check_fn=lambda: True,
+    )
+    assert (
+        svc_with_host_login.resolve_turn_execution(
+            user_id="user-m3",
+            provider="google-antigravity",
+        )
+        is None
+    )
+
+    # 5. fallback_to_local=True WITH configured local_default account -> resolves to local_fallback.
+    acc_local = svc_with_host_login.create_account(
+        user_id="user-m3",
+        provider="google-antigravity",
+        label="PC Local",
+        account_kind="local_default",
+        email="local@example.com",
+    )
+    svc_with_host_login.store.save_routing_prefs(
+        user_id="user-m3",
+        provider="google-antigravity",
+        primary_account_id=acc_remote.id,
+        fallback_to_local=True,
+    )
+    resolved_local = svc_with_host_login.resolve_turn_execution(
+        user_id="user-m3",
+        provider="google-antigravity",
+    )
+    assert resolved_local is not None
+    assert resolved_local.account.id == acc_local.id
+    assert resolved_local.route_name == "local_fallback"
+    assert resolved_local.fallback_from_account_id == acc_remote.id
+
+    # 6. Unexpected exception during resolve_turn_execution with enabled accounts fails closed (no host fallback).
+    class _ExplodingService:
+        def __init__(self, real_store):
+            self.store = real_store
+
+        def resolve_turn_execution(self, **_kwargs):
+            raise RuntimeError("boom-resolution")
+
+    exploding_provider = ClaudeCliProvider(
+        binary="fake-agy",
+        model="gemini-4-neon-xhigh",
+        adapter=AntigravityCliAdapter(),
+        popen_factory=fail_if_spawned,
+        cli_account_service=_ExplodingService(svc_with_host_login.store),
+        account_user_id="user-m3",
+        account_provider_id="google-antigravity",
+    )
+    with pytest.raises(ProviderTransportError, match="boom-resolution"):
+        start_native_turn_for_provider(exploding_provider, req)
+    assert spawned["count"] == 0
+
+
+def test_round2_major1_store_failure_uses_default_when_no_accounts_and_fails_closed_when_cached(
+    tmp_path: Path,
+    caplog,
+) -> None:
+    """MAJOR-1: store failure without positive evidence follows host default; cached enabled accounts fail closed."""
+    import logging
+    from agentos.providers.claude_cli.errors import (
+        NativeLoopUnavailable,
+        ProviderTransportError,
+    )
+
+    engine = _make_engine()
+    svc = CliAccountService(engine, cipher=_make_cipher())
+
+    def _make_req(user_id: str, conv_id: str) -> NativeTurnRequest:
+        return NativeTurnRequest(
+            system_prompt="test",
+            prior_history="",
+            user_content=[{"type": "text", "text": "ping"}],
+            executor=SimpleNamespace(
+                list_tools=lambda: [],
+                is_known_tool=lambda _n: False,
+                call_tool=lambda _r: None,
+            ),
+            model="gemini-4-neon-xhigh",
+            effort="high",
+            max_turns=2,
+            cwd=tmp_path,
+            conversation_id=conv_id,
+            user_id=user_id,
+            workspace_root=tmp_path,
+            deadline_monotonic=1e12,
+            cancel_check=lambda: False,
+        )
+
+    class _DefaultSpawnSentinel(RuntimeError):
+        pass
+
+    spawned = {"count": 0}
+
+    def sentinel_popen(*_args, **_kwargs):
+        spawned["count"] += 1
+        raise _DefaultSpawnSentinel("reached-default-host-spawn")
+
+    # 1. No accounts exist and store.has_tables raises -> must log warning and follow default host path (resolved=None).
+    real_has_tables = svc.store.has_tables
+    svc.store.has_tables = lambda: (_ for _ in ()).throw(RuntimeError("sqlite locked during has_tables"))  # type: ignore[method-assign]
+
+    provider_empty = ClaudeCliProvider(
+        binary="fake-agy",
+        model="gemini-4-neon-xhigh",
+        adapter=AntigravityCliAdapter(),
+        popen_factory=sentinel_popen,
+        cli_account_service=svc,
+        account_user_id="user-no-accounts",
+        account_provider_id="google-antigravity",
+    )
+    with caplog.at_level(logging.WARNING, logger="agentos.providers.claude_cli.native_loop"):
+        with pytest.raises(NativeLoopUnavailable, match="reached-default-host-spawn"):
+            start_native_turn_for_provider(provider_empty, _make_req("user-no-accounts", "conv-empty"))
+    assert spawned["count"] == 1
+    assert any("CLI account resolution failed" in rec.message for rec in caplog.records)
+
+    # 2. Restore store, create an enabled account (populates positive in-memory cache), then break has_tables -> fail closed.
+    svc.store.has_tables = real_has_tables  # type: ignore[method-assign]
+    acc = svc.create_account(
+        user_id="user-has-account",
+        provider="google-antigravity",
+        label="Conta Principal",
+        account_kind="local_default",
+        email="main@example.com",
+    )
+    assert svc.has_cached_enabled_accounts("user-has-account", "google-antigravity") is True
+
+    svc.store.has_tables = lambda: (_ for _ in ()).throw(RuntimeError("sqlite down after cache"))  # type: ignore[method-assign]
+    spawned["count"] = 0
+    provider_cached = ClaudeCliProvider(
+        binary="fake-agy",
+        model="gemini-4-neon-xhigh",
+        adapter=AntigravityCliAdapter(),
+        popen_factory=sentinel_popen,
+        cli_account_service=svc,
+        account_user_id="user-has-account",
+        account_provider_id="google-antigravity",
+    )
+    with pytest.raises(ProviderTransportError, match="Nenhuma conta do Antigravity disponível"):
+        start_native_turn_for_provider(provider_cached, _make_req("user-has-account", "conv-cached"))
+    assert spawned["count"] == 0
+
+    # 3. After disabling the account, cache flips to False -> store failure falls back to default host path.
+    svc.store.has_tables = real_has_tables  # type: ignore[method-assign]
+    svc.update_account(
+        user_id="user-has-account",
+        provider="google-antigravity",
+        account_id=acc.id,
+        enabled=False,
+    )
+    assert svc.has_cached_enabled_accounts("user-has-account", "google-antigravity") is False
+
+    svc.store.has_tables = lambda: (_ for _ in ()).throw(RuntimeError("sqlite down when disabled"))  # type: ignore[method-assign]
+    with pytest.raises(NativeLoopUnavailable, match="reached-default-host-spawn"):
+        start_native_turn_for_provider(provider_cached, _make_req("user-has-account", "conv-disabled"))
+    assert spawned["count"] == 1
+
+
+def test_round2_major2_all_accounts_disabled_returns_none_unless_conversation_fixed() -> None:
+    """MAJOR-2: all accounts disabled returns None (host default), except when conversation explicitly pins one."""
+    from agentos.cli_accounts.models import CliAccountUnavailableError
+
+    engine = _make_engine()
+    svc = CliAccountService(engine, cipher=_make_cipher())
+
+    acc = svc.create_account(
+        user_id="user-disabled",
+        provider="google-antigravity",
+        label="Conta Desligada",
+        account_kind="ssh_remote",
+        config={"ssh_host": "vps-disabled"},
+        enabled=False,
+    )
+
+    # Consistent with routing.py:166-174 and UI overview -> None (use host login).
+    overview = svc.get_overview(user_id="user-disabled", provider="google-antigravity")
+    assert overview["decision"]["effective_mode"] == "default"
+    assert (
+        svc.resolve_turn_execution(
+            user_id="user-disabled",
+            provider="google-antigravity",
+            conversation_id="conv-normal",
+        )
+        is None
+    )
+
+    # Explicit per-conversation pin on a disabled account MUST raise CliAccountUnavailableError.
+    svc.update_routing(
+        user_id="user-disabled",
+        provider="google-antigravity",
+        scope="conversation",
+        conversation_id="conv-pinned",
+        mode="fixed",
+        account_id=acc.id,
+    )
+    with pytest.raises(CliAccountUnavailableError, match="fixada para esta conversa"):
+        svc.resolve_turn_execution(
+            user_id="user-disabled",
+            provider="google-antigravity",
+            conversation_id="conv-pinned",
+        )
+
+    # Unpinned conversation continues using host default.
+    assert (
+        svc.resolve_turn_execution(
+            user_id="user-disabled",
+            provider="google-antigravity",
+            conversation_id="conv-other",
+        )
+        is None
+    )
+
+
+def test_round2_minor3_legacy_pr_profile_dir_accepted_on_read_and_orin_data_dir_expanduser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MINOR-3: ORIN_DATA_DIR expands '~' and legacy PR #6 profile_dir (~/.orin/...) is accepted on read."""
+    import json
+    from sqlalchemy import update as sa_update
+    from agentos.cli_accounts.auth_and_probe import build_local_account_env
+    from agentos.cli_accounts.security import (
+        default_isolated_profile_dir,
+        validate_isolated_profile_dir,
+    )
+    from agentos.persistence.postgres.schema import cli_provider_accounts
+
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("ORIN_DATA_DIR", "~/custom-orin-data")
+
+    derived = default_isolated_profile_dir("google-antigravity", "clia_0123456789abcdef")
+    assert derived == (fake_home / "custom-orin-data" / "cli-accounts" / "google-antigravity" / "clia_0123456789abcdef")
+
+    engine = _make_engine()
+    svc = CliAccountService(engine, cipher=_make_cipher())
+    acc = svc.create_account(
+        user_id="user-legacy",
+        provider="google-antigravity",
+        label="Conta Legada PR6",
+        account_kind="local_isolated",
+    )
+
+    # Simulate an account created during PR #6 (stored under ~/.orin/cli-accounts/<provider>/<account_id>).
+    legacy_dir = (fake_home / ".orin" / "cli-accounts" / "google-antigravity" / acc.id).resolve()
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    with engine.begin() as conn:
+        conn.execute(
+            sa_update(cli_provider_accounts)
+            .where(cli_provider_accounts.c.id == acc.id)
+            .values(config_json=json.dumps({"profile_dir": str(legacy_dir)}))
+        )
+
+    # Strict validation (write/purge) rejects legacy path; read validation (allow_legacy=True) accepts it.
+    with pytest.raises(ValueError, match="managed account directory"):
+        validate_isolated_profile_dir(
+            str(legacy_dir),
+            provider="google-antigravity",
+            account_id=acc.id,
+            allow_legacy=False,
+        )
+    assert (
+        validate_isolated_profile_dir(
+            str(legacy_dir),
+            provider="google-antigravity",
+            account_id=acc.id,
+            allow_legacy=True,
+        )
+        == str(legacy_dir)
+    )
+
+    # Another account's legacy path MUST still be rejected even with allow_legacy=True.
+    other_legacy = (fake_home / ".orin" / "cli-accounts" / "google-antigravity" / "clia_otheraccount0001").resolve()
+    other_legacy.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ValueError, match="managed account directory"):
+        validate_isolated_profile_dir(
+            str(other_legacy),
+            provider="google-antigravity",
+            account_id=acc.id,
+            allow_legacy=True,
+        )
+
+    # Turning and building env succeed without marking the legacy account as status="error".
+    resolved = svc.resolve_turn_execution(user_id="user-legacy", provider="google-antigravity")
+    assert resolved is not None
+    assert resolved.account.id == acc.id
+    assert resolved.account.status != "error"
+    env = build_local_account_env(resolved.account, base_env={})
+    assert env["HOME"] == str(legacy_dir)
+
+    # Purging the legacy account removes exactly its own legacy folder (OAuth tokens) and nothing else.
+    (legacy_dir / "token.json").write_text("{}", encoding="utf-8")
+    svc.delete_account(
+        user_id="user-legacy",
+        provider="google-antigravity",
+        account_id=acc.id,
+        purge_profile_dir=True,
+    )
+    assert not legacy_dir.exists()
+    assert other_legacy.exists()
+
+
+def test_round2_minor4_test_account_and_start_login_redact_proxy_credentials(tmp_path: Path, monkeypatch) -> None:
+    """MINOR-4: test_account and start_login API payloads redact embedded proxy credentials."""
+    import json
+    from agentos.cli_accounts.auth_and_probe import AccountProbeResult
+
+    monkeypatch.setenv("ORIN_DATA_DIR", str(tmp_path / "orin-data-m4"))
+    engine = _make_engine()
+
+    def leaky_probe(_acc, *, proxy_url=None):
+        return AccountProbeResult(
+            ok=False,
+            authenticated=False,
+            email=None,
+            status="unreachable",
+            quota=None,
+            health={
+                "ok": False,
+                "detail": "connect failed via http://probeuser:ProbeSecret42@proxy.internal:8080/path",
+            },
+            error="upstream error through http://probeuser:ProbeSecret42@proxy.internal:8080",
+        )
+
+    class _LeakyLoginManager:
+        def start_login(self, _account, *, proxy_url=None):
+            return {
+                "session_id": "sess-1",
+                "auth_url": "https://accounts.google.com/o/oauth2/auth",
+                "instructions": "failed dialing socks5://loginuser:LoginSecret99@10.20.30.40:1080",
+            }
+
+    svc = CliAccountService(
+        engine,
+        cipher=_make_cipher(),
+        probe_fn=leaky_probe,
+        login_manager=_LeakyLoginManager(),  # type: ignore[arg-type]
+    )
+    acc = svc.create_account(
+        user_id="user-redact",
+        provider="google-antigravity",
+        label="Conta Proxy",
+        account_kind="local_isolated",
+        proxy_url="http://probeuser:ProbeSecret42@proxy.internal:8080",
+    )
+
+    test_payload = svc.test_account(
+        user_id="user-redact",
+        provider="google-antigravity",
+        account_id=acc.id,
+    )
+    dumped_test = json.dumps(test_payload)
+    assert "ProbeSecret42" not in dumped_test
+    assert "probeuser" not in dumped_test
+    assert "http://***@proxy.internal:8080" in dumped_test
+
+    login_payload = svc.start_login(
+        user_id="user-redact",
+        provider="google-antigravity",
+        account_id=acc.id,
+    )
+    dumped_login = json.dumps(login_payload)
+    assert "LoginSecret99" not in dumped_login
+    assert "loginuser" not in dumped_login
+    assert "socks5://***@10.20.30.40:1080" in dumped_login

@@ -95,22 +95,60 @@ def is_sqlite_lock_error(exc: BaseException) -> bool:
 
 
 @contextmanager
-def sqlite_immediate_begin(engine: Engine):
+def sqlite_immediate_begin(engine: Engine, *, busy_timeout_ms: int | None = None):
     """Open a write transaction using ``BEGIN IMMEDIATE`` on SQLite (regular ``begin()`` elsewhere).
 
     Using ``BEGIN IMMEDIATE`` prevents the SQLite WAL ``DEFERRED -> RESERVED`` upgrade hazard
     where a connection that ran a ``SELECT`` before an ``UPDATE``/``INSERT`` raises ``SQLITE_BUSY``
     immediately and bypasses ``PRAGMA busy_timeout``.
+
+    When ``busy_timeout_ms`` is provided on SQLite, temporarily applies ``PRAGMA busy_timeout``
+    on the checked-out connection for the duration of the transaction and restores the previous
+    value before returning the connection to the pool.
     """
     if engine.dialect.name == "sqlite":
         with engine.connect() as conn:
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            previous_busy_timeout: int | None = None
+            raw_dbapi = None
+            timeout_changed = False
+            if busy_timeout_ms is not None:
+                raw_dbapi = getattr(conn.connection, "driver_connection", None) or conn.connection
+                cur = raw_dbapi.cursor()
+                try:
+                    cur.execute("PRAGMA busy_timeout")
+                    row = cur.fetchone()
+                    if row is not None and row[0] is not None:
+                        previous_busy_timeout = int(row[0])
+                    cur.execute(f"PRAGMA busy_timeout={max(0, int(busy_timeout_ms))}")
+                    timeout_changed = True
+                finally:
+                    cur.close()
             try:
-                yield conn
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                try:
+                    yield conn
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            finally:
+                if timeout_changed:
+                    restored = False
+                    if raw_dbapi is not None and previous_busy_timeout is not None:
+                        try:
+                            cur = raw_dbapi.cursor()
+                            try:
+                                cur.execute(f"PRAGMA busy_timeout={previous_busy_timeout}")
+                                restored = True
+                            finally:
+                                cur.close()
+                        except Exception:  # noqa: BLE001
+                            restored = False
+                    if not restored:
+                        try:
+                            conn.invalidate()
+                        except Exception:  # noqa: BLE001
+                            pass
     else:
         with engine.begin() as conn:
             yield conn

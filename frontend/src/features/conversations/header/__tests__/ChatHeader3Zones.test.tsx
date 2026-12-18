@@ -13,6 +13,7 @@ import type { PulseAvatarFamily, PulseSemanticState } from '../../../../componen
 import { I18nProvider } from '../../../../i18n'
 import { WorkspaceNavigation } from '../../../projects/WorkspaceNavigation'
 import type { ContextUsage } from '../../activityTypes'
+import comfortCss from '../../../../styles/comfortUi.css?raw'
 import {
   ChatHeaderCenterPill,
   ChatHeaderLeft,
@@ -443,5 +444,49 @@ describe('ChatHeader 3-Zone Liquid Glass redesign', () => {
     expect(devCodeBtn).not.toHaveClass('visually-hidden')
     expect(devCodeBtn).toHaveClass('orin-glass-pill')
     expect(devCodeBtn).toHaveTextContent('Orin Code')
+  })
+
+  it('switches chat layout (compact default / stretched) and chat style (classic default / cards) from the overflow menu', async () => {
+    const user = userEvent.setup()
+    renderThreeZoneHeader({ mode: 'chat' })
+    const root = document.documentElement
+    expect(root.getAttribute('data-chat-width')).toBe('compact')
+    expect(root.getAttribute('data-chat-contrast')).toBe('standard')
+    expect(root.getAttribute('data-user-message-style')).toBe('bubble')
+
+    await user.click(screen.getByTestId('chat-header-more-button'))
+    expect(screen.getByTestId('chat-layout-compact')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('chat-style-classic')).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByTestId('chat-layout-stretched'))
+    expect(root.getAttribute('data-chat-width')).toBe('full')
+    expect(window.localStorage.getItem('orin.theme.chatWidth')).toBe('full')
+    expect(screen.getByTestId('chat-layout-stretched')).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByTestId('chat-style-cards'))
+    expect(root.getAttribute('data-chat-contrast')).toBe('enhanced')
+    expect(root.getAttribute('data-user-message-style')).toBe('bar')
+    expect(screen.getByTestId('chat-style-cards')).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByTestId('chat-layout-compact'))
+    await user.click(screen.getByTestId('chat-style-classic'))
+    expect(root.getAttribute('data-chat-width')).toBe('compact')
+    expect(root.getAttribute('data-chat-contrast')).toBe('standard')
+    expect(root.getAttribute('data-user-message-style')).toBe('bubble')
+  })
+
+  it('hides the layout switch in the Pulse chat, which always keeps a centered column', async () => {
+    const user = userEvent.setup()
+    renderThreeZoneHeader({ mode: 'pulse' })
+    await user.click(screen.getByTestId('chat-header-more-button'))
+    expect(screen.queryByTestId('chat-layout-switch')).not.toBeInTheDocument()
+    expect(screen.getByTestId('chat-style-switch')).toBeInTheDocument()
+    // The wide/full width overrides must never target the Pulse reading column (the
+    // `.chat__thread > *` overflow guard only caps children and is fine everywhere).
+    const widthRules = comfortCss.split('/* ---------- 2.')[0]
+    for (const selector of widthRules.match(/html\[data-chat-width="(?:full|wide)"\][^,{]*\.chat__thread(?! >)/g) ?? []) {
+      expect(selector).toContain(':not(.chat--pulse-friendly)')
+    }
+    expect(widthRules).not.toMatch(/html\[data-chat-width="(?:full|wide)"\] \.chat--pulse-friendly/)
   })
 })

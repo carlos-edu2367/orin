@@ -1723,6 +1723,8 @@ def start_native_turn_for_provider(
         and cli_account_provider
         and sandbox_runner is None
     ):
+        from agentos.cli_accounts.models import CliAccountUnavailableError
+
         try:
             resolved_cli_account = cli_account_service.resolve_turn_execution(
                 user_id=str(effective_user_id),
@@ -1730,7 +1732,66 @@ def start_native_turn_for_provider(
                 conversation_id=request.conversation_id or None,
                 model=request.model or provider.model or None,
             )
-        except Exception:  # noqa: BLE001 - fall back cleanly to default host execution
+        except CliAccountUnavailableError as exc:
+            raise ProviderTransportError(
+                str(exc),
+                status_code=503,
+                exhausted=False,
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - fail closed if accounts exist or store failed
+            _LOGGER.warning(
+                "CLI account resolution failed for provider=%s user=%s: %s",
+                cli_account_provider,
+                effective_user_id,
+                exc,
+                exc_info=True,
+            )
+            has_enabled_accounts = False
+            try:
+                store = getattr(cli_account_service, "store", None)
+                if store is not None and store.has_tables():
+                    listed = store.list_accounts(
+                        str(effective_user_id),
+                        str(cli_account_provider),
+                    )
+                    has_enabled_accounts = any(acc.enabled for acc in listed)
+                    recorder = getattr(
+                        cli_account_service,
+                        "_record_enabled_accounts_state",
+                        None,
+                    )
+                    if callable(recorder):
+                        recorder(
+                            str(effective_user_id),
+                            str(cli_account_provider),
+                            listed,
+                        )
+            except Exception:  # noqa: BLE001 - store unavailable; fail closed only on positive cached evidence
+                cache_check = getattr(
+                    cli_account_service,
+                    "has_cached_enabled_accounts",
+                    None,
+                )
+                if callable(cache_check):
+                    has_enabled_accounts = bool(
+                        cache_check(
+                            str(effective_user_id),
+                            str(cli_account_provider),
+                        )
+                    )
+                else:
+                    has_enabled_accounts = False
+            if has_enabled_accounts:
+                provider_label = (
+                    "Antigravity"
+                    if str(cli_account_provider) == "google-antigravity"
+                    else str(cli_account_provider)
+                )
+                raise ProviderTransportError(
+                    f"Nenhuma conta do {provider_label} disponível: falha ao resolver conta configurada ({exc})",
+                    status_code=503,
+                    exhausted=False,
+                ) from exc
             resolved_cli_account = None
 
     is_ssh_remote_account = bool(
@@ -2099,24 +2160,48 @@ def start_native_turn_for_provider(
                 resolved_cli_account is not None
                 and resolved_cli_account.account.account_kind == "local_isolated"
             ):
+                from agentos.cli_accounts.security import (
+                    validate_isolated_profile_dir,
+                )
                 from agentos.providers.antigravity_cli.command import (
                     build_isolated_antigravity_env,
                 )
 
-                profile_dir = str(
+                if resolved_cli_account.account.has_proxy and not (
+                    resolved_cli_account.proxy_url
+                    and str(resolved_cli_account.proxy_url).strip()
+                ):
+                    raise ProviderTransportError(
+                        "Nenhuma conta do Antigravity disponível: proxy configurado não pôde ser decifrado.",
+                        status_code=503,
+                        exhausted=False,
+                    )
+                raw_profile_dir = str(
                     resolved_cli_account.account.config.get("profile_dir") or ""
                 ).strip()
-                if profile_dir:
-                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
-                    acct_env = build_isolated_antigravity_env(
-                        effective_base_env,
-                        profile_home=profile_dir,
-                        force_file_token_storage=True,
-                        proxy_url=resolved_cli_account.proxy_url,
+                try:
+                    profile_dir = validate_isolated_profile_dir(
+                        raw_profile_dir,
+                        provider=resolved_cli_account.account.provider,
+                        account_id=resolved_cli_account.account.id,
+                        allow_legacy=True,
                     )
-                    isolated_env.update(acct_env)
-                    if wiring.env:
-                        isolated_env.update(wiring.env)
+                except ValueError as exc:
+                    raise ProviderTransportError(
+                        f"Nenhuma conta do Antigravity disponível: diretório de perfil inválido ({exc}).",
+                        status_code=503,
+                        exhausted=False,
+                    ) from exc
+                Path(profile_dir).mkdir(parents=True, exist_ok=True)
+                acct_env = build_isolated_antigravity_env(
+                    effective_base_env,
+                    profile_home=profile_dir,
+                    force_file_token_storage=True,
+                    proxy_url=resolved_cli_account.proxy_url,
+                )
+                isolated_env.update(acct_env)
+                if wiring.env:
+                    isolated_env.update(wiring.env)
 
         session_kwargs: dict[str, Any] = {}
         if request.session is not None and hasattr(request.session, "cli_flags"):
