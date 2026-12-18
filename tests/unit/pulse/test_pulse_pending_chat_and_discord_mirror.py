@@ -1873,6 +1873,13 @@ def test_minors_stale_sending_terminal_skip_queue_over_50_redacted_preview_and_p
         quiet_hours={"enabled": True, "start": "22:00", "end": "08:00", "tz": "UTC"},
     )
     pulse_b = store.create_extra_pulse(user_id, display_name="Pulse Ops B")
+    # Pin pulse_b's quiet hours to an explicit UTC window: the default has no timezone and would
+    # follow the machine's local zone (23:00 UTC is quiet time on a UTC CI runner).
+    pulse_b = store.update_pulse(
+        user_id,
+        pulse_b.pulse_id,
+        quiet_hours={"enabled": True, "start": "02:00", "end": "06:00", "tz": "UTC"},
+    )
 
     t0 = datetime(2026, 12, 18, 23, 0, tzinfo=UTC)  # pulse_a in quiet hours, pulse_b awake
     router, fake_clients = _setup_discord_router(engine, user_id, pulse_a.pulse_id, connect_discord=True)
