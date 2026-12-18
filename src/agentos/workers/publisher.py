@@ -22,7 +22,8 @@ from agentos.workers.chat import ChatWorker, create_chat_worker
 
 
 _LOGGER = logging.getLogger("agentos.workers.worker")
-POLL_SECONDS = 0.35
+# Every turn (and every voice-call utterance) waits up to one poll before a worker claims it.
+POLL_SECONDS = 0.15
 STALE_AFTER = timedelta(seconds=600)
 UNCLAIMED_AFTER = timedelta(seconds=45)
 SWEEP_EVERY_SECONDS = 15.0

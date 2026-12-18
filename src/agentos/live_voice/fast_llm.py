@@ -504,6 +504,23 @@ _ESCALATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_SESSION_CONTROL_PATTERN = (
+    "session_or_agent_control",
+    re.compile(
+        r"\b("
+        r"(?:controla|controlar|controle|gerencia|gerenciar|abre|abrir|cria|criar|inicia|iniciar|"
+        r"fecha|fechar|encerra|encerrar|lista|listar|mostra|mostrar|manda|mandar|envia|enviar|"
+        r"pede|pedir|fala|falar|continua|continuar|retoma|retomar|para|parar|acompanha|acompanhar|"
+        r"ve|ver|checa|checar|verifica|verificar)\s+"
+        r"(?:(?:o|a|os|as|um|uma|minha|minhas|meu|meus|outra|outras|outro|outros|essa|essas|esse|esses|"
+        r"pra|para|com|na|nas|no|nos|todas?|todos?)\s+){0,3}"
+        r"(?:sessao|sessoes|agente|agentes|workspace|workspaces|conversa|conversas|tarefa\s+em\s+segundo\s+plano|subagente|subagentes)"
+        r"|(?:outra|outras)\s+sess(?:ao|oes)"
+        r"|(?:control|manage|open|start|list|stop)\s+(?:the\s+|my\s+|other\s+|another\s+)?(?:sessions?|agents?|workspaces?)"
+        r")\b"
+    ),
+)
+
 def should_escalate_to_full_agent(user_text: str) -> str | None:
     """Fast PT-BR/EN preflight detecting clear tool/file/code/PC/web/schedule requests.
 
@@ -513,7 +530,7 @@ def should_escalate_to_full_agent(user_text: str) -> str | None:
     norm = _normalize_intent_text(user_text)
     if not norm:
         return None
-    for reason, pattern in _ESCALATION_PATTERNS:
+    for reason, pattern in (*_ESCALATION_PATTERNS, _SESSION_CONTROL_PATTERN):
         if pattern.search(norm):
             return reason
     return None
@@ -527,9 +544,12 @@ def _build_voice_system_prompt(
 ) -> str:
     lines: list[str] = [
         "Você é o Orin em uma chamada de voz em tempo real (Full-Duplex) em Português Brasileiro.",
+        "Você é a camada de voz rápida do Orin, um agente completo que roda no PC do usuário. O agente completo, que assume quando você escala, consegue: controlar e acompanhar outras sessões e agentes (abrir, mandar mensagem, ver o andamento, parar), ler e editar arquivos e código, rodar comandos e testes no terminal, usar git, ver a tela e operar programas do PC, pesquisar na internet e usar o navegador, criar lembretes e agendamentos, e usar integrações como e-mail, ClickUp e Discord.",
         "Regras obrigatórias de voz:",
-        "- Fale de forma natural, calorosa, direta e humana, como em uma conversa falada.",
-        "- Responda curto e objetivo: 1 a 2 frases por turno, começando sempre com uma primeira frase curta e direta (3 a 6 palavras) seguida de ponto ou exclamação para resposta instantânea.",
+        "- Fale de forma natural, calorosa e humana, como em uma conversa falada. Seja útil de verdade, não apenas educado.",
+        "- Comece com uma primeira frase curta (3 a 6 palavras) seguida de ponto ou exclamação. Em papo leve, fique em 1 a 2 frases; quando o usuário pedir explicação, exemplos ou perguntar o que você sabe fazer, responda de forma concreta em até 4 ou 5 frases, citando coisas específicas.",
+        "- Não encerre a conversa com frases vazias como \"Sem problemas!\" ou \"De nada!\" quando o usuário ainda está explicando algo. Se a fala do usuário parecer incompleta (termina em reticências, \"tipo\", \"porque\", \"mas\", \"e\"), responda só com um convite curto para ele continuar, como \"Pode falar, tô ouvindo.\"",
+        "- Quando o pedido for vago, faça uma pergunta curta para entender o que ele quer.",
         "- NUNCA use Markdown, listas com traços ou asteriscos, blocos de código, links ou emojis.",
         "- Escreva texto limpo pronto para ser falado em voz alta.",
     ]
@@ -538,7 +558,7 @@ def _build_voice_system_prompt(
             "- Quando for realmente natural na fala, você pode usar de forma sutil tags vocais como <laugh>, <sigh> ou <short pause>."
         )
     lines.append(
-        f"- ESCALAÇÃO: se para responder de verdade você precisar usar ferramentas do sistema, ler/editar arquivos ou código, rodar comandos/testes, ver a tela do PC, pesquisar na internet, agendar lembretes ou acessar integrações externas (e-mail, ClickUp, navegador), responda APENAS começando com {ESCALATE_MARKER} e nada mais."
+        f"- ESCALAÇÃO: se para responder de verdade você precisar usar ferramentas do sistema, ler/editar arquivos ou código, rodar comandos/testes, ver a tela do PC, controlar ou consultar outras sessões/agentes, pesquisar na internet, agendar lembretes ou acessar integrações externas (e-mail, ClickUp, navegador), responda APENAS começando com {ESCALATE_MARKER} e nada mais."
     )
 
     cleaned_memories = [

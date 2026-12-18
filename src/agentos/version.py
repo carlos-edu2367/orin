@@ -1,5 +1,5 @@
 """Runtime version embedded in every source and frozen Orin build."""
 
-__version__ = "1.4.3"
+__version__ = "1.4.4"
 
 __all__ = ["__version__"]

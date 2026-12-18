@@ -761,6 +761,10 @@ class LiveVoiceSession:
 REAL_TTS_PROVIDERS = frozenset({"libra_local", "openai", "openrouter", "kokoro", "chatterbox"})
 LOCAL_TTS_PROVIDERS = frozenset({"libra_local", "kokoro", "chatterbox"})
 
+# Live voice uses the same agent as a normal Pulse turn (low effort). The tool-less, memory-less
+# Fast-Path LLM is kept behind this switch; it answered most turns and could not act on anything.
+LIVE_VOICE_FAST_PATH_ENABLED = False
+
 _OPENROUTER_PREFERRED_TTS_MODELS: tuple[str, ...] = (
     "elevenlabs/eleven-multilingual-v2",
     "elevenlabs/eleven-v3",
@@ -2118,6 +2122,10 @@ def register_live_voice_routes(
             preferred_provider: str | None = None,
             preferred_model: str | None = None,
         ) -> FastVoiceTarget | None:
+            if not LIVE_VOICE_FAST_PATH_ENABLED:
+                # Every live turn goes through the full Pulse agent (memories, tools, sessions)
+                # with low effort; the tool-less Fast-Path stays available behind this switch.
+                return None
             if is_preview_session or db_engine is None or not user_id:
                 return None
             conv_provider: str | None = None
@@ -2385,12 +2393,17 @@ def register_live_voice_routes(
                     )
                     await orchestrator.handle_playback_idle(epoch=idle_epoch)
 
+                elif msg_type == "client_vad":
+                    # Browser-STT clients report speech start/end so the server never talks over them.
+                    orchestrator.note_client_vad(bool(msg.get("speaking")))
+
                 elif msg_type == "barge_in":
                     barge_epoch = _safe_int(msg.get("epoch"), session.audio_epoch, minimum=0)
                     barge_seq = _safe_int(msg.get("chunk_seq"), 0, minimum=0)
                     barge_played = _safe_float(msg.get("played_ms"), 0.0, minimum=0.0)
                     if orchestrator.is_server_orchestrated:
-                        barge = await orchestrator.handle_barge_in(
+                        # Client VAD (browser STT) fires on any sound: stop the audio, never the work.
+                        barge = await orchestrator.handle_client_barge_in(
                             epoch=barge_epoch,
                             chunk_seq=barge_seq,
                             played_ms=barge_played,

@@ -3904,11 +3904,7 @@ class NativeTurnRunner:
             window_rule_index=self.runtime.window_rule_index,
         )
         active_cli_model_arg: str | None = self.runtime.cli_model_arg
-        effort = (
-            self.runtime.effort
-            if (self.runtime.effort and not bool(self.turn.get("live_mode")))
-            else None
-        )
+        effort = self.runtime.effort
         max_output = self.runtime._output_cap or self.runtime.limits.max_output_tokens
 
         provider_retries = 0
@@ -3921,11 +3917,7 @@ class NativeTurnRunner:
         initial_user_images_pending = bool(initial_user_image_paths)
 
         while True:
-            effort = (
-                self.runtime.effort
-                if (self.runtime.effort and not bool(self.turn.get("live_mode")))
-                else None
-            )
+            effort = self.runtime.effort
             self.runtime.counters.note_iteration()
             if self.runtime.cancelled(self.turn):
                 return self.runtime._cancel(
@@ -4236,11 +4228,7 @@ class NativeTurnRunner:
                     )
                     if gate_action.action == "continue" and gate_action.system_message:
                         executor._maybe_refresh_live_specs()
-                        next_effort = (
-                            self.runtime.effort
-                            if (self.runtime.effort and not bool(self.turn.get("live_mode")))
-                            else None
-                        )
+                        next_effort = self.runtime.effort
                         effort_changed = next_effort != effort
                         gate_blocks = [{"type": "text", "text": gate_action.system_message}]
                         if persistent_stdin and not effort_changed and self._fits_persistent_stdin(gate_blocks):
@@ -4887,14 +4875,7 @@ class NativeTurnRunner:
                         self.provider = new_native
                         resume_session_id = None
                         user_content = self._build_initial_user_content(tool_schemas)
-                        effort = (
-                            self.runtime.effort
-                            if (
-                                self.runtime.effort
-                                and not bool(self.turn.get("live_mode"))
-                            )
-                            else None
-                        )
+                        effort = self.runtime.effort
                         next_process = True
                         continue
                     return None

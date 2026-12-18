@@ -139,14 +139,18 @@ def test_spectral_vad_configure_and_reset() -> None:
 
 def test_eou_v2_defaults_fast_only_on_terminal_punct_and_normal_without_punct() -> None:
     eou = PTBRSemanticEOUDetector()
-    assert eou.fast_timeout_ms == 220
+    assert eou.fast_timeout_ms == 450
     assert eou.normal_timeout_ms == 750
     assert eou.hold_timeout_ms >= 1350
 
-    # Complete phrase WITH terminal punctuation closes in fast_timeout_ms (220 ms)
-    r_fast = eou.evaluate("Qual a capital da França?", silence_ms=220)
+    # A breath after an ASR-punctuated clause must not close the turn.
+    r_breath = eou.evaluate("Abre a sessão do projeto.", silence_ms=300)
+    assert r_breath.is_end_of_utterance is False
+
+    # Complete phrase WITH terminal punctuation closes in fast_timeout_ms (450 ms)
+    r_fast = eou.evaluate("Qual a capital da França?", silence_ms=450)
     assert r_fast.is_end_of_utterance is True
-    assert r_fast.required_silence_ms == 220
+    assert r_fast.required_silence_ms == 450
 
     # Long phrase WITHOUT terminal punctuation MUST NOT cut at 340-600 ms (needs 750 ms!)
     r_mid = eou.evaluate("Eu estava pensando em mudar o layout da tela", silence_ms=500)
@@ -206,15 +210,15 @@ def test_eou_v2_configure_respects_user_end_silence_slider() -> None:
 
 def test_p0_5_eou_configure_preserves_safe_floors_for_frontend_default_600ms() -> None:
     eou = PTBRSemanticEOUDetector()
-    # Frontend default end_silence_ms=600 keeps calibrated PT-BR defaults (220/750/1400)
+    # Frontend default end_silence_ms=600 keeps calibrated PT-BR defaults (450/750/1400)
     eou.configure(end_silence_ms=600)
-    assert eou.fast_timeout_ms == 220
+    assert eou.fast_timeout_ms == 450
     assert eou.normal_timeout_ms == 750
     assert eou.hold_timeout_ms == 1400
 
-    # Values >= 400 keep safe floors (fast >= 220, normal >= 650)
+    # Values >= 400 keep safe floors (fast >= 450, normal >= 650)
     eou.configure(end_silence_ms=500)
-    assert eou.fast_timeout_ms >= 220
+    assert eou.fast_timeout_ms >= 450
     assert eou.normal_timeout_ms >= 650
     assert eou.hold_timeout_ms >= 1400
 

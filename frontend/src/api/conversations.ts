@@ -2777,6 +2777,8 @@ export type LiveVoiceSocketConfig = {
 
 export type LiveVoiceSocketHandle = {
   sendBargeIn: (epoch: number, chunkSeq: number, playedMs: number) => void
+  /** Browser-STT path: client VAD speech start/end, so the server never resumes talking over the user. */
+  sendClientVad?: (speaking: boolean) => boolean | void
   sendSpeakText: (text: string, instructions?: string) => boolean | void
   sendPlaybackProgress: (chunkSeq: number, playedMs: number) => void
   sendPlaybackIdle?: (epoch: number) => boolean | void
@@ -2893,6 +2895,7 @@ export function connectLiveVoiceSession(
   return {
     sendBargeIn: (epoch, chunkSeq, playedMs) =>
       sendJson({ type: 'barge_in', epoch, chunk_seq: chunkSeq, played_ms: playedMs }),
+    sendClientVad: (speaking) => sendJson({ type: 'client_vad', speaking }),
     sendSpeakText: (text, instructions) => sendJson({ type: 'speak_text', text, ...(instructions ? { instructions } : {}) }),
     sendPlaybackProgress: (chunkSeq, playedMs) =>
       sendJson({ type: 'playback_progress', chunk_seq: chunkSeq, played_ms: playedMs }),

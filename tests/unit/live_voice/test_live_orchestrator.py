@@ -502,9 +502,8 @@ def test_server_orchestration_barge_in_cancels_worker_and_turn_and_injects_recei
         assert clear_ev["unspoken_text"]
         assert "[SYSTEM_BARGE_IN_RECEIPT]" in clear_ev["system_receipt"]
 
-        # Verify ChatApplication.cancel was invoked for the active turn
-        assert len(chat.cancel_calls) == 1
-        assert chat.cancel_calls[0][0] == "conv-barge"
+        # Soft interrupt: the raw barge-in stops the audio but the words decide about the turn.
+        assert chat.cancel_calls == []
 
         # Wait briefly for background cancel_engine task
         deadline = time.monotonic() + 2.0
@@ -533,9 +532,14 @@ def test_server_orchestration_barge_in_cancels_worker_and_turn_and_injects_recei
         assert "[SYSTEM_BARGE_IN_RECEIPT]" not in t2_transcript["text"]
 
         assert len(chat.sent_calls) == 2
+        # Real input over a plain answer cancels it (now, once the words are known).
+        assert len(chat.cancel_calls) == 1
+        assert chat.cancel_calls[0][0] == "conv-barge"
         sent_msg_2 = chat.sent_calls[1]["message"]
-        assert "[SYSTEM_BARGE_IN_RECEIPT]" in sent_msg_2
-        assert "Pode resumir em uma frase?" in sent_msg_2
+        # The barge-in receipt travels as turn metadata, never inside the person's stored message.
+        assert sent_msg_2 == "Pode resumir em uma frase?"
+        assert "[SYSTEM_BARGE_IN_RECEIPT]" in chat.sent_calls[1]["kwargs"]["voice_interrupt_note"]
+        assert chat.sent_calls[1]["kwargs"]["effort"] == "low"
 
         # Third utterance should NOT re-inject the already consumed receipt
         ws.send_json({"type": "user_utterance", "text": "Obrigado!"})
@@ -595,9 +599,9 @@ def test_server_side_vad_sustained_voice_triggers_barge_in() -> None:
         ws.send_json({"type": "user_utterance", "text": "Comece a leitura."})
         _recv_until(ws, lambda items: any(k == "bytes" for k, _ in items))
 
-        # Send 5 loud 32ms PCM frames to exceed ducking threshold and trigger sustained barge-in
+        # ~0.8 s of loud speech over Orin: duck at once, then cut the audio (soft interrupt).
         loud_frame = _make_voice_pcm(duration_ms=32, amplitude=22000)
-        for _ in range(5):
+        for _ in range(25):
             ws.send_bytes(loud_frame)
 
         frames = _recv_until(
@@ -610,7 +614,8 @@ def test_server_side_vad_sustained_voice_triggers_barge_in() -> None:
         json_evs = [v for k, v in frames if k == "json"]
         assert any(e["type"] == "audio.duck" for e in json_evs)
         assert any(e["type"] == "audio.clear" for e in json_evs)
-        assert len(chat.cancel_calls) == 1
+        # The agent turn is not cancelled on raw voice: only once the words say so.
+        assert chat.cancel_calls == []
 
 
 # ===========================================================================
@@ -1225,7 +1230,8 @@ def test_h3_ledger_reset_per_turn_receipt_cap_and_empty_barge_no_receipt() -> No
         await orch.handle_user_utterance("Novo turno limpa ledger")
         assert session.ledger.has_chunks_for_epoch() is False
         assert len(chat.sent_calls) == 1
-        assert "[SYSTEM_BARGE_IN_RECEIPT]" in chat.sent_calls[0]["message"]
+        assert chat.sent_calls[0]["message"] == "Novo turno limpa ledger"
+        assert "[SYSTEM_BARGE_IN_RECEIPT]" in chat.sent_calls[0]["kwargs"]["voice_interrupt_note"]
         orch.close()
 
     asyncio.run(_run())
@@ -1276,11 +1282,11 @@ def test_h6_and_m5_eou_wait_avoids_stt_loop_and_preserves_pcm_during_processing(
         voice = _make_voice_pcm(duration_ms=32, amplitude=12000)
         silence = _make_silence_pcm(duration_ms=32)
 
-        # User speaks, then pauses until hangover (4 x 32ms) + fast_timeout_ms (340ms -> 11 x 32ms)
+        # User speaks, then pauses until hangover (4 x 32ms) + fast_timeout_ms (450ms -> 15 x 32ms)
         await orch.handle_binary_audio(voice)
         await orch.handle_binary_audio(voice)
         stt_release.set()
-        for _ in range(15):
+        for _ in range(20):
             await orch.handle_binary_audio(silence)
         assert orch._vad_eou_task is not None
         await orch._vad_eou_task
@@ -1607,18 +1613,23 @@ def test_m6_sliding_window_barge_in_with_dip_and_pre_roll() -> None:
         loud = _make_voice_pcm(duration_ms=32, amplitude=22000)
         silence = _make_silence_pcm(duration_ms=32)
 
-        # Leading silence pre-roll + [voice, voice, silence dip, voice] = 3 of 5 voiced!
+        # Leading silence pre-roll + [voice, voice, silence dip, voice]: ducked, not cut yet.
         await orch.handle_binary_audio(silence)
         await orch.handle_binary_audio(loud)
         await orch.handle_binary_audio(loud)
         await orch.handle_binary_audio(silence)
         assert orch.state == LiveState.SPEAKING  # not yet confirmed
         await orch.handle_binary_audio(loud)
+        assert orch.state == LiveState.SPEAKING  # a short burst may still be a backchannel
+        assert not any(e.get("type") == "audio.clear" for e in sent)
 
+        # Sustained speech over Orin cuts the audio (soft interrupt) and keeps every captured frame.
+        for _ in range(15):
+            await orch.handle_binary_audio(loud)
         assert orch.state == LiveState.USER_SPEAKING
         assert any(e.get("type") == "audio.clear" for e in sent)
-        # All 5 pre-roll frames (including leading silence & dip) are preserved
-        assert len(session.pcm_input_buffer) == 5 * len(loud)
+        # Leading silence, the dip and all voiced frames are preserved for the transcription.
+        assert len(orch._side_pcm) == 20 * len(loud)
         orch.close()
 
     asyncio.run(_run())

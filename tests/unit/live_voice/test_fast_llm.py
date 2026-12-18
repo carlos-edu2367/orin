@@ -26,6 +26,7 @@ from agentos.live_voice.fast_llm import (
     FastTextDelta,
     FastVoiceTarget,
     LiveVoiceFastResponder,
+    _build_voice_system_prompt,
     build_compact_voice_messages,
     resolve_fast_voice_provider,
     should_escalate_to_full_agent,
@@ -605,6 +606,25 @@ def test_fast_responder_detects_escalate_marker_without_speaking_anything() -> N
     assert not any(isinstance(e, FastSpeakChunk) for e in events)
     assert not any(isinstance(e, FastTextDelta) for e in events)
     assert not any(isinstance(e, FastDone) for e in events)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Controla as outras sessões pra mim",
+        "Manda mensagem pra outra sessão",
+        "Abre um agente novo no workspace",
+        "Lista minhas sessões",
+    ],
+)
+def test_should_escalate_session_control_requests(text: str) -> None:
+    assert should_escalate_to_full_agent(text) == "session_or_agent_control"
+
+
+def test_voice_prompt_lists_capabilities_and_handles_incomplete_speech() -> None:
+    prompt = _build_voice_system_prompt()
+    assert "controlar e acompanhar outras sessões" in prompt
+    assert "incompleta" in prompt
 
 
 def test_fast_responder_does_not_block_normal_bracket_marker_like_hmm() -> None:

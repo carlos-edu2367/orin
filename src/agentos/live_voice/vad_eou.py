@@ -232,12 +232,18 @@ def is_echo_of_recent_tts(
     return False
 
 
+# Silence that closes a turn whose transcript looks complete (ends in . ? !). ASR punctuation is not
+# a reliable completeness signal, so this stays near the ~500 ms server-VAD default of realtime voice APIs.
+FAST_TIMEOUT_FLOOR_MS = 450
+
+
 class PTBRSemanticEOUDetector:
     """Detector semântico de fim de turno (End-of-Utterance) calibrado para Português Brasileiro
     sem cortes prematuros no meio da frase:
-    - ``fast_timeout_ms`` (padrão 340 ms): usado SOMENTE quando a frase tem completude clara
+    - ``fast_timeout_ms`` (padrão 450 ms): usado SOMENTE quando a frase tem completude clara
       (pontuação terminal ``.``, ``?``, ``!`` ou queda prosódica de pitch) E não termina em
-      marcador de hesitação/continuação.
+      marcador de hesitação/continuação. O STT põe ponto final em quase todo segmento, então
+      esse piso não pode ser agressivo: cada corte falso dispara um turno do agente completo.
     - ``normal_timeout_ms`` (padrão 750 ms): usado quando NÃO há pontuação terminal (pausa no
       meio do pensamento/frase).
     - ``hold_timeout_ms`` (padrão 1350 ms): usado quando termina em marcador explícito de
@@ -248,7 +254,7 @@ class PTBRSemanticEOUDetector:
     def __init__(
         self,
         *,
-        fast_timeout_ms: int = 220,
+        fast_timeout_ms: int = FAST_TIMEOUT_FLOOR_MS,
         normal_timeout_ms: int = 750,
         hold_timeout_ms: int = 1400,
     ) -> None:
@@ -259,9 +265,9 @@ class PTBRSemanticEOUDetector:
     def configure(self, *, end_silence_ms: int | None = None) -> None:
         """Ajusta os timeouts respeitando o slider ``end_silence_ms`` configurado pelo usuário.
 
-        Mantém pisos seguros (``fast_timeout_ms >= 340`` e ``normal_timeout_ms >= 650``) para não
+        Mantém pisos seguros (``fast_timeout_ms >= 450`` e ``normal_timeout_ms >= 650``) para não
         cortar frases no meio; para o default legado de ``600 ms`` enviado pelo frontend, preserva
-        os timeouts calibrados PT-BR (``340 / 750 / 1400 ms``). Valores explicitamente abaixo de
+        os timeouts calibrados PT-BR (``450 / 750 / 1400 ms``). Valores explicitamente abaixo de
         ``400 ms`` permitem ajuste agressivo voluntário pelo usuário.
         """
         if end_silence_ms is None:
@@ -274,13 +280,13 @@ class PTBRSemanticEOUDetector:
             self.hold_timeout_ms = max(clamped + 300, int(round(clamped * 1.867)))
             return
         if raw == 600:
-            self.fast_timeout_ms = 220
+            self.fast_timeout_ms = FAST_TIMEOUT_FLOOR_MS
             self.normal_timeout_ms = 750
             self.hold_timeout_ms = 1400
             return
         clamped = max(650, min(3000, raw))
         self.normal_timeout_ms = clamped
-        self.fast_timeout_ms = max(220, min(clamped, int(round(clamped * 0.36))))
+        self.fast_timeout_ms = max(FAST_TIMEOUT_FLOOR_MS, min(clamped, int(round(clamped * 0.45))))
         self.hold_timeout_ms = max(1400, clamped + 300, int(round(clamped * 1.867)))
 
     @staticmethod

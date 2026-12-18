@@ -8347,6 +8347,21 @@ class TurnSession:
             "geometry": geometry,
         })
 
+    def _apply_voice_interrupt_note(self) -> None:
+        """A voice call's barge-in note (what the person heard before interrupting) as a system reminder.
+
+        It travels as turn metadata, so the person's stored message holds only what they said.
+        """
+        note = str(self.turn.get("voice_interrupt_note") or "").strip()
+        if not note:
+            return
+        self._reminders.add(
+            "voice_interrupt",
+            "Chamada de voz: o usuário interrompeu sua fala anterior. Leve isso em conta, sem repetir o que ele já "
+            f"ouviu e sem citar esta nota.\n{note}",
+            key=f"voice-interrupt:{self.turn.get('turn_id') or 'turn'}",
+        )
+
     def _inject_queued_orin_pc_context(self, queue_id: str, ws_root: object) -> None:
         from agentos.agentic.reminders import ORIN_PC_KIND
         from agentos.orin_pc.capture import consume_queued_context, parse_context_metadata
@@ -8847,7 +8862,11 @@ class TurnSession:
 
     def _effort(self, task: str = "") -> str | None:
         """Resolve the main turn's effort via rules 1..9, clamping to the model and emitting events."""
-        if bool(self.turn.get("live_mode")):
+        from .effort import is_voice_call_turn
+
+        if bool(self.turn.get("live_mode")) and not is_voice_call_turn(self.turn):
+            # Typed Pulse/friend turns keep the provider default. A voice call is the same agent but sends
+            # an explicit low effort (LIVE_MODE_EFFORT), resolved and clamped to the model like any turn effort.
             return None
         from .effort_resolver import EffortContext, emit_effort_events, resolve_effort
 
@@ -9405,6 +9424,7 @@ class TurnSession:
         self._settings_session_context = list(turn_start["session_context"])
         if not prompt_blocked:
             self._apply_orin_pc_context()
+            self._apply_voice_interrupt_note()
         if task and not prompt_blocked:
             self._apply_user_command(task, toolset)
             self._apply_mcp_mentions(task)

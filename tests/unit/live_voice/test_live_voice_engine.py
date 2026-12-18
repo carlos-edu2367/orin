@@ -534,12 +534,12 @@ def test_websocket_live_voice_full_duplex_speak_barge_in_and_eou() -> None:
         assert hold_msg["is_end_of_utterance"] is False
         assert hold_msg["required_silence_ms"] == 1400
 
-        # 6. Cliente envia frase completa com 420ms de silêncio -> emite stt.transcript
+        # 6. Cliente envia frase completa com 480ms de silêncio (piso de 450ms) -> emite stt.transcript
         ws.send_json(
             {
                 "type": "audio_speech_end",
                 "transcript_hint": "Pode rodar a suíte de testes agora?",
-                "silence_ms": 420,
+                "silence_ms": 480,
             }
         )
         stt_msg = ws.receive_json()

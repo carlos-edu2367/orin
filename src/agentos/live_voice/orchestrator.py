@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from fastapi.concurrency import run_in_threadpool
 
+from agentos.agentic.effort import LIVE_MODE_EFFORT, VOICE_CALL_IDEMPOTENCY_PREFIX
 from agentos.agentic.speak_stream import SpeakStreamParser
 from agentos.live_voice.fast_llm import (
     FastDone,
@@ -74,6 +75,87 @@ _TERMINAL_TURN_EVENT_TYPES = frozenset(
     }
 )
 _SPEAK_TAG_RE = re.compile(r"</?speak>", re.IGNORECASE)
+_TURN_START_EVENT_TYPES = frozenset({"turn.queued", "turn.running", "turn.started"})
+
+# Idempotency prefix of input a voice call queues into a running turn; promotion keeps it a voice turn.
+LIVE_QUEUED_INPUT_KEY_PREFIX = f"{VOICE_CALL_IDEMPOTENCY_PREFIX}q-"
+
+# Spoken fillers while the agent works silently (seconds since the last audible speech / turn start).
+FILLER_FIRST_AFTER_S = 1.8
+FILLER_REPEAT_EVERY_S = 9.0
+FILLER_MAX_PER_TURN = 4
+FILLER_LONG_REPEAT_EVERY_S = 20.0
+
+# Speech captured while the agent works (protected work): minimum voiced frames and closing silence.
+SIDE_SPEECH_MIN_VOICED_FRAMES = 6
+SIDE_SPEECH_END_SILENCE_MS = 600
+# ~0.3 s of speech over Orin's voice: stop talking at once (the turn is kept; a backchannel replays the cut).
+# Voiced frames in the last SIDE_SPEECH_WINDOW_FRAMES (a window, so scattered echo never adds up).
+SIDE_SPEECH_EARLY_CUT_FRAMES = 8
+SIDE_SPEECH_WINDOW_FRAMES = 12
+# Client-VAD barge-in (browser STT): resume speaking the kept turn if no utterance follows.
+KEPT_TURN_RESUME_AFTER_S = 3.0
+BACKCHANNEL_AFTER_SPEECH_WINDOW_S = 3.0
+KEPT_TURN_HOLD_RESUME_AFTER_S = 8.0
+# A resume timer waits at most this long for the person to finish talking.
+KEPT_TURN_RESUME_MAX_WAIT_S = 20.0
+# Client speech without an end report (old clients) stops counting as "talking" after this long.
+CLIENT_SPEECH_MAX_S = 6.0
+SIDE_SPEECH_MAX_BYTES = 16000 * 2 * 30
+
+# Spoken length cap per turn (~40 s of speech); the full answer is always in the conversation on screen.
+SPOKEN_CHARS_CAP_PER_TURN = 700
+SPOKEN_CAP_NOTICE = "O resto eu deixei escrito na tela."
+
+_BACKCHANNEL_WORDS = frozenset(
+    {
+        "uhum", "aham", "uhm", "hum", "hm", "hmm", "mhm", "ok", "okay", "ta", "beleza", "blz",
+        "certo", "sim", "entendi", "ah", "oh", "eh", "ahn", "show", "legal", "valeu", "opa", "isso",
+        "bom", "entendo", "claro", "verdade", "pois", "perfeito", "otimo", "boa", "massa",
+        "yeah", "yes", "right", "sure", "cool", "got", "it", "i", "see",
+    }
+)
+# "Para/cancela/esquece": drop the work. "Espera/peraí/calma/pare de falar": just be quiet and listen.
+_STOP_VERB = (
+    r"(?:para|pare|parar|cancela|cancele|cancelar|esquece|esqueca|chega|stop|cancel|"
+    r"deixa\s+pra\s+la|deixa\s+para\s+la|interrompe|interromper)"
+)
+_HOLD_VERB = (
+    r"(?:espera|espere|pera|perai|calma|pare\s+de\s+falar|para\s+de\s+falar|"
+    r"cala\s+a\s+boca|silencio|shh+|wait|hold\s+on)"
+)
+_INTENT_LEAD = r"^(?:(?:ok|ta|nao|ei|orin|pode|opa|hey)\s+)*"
+_INTENT_TAIL = r"(?:\s+(?:isso|ai|tudo|ja|agora|um\s+pouco|por\s+favor|orin|ok|ai\s+mesmo))*$"
+_STOP_INTENT_RE = re.compile(rf"{_INTENT_LEAD}{_STOP_VERB}(?:\s+{_STOP_VERB})*{_INTENT_TAIL}")
+_HOLD_INTENT_RE = re.compile(rf"{_INTENT_LEAD}{_HOLD_VERB}(?:\s+(?:{_HOLD_VERB}|{_STOP_VERB}))*{_INTENT_TAIL}")
+
+
+def _normalize_side_text(text: str) -> str:
+    import unicodedata
+
+    norm = unicodedata.normalize("NFD", (text or "").lower())
+    no_accents = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", no_accents)).strip()
+
+
+def classify_side_utterance(text: str) -> str:
+    """Classify speech heard while the agent works: noise, backchannel, stop, hold or input.
+
+    ``hold`` ("espera", "peraí") silences Orin but keeps the work; ``stop`` cancels it.
+
+    Only short, explicit stop requests cancel the work ("para", "cancela isso"); "para o servidor" is a task.
+    """
+    norm = _normalize_side_text(text)
+    if not norm:
+        return "noise"
+    words = norm.split()
+    if len(words) <= 3 and all(word in _BACKCHANNEL_WORDS for word in words):
+        return "backchannel"
+    if len(words) <= 5 and _STOP_INTENT_RE.match(norm):
+        return "stop"
+    if len(words) <= 5 and _HOLD_INTENT_RE.match(norm):
+        return "hold"
+    return "input"
 
 
 class LiveState(StrEnum):
@@ -223,7 +305,7 @@ class LiveSessionOrchestrator:
         poll_interval_s: float = 0.025,
         barge_in_sustained_frames: int = 3,
         barge_in_window_size: int = 5,
-        observe_timeout_s: float = 600.0,
+        observe_timeout_s: float = 3600.0,
         playback_idle_watchdog_min_s: float = 2.0,
         playback_idle_watchdog_margin_s: float = 1.5,
         fast_responder: Any = None,
@@ -311,6 +393,35 @@ class LiveSessionOrchestrator:
         self._turn_tts_tasks: set[asyncio.Task[Any]] = set()
         self._closed: bool = False
 
+        # Protected work: speech heard while a full-agent turn works is captured on the side and routed
+        # (ignored / stop / queued into the running turn) instead of cancelling the work on raw VAD.
+        self._side_pcm: bytearray = bytearray()
+        self._side_voiced_frames: int = 0
+        self._side_silence_ms: int = 0
+        self._side_route_task: asyncio.Task[Any] | None = None
+        self._audible_filler_only: bool = False
+        self._side_audio_cut: bool = False
+        self._kept_turn_id: str | None = None
+        self._kept_turn_resume_task: asyncio.Task[Any] | None = None
+        self._active_turn_has_tools: bool = False
+        self._cut_unspoken_text: str = ""
+        self._cut_receipt: str = ""
+        self._cut_truncated_text: str = ""
+        self._terminal_seen_turns: set[str] = set()
+        self._seen_event_keys_by_turn: dict[str, set[str]] = {}
+        self._side_window: deque[bool] = deque(maxlen=SIDE_SPEECH_WINDOW_FRAMES)
+        self._progress_floor_seq: int = 0
+        self._tts_task_texts: dict[asyncio.Task[Any], str] = {}
+        self._filler_texts: list[str] = []
+        self._client_speaking_since: float | None = None
+        self._turn_inputs_enqueued: int = 0
+        self._filler_sprite_bank: Any = None
+        self._last_audible_dispatch_at: float = 0.0
+        self._spoken_chars_turn_id: str | None = None
+        self._spoken_chars: int = 0
+        self._spoken_cap_hit: bool = False
+        self._next_voice_interrupt_note: str | None = None
+
     @property
     def is_server_orchestrated(self) -> bool:
         return self.orchestration == "server"
@@ -355,7 +466,8 @@ class LiveSessionOrchestrator:
         if update_turn_id:
             self.active_turn_id = turn_id
         self.state = new_state
-        if prev_state == LiveState.SPEAKING and new_state == LiveState.LISTENING:
+        if prev_state == LiveState.SPEAKING and new_state in {LiveState.LISTENING, LiveState.THINKING, LiveState.INTERRUPTED, LiveState.USER_SPEAKING}:
+            # Audio ended (also when it returns to THINKING because the agent is still working).
             self._last_tts_finished_at = time.monotonic()
         if not self.is_server_orchestrated:
             return
@@ -439,7 +551,11 @@ class LiveSessionOrchestrator:
         return config_event
 
     def record_playback_progress(self, *, chunk_seq: int, played_ms: int) -> None:
-        self._last_playback_chunk_seq = max(0, int(chunk_seq))
+        seq = max(0, int(chunk_seq))
+        if seq < self._progress_floor_seq:
+            # A late report about audio from before a cut: it must not move the "heard" position back.
+            return
+        self._last_playback_chunk_seq = seq
         self._last_playback_played_ms = max(0, int(played_ms))
 
     async def handle_playback_idle(self, epoch: int | None = None) -> None:
@@ -451,6 +567,16 @@ class LiveSessionOrchestrator:
         if not self._turn_done_awaiting_idle:
             # Never drop an early playback_idle: remember it for when the turn finishes.
             self._client_playback_idle_epoch = target_epoch
+            if (
+                self.state == LiveState.SPEAKING
+                and self.active_turn_id is not None
+                and not self._active_turn_is_fast
+                and not any(not t.done() for t in self._turn_tts_tasks)
+            ):
+                # Spoke a preamble/filler and the agent is still working (tools): nothing is audible now,
+                # so go back to THINKING, where the user's speech no longer cancels the work outright.
+                self._audible_filler_only = False
+                await self.set_state(LiveState.THINKING)
             return
         has_active_tts = any(not t.done() for t in self._turn_tts_tasks)
         if not has_active_tts and self.state == LiveState.SPEAKING:
@@ -551,6 +677,14 @@ class LiveSessionOrchestrator:
             is_assistant_speaking=is_assistant_speaking,
         )
 
+        side_route_pending = self._side_route_task is not None and not self._side_route_task.done()
+        if self._side_pcm or side_route_pending or self._work_is_protected():
+            # Also while a capture that started during the work is still open, so the start of the
+            # person's sentence is never dropped when the turn ends mid-sentence.
+            await self._handle_protected_work_audio(pcm_frame, is_voice=is_voice, sample_rate=sample_rate)
+            await self._emit_vad_frame_change(is_voice)
+            return
+
         if is_assistant_active:
             if not self._barge_in_enabled:
                 if self._ducked_epoch is not None:
@@ -647,15 +781,526 @@ class LiveSessionOrchestrator:
                                 )
                             )
 
+        await self._emit_vad_frame_change(is_voice)
+
+    async def _emit_vad_frame_change(self, is_voice: bool) -> None:
         if is_voice != self._last_vad_state:
             self._last_vad_state = is_voice
             await self._send_json(
                 {
                     "type": "vad.frame",
                     "is_speech": is_voice,
-                    "buffered_bytes": len(self.session.pcm_input_buffer),
+                    "buffered_bytes": len(self.session.pcm_input_buffer) + len(self._side_pcm),
                 }
             )
+
+    # ------------------------------------------------------------------
+    # Protected work: the agent is working and nothing real is audible.
+    # ------------------------------------------------------------------
+
+    def _work_is_protected(self) -> bool:
+        """Soft interrupt applies: speech is transcribed and classified before anything is cancelled.
+
+        True while the call is THINKING or SPEAKING for a full-agent turn (or speaking the tail of a
+        finished one). Only the old tool-less Fast-Path keeps the raw VAD barge-in.
+        """
+        if not self._barge_in_enabled or self._closed:
+            return False
+        if self._active_turn_is_fast:
+            return False
+        if self.state == LiveState.THINKING:
+            return self.active_turn_id is not None
+        return self.state == LiveState.SPEAKING
+
+    def _reset_side_capture(self) -> None:
+        self._side_window.clear()
+        self._side_pcm = bytearray()
+        self._side_voiced_frames = 0
+        self._side_silence_ms = 0
+        self._side_audio_cut = False
+
+    async def _handle_protected_work_audio(self, pcm_frame: bytes, *, is_voice: bool, sample_rate: int) -> None:
+        frame_ms = max(1, int(round(len(pcm_frame) / 2 / max(8000, sample_rate) * 1000.0)))
+        if is_voice:
+            if not self._side_pcm and self._pre_roll_frames:
+                self._side_pcm.extend(b"".join(self._pre_roll_frames))
+                self._pre_roll_frames.clear()
+            self._side_pcm.extend(pcm_frame)
+            self._side_voiced_frames += 1
+            self._side_silence_ms = 0
+            self._side_window.append(True)
+            recent = sum(1 for v in self._side_window if v)
+            recent_short = sum(1 for v in list(self._side_window)[-3:] if v)
+            if self.state == LiveState.SPEAKING and recent_short >= 2:
+                # Lower Orin's voice at once while the person talks; the transcript decides the rest.
+                await self._emit_audio_duck()
+            if (
+                not self._side_audio_cut
+                and self.state == LiveState.SPEAKING
+                and not self._audible_filler_only
+                and recent >= SIDE_SPEECH_EARLY_CUT_FRAMES
+            ):
+                # Longer than a quick "uhum": stop talking now, like a person would. The turn is kept and
+                # what was not heard is remembered, so a backchannel after all loses nothing.
+                self._side_audio_cut = True
+                await self._cut_audio_keep_turn()
+                await self.set_state(LiveState.USER_SPEAKING)
+            if len(self._side_pcm) >= SIDE_SPEECH_MAX_BYTES:
+                self._launch_side_route(sample_rate)
+            return
+        self._side_window.append(False)
+        if not self._side_pcm:
+            self._pre_roll_frames.append(pcm_frame)
+            return
+        self._side_pcm.extend(pcm_frame)
+        self._side_silence_ms += frame_ms
+        if (
+            self._ducked_epoch is not None
+            and not self._side_audio_cut
+            and self._side_voiced_frames < SIDE_SPEECH_MIN_VOICED_FRAMES
+            and self._side_silence_ms >= 3 * frame_ms
+        ):
+            # A short sound, not speech so far: bring Orin's voice back up right away.
+            await self._emit_audio_unduck()
+        if self._side_silence_ms < SIDE_SPEECH_END_SILENCE_MS:
+            return
+        if self._side_voiced_frames < SIDE_SPEECH_MIN_VOICED_FRAMES and not self._side_audio_cut:
+            # A cough, a click or a short noise: never worth a transcription, never cancels the work.
+            self._reset_side_capture()
+            await self._emit_audio_unduck()
+            return
+        self._launch_side_route(sample_rate)
+
+    def _launch_side_route(self, sample_rate: int) -> None:
+        if self._side_route_task is not None and not self._side_route_task.done():
+            return
+        pcm = bytes(self._side_pcm)
+        audio_cut = self._side_audio_cut
+        self._reset_side_capture()
+        self._side_route_task = asyncio.create_task(
+            self._route_side_utterance(pcm, sample_rate=sample_rate, audio_cut=audio_cut)
+        )
+
+    async def _route_side_utterance(self, pcm: bytes, *, sample_rate: int, audio_cut: bool) -> None:
+        try:
+            text = str(await self._transcribe_fn(pcm, sample_rate, "") or "").strip()
+        except asyncio.CancelledError:
+            return
+        except Exception:  # noqa: BLE001
+            logger.warning("Live voice side-utterance transcription failed", exc_info=True)
+            text = ""
+        if self._closed:
+            return
+        if text and is_echo_of_recent_tts(
+            text,
+            self.session.recent_tts_texts,
+            threshold=0.65,
+            assistant_idle_for_s=self._assistant_idle_for_s(),
+        ):
+            await self._send_json({"type": "vad.echo_discarded", "text": text, "audio_epoch": self.session.audio_epoch})
+            text = ""
+        await self._route_text_during_work(text, audio_cut=audio_cut)
+
+    def _is_backchannel_after_speech(self, text: str) -> bool:
+        """An "uhum"/"tá" right after Orin finished talking is listening, not a new request."""
+        idle_s = self._assistant_idle_for_s()
+        return (
+            idle_s is not None
+            and idle_s <= BACKCHANNEL_AFTER_SPEECH_WINDOW_S
+            and classify_side_utterance(text) == "backchannel"
+        )
+
+    def _running_turn_id(self) -> str | None:
+        """The agent turn still working for this call: the observed one, or one whose audio we cut."""
+        return self.active_turn_id if self.active_turn_id is not None else self._kept_turn_id
+
+    async def _route_text_during_work(self, text: str, *, audio_cut: bool) -> None:
+        """Decide what speech heard while Orin works or talks means: nothing, hold, stop, or input."""
+        kind = classify_side_utterance(text)
+        running = self._running_turn_id()
+        if kind in {"noise", "backchannel"}:
+            if text:
+                await self._send_json({"type": "vad.backchannel_ignored", "text": text, "audio_epoch": self.session.audio_epoch})
+            await self._emit_audio_unduck()
+            if audio_cut or self._kept_turn_id is not None or self._cut_unspoken_text:
+                # It was only "uhum": say again what was cut and carry on, nothing is lost.
+                await self._continue_after_cut(replay=True)
+            elif self.state not in {LiveState.SPEAKING, LiveState.THINKING} and running is None:
+                await self.set_state(LiveState.LISTENING)
+            return
+
+        if kind == "hold":
+            # Be quiet and listen; the work goes on and is spoken again if nothing else is said.
+            if self.state == LiveState.SPEAKING:
+                await self._cut_audio_keep_turn()
+            await self._emit_audio_unduck()
+            if self._kept_turn_id is not None or self._cut_unspoken_text:
+                self._schedule_kept_turn_resume(KEPT_TURN_HOLD_RESUME_AFTER_S)
+            if self.active_turn_id is None:
+                await self.set_state(LiveState.LISTENING)
+            return
+
+        if kind == "stop":
+            await self._send_json(
+                {
+                    "type": "stt.transcript",
+                    "is_end_of_utterance": True,
+                    "text": text,
+                    "audio_epoch": self.session.audio_epoch,
+                    "intent": "stop",
+                    "orchestrated": True,
+                }
+            )
+            kept = self._kept_turn_id
+            self._kept_turn_id = None
+            self._clear_cut_info()
+            self._cancel_kept_turn_resume_timer()
+            if self.state in {LiveState.SPEAKING, LiveState.THINKING} or self.active_turn_id is not None:
+                await self.handle_barge_in(
+                    epoch=self.session.audio_epoch,
+                    chunk_seq=self._last_playback_chunk_seq,
+                    played_ms=float(self._last_playback_played_ms),
+                )
+            if kept is not None:
+                await self._cancel_conversation_turns()
+            await self.set_state(LiveState.LISTENING)
+            return
+
+        # Real input. While the agent is doing tool work, it joins that work.
+        if running is not None and self._active_turn_has_tools:
+            if self.state == LiveState.SPEAKING and not self._audible_filler_only:
+                await self._cut_audio_keep_turn()
+            await self._send_json(
+                {
+                    "type": "stt.transcript",
+                    "is_end_of_utterance": True,
+                    "text": text,
+                    "audio_epoch": self.session.audio_epoch,
+                    "delivery": "queued_to_running_turn",
+                    "turn_id": running,
+                    "orchestrated": True,
+                }
+            )
+            if await self._enqueue_into_running_turn(text):
+                await self._emit_audio_unduck()
+                self._clear_cut_info()
+                if self._kept_turn_id is not None:
+                    await self._resume_kept_turn()
+                await self._speak_filler(
+                    "backchannel",
+                    target_epoch=self.session.audio_epoch,
+                    turn_id=str(self._running_turn_id() or running),
+                )
+                return
+
+        # A plain answer (or nothing) was running: interrupt it for real and answer the new words,
+        # keeping what the person had heard as the turn's interruption note.
+        kept = self._kept_turn_id
+        self._kept_turn_id = None
+        self._cancel_kept_turn_resume_timer()
+        cut_receipt = self._cut_receipt
+        cut_truncated = self._cut_truncated_text
+        self._clear_cut_info()
+        if self.active_turn_id is not None or self.state in {LiveState.SPEAKING, LiveState.THINKING}:
+            await self.handle_barge_in(
+                epoch=self.session.audio_epoch,
+                chunk_seq=self._last_playback_chunk_seq,
+                played_ms=float(self._last_playback_played_ms),
+            )
+        elif kept is not None:
+            await self._cancel_conversation_turns()
+        if cut_receipt and not self.pending_barge_receipt:
+            self.pending_barge_receipt = cut_receipt[:1500]
+            self.pending_truncated_text = cut_truncated
+        await self.handle_user_utterance(text, is_end_of_utterance=True)
+
+    async def _cut_audio_keep_turn(self) -> None:
+        """Stop talking now (new epoch) but keep the agent turn and remember what was not heard."""
+        pending_texts = self._pending_tts_texts()
+        barge = await self.handle_barge_in(
+            epoch=self.session.audio_epoch,
+            chunk_seq=self._last_playback_chunk_seq,
+            played_ms=float(self._last_playback_played_ms),
+            cancel_agent_turn=False,
+        )
+        if not barge.ignored_stale_epoch:
+            self._remember_cut(barge, pending_texts)
+
+    def _pending_tts_texts(self) -> list[str]:
+        """Clauses handed to TTS whose synthesis had not finished (not yet in the ledger), in order."""
+        return [text for task, text in list(self._tts_task_texts.items()) if not task.done()]
+
+    def _remember_cut(self, barge: Any, pending_texts: list[str] | None = None) -> None:
+        unspoken = str(barge.unspoken_text or "").strip()
+        filler_norms = {_normalize_side_text(f) for f in self._filler_texts if _normalize_side_text(f)}
+        if filler_norms:
+            # Fillers ("Deixa eu ver aqui...") are never worth repeating, whatever TTS normalisation did.
+            parts = re.split(r"(?<=[.!?…])\s+", unspoken)
+            unspoken = " ".join(part for part in parts if _normalize_side_text(part) not in filler_norms)
+        unspoken_norm = _normalize_side_text(unspoken)
+        extra: list[str] = []
+        for text in pending_texts or ():
+            head = _normalize_side_text(text)[:24]
+            if head and head not in unspoken_norm:
+                extra.append(text)
+        self._cut_unspoken_text = re.sub(r"\s+", " ", " ".join([unspoken, *extra])).strip()
+        self._cut_receipt = str(barge.system_receipt or "")
+        self._cut_truncated_text = str(barge.truncated_text or "")
+
+    def _clear_cut_info(self) -> None:
+        self._cut_unspoken_text = ""
+        self._cut_receipt = ""
+        self._cut_truncated_text = ""
+
+    async def _continue_after_cut(self, *, replay: bool) -> None:
+        """After a cut that turned out to be nothing (backchannel, silence after "espera"): say again the
+        part that was not heard, then keep following the turn."""
+        unspoken = self._cut_unspoken_text if replay else ""
+        self._clear_cut_info()
+        target_epoch = self.session.audio_epoch
+        replay_turn_id = self._kept_turn_id or self.active_turn_id or "replay"
+        replayed = False
+        if unspoken and not self._closed:
+            replayed = await self._dispatch_spoken_clause(unspoken, target_epoch=target_epoch, turn_id=str(replay_turn_id))
+        if self._kept_turn_id is not None:
+            await self._resume_kept_turn(audio_pending=replayed)
+        elif self.active_turn_id is None:
+            await self._finish_speaking_turn(target_epoch, replayed)
+
+    async def _cancel_conversation_turns(self) -> None:
+        cancel_fn = getattr(self.app_service, "cancel", None)
+        if not callable(cancel_fn):
+            return
+        try:
+            await run_in_threadpool(cancel_fn, self.conversation_id, self.effective_user_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("cancel of the kept voice turn failed", exc_info=True)
+
+    async def _turn_already_finished(self, turn_id: str) -> bool:
+        if turn_id in self._terminal_seen_turns:
+            return True
+        engine = self._engine
+        if engine is None:
+            return False
+
+        def _state() -> str | None:
+            from sqlalchemy import select
+
+            from agentos.persistence.postgres.schema import conversation_turns
+
+            with engine.connect() as conn:
+                return conn.execute(
+                    select(conversation_turns.c.state).where(conversation_turns.c.turn_id == str(turn_id))
+                ).scalar_one_or_none()
+
+        try:
+            state = await run_in_threadpool(_state)
+        except Exception:  # noqa: BLE001
+            return False
+        return str(state or "") in {"completed", "failed", "cancelled", "waiting_user"}
+
+    async def _resume_kept_turn(self, *, audio_pending: bool = False) -> None:
+        """Keep speaking the turn whose audio was cut (the agent never stopped working)."""
+        turn_id = self._kept_turn_id
+        self._kept_turn_id = None
+        self._cancel_kept_turn_resume_timer()
+        if turn_id is None or self._closed:
+            return
+        target_epoch = self.session.audio_epoch
+        self._cancel_observe_turn_task()
+        if await self._turn_already_finished(turn_id):
+            # It ended while its audio was cut: never wait for a terminal event that was already read.
+            if self._turn_inputs_enqueued > 0:
+                self.active_turn_id = turn_id
+                self._observe_turn_task = asyncio.create_task(
+                    self._follow_up_after_finished_turn(turn_id, target_epoch, audio_pending)
+                )
+            else:
+                self.active_turn_id = None
+                await self._finish_speaking_turn(target_epoch, audio_pending)
+            return
+        self.active_turn_id = turn_id
+        self._active_turn_is_fast = False
+        if not audio_pending:
+            await self.set_state(LiveState.THINKING)
+        self._observe_turn_task = asyncio.create_task(
+            self._observe_turn_and_speak(
+                turn_id=turn_id,
+                target_epoch=target_epoch,
+                start_cursor=self._last_cursor,
+                turn_started_monotonic=time.monotonic(),
+                resumed=True,
+                dispatched_before=audio_pending,
+            )
+        )
+
+    async def _follow_up_after_finished_turn(self, turn_id: str, target_epoch: int, audio_pending: bool) -> None:
+        try:
+            events_fn = getattr(self.app_service, "events", None)
+            found = None
+            if callable(events_fn):
+                found = await self._find_follow_up_turn(events_fn, self._last_cursor, previous_turn_id=turn_id)
+            self._turn_inputs_enqueued = 0
+            if self._closed or self.session.audio_epoch != target_epoch:
+                return
+            if found is None:
+                self.active_turn_id = None
+                await self._finish_speaking_turn(target_epoch, audio_pending)
+                return
+            next_turn, cursor = found
+            self.active_turn_id = next_turn
+            await self._send_json({"type": "turn.started", "turn_id": next_turn, "epoch": target_epoch, "path": "follow_up"})
+            if self.state != LiveState.SPEAKING:
+                await self.set_state(LiveState.THINKING)
+            await self._observe_turn_and_speak(
+                turn_id=next_turn,
+                target_epoch=target_epoch,
+                start_cursor=cursor,
+                turn_started_monotonic=time.monotonic(),
+                dispatched_before=audio_pending,
+            )
+        except asyncio.CancelledError:
+            return
+
+    def _user_is_talking(self) -> bool:
+        """Whether the person may still be mid-sentence (server capture, STT, or the client's VAD)."""
+        if self._side_pcm or (self._side_route_task is not None and not self._side_route_task.done()):
+            return True
+        if self.state in {LiveState.USER_SPEAKING, LiveState.PROCESSING_STT}:
+            return True
+        if self._listening_voiced_streak > 0:
+            return True
+        if self.session.pcm_input_buffer and self.state != LiveState.LISTENING:
+            # In LISTENING the buffer may only hold leftovers already sent to STT.
+            return True
+        if self._vad_eou_task is not None and not self._vad_eou_task.done():
+            return True
+        since = self._client_speaking_since
+        return since is not None and (time.monotonic() - since) < CLIENT_SPEECH_MAX_S
+
+    def note_client_vad(self, speaking: bool) -> None:
+        """Client VAD (browser-STT path) reports speech start/end, so resume timers never talk over it."""
+        self._client_speaking_since = time.monotonic() if speaking else None
+
+    def _cancel_kept_turn_resume_timer(self) -> None:
+        task = self._kept_turn_resume_task
+        self._kept_turn_resume_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def handle_client_barge_in(self, *, epoch: int, chunk_seq: int = 0, played_ms: float = 0.0) -> BargeInResult:
+        """Barge-in reported by the client VAD (browser STT path): stop the audio, keep tool work alive.
+
+        The client sends it on any speech start, before the words are known. Work in progress is never
+        cancelled here; the utterance that follows (``handle_browser_user_utterance``) decides.
+        """
+        running = self.active_turn_id
+        working = running is not None and not self._active_turn_is_fast
+        if working and self.state == LiveState.THINKING:
+            # Nothing is audible while the agent works: there is nothing to stop.
+            from agentos.live_voice.session import BargeInResult
+
+            return BargeInResult(
+                previous_epoch=self.session.audio_epoch,
+                new_epoch=self.session.audio_epoch,
+                interrupted_chunk_seq=int(chunk_seq),
+                played_ms=int(played_ms),
+                truncated_text="",
+                unspoken_text="",
+                system_receipt="",
+                ignored_stale_epoch=True,
+            )
+        # The words are not known yet: stop the audio but keep the turn; the utterance decides.
+        keep = working
+        pending_texts = self._pending_tts_texts()
+        self._client_speaking_since = time.monotonic()
+        barge = await self.handle_barge_in(
+            epoch=epoch,
+            chunk_seq=chunk_seq,
+            played_ms=played_ms,
+            cancel_agent_turn=not keep,
+        )
+        if keep and not barge.ignored_stale_epoch:
+            self._remember_cut(barge, pending_texts)
+        if keep and not barge.ignored_stale_epoch and self._kept_turn_id is not None:
+            self._schedule_kept_turn_resume(KEPT_TURN_RESUME_AFTER_S)
+        return barge
+
+    def _schedule_kept_turn_resume(self, delay_s: float) -> None:
+        self._cancel_kept_turn_resume_timer()
+
+        async def _resume_if_silent() -> None:
+            try:
+                await asyncio.sleep(delay_s)
+                waited = 0.0
+                while self._user_is_talking() and waited < KEPT_TURN_RESUME_MAX_WAIT_S:
+                    # Never talk over the person: wait until they are done (or clearly not talking).
+                    await asyncio.sleep(0.3)
+                    waited += 0.3
+            except asyncio.CancelledError:
+                return
+            if self._closed:
+                return
+            if self._user_is_talking():
+                # Still "talking" after the max wait (steady noise, a stuck client VAD): try again later
+                # rather than leaving the cut answer unspoken.
+                if self._kept_turn_id is not None or self._cut_unspoken_text:
+                    self._schedule_kept_turn_resume(KEPT_TURN_HOLD_RESUME_AFTER_S)
+                return
+            if self._kept_turn_id is not None or self._cut_unspoken_text:
+                await self._continue_after_cut(replay=True)
+
+        self._kept_turn_resume_task = asyncio.create_task(_resume_if_silent())
+
+    async def _enqueue_into_running_turn(self, text: str) -> bool:
+        enqueue_fn = getattr(self.app_service, "enqueue", None)
+        if not callable(enqueue_fn):
+            return False
+        key = f"{LIVE_QUEUED_INPUT_KEY_PREFIX}{self.session.voice_session_key}-{uuid4().hex[:10]}"
+        try:
+            result = await run_in_threadpool(
+                enqueue_fn,
+                self.effective_user_id,
+                self.conversation_id,
+                text,
+                key,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("Live voice could not queue input into the running turn", exc_info=True)
+            return False
+        # Queued for the running turn, or (turn just ended) sent as the next turn: either way the
+        # observer follows the conversation's next turn and speaks its answer.
+        self._turn_inputs_enqueued += 1
+        _ = result
+        return True
+
+    def _pick_filler_text(self, category: str) -> str:
+        from agentos.live_voice.sprites import AudioSpriteBank, SpriteCategory
+
+        if self._filler_sprite_bank is None:
+            self._filler_sprite_bank = AudioSpriteBank()
+        cat = {
+            "ack": SpriteCategory.TOOL_ACK_FAST,
+            "hold": SpriteCategory.TOOL_HOLD_LONG,
+            "backchannel": SpriteCategory.BACKCHANNEL,
+            "thinking": SpriteCategory.THINKING_SHORT,
+        }[category]
+        return str(self._filler_sprite_bank.pick(cat).label_ptbr or "").strip()
+
+    async def _speak_filler(self, category: str, *, target_epoch: int, turn_id: str) -> bool:
+        """Speak a short filler without making the turn 'audible' for barge-in purposes."""
+        if self._closed or self.session.audio_epoch != target_epoch:
+            return False
+        text = self._pick_filler_text(category)
+        if not text:
+            return False
+        was_speaking = self.state == LiveState.SPEAKING
+        dispatched = await self._dispatch_spoken_clause(
+            text, target_epoch=target_epoch, turn_id=turn_id, is_filler=True
+        )
+        if dispatched and not was_speaking:
+            self._audible_filler_only = True
+        return dispatched
 
     def _cancel_speculative_stt(self) -> None:
         task = self._speculative_stt_task
@@ -707,8 +1352,13 @@ class LiveSessionOrchestrator:
         epoch: int,
         chunk_seq: int = 0,
         played_ms: float = 0.0,
+        cancel_agent_turn: bool = True,
     ) -> BargeInResult:
-        """Full 3-stage server barge-in: validate epoch -> duck -> clear/cancel TTS & turn -> store receipt."""
+        """Full 3-stage server barge-in: validate epoch -> duck -> clear/cancel TTS & turn -> store receipt.
+
+        With ``cancel_agent_turn=False`` only the audio stops: the agent turn keeps working (tools,
+        subagents) and is remembered in ``_kept_turn_id`` so the call can resume speaking it.
+        """
         # H2: check stale epoch FIRST before cancelling observer, TTS, turn or sending audio.clear.
         has_ledger_chunks = self.session.ledger.has_chunks_for_epoch(self.session.audio_epoch)
         barge = self.session.ledger.on_barge_in(
@@ -743,6 +1393,10 @@ class LiveSessionOrchestrator:
         was_fast_turn = self._active_turn_is_fast
         self.active_turn_id = None
         self._active_turn_is_fast = False
+        self._audible_filler_only = False
+        if not cancel_agent_turn and turn_to_cancel and not was_fast_turn:
+            self._kept_turn_id = turn_to_cancel
+            turn_to_cancel = None
         if turn_to_cancel and not was_fast_turn and self.app_service is not None:
             cancel_fn = getattr(self.app_service, "cancel", None)
             if callable(cancel_fn):
@@ -757,7 +1411,7 @@ class LiveSessionOrchestrator:
 
         # H3: do not record a receipt if nothing was played or registered in the interrupted epoch,
         # and cap receipt length at 1500 chars.
-        if barge.system_receipt and (barge.played_ms > 0 or has_ledger_chunks):
+        if barge.system_receipt and (barge.played_ms > 0 or has_ledger_chunks) and cancel_agent_turn:
             self.pending_barge_receipt = barge.system_receipt[:1500]
             self.pending_truncated_text = barge.truncated_text
             self.pending_unspoken_text = barge.unspoken_text
@@ -766,8 +1420,15 @@ class LiveSessionOrchestrator:
             self.pending_truncated_text = ""
             self.pending_unspoken_text = ""
 
-        self._last_playback_chunk_seq = 0
-        self._last_playback_played_ms = 0
+        if cancel_agent_turn:
+            self._last_playback_chunk_seq = 0
+            self._last_playback_played_ms = 0
+        else:
+            # The kept turn goes on in the new epoch: everything before the cut counts as settled, so a
+            # second cut before the client reports progress never marks the whole turn as unheard.
+            self._last_playback_chunk_seq = max(0, int(self.session.next_chunk_seq) - 1)
+            self._last_playback_played_ms = 10**9
+        self._progress_floor_seq = max(self._progress_floor_seq, int(self.session.next_chunk_seq))
         self._ducked_epoch = None
 
         if self.is_server_orchestrated:
@@ -930,6 +1591,17 @@ class LiveSessionOrchestrator:
             self._speech_during_stt = False
             self._last_eou_silence_ms = float(silence_before_stt if silence_before_stt > 0 else silence_ms)
             self._last_stt_ms = float(stt_ms)
+            if self._kept_turn_id is not None:
+                # After "espera" (or a cut) the next sentence decides about the kept turn too.
+                self._cancel_kept_turn_resume_timer()
+                await self._route_text_during_work(transcript, audio_cut=True)
+                return
+            if self._is_backchannel_after_speech(transcript):
+                await self._send_json(
+                    {"type": "vad.backchannel_ignored", "text": transcript, "audio_epoch": self.session.audio_epoch}
+                )
+                await self.set_state(LiveState.LISTENING)
+                return
             await self.handle_user_utterance(
                 transcript,
                 is_end_of_utterance=True,
@@ -948,6 +1620,7 @@ class LiveSessionOrchestrator:
         echo_threshold: float = 0.65,
     ) -> None:
         """Accept direct text utterances (e.g. Web Speech API STT + server orchestration)."""
+        self._client_speaking_since = None
         if self.state == LiveState.PROCESSING_STT:
             return
         cleaned = str(text or "").strip()[:4000]
@@ -974,12 +1647,17 @@ class LiveSessionOrchestrator:
                 await self.set_state(LiveState.LISTENING)
             return
 
-        if self.state in {LiveState.SPEAKING, LiveState.THINKING}:
-            await self.handle_barge_in(
-                epoch=self.session.audio_epoch,
-                chunk_seq=self._last_playback_chunk_seq,
-                played_ms=float(self._last_playback_played_ms),
-            )
+        if self._kept_turn_id is not None or (
+            self.state in {LiveState.SPEAKING, LiveState.THINKING} and not self._active_turn_is_fast
+        ):
+            # Same rules as server-side capture: backchannels are ignored, "para" stops, other input
+            # joins tool work in progress instead of cancelling it.
+            self._cancel_kept_turn_resume_timer()
+            await self._route_text_during_work(cleaned, audio_cut=self._kept_turn_id is not None)
+            return
+        if self._is_backchannel_after_speech(cleaned):
+            await self._send_json({"type": "vad.backchannel_ignored", "text": cleaned, "audio_epoch": self.session.audio_epoch})
+            return
 
         await self.handle_user_utterance(
             cleaned,
@@ -1117,9 +1795,12 @@ class LiveSessionOrchestrator:
             self.pending_barge_receipt = None
             self.pending_truncated_text = ""
             self.pending_unspoken_text = ""
-            outbound_message = f"{receipt_text}\n{cleaned}"
+            # The barge-in note is turn metadata (a system reminder for the agent), never part of the
+            # person's message: the chat history and memory only keep what they actually said.
+            self._next_voice_interrupt_note = receipt_text
         else:
-            outbound_message = cleaned
+            self._next_voice_interrupt_note = None
+        outbound_message = cleaned
 
         turn_started_monotonic = time.monotonic()
 
@@ -1187,6 +1868,9 @@ class LiveSessionOrchestrator:
             await self.set_state(LiveState.ERROR)
             return None
 
+        self._active_turn_has_tools = False
+        self._kept_turn_id = None
+        self._cancel_kept_turn_resume_timer()
         # H3: reset SpokenTranscriptLedger chunks for the new turn before starting app_service.send.
         self.session.ledger.reset_for_new_turn()
         self._last_playback_chunk_seq = 0
@@ -1194,13 +1878,18 @@ class LiveSessionOrchestrator:
         self._client_playback_idle_epoch = None
 
         start_cursor = await self._capture_start_cursor()
-        idempotency_key = f"live-{self.session.voice_session_key}-{target_epoch}-{uuid4().hex[:8]}"
+        idempotency_key = (
+            f"{VOICE_CALL_IDEMPOTENCY_PREFIX}{self.session.voice_session_key}-{target_epoch}-{uuid4().hex[:8]}"
+        )
 
+        voice_note = self._next_voice_interrupt_note
+        self._next_voice_interrupt_note = None
         try:
             receipt = await run_in_threadpool(
                 self._invoke_chat_send,
                 outbound_message,
                 idempotency_key,
+                voice_note,
             )
         except Exception as exc:  # noqa: BLE001
             await self._send_json(
@@ -1556,13 +2245,24 @@ class LiveSessionOrchestrator:
                         interrupted=True,
                     )
 
-    def _invoke_chat_send(self, message: str, idempotency_key: str) -> Any:
+    def _invoke_chat_send(
+        self,
+        message: str,
+        idempotency_key: str,
+        voice_interrupt_note: str | None = None,
+    ) -> Any:
+        kwargs: dict[str, Any] = {}
+        if voice_interrupt_note:
+            kwargs["voice_interrupt_note"] = voice_interrupt_note
         return self.app_service.send(
             user_id=self.effective_user_id,
             conversation_id=self.conversation_id,
             message=message,
             idempotency_key=idempotency_key,
             live_mode=True,
+            # Same agent as a typed turn, but low reasoning so the spoken reply starts fast.
+            effort=LIVE_MODE_EFFORT,
+            **kwargs,
         )
 
     @staticmethod
@@ -1613,7 +2313,11 @@ class LiveSessionOrchestrator:
         turn_started_monotonic: float | None = None,
         t_vad_silence_ms: float = 0.0,
         t_stt_ms: float = 0.0,
+        resumed: bool = False,
+        dispatched_before: bool = False,
     ) -> None:
+        if not resumed:
+            self._active_turn_has_tools = False
         try:
             events_fn = getattr(self.app_service, "events", None)
             if not callable(events_fn):
@@ -1623,9 +2327,9 @@ class LiveSessionOrchestrator:
 
             t0 = time.monotonic() if turn_started_monotonic is None else float(turn_started_monotonic)
             cursor: int | str = start_cursor
-            seen_event_keys: set[str] = set()
+            seen_event_keys = self._seen_keys_for(turn_id)
             received_speak_chunks = False
-            dispatched_any = False
+            dispatched_any = dispatched_before
             preserve_tags = self._should_preserve_libra_tags()
             delta_parser = SpeakStreamParser(
                 live_voice_enabled=True,
@@ -1637,8 +2341,33 @@ class LiveSessionOrchestrator:
             terminal_event_type: str | None = None
             terminal_payload: Mapping[str, Any] = {}
             deadline = time.monotonic() + self.observe_timeout_s
+            fillers_spoken = 0
+            tool_activity_seen = False
+            filler_clock_start = t0
+            replay_items: list[Any] = []
+            leftover_items: list[Any] = []
 
             while not self._closed and self.session.audio_epoch == target_epoch:
+                if (
+                    self.state == LiveState.THINKING
+                    and not any(not t.done() for t in self._turn_tts_tasks)
+                ):
+                    quiet_since = max(filler_clock_start, self._last_audible_dispatch_at)
+                    if fillers_spoken == 0 and not dispatched_any:
+                        # First filler: quick ack once a tool runs, a short "hmm" if the model is just slow.
+                        wait_s = FILLER_FIRST_AFTER_S if tool_activity_seen else FILLER_FIRST_AFTER_S + 1.7
+                        category = "ack" if tool_activity_seen else "thinking"
+                    else:
+                        # Long jobs (a full test run) keep a sign of life, sparser over time.
+                        wait_s = FILLER_REPEAT_EVERY_S if fillers_spoken < FILLER_MAX_PER_TURN else FILLER_LONG_REPEAT_EVERY_S
+                        category = "hold"
+                    if time.monotonic() - quiet_since >= wait_s:
+                        if await self._speak_filler(category, target_epoch=target_epoch, turn_id=turn_id):
+                            fillers_spoken += 1
+                            dispatched_any = True
+                        else:
+                            filler_clock_start = time.monotonic()
+
                 if time.monotonic() >= deadline:
                     logger.warning(
                         "Live voice turn observation timed out after %.1fs (turn_id=%s)",
@@ -1658,19 +2387,22 @@ class LiveSessionOrchestrator:
                     await self.set_state(LiveState.LISTENING)
                     return
 
-                batch, next_cursor = await run_in_threadpool(
-                    events_fn,
-                    self.conversation_id,
-                    self.effective_user_id,
-                    cursor,
-                )
+                if replay_items:
+                    # Events that arrived in the same batch as the previous turn's terminal event.
+                    batch_items = replay_items
+                    replay_items = []
+                else:
+                    batch, next_cursor = await run_in_threadpool(
+                        events_fn,
+                        self.conversation_id,
+                        self.effective_user_id,
+                        cursor,
+                    )
 
-                if next_cursor is not None:
-                    cursor = next_cursor
-                    self._last_cursor = next_cursor
-                    self._has_cursor = True
+                    if next_cursor is not None:
+                        cursor = next_cursor
 
-                batch_items = list(batch or ())
+                    batch_items = list(batch or ())
                 # Pre-scan batch so assistant.delta in the same batch never double-speaks alongside speak.* (M1).
                 if not received_speak_chunks:
                     for raw_ev in batch_items:
@@ -1687,7 +2419,7 @@ class LiveSessionOrchestrator:
                         received_speak_chunks = True
                         break
 
-                for raw_ev in batch_items:
+                for item_index, raw_ev in enumerate(batch_items):
                     if self._closed or self.session.audio_epoch != target_epoch:
                         return
                     if not isinstance(raw_ev, Mapping):
@@ -1751,6 +2483,28 @@ class LiveSessionOrchestrator:
                                             dispatched_any = True
 
                     elif event_type in _WORK_STATUS_EVENT_TYPES:
+                        self._active_turn_has_tools = True
+                        if not tool_activity_seen:
+                            tool_activity_seen = True
+                            filler_clock_start = time.monotonic()
+                        if not received_speak_chunks and delta_fed_any:
+                            # Plain preamble text before a tool call ("vou abrir a sessão"): say it now,
+                            # not after the tool finishes.
+                            res_pre = delta_parser.finish(live_voice_enabled=True)
+                            delta_parser = SpeakStreamParser(
+                                live_voice_enabled=True,
+                                preserve_libra_tags=preserve_tags,
+                                fast_first_chunk=True,
+                            )
+                            delta_fed_any = False
+                            for ch in res_pre.chunks:
+                                clause = ch.tts_text if preserve_tags else ch.clean_text
+                                if clause.strip() and await self._dispatch_spoken_clause(
+                                    clause,
+                                    target_epoch=target_epoch,
+                                    turn_id=turn_id,
+                                ):
+                                    dispatched_any = True
                         label = str(
                             payload_map.get("label")
                             or payload_map.get("tool_name")
@@ -1771,7 +2525,14 @@ class LiveSessionOrchestrator:
                     elif event_type in _TERMINAL_TURN_EVENT_TYPES:
                         terminal_event_type = event_type
                         terminal_payload = payload_map
+                        self._terminal_seen_turns.add(str(turn_id))
+                        leftover_items = list(batch_items[item_index + 1 :])
                         break
+
+                # Only now is the batch fully handled: a cut mid-batch resumes from the previous cursor
+                # and the shared seen-keys keep anything already spoken from being spoken twice.
+                self._last_cursor = cursor
+                self._has_cursor = True
 
                 if terminal_event_type is not None:
                     # Flush any remaining buffered tail from delta_parser when no speak.* events arrived.
@@ -1797,6 +2558,49 @@ class LiveSessionOrchestrator:
 
                     if self._closed or self.session.audio_epoch != target_epoch:
                         return
+
+                    if self._turn_inputs_enqueued > 0:
+                        # The user spoke while the agent worked and it was queued; if the turn ended
+                        # before reading it, it became the next turn: keep the call on that turn.
+                        self._turn_inputs_enqueued = 0
+                        found = await self._find_follow_up_turn(
+                            events_fn, cursor, previous_turn_id=turn_id, already_fetched=leftover_items
+                        )
+                        if self._closed or self.session.audio_epoch != target_epoch:
+                            return
+                        if found is not None:
+                            turn_id, cursor = found
+                            replay_items = leftover_items
+                            seen_event_keys = self._seen_keys_for(turn_id)
+                            self.active_turn_id = turn_id
+                            self._last_cursor = cursor
+                            await self._send_json(
+                                {
+                                    "type": "turn.started",
+                                    "turn_id": turn_id,
+                                    "epoch": target_epoch,
+                                    "path": "follow_up",
+                                }
+                            )
+                            received_speak_chunks = False
+                            delta_parser = SpeakStreamParser(
+                                live_voice_enabled=True,
+                                preserve_libra_tags=preserve_tags,
+                                fast_first_chunk=True,
+                            )
+                            delta_fed_any = False
+                            terminal_event_type = None
+                            terminal_payload = {}
+                            t0 = time.monotonic()
+                            t_llm_first_clause_ms = None
+                            deadline = time.monotonic() + self.observe_timeout_s
+                            fillers_spoken = 0
+                            tool_activity_seen = False
+                            self._active_turn_has_tools = False
+                            filler_clock_start = t0
+                            if self.state != LiveState.SPEAKING:
+                                await self.set_state(LiveState.THINKING)
+                            continue
 
                     self.active_turn_id = None
                     if terminal_event_type == "turn.failed":
@@ -1904,6 +2708,110 @@ class LiveSessionOrchestrator:
                 except Exception:  # noqa: BLE001
                     pass
 
+    async def _find_follow_up_turn(
+        self,
+        events_fn: Callable[..., Any],
+        cursor: int | str,
+        *,
+        previous_turn_id: str,
+        already_fetched: list[Any] | None = None,
+        settle_s: float = 0.8,
+        timeout_s: float = 6.0,
+    ) -> tuple[str, int | str] | None:
+        """Return ``(turn_id, cursor)`` of the conversation's next turn when queued input was promoted.
+
+        Waits only while the conversation still has a live turn, so the common case (the running turn
+        read the queued input itself) costs at most ``settle_s``.
+        """
+        for raw_ev in list(already_fetched or ()):
+            if not isinstance(raw_ev, Mapping):
+                continue
+            ev_type = str(raw_ev.get("event_type") or "").strip().lower()
+            ev_tid = str(raw_ev.get("turn_id") or "").strip()
+            if (
+                ev_type in _TURN_START_EVENT_TYPES
+                and ev_tid
+                and ev_tid != str(previous_turn_id)
+                and await self._is_call_follow_up_turn(ev_tid)
+            ):
+                return ev_tid, cursor
+        has_live_fn = getattr(self.app_service, "_has_live_turn", None)
+        started = time.monotonic()
+        live_seen = False
+        while not self._closed and time.monotonic() - started < timeout_s:
+            before_cursor = cursor
+            batch, next_cursor = await run_in_threadpool(
+                events_fn,
+                self.conversation_id,
+                self.effective_user_id,
+                cursor,
+            )
+            if next_cursor is not None:
+                cursor = next_cursor
+            for raw_ev in list(batch or ()):
+                if not isinstance(raw_ev, Mapping):
+                    continue
+                ev_type = str(raw_ev.get("event_type") or "").strip().lower()
+                ev_tid = str(raw_ev.get("turn_id") or "").strip()
+                if (
+                    ev_type in _TURN_START_EVENT_TYPES
+                    and ev_tid
+                    and ev_tid != str(previous_turn_id)
+                    and await self._is_call_follow_up_turn(ev_tid)
+                ):
+                    # Re-read that batch from the new turn's observer (seen keys dedupe), so its first
+                    # speech in the same batch as the start event is not skipped.
+                    return ev_tid, before_cursor
+            if not live_seen:
+                if callable(has_live_fn):
+                    try:
+                        live_seen = bool(
+                            await run_in_threadpool(has_live_fn, self.conversation_id, self.effective_user_id)
+                        )
+                    except Exception:  # noqa: BLE001
+                        live_seen = False
+                if not live_seen and time.monotonic() - started >= settle_s:
+                    return None
+            await asyncio.sleep(max(self.poll_interval_s, 0.05))
+        return None
+
+    def _seen_keys_for(self, turn_id: str) -> set[str]:
+        """Event keys already handled for ``turn_id``, shared by every observer of that turn."""
+        key = str(turn_id)
+        seen = self._seen_event_keys_by_turn.get(key)
+        if seen is None:
+            while len(self._seen_event_keys_by_turn) >= 8:
+                self._seen_event_keys_by_turn.pop(next(iter(self._seen_event_keys_by_turn)))
+            seen = self._seen_event_keys_by_turn[key] = set()
+        return seen
+
+    async def _is_call_follow_up_turn(self, turn_id: str) -> bool:
+        """Only a turn made from this call's queued speech (``live-q-`` key) is adopted and spoken.
+
+        A Pulse proactive turn, a Friend delivery or a turn typed meanwhile is never taken over.
+        Without a database handle (tests, legacy wiring) the start event is trusted.
+        """
+        engine = self._engine
+        if engine is None:
+            return True
+
+        def _key() -> str | None:
+            from sqlalchemy import select
+
+            from agentos.persistence.postgres.schema import conversation_turns
+
+            with engine.connect() as conn:
+                return conn.execute(
+                    select(conversation_turns.c.idempotency_key).where(conversation_turns.c.turn_id == str(turn_id))
+                ).scalar_one_or_none()
+
+        try:
+            key = await run_in_threadpool(_key)
+        except Exception:  # noqa: BLE001
+            logger.debug("could not read the follow-up turn key", exc_info=True)
+            return False
+        return str(key or "").startswith(LIVE_QUEUED_INPUT_KEY_PREFIX)
+
     def _should_preserve_libra_tags(self) -> bool:
         return (
             self.session.voice_config.tts_provider == "libra_local"
@@ -1938,12 +2846,28 @@ class LiveSessionOrchestrator:
         *,
         target_epoch: int,
         turn_id: str,
+        is_filler: bool = False,
     ) -> bool:
         if self._closed or self.session.audio_epoch != target_epoch:
             return False
         cleaned = _SPEAK_TAG_RE.sub("", clause_text).strip()
         if not cleaned:
             return False
+        if not is_filler:
+            if self._spoken_chars_turn_id != turn_id:
+                self._spoken_chars_turn_id = turn_id
+                self._spoken_chars = 0
+                self._spoken_cap_hit = False
+            if self._spoken_cap_hit:
+                return False
+            if self._spoken_chars + len(cleaned) > SPOKEN_CHARS_CAP_PER_TURN and self._spoken_chars > 0:
+                # A long answer (lists, reports) stays readable on screen instead of a minute of audio.
+                self._spoken_cap_hit = True
+                cleaned = SPOKEN_CAP_NOTICE
+            self._spoken_chars += len(cleaned)
+            # Real content is now audible: a barge-in from here on interrupts it normally.
+            self._audible_filler_only = False
+        self._last_audible_dispatch_at = time.monotonic()
 
         # New audio dispatched in this epoch invalidates any prior playback_idle signal.
         if self._client_playback_idle_epoch == target_epoch:
@@ -2000,9 +2924,15 @@ class LiveSessionOrchestrator:
             return True
 
         task = await self._enqueue_speak_fn(cleaned, target_epoch, turn_id)
+        if is_filler:
+            self._filler_texts.append(cleaned)
+            del self._filler_texts[:-8]
         if task is not None:
             self._turn_tts_tasks.add(task)
             task.add_done_callback(self._turn_tts_tasks.discard)
+            if not is_filler:
+                self._tts_task_texts[task] = cleaned
+                task.add_done_callback(lambda t: self._tts_task_texts.pop(t, None))
         return True
 
     async def _await_turn_tts_tasks(self, target_epoch: int) -> None:
@@ -2046,6 +2976,12 @@ class LiveSessionOrchestrator:
             self._vad_eou_task.cancel()
         self._vad_eou_task = None
         self._cancel_speculative_stt()
+        self._cancel_kept_turn_resume_timer()
+        self._kept_turn_id = None
+        if self._side_route_task is not None and not self._side_route_task.done():
+            self._side_route_task.cancel()
+        self._side_route_task = None
+        self._reset_side_capture()
         self._cancel_turn_tts_tasks()
         self._cancel_tts_fn()
         if self.session.voice_config.tts_provider == "libra_local":

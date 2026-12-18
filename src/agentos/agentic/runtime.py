@@ -1359,7 +1359,7 @@ class AgenticTurnRuntime:
                 "messages": window, "tools": tool_schemas,
                 "max_output_tokens": min([value for value in (self._output_cap or self.limits.max_output_tokens, remaining_tokens) if value is not None], default=None),
             }
-            if self.effort and not bool(turn.get("live_mode")):
+            if self.effort:
                 request["effort"] = self.effort
                 request["on_effort_adjusted"] = lambda adj, mdl=None: self._emit_effort_adjusted(
                     turn,

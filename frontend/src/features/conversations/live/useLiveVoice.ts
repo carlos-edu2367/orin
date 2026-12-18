@@ -1014,6 +1014,9 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
 
     const vad = new EnergyVad({ sensitivity: prefs.sensitivity, endSilenceMs: prefs.endSilenceMs })
     vadRef.current = vad
+    // Browser-STT path: re-arm the VAD when Orin starts talking, so speech (or noise) that began
+    // before never hides the user's next speech_start (the barge-in trigger).
+    let browserAssistantWasActive = false
 
     void MicCapture.open({
       deviceId: prefs.micDeviceId,
@@ -1037,17 +1040,23 @@ export function useLiveVoice(options: UseLiveVoiceOptions): LiveVoiceController 
                 srvState === 'speaking' ||
                 srvState === 'thinking',
             )
-            if (assistantActive && latest.current.prefs.bargeIn) {
-              for (const vadEvent of vad.process(frame, rms)) {
-                if (vadEvent.type === 'speech_start') {
-                  vad.reset()
+            if (assistantActive && !browserAssistantWasActive && vad.speaking) {
+              vad.reset()
+              socketRef.current?.sendClientVad?.(false)
+            }
+            browserAssistantWasActive = assistantActive
+            // Always run the VAD here: the server needs speech start/end (client_vad) so it never
+            // resumes a cut answer while the person is still talking.
+            for (const vadEvent of vad.process(frame, rms)) {
+              if (vadEvent.type === 'speech_start') {
+                socketRef.current?.sendClientVad?.(true)
+                if (assistantActive && latest.current.prefs.bargeIn) {
                   stopSpeechPlayback(false)
                   maybeResumeRecognition()
-                  break
                 }
+              } else if (vadEvent.type === 'speech_end') {
+                socketRef.current?.sendClientVad?.(false)
               }
-            } else if (vad.speaking) {
-              vad.reset()
             }
           }
           return

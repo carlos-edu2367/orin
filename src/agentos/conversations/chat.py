@@ -94,6 +94,8 @@ COMMAND_STATUS = "context_command"
 # A message in one of these states is final: a late delta must not reopen it.
 _TERMINAL_MESSAGE_STATES = ("completed", "failed", "cancelled", "waiting_user")
 MAX_QUEUED_INPUTS = 20
+# Idempotency prefix of speech a live voice call queued into a running turn (live_voice/orchestrator.py).
+_LIVE_QUEUED_INPUT_KEY_PREFIX = "live-q-"
 # A queued instruction replays in later turns outside the rehydration budget, so it is bounded on its own.
 MAX_QUEUED_REPLAY_CHARS = 16_000
 MAX_QUEUED_REPLAY_PER_TURN = 20
@@ -1673,7 +1675,7 @@ class PostgresChatStore:
         # Stable across turns so the conversation-level graph keeps one root node.
         return f"agent:{turn['conversation_id']}:main"
 
-    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, initiator_kind: str | None = None, initial_turn_tainted: bool = False, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, orin_pc_linked: bool = False, orin_pc_context: str | None = None) -> ChatReceipt:
+    def create(self, *, user_id: str, message: str, provider: str, model_id: str, idempotency_key: str, conversation_id: str | None = None, project_id: str | None = None, workspace_id: str | None = None, attachments: Sequence[Mapping[str, object]] = (), new_conversation_id: str | None = None, scheduled_by_schedule_id: str | None = None, initiator_kind: str | None = None, initial_turn_tainted: bool = False, code_mode: str = "chat", permission_mode: str | None = None, turn_kind: str | None = None, cli_options: str | None = None, live_mode: bool = False, effort: str | None = None, boost: bool = False, orin_pc_linked: bool = False, orin_pc_context: str | None = None, voice_interrupt_note: str | None = None) -> ChatReceipt:
         message = message.strip()
         attachments = list(attachments)
         if turn_kind not in (None, "compact", "shell", "pipeline"):
@@ -1854,6 +1856,9 @@ class PostgresChatStore:
             queued_payload: dict[str, object] = {"state": "queued"}
             if effective_live_mode:
                 queued_payload["live_mode"] = True
+            if voice_interrupt_note and str(voice_interrupt_note).strip():
+                # Written with the queued event itself, so no worker can claim the turn without it.
+                queued_payload["voice_interrupt_note"] = str(voice_interrupt_note).strip()[:1500]
             if boost:
                 queued_payload["effort_boost"] = True
             c.execute(insert(conversation_dispatches).values(turn_id=turn_id, state="pending", attempts=0, queued_at=now, updated_at=now))
@@ -3338,7 +3343,7 @@ class PostgresChatStore:
                 c.execute(update(conversation_messages).where(conversation_messages.c.message_id == turn["assistant_message_id"]).values(status="streaming", updated_at=now))
                 c.execute(update(conversations).where(conversations.c.conversation_id == turn["conversation_id"]).values(state="running", updated_at=now))
                 c.execute(insert(conversation_events).values(conversation_id=turn["conversation_id"], user_id=turn["user_id"], event_type="turn.running", message_id=turn["assistant_message_id"], payload={"state": "running", "permission_mode": str(turn.get("permission_mode") or "")}, created_at=now))
-        claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost}
+        claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost, "voice_interrupt_note": _voice_interrupt_note_of(queued_evt_payload)}
         self._activity(claimed, AgentActivityEventType.TURN_STARTED, "Turn started")
         return claimed
 
@@ -3859,6 +3864,7 @@ class PostgresChatStore:
                 conversation_input_queue.c.origin_conversation_id,
                 conversation_input_queue.c.attachments_json,
                 conversation_input_queue.c.person_authority,
+                conversation_input_queue.c.idempotency_key,
             ).where(*conditions).order_by(conversation_input_queue.c.id).limit(max(1, int(limit)))).mappings().all()
             for row in rows:
                 result = c.execute(update(conversation_input_queue).where(
@@ -3872,6 +3878,7 @@ class PostgresChatStore:
                         "origin_conversation_id": row.get("origin_conversation_id") or None,
                         "attachments": _parse_queue_attachments(row.get("attachments_json")),
                         "person_authority": row.get("person_authority") is True,
+                        "idempotency_key": row.get("idempotency_key") or None,
                     })
         if state == "injected" and notify_friend:
             for item in claimed:
@@ -5732,6 +5739,12 @@ class ChatApplication:
             if earlier is not None:
                 return {"queued": True, **_same_queued_text(earlier, text)}
         if not self._has_live_turn(conversation_id, user_id):
+            voice_kwargs: dict[str, object] = {}
+            if str(idempotency_key or "").startswith(_LIVE_QUEUED_INPUT_KEY_PREFIX):
+                # Speech from a voice call whose turn just ended: it is a voice turn (spoken, low effort).
+                from agentos.agentic.effort import LIVE_MODE_EFFORT
+
+                voice_kwargs = {"live_mode": True, "effort": LIVE_MODE_EFFORT}
             receipt = self.send(
                 user_id,
                 conversation_id,
@@ -5739,6 +5752,7 @@ class ChatApplication:
                 idempotency_key,
                 attachments=norm_attachments,
                 orin_pc_context=orin_pc_context,
+                **voice_kwargs,
             )
             return {"queued": False, "turn_id": receipt.turn_id, "message_id": receipt.message_id, "state": receipt.state}
         item = self.store.enqueue_input(
@@ -5801,12 +5815,24 @@ class ChatApplication:
             combined_attachments: list[dict[str, object]] = []
             for item in group:
                 combined_attachments.extend(_normalize_queue_attachments(item.get("attachments")))
+            voice_kwargs: dict[str, object] = {}
+            if initiator is None and all(
+                str(item.get("idempotency_key") or "").startswith(_LIVE_QUEUED_INPUT_KEY_PREFIX) for item in group
+            ):
+                # Speech the person said during a voice call that the turn ended before reading:
+                # the follow-up is a voice turn too (spoken reply, low effort).
+                from agentos.agentic.effort import LIVE_MODE_EFFORT
+
+                voice_kwargs = {"live_mode": True, "effort": LIVE_MODE_EFFORT}
+            # A voice follow-up keeps the voice-call key prefix, so the agent treats it as part of the call.
+            promote_key = f"{_LIVE_QUEUED_INPUT_KEY_PREFIX}queue:{ids[0]}" if voice_kwargs else f"queue:{ids[0]}"
             try:
                 receipt = self.send(
-                    user_id, conversation_id, message, f"queue:{ids[0]}",
+                    user_id, conversation_id, message, promote_key,
                     attachments=combined_attachments,
                     initiator_kind=initiator,
                     initial_turn_tainted=initiator is not None,
+                    **voice_kwargs,
                 )
             except Exception:
                 self.store.restore_queued_inputs(unsent)
@@ -6153,7 +6179,7 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
                     created_at=now,
                 )
             )
-    claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost}
+    claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost, "voice_interrupt_note": _voice_interrupt_note_of(queued_evt_payload)}
     self._activity(claimed, AgentActivityEventType.TURN_STARTED, "Turn started")
     return claimed
 
@@ -6189,6 +6215,7 @@ def _store_create_with_optional_live_mode(
     boost: bool = False,
     orin_pc_linked: bool = False,
     orin_pc_context: str | None = None,
+    voice_interrupt_note: str | None = None,
 ) -> ChatReceipt:
     receipt = _orig_store_create(
         self,
@@ -6214,12 +6241,15 @@ def _store_create_with_optional_live_mode(
         boost=boost,
         orin_pc_linked=orin_pc_linked,
         orin_pc_context=orin_pc_context,
+        voice_interrupt_note=voice_interrupt_note,
     )
     if live_mode is False:
         self._live_mode_turns[receipt.turn_id] = False
         updated_payload: dict[str, object] = {"state": "queued", "live_mode": False}
         if boost:
             updated_payload["effort_boost"] = True
+        if voice_interrupt_note and str(voice_interrupt_note).strip():
+            updated_payload["voice_interrupt_note"] = str(voice_interrupt_note).strip()[:VOICE_INTERRUPT_NOTE_MAX_CHARS]
         with self._engine.begin() as c:
             c.execute(
                 update(conversation_events)
@@ -6284,6 +6314,16 @@ def _app_create_with_optional_live_mode(
     )
 
 
+VOICE_INTERRUPT_NOTE_MAX_CHARS = 1500
+
+
+def _voice_interrupt_note_of(queued_payload: object) -> str | None:
+    if not isinstance(queued_payload, Mapping):
+        return None
+    note = str(queued_payload.get("voice_interrupt_note") or "").strip()
+    return note[:VOICE_INTERRUPT_NOTE_MAX_CHARS] or None
+
+
 def _app_send_with_optional_live_mode(
     self: ChatApplication,
     user_id: str,
@@ -6303,6 +6343,7 @@ def _app_send_with_optional_live_mode(
     initiator_kind: str | None = None,
     initial_turn_tainted: bool = False,
     orin_pc_context: str | None = None,
+    voice_interrupt_note: str | None = None,
 ):
     waiting = self.store.waiting_execution_ids(conversation_id, user_id)
     store_kwargs: dict[str, object] = {}
@@ -6318,6 +6359,9 @@ def _app_send_with_optional_live_mode(
         store_kwargs["initial_turn_tainted"] = True
     if orin_pc_context is not None:
         store_kwargs["orin_pc_context"] = orin_pc_context
+    note = str(voice_interrupt_note or "").strip()
+    if note:
+        store_kwargs["voice_interrupt_note"] = note[:VOICE_INTERRUPT_NOTE_MAX_CHARS]
     receipt = self.store.create(
         user_id=user_id,
         message=message,
@@ -6387,6 +6431,7 @@ def _store_create_with_optional_live_mode_v2(
     boost: bool = False,
     orin_pc_linked: bool = False,
     orin_pc_context: str | None = None,
+    voice_interrupt_note: str | None = None,
 ) -> ChatReceipt:
     receipt = _orig_store_create(
         self,
@@ -6412,12 +6457,15 @@ def _store_create_with_optional_live_mode_v2(
         boost=boost,
         orin_pc_linked=orin_pc_linked,
         orin_pc_context=orin_pc_context,
+        voice_interrupt_note=voice_interrupt_note,
     )
     if live_mode is False:
         self._live_mode_turns[receipt.turn_id] = False
         updated_payload: dict[str, object] = {"state": "queued", "live_mode": False}
         if boost:
             updated_payload["effort_boost"] = True
+        if voice_interrupt_note and str(voice_interrupt_note).strip():
+            updated_payload["voice_interrupt_note"] = str(voice_interrupt_note).strip()[:VOICE_INTERRUPT_NOTE_MAX_CHARS]
         with self._engine.begin() as c:
             c.execute(
                 update(conversation_events)

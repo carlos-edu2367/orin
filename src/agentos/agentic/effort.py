@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any
 
 from .effort_levels import EffortAdjustment, ModelEffortInfo, clamp, levels_for
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max", "ultra")
+# Live voice calls run the same agent as a normal turn, sent with this explicit turn effort so
+# the resolver applies it (clamped to the model) and the spoken reply starts fast.
+LIVE_MODE_EFFORT = "low"
+# Idempotency prefix of every turn a live voice call creates (live_voice/orchestrator.py), including speech
+# it queued that later became a turn of its own. Typed Pulse/friend turns are live_mode too, but never use it.
+VOICE_CALL_IDEMPOTENCY_PREFIX = "live-"
+
+
+def is_voice_call_turn(turn: Mapping[str, Any]) -> bool:
+    """Whether ``turn`` came from a live voice call (not a typed Pulse/friend turn)."""
+    return bool(turn.get("live_mode")) and str(turn.get("idempotency_key") or "").startswith(
+        VOICE_CALL_IDEMPOTENCY_PREFIX
+    )
 THINKING_BUDGET = {
     "low": 2_048,
     "medium": 6_000,
