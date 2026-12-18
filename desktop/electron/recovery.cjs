@@ -86,6 +86,13 @@ function isIgnorableLoadError(errorCode, validatedURL, appUrl) {
   return false
 }
 
+function shouldRecoverChildProcessGone(details) {
+  if (!details || typeof details !== 'object') return false
+  if (details.type !== 'GPU') return false
+  const reason = typeof details.reason === 'string' ? details.reason.trim() : ''
+  return reason !== '' && reason !== 'clean-exit'
+}
+
 module.exports = {
   SAFE_ID_PATTERN,
   createRecoveryTracker,
@@ -93,4 +100,5 @@ module.exports = {
   isIgnorableLoadError,
   isValidNotificationTag,
   sanitizeDeepLinkTarget,
+  shouldRecoverChildProcessGone,
 }

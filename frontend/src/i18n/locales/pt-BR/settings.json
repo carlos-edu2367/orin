@@ -83,6 +83,40 @@
     },
     "ambientLabel": "Brilho ambiente",
     "ambientDescription": "Halo atmosférico suave atrás do espaço de trabalho inspirado no tema ativo.",
+    "chatWidthLabel": "Largura da conversa",
+    "chatWidthDescription": "Escolha quanto da tela o histórico do chat e a caixa de mensagem ocupam (atalho Alt+Shift+W).",
+    "chatWidths": {
+      "compact": "Compacta (760px)",
+      "wide": "Larga (1060px)",
+      "full": "Tela cheia"
+    },
+    "chatFontLabel": "Tamanho da leitura no chat",
+    "chatFontDescription": "Ajuste a tipografia e o espaçamento entre parágrafos e blocos para leitura prolongada.",
+    "chatFonts": {
+      "default": "Padrão (15px)",
+      "comfort": "Conforto (16.5px)",
+      "large": "Grande (18px)"
+    },
+    "chatContrastLabel": "Destaque de comandos e execução",
+    "chatContrastDescription": "Separa visualmente comandos/ferramentas em cards de terminal do texto intermediário e da resposta final.",
+    "chatContrasts": {
+      "standard": "Padrão",
+      "enhanced": "Alto contraste"
+    },
+    "userMessageStyleLabel": "Estilo das suas mensagens",
+    "userMessageStyleDescription": "Exibe seus pedidos em bolha compacta à direita ou em faixa larga de ponta a ponta.",
+    "userMessageStyles": {
+      "bubble": "Bolha",
+      "bar": "Faixa larga"
+    },
+    "todoBarPlacementLabel": "Onde exibir a lista de tarefas",
+    "todoBarPlacementDescription": "Evita que a barra de tarefas reabra por cima do chat ao trocar de aba, mantendo tudo na aba Tarefas do Mapa de Agentes.",
+    "todoBarPlacements": {
+      "agentMap": "No Mapa de Agentes",
+      "composer": "Acima do chat"
+    },
+    "showEffortBoostLabel": "Exibir botão \"Pensar mais\"",
+    "showEffortBoostDescription": "Mostra o atalho de +1 nível de esforço ao lado do seletor principal no composer.",
     "languageTitle": "Idiomas",
     "languageDescription": "O idioma da interface e o idioma das respostas da IA funcionam de forma independente.",
     "experienceTitle": "Complexidade do workspace",

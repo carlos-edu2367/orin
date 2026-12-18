@@ -776,7 +776,9 @@ describe('ChatPage', () => {
       expect(screen.queryByText('README.md')).not.toBeInTheDocument()
     })
 
-    expect(screen.getByTestId('todo-bar')).toBeInTheDocument()
+    // Tasks stay out of the floating chat bar by default and live inside the Agent Map button/popover
+    expect(screen.queryByTestId('todo-bar')).not.toBeInTheDocument()
+    expect(screen.getByTestId('agent-map-trigger')).toBeInTheDocument()
 
     const pill = screen.getByTestId('code-permission-mode-pill')
     expect(pill).toHaveTextContent('Aceitar edições')

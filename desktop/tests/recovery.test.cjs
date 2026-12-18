@@ -8,6 +8,7 @@ const {
   isIgnorableLoadError,
   isValidNotificationTag,
   sanitizeDeepLinkTarget,
+  shouldRecoverChildProcessGone,
 } = require('../electron/recovery.cjs')
 
 test('createRecoveryTracker: 1a falha faz reload, 2a na janela abre dialog, apos janela volta a reload', () => {
@@ -85,4 +86,14 @@ test('isValidNotificationTag aceita tags de conversa e rejeita controle/vazio/mu
   assert.equal(isValidNotificationTag('a'.repeat(129)), false)
   assert.equal(isValidNotificationTag('orin:conv:abc\ndef'), false)
   assert.equal(isValidNotificationTag('orin\x00tag'), false)
+})
+
+test('shouldRecoverChildProcessGone recupera apenas quedas anormais do processo GPU', () => {
+  assert.equal(shouldRecoverChildProcessGone({ type: 'GPU', reason: 'crashed' }), true)
+  assert.equal(shouldRecoverChildProcessGone({ type: 'GPU', reason: 'oom' }), true)
+  assert.equal(shouldRecoverChildProcessGone({ type: 'GPU', reason: 'killed' }), true)
+  assert.equal(shouldRecoverChildProcessGone({ type: 'GPU', reason: 'clean-exit' }), false)
+  assert.equal(shouldRecoverChildProcessGone({ type: 'GPU', reason: '' }), false)
+  assert.equal(shouldRecoverChildProcessGone({ type: 'Utility', reason: 'crashed' }), false)
+  assert.equal(shouldRecoverChildProcessGone(null), false)
 })

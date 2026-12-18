@@ -281,9 +281,10 @@ describe('Phase 5 Task 4: routes (/projects) and ChatPage Orin Code Split Workbe
     expect(mainEl).not.toHaveClass('chat--code-split')
     expect(workbenchToggleBtn).toHaveAttribute('aria-pressed', 'false')
 
-    // 6. Tasks are not duplicated in the middle of the message stream; they stay in TodoBar near the input
+    // 6. Tasks are not duplicated in the middle of the message stream; they stay inside the Agent Map Tasks tab by default
     expect(screen.queryByTestId('code-steps-checklist-card')).toBeNull()
-    expect(screen.getByTestId('todo-bar')).toBeInTheDocument()
+    expect(screen.queryByTestId('todo-bar')).toBeNull()
+    expect(screen.getByTestId('agent-map-trigger')).toBeInTheDocument()
 
     // 7. Clicking "Ver alterações" expands the card AND opens CodeWorkbenchPanel on the "Arquivos" tab
     const viewChangesBtn = screen.getByTestId('code-view-changes-button')

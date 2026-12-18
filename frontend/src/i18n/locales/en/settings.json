@@ -83,6 +83,40 @@
     },
     "ambientLabel": "Ambient glow",
     "ambientDescription": "Soft atmospheric halo behind the workspace inspired by your active theme.",
+    "chatWidthLabel": "Conversation width",
+    "chatWidthDescription": "Control how much horizontal space the thread and composer occupy (shortcut Alt+Shift+W).",
+    "chatWidths": {
+      "compact": "Compact (760px)",
+      "wide": "Wide (1060px)",
+      "full": "Full width"
+    },
+    "chatFontLabel": "Chat reading size",
+    "chatFontDescription": "Adjust font size and vertical breathing room across paragraphs, lists, and tool outputs.",
+    "chatFonts": {
+      "default": "Default (15px)",
+      "comfort": "Comfort (16.5px)",
+      "large": "Large (18px)"
+    },
+    "chatContrastLabel": "Command & timeline separation",
+    "chatContrastDescription": "Render tool/command blocks as distinct terminal cards separated from working text and final replies.",
+    "chatContrasts": {
+      "standard": "Standard",
+      "enhanced": "High contrast"
+    },
+    "userMessageStyleLabel": "Your message style",
+    "userMessageStyleDescription": "Show your prompts as a compact right-aligned bubble or a full-width strip.",
+    "userMessageStyles": {
+      "bubble": "Bubble",
+      "bar": "Full strip"
+    },
+    "todoBarPlacementLabel": "Session task list location",
+    "todoBarPlacementDescription": "Prevent the floating task bar from popping over the chat when switching tabs by keeping tasks inside the Agent Map.",
+    "todoBarPlacements": {
+      "agentMap": "In Agent Map",
+      "composer": "Above composer"
+    },
+    "showEffortBoostLabel": "Show \"Think more\" button",
+    "showEffortBoostDescription": "Display the single-turn +1 effort boost chip next to the effort picker in the composer.",
     "languageTitle": "Languages",
     "languageDescription": "Interface language and AI reply language work independently.",
     "experienceTitle": "Workspace complexity",

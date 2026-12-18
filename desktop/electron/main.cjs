@@ -9,6 +9,7 @@ const {
   isIgnorableLoadError,
   isValidNotificationTag,
   sanitizeDeepLinkTarget,
+  shouldRecoverChildProcessGone,
 } = require('./recovery.cjs')
 const {
   UPDATE_CHECK_INTERVAL_MS,
@@ -114,6 +115,7 @@ let asking = false
 let announcedBackground = false
 const activeNotificationsByTag = new Map()
 const recovery = createRecoveryTracker({ maxAutoReloads: 1, windowMs: 60_000 })
+const gpuRecovery = createRecoveryTracker({ maxAutoReloads: 2, windowMs: 60_000 })
 let unresponsiveTimer = null
 let reloadTimer = null
 let recoveryDialogOpen = false
@@ -142,6 +144,27 @@ app.on('second-instance', (_event, commandLine) => {
   void recoverFromSplashOnWake(commandLine).catch((err) => {
     console.error('[orin-desktop] second-instance recovery failed:', err)
   })
+})
+
+app.on('child-process-gone', (_event, details) => {
+  if (closing || !shouldRecoverChildProcessGone(details)) return
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const reason = (details && details.reason) || 'gpu-process-gone'
+  console.warn('[orin-desktop] GPU process gone:', reason, details && details.exitCode)
+  const outcome = gpuRecovery.recordFailure(`gpu:${reason}`)
+  if (outcome.action === 'reload') {
+    clearReloadTimer()
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null
+      reloadAppView()
+    }, 400)
+    return
+  }
+  clearReloadTimer()
+  void showRecoveryDialog(
+    'O processo gráfico do Orin foi interrompido repetidamente',
+    `Motivo: ${outcome.reason}. Você pode reiniciar a interface (suas conversas continuam ativas) ou abrir os logs para diagnóstico.`,
+  )
 })
 
 app.whenReady().then(async () => {
@@ -490,6 +513,7 @@ async function showRecoveryDialog(title, detail) {
       })
       if (response === 0) {
         recovery.reset()
+        gpuRecovery.reset()
         reloadAppView()
         break
       }
@@ -573,6 +597,7 @@ function attachRecoveryHandlers(window) {
           if (response === 1) {
             clearReloadTimer()
             recovery.reset()
+            gpuRecovery.reset()
             reloadAppView()
             break
           }

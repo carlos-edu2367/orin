@@ -196,4 +196,45 @@ describe('UpdateBanner', () => {
     act(() => listener?.({ currentVersion: '0.12.1', latestVersion: '0.12.1' }))
     expect(container).toBeEmptyDOMElement()
   })
+
+  it('allows dismissing an available update via the × button, persists across reloads, and reappears for a newer version', async () => {
+    const first = render(
+      <I18nProvider initialLocale="pt-BR">
+        <UpdateBanner />
+      </I18nProvider>,
+    )
+    act(() => listener?.({ currentVersion: '1.4.2', latestVersion: '1.4.3' }))
+    expect(await screen.findByText('Orin 1.4.3 está disponível.')).toBeInTheDocument()
+
+    const closeBtn = screen.getByTestId('update-banner-close')
+    fireEvent.click(closeBtn)
+    expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument()
+    expect(window.localStorage.getItem('orin.update.dismissed-release')).toBe('1.4.3')
+
+    // Remounting with the same version stays dismissed
+    first.unmount()
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <UpdateBanner />
+      </I18nProvider>,
+    )
+    act(() => listener?.({ currentVersion: '1.4.2', latestVersion: '1.4.3' }))
+    expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument()
+
+    // A newer release appears again
+    act(() => listener?.({ currentVersion: '1.4.2', latestVersion: '1.4.4' }))
+    expect(await screen.findByText('Orin 1.4.4 está disponível.')).toBeInTheDocument()
+  })
+
+  it('allows dismissing a ready-to-install or failed update banner with ×', async () => {
+    jobState = { state: 'ready', current_version: '1.4.2', version: '1.4.3', notes: 'Correções' }
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <UpdateBanner />
+      </I18nProvider>,
+    )
+    expect(await screen.findByText('Orin 1.4.3 está pronto para instalar.')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('update-banner-close'))
+    expect(screen.queryByTestId('update-banner')).not.toBeInTheDocument()
+  })
 })

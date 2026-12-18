@@ -10,7 +10,9 @@ import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { SkillSummary } from '../../api/skills'
 import type { CodeModeChoice, ConversationMode } from '../../api/conversations'
 import type { TodoItem } from './activityTypes'
+import { useTheme } from '../../app/ThemeContext'
 import { EffortPicker, type EffortPickerProps } from '../../components/EffortPicker'
+import { AgentMapPopover, type AgentMapControlProps } from './AgentMapPopover'
 import { AttachmentChips, type ComposerAttachment } from './AttachmentChips'
 import { CommandPicker, slashItems } from './CommandPicker'
 import { DictationQuickPopover } from './DictationQuickPopover'
@@ -108,6 +110,8 @@ export type ComposerProps = {
   worktreeBranch?: string | null
   /** 0.13 WS-E4: Effort selector and single-turn "Pensar mais" boost button. */
   effortControl?: EffortPickerProps
+  /** Tree-style Agent Map + Session Tasks popover placed next to effort controls. */
+  agentMapControl?: AgentMapControlProps
   /** 0.13 WS-E6: Subscription quota ring and popover next to the model/effort controls. */
   quotaControl?: QuotaPopoverProps
   /** `/btw`: true while the ephemeral card is open above the composer (first Escape closes it without stopping the turn). */
@@ -232,6 +236,7 @@ export function Composer({
   workspaceFiles = [], onSearchWorkspaceFiles, mentionAgents = [],
   worktreeIsolated, onWorktreeIsolatedChange, worktreeBranch = null,
   effortControl,
+  agentMapControl,
   quotaControl,
   btwOpen = false,
   onDismissBtw,
@@ -272,6 +277,10 @@ export function Composer({
   const activePermissionMode = sessionContext?.permissionMode ?? codePermissionMode ?? internalPermissionMode
   const activeWorktreeIsolated = sessionContext?.worktreeIsolated ?? worktreeIsolated ?? internalWorktreeIsolated
   const reduced = useReducedMotion()
+  const { todoBarPlacement } = useTheme()
+  const showFloatingTodoBar = Boolean(
+    todos && todos.length > 0 && (!agentMapControl || todoBarPlacement === 'composer'),
+  )
 
   const valueRef = useRef(value)
   const canSendRef = useRef(canSend)
@@ -774,7 +783,7 @@ export function Composer({
 
   return (
     <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}${pulseFriendly ? ' composer--pulse-friendly' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
-      {todos && todos.length > 0 && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
+      {showFloatingTodoBar && todos && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
       <div className="composer__surface orin-glass-composer">
         <label className="visually-hidden" htmlFor="composer-message">Mensagem</label>
         <AttachmentChips items={attachments} onRemove={onRemoveAttachment} />
@@ -1118,6 +1127,7 @@ export function Composer({
                 disabled={disabled || effortControl.disabled}
               />
             )}
+            {agentMapControl && <AgentMapPopover {...agentMapControl} />}
             {quotaControl && (
               <QuotaPopover
                 {...quotaControl}

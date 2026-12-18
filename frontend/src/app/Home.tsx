@@ -105,7 +105,7 @@ export function Home({ client, bootstrap }: HomeProps) {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
   const osReduced = useReducedMotion()
-  const { ambient, reduceMotion } = useTheme()
+  const { ambient, reduceMotion, showEffortBoost } = useTheme()
   const reduced = Boolean(osReduced || reduceMotion)
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const session = bootstrap ?? (typeof document === 'undefined' ? { status: 'missing_csrf' as const } : readBrowserSessionBootstrap(document))
@@ -127,7 +127,10 @@ export function Home({ client, bootstrap }: HomeProps) {
   const [codeNotifyPermissions, setCodeNotifyPermissions] = useState(true)
   const [codeNotifyCompletion, setCodeNotifyCompletion] = useState(true)
   const [codeNotificationSound, setCodeNotificationSound] = useState(true)
-  const { attachments, onAttach, onRemoveAttachment, canSend: attachmentsReady, readyUploadIds, reset: resetAttachments } = useComposerAttachments(apiClient)
+  const { attachments, onAttach, onRemoveAttachment, canSend: attachmentsReady, readyUploadIds, reset: resetAttachments } = useComposerAttachments(
+    apiClient,
+    newSessionDraftKey(projectId),
+  )
   const [provider, setProvider] = useState<SelectionProvider>(() => readStored(PROVIDER_STORAGE_KEY, 'openrouter') as SelectionProvider)
   const [models, setModels] = useState<ProviderModel[]>([])
   const [modelId, setModelId] = useState(() => (readStored(PROVIDER_STORAGE_KEY, '') === AUTO_PROVIDER ? AUTO_MODEL_ID : ''))
@@ -630,7 +633,7 @@ export function Home({ client, bootstrap }: HomeProps) {
               value: effortSelection.selectedEffort,
               onChange: (next) => { void effortSelection.selectEffort(next) },
               boost: effortSelection.boostNextTurn,
-              onToggleBoost: effortSelection.toggleBoost,
+              onToggleBoost: showEffortBoost ? effortSelection.toggleBoost : undefined,
               disabled: submitting,
             }}
             quotaControl={{
