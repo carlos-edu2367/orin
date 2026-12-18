@@ -748,18 +748,27 @@ class ChatWorker:
 
     def _refresh_heartbeat_if_due(self) -> None:
         now_mono = time.monotonic()
+        previous_mono: float | None = None
         with self._state_lock:
             due = (
                 self._last_heartbeat_mono is None
                 or now_mono - self._last_heartbeat_mono >= HEARTBEAT_REFRESH_SECONDS
             )
             if due:
+                previous_mono = self._last_heartbeat_mono
                 self._last_heartbeat_mono = now_mono
         if due:
             try:
                 self.store.heartbeat("chat-worker")
             except Exception:
-                pass
+                _LOGGER.warning("chat-worker heartbeat write failed; will retry on next check", exc_info=True)
+                with self._state_lock:
+                    if self._last_heartbeat_mono == now_mono:
+                        self._last_heartbeat_mono = previous_mono
+            else:
+                with self._state_lock:
+                    if self._last_heartbeat_mono == now_mono:
+                        self._last_heartbeat_mono = time.monotonic()
 
     def _is_turn_cancelled(self, current: Mapping[str, object]) -> bool:
         self._refresh_heartbeat_if_due()

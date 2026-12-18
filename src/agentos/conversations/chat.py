@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -24,7 +25,9 @@ from agentos.api.contracts import ApplicationConflictError, ApplicationNotFoundE
 from agentos.conversations.agent_controls import AgentControlStore
 from agentos.conversations.sequence import (
     allocate_conversation_sequences,
+    is_sqlite_lock_error,
     run_serialized_conversation_write,
+    sqlite_immediate_begin,
 )
 from agentos.api.events import CursorError
 from agentos.agentic.events import AgentActivityEvent, AgentActivityEventType
@@ -5343,23 +5346,32 @@ class PostgresChatStore:
         return _resume_paused_turn(self, conversation_id, turn_id, user_id, reason=reason)
 
     def heartbeat(self, component: str) -> None:
-        now = datetime.now(UTC)
-        with self._engine.begin() as c:
-            updated = c.execute(
-                update(runtime_heartbeats)
-                .where(runtime_heartbeats.c.component == component)
-                .values(updated_at=now)
-            )
-            if not updated.rowcount:
-                try:
-                    with c.begin_nested():
-                        c.execute(insert(runtime_heartbeats).values(component=component, updated_at=now))
-                except IntegrityError:
-                    c.execute(
+        max_attempts = 3 if self._engine.dialect.name == "sqlite" else 1
+        for attempt in range(max_attempts):
+            now = datetime.now(UTC)
+            try:
+                with sqlite_immediate_begin(self._engine) as c:
+                    updated = c.execute(
                         update(runtime_heartbeats)
                         .where(runtime_heartbeats.c.component == component)
                         .values(updated_at=now)
                     )
+                    if not updated.rowcount:
+                        try:
+                            with c.begin_nested():
+                                c.execute(insert(runtime_heartbeats).values(component=component, updated_at=now))
+                        except IntegrityError:
+                            c.execute(
+                                update(runtime_heartbeats)
+                                .where(runtime_heartbeats.c.component == component)
+                                .values(updated_at=now)
+                            )
+                return
+            except Exception as exc:
+                if attempt + 1 < max_attempts and is_sqlite_lock_error(exc):
+                    time.sleep(0.1 * (attempt + 1))
+                    continue
+                raise
 
     @staticmethod
     def execution_id_for(turn_id: str) -> str:
@@ -6061,7 +6073,7 @@ __all__ = ["ChatApplication", "ChatReceipt", "ChatStore", "PostgresChatStore", "
 def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> dict[str, object] | None:
     now = datetime.now(UTC)
     with self._claim_lock:
-        with self._engine.begin() as c:
+        with sqlite_immediate_begin(self._engine) as c:
             target_conv_id = c.execute(
                 select(conversation_turns.c.conversation_id).where(
                     conversation_turns.c.turn_id == turn_id,
@@ -6098,13 +6110,14 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
                     state="active",
                     attempts=conversation_dispatches.c.attempts + 1,
                     acquired_at=now,
+                    lease_renewed_at=None,
                     updated_at=now,
                 )
             )
             if result.rowcount != 1:
                 return None
             effective_workspace_id = func.coalesce(projects.c.workspace_id, conversation_turns.c.conversation_id)
-            turn = (
+            turn = dict(
                 c.execute(
                     select(
                         conversation_turns,
@@ -6123,36 +6136,6 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
                 )
                 .mappings()
                 .one()
-            )
-            queued_evt_payload = (
-                c.execute(
-                    select(conversation_events.c.payload)
-                    .where(
-                        conversation_events.c.conversation_id == turn["conversation_id"],
-                        conversation_events.c.message_id == turn["assistant_message_id"],
-                        conversation_events.c.event_type == "turn.queued",
-                    )
-                    .order_by(conversation_events.c.id.desc())
-                )
-                .scalars()
-                .first()
-            )
-            if turn_id in self._live_mode_turns:
-                is_live_mode = bool(self._live_mode_turns[turn_id])
-            elif (
-                isinstance(queued_evt_payload, Mapping)
-                and "live_mode" in queued_evt_payload
-                and queued_evt_payload.get("live_mode") is not None
-            ):
-                is_live_mode = bool(queued_evt_payload.get("live_mode"))
-            else:
-                is_live_mode = (
-                    str(turn.get("conversation_mode") or "").strip().lower() in {"friend", "pulse"}
-                    and str(turn.get("initiator_kind") or "person").strip().lower() != "pulse"
-                )
-            is_effort_boost = (
-                bool(self._effort_boost_turns.get(turn_id))
-                or bool(isinstance(queued_evt_payload, Mapping) and queued_evt_payload.get("effort_boost"))
             )
             c.execute(
                 update(conversation_turns)
@@ -6179,7 +6162,40 @@ def _claim_with_latest_queued_event(self: PostgresChatStore, turn_id: str) -> di
                     created_at=now,
                 )
             )
-    claimed = {**dict(turn), "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost, "voice_interrupt_note": _voice_interrupt_note_of(queued_evt_payload)}
+    # Read immutable turn.queued metadata outside the write transaction so scanning
+    # conversation_events on large databases never holds SQLite's exclusive write lock.
+    with self._engine.connect() as read_conn:
+        queued_evt_payload = (
+            read_conn.execute(
+                select(conversation_events.c.payload)
+                .where(
+                    conversation_events.c.conversation_id == turn["conversation_id"],
+                    conversation_events.c.message_id == turn["assistant_message_id"],
+                    conversation_events.c.event_type == "turn.queued",
+                )
+                .order_by(conversation_events.c.id.desc())
+            )
+            .scalars()
+            .first()
+        )
+    if turn_id in self._live_mode_turns:
+        is_live_mode = bool(self._live_mode_turns[turn_id])
+    elif (
+        isinstance(queued_evt_payload, Mapping)
+        and "live_mode" in queued_evt_payload
+        and queued_evt_payload.get("live_mode") is not None
+    ):
+        is_live_mode = bool(queued_evt_payload.get("live_mode"))
+    else:
+        is_live_mode = (
+            str(turn.get("conversation_mode") or "").strip().lower() in {"friend", "pulse"}
+            and str(turn.get("initiator_kind") or "person").strip().lower() != "pulse"
+        )
+    is_effort_boost = (
+        bool(self._effort_boost_turns.get(turn_id))
+        or bool(isinstance(queued_evt_payload, Mapping) and queued_evt_payload.get("effort_boost"))
+    )
+    claimed = {**turn, "state": "running", "started_at": now, "live_mode": is_live_mode, "effort_boost": is_effort_boost, "voice_interrupt_note": _voice_interrupt_note_of(queued_evt_payload)}
     self._activity(claimed, AgentActivityEventType.TURN_STARTED, "Turn started")
     return claimed
 
