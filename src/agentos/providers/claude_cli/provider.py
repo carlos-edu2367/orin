@@ -530,6 +530,9 @@ class ClaudeCliProvider:
         clock: Callable[[], float] = time.monotonic,
         slots: CliSlots | None = None,
         adapter: CliAgentAdapter | None = None,
+        cli_account_service: Any | None = None,
+        account_user_id: str | None = None,
+        account_provider_id: str | None = None,
     ) -> None:
         self.adapter: CliAgentAdapter = (
             adapter if adapter is not None else ClaudeCliAdapter()
@@ -543,6 +546,9 @@ class ClaudeCliProvider:
         self._env = dict(env) if env is not None else None
         self._clock = clock
         self._slots = slots
+        self._cli_account_service = cli_account_service
+        self._account_user_id = str(account_user_id or "").strip() or None
+        self._account_provider_id = str(account_provider_id or "").strip().lower() or None
         self._transcript = TranscriptState()
         self._union_declarations: list[dict[str, Any]] = []
         self._union_tool_names: set[str] = set()
@@ -600,6 +606,20 @@ class ClaudeCliProvider:
         binary = self._resolve_binary() or self._binary or "claude"
         record_native_unavailable(binary, now=self._clock(), reason=reason)
 
+    def _has_remote_cli_account(self) -> bool:
+        svc = self._cli_account_service
+        if svc is None or not self._account_user_id or not self._account_provider_id:
+            return False
+        try:
+            if not svc.store.has_tables():
+                return False
+            accounts = svc.store.list_accounts(
+                self._account_user_id, self._account_provider_id
+            )
+            return any(acc.enabled and acc.is_remote for acc in accounts)
+        except Exception:  # noqa: BLE001
+            return False
+
     def native_turn_available(self, turn: Mapping[str, object]) -> bool:
         if not self.adapter.capabilities.native_tool_loop:
             return False
@@ -613,6 +633,12 @@ class ClaudeCliProvider:
         else:
             binary, version = self.adapter.resolve_binary(self._env)
         if not binary:
+            if not is_claude and self._has_remote_cli_account():
+                if is_code_mode_value(turn.get("code_mode")):
+                    effective_mode = "code"
+                else:
+                    effective_mode = str(turn.get("conversation_mode") or "").strip().lower()
+                return bool(NATIVE_LOOP_VALIDATED and effective_mode in NATIVE_MODES)
             return False
         if _is_circuit_open(binary, now=self._clock()):
             return False

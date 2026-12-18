@@ -131,6 +131,7 @@ import { useBtwChatControls, useBtwSession } from './useBtwSession'
 import { useComposerAttachments } from './useComposerAttachments'
 import { conversationDraftKey, useComposerDraft } from './useComposerDraft'
 import { useEffortSelection } from './useEffortSelection'
+import { useCliAccounts } from './useCliAccounts'
 import { useSubscriptionQuota } from './useSubscriptionQuota'
 import { StickyUserMessage } from './StickyUserMessage'
 import { PinnedSessionTabs } from '../sessions/PinnedSessionTabs'
@@ -970,6 +971,14 @@ function ConversationPaneInner({
     && openQuestionTurnIds.size === 0
     && !hasTerminalEventForActiveTurn
     && !isActivityTerminal
+
+  const cliAccounts = useCliAccounts({
+    client,
+    provider: effectiveChatProvider ?? provider ?? null,
+    conversationId,
+    model: composerModel?.model_id ?? conversation?.model_id ?? null,
+    refreshSignal: `${running ? 'running' : 'idle'}:${conversation?.turns.length ?? 0}`,
+  })
 
   const lastReportedRunningRef = useRef<boolean | null>(null)
   const onRunningChangeRef = useRef(onRunningChange)
@@ -3463,6 +3472,22 @@ function ConversationPaneInner({
                   running,
                   todos: todosHidden ? [] : activity.todos,
                   liveEvents: activity.events,
+                }
+          }
+          cliAccountControl={
+            isPulseStandardMode || !cliAccounts.visible
+              ? undefined
+              : {
+                  overview: cliAccounts.overview,
+                  conversationId,
+                  busy: cliAccounts.busy,
+                  error: cliAccounts.error,
+                  onSelectMode: cliAccounts.selectMode,
+                  onRefreshQuotas: cliAccounts.refreshQuotas,
+                  onOpenSettings: () =>
+                    navigate('/settings/ai-models#providers', {
+                      state: { focusProvider: 'google-antigravity' },
+                    }),
                 }
           }
           quotaControl={

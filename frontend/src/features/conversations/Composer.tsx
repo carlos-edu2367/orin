@@ -13,6 +13,7 @@ import type { TodoItem } from './activityTypes'
 import { useTheme } from '../../app/ThemeContext'
 import { EffortPicker, type EffortPickerProps } from '../../components/EffortPicker'
 import { AgentMapPopover, type AgentMapControlProps } from './AgentMapPopover'
+import { CliAccountSwitcher, type CliAccountSwitcherProps } from './CliAccountSwitcher'
 import { AttachmentChips, type ComposerAttachment } from './AttachmentChips'
 import { CommandPicker, slashItems } from './CommandPicker'
 import { DictationQuickPopover } from './DictationQuickPopover'
@@ -112,6 +113,8 @@ export type ComposerProps = {
   effortControl?: EffortPickerProps
   /** Tree-style Agent Map + Session Tasks popover placed next to effort controls. */
   agentMapControl?: AgentMapControlProps
+  /** Multi-account CLI switcher (only rendered when 2+ enabled accounts are configured). */
+  cliAccountControl?: CliAccountSwitcherProps
   /** 0.13 WS-E6: Subscription quota ring and popover next to the model/effort controls. */
   quotaControl?: QuotaPopoverProps
   /** `/btw`: true while the ephemeral card is open above the composer (first Escape closes it without stopping the turn). */
@@ -237,6 +240,7 @@ export function Composer({
   worktreeIsolated, onWorktreeIsolatedChange, worktreeBranch = null,
   effortControl,
   agentMapControl,
+  cliAccountControl,
   quotaControl,
   btwOpen = false,
   onDismissBtw,
@@ -1128,6 +1132,12 @@ export function Composer({
               />
             )}
             {agentMapControl && <AgentMapPopover {...agentMapControl} />}
+            {cliAccountControl && (
+              <CliAccountSwitcher
+                {...cliAccountControl}
+                disabled={disabled || cliAccountControl.disabled}
+              />
+            )}
             {quotaControl && (
               <QuotaPopover
                 {...quotaControl}

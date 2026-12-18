@@ -254,10 +254,18 @@ def build_provider_transport(
         )
         if cli_adapter is None:
             raise ValueError("provider unavailable")
+        cli_account_service = None
+        if resolved_provider == "google-antigravity":
+            from agentos.cli_accounts.service import CliAccountService
+
+            cli_account_service = CliAccountService(engine, cipher=cipher)
         return ClaudeCliProvider(
             base_url=DEFAULT_CLAUDE_CLI_BRIDGE_URL,
             model=resolved_model_id,
             adapter=cli_adapter,
+            cli_account_service=cli_account_service,
+            account_user_id=user_id,
+            account_provider_id=resolved_provider,
         )
 
     adapter_factory = key_adapter_cls or PostgresProviderApiKeyAdapter

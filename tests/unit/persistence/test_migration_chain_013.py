@@ -53,6 +53,7 @@ EXPECTED_013_CHAIN = [
     "0088_queue_person_authority",
     "0089_conversation_orin_pc",
     "0090_pulse_proactive_goals_and_cycle",
+    "0091_cli_provider_accounts",
 ]
 
 

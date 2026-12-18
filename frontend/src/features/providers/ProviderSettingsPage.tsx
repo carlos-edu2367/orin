@@ -5,6 +5,7 @@ import { ApiError, isAuthenticationError, isCsrfAuthorizationError } from '../..
 import { configureProvider, inspectProvider, revokeProvider, refreshProviderModels, listProviderModels, setProviderModelFavorite, testAnthropicConnection, testNvidiaConnection, testOmniRouteConnection, testOllamaConnection, installOmniRoute, getOmniRouteInstallationStatus, getOmniRouteRuntime, setOmniRouteAutoStart, controlOmniRoute, PROVIDER_NAMES, type NvidiaTestResult, type OmniRouteRuntime, type ProviderModel, type ProviderName, type ProviderPublicState } from '../../api/providers'
 import { AnthropicSetup } from './AnthropicSetup'
 import { AntigravitySetup } from './AntigravitySetup'
+import { CliAccountsPanel } from './CliAccountsPanel'
 import { CodexSetup } from './CodexSetup'
 import { NvidiaSetup } from './NvidiaSetup'
 import { OMNIROUTE_FREE_PROVIDER_GUIDES } from './omnirouteFreeProviders'
@@ -428,7 +429,12 @@ function ProviderPanel({ provider, client, bootstrap }: { provider: ProviderName
       />}
 
       {isCodex && <CodexSetup client={client} enabled={enabled} action={action} canRevoke={canRevoke} bootstrap={bootstrap} onSave={onSave} onRevoke={onRevoke} onEnabledChange={setEnabled} />}
-      {isAntigravity && <AntigravitySetup client={client} enabled={enabled} riskAcknowledged={riskAcknowledged} action={action} canRevoke={canRevoke} bootstrap={bootstrap} onSave={onSave} onRevoke={onRevoke} onEnabledChange={setEnabled} onRiskAcknowledgedChange={setRiskAcknowledged} />}
+      {isAntigravity && (
+        <>
+          <AntigravitySetup client={client} enabled={enabled} riskAcknowledged={riskAcknowledged} action={action} canRevoke={canRevoke} bootstrap={bootstrap} onSave={onSave} onRevoke={onRevoke} onEnabledChange={setEnabled} onRiskAcknowledgedChange={setRiskAcknowledged} />
+          <CliAccountsPanel client={client} provider="google-antigravity" disabled={bootstrap.status === 'missing_csrf'} />
+        </>
+      )}
       {!isOmniRoute && !isOllama && !isAnthropic && !isNvidia && !isCodex && !isAntigravity && <form className="provider-panel__form" onSubmit={onSave}>
         <label htmlFor={`${provider}-api-key`}>Chave de API</label>
         <input

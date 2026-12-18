@@ -471,6 +471,7 @@ class ApiServices:
         resource_services: dict[str, ResourceApplication] | None = None,
         provider_configuration: ProviderConfigurationApplication | None = None,
         provider_api_keys: ProviderApiKeyApplication | None = None,
+        cli_accounts: object | None = None,
         provider_catalog: ProviderModelCatalogApplication | None = None,
         conversation_application: ConversationApplication | None = None,
         projects: object | None = None,
@@ -524,6 +525,7 @@ class ApiServices:
         self.resource_services = resource_services or {}
         self.provider_configuration = provider_configuration
         self.provider_api_keys = provider_api_keys
+        self.cli_accounts = cli_accounts
         self.provider_catalog = provider_catalog
         self.conversation_application = conversation_application
         self.projects = projects
@@ -4428,6 +4430,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_scene_character_routes(app, services, principal_for)
     from .quota_routes import register_quota_routes
     register_quota_routes(app, services, principal_for)
+    from .cli_accounts_routes import register_cli_accounts_routes
+    register_cli_accounts_routes(app, services, principal_for)
     from .context_window_routes import register_context_window_routes
     register_context_window_routes(app, services, principal_for)
     from .memory_lint_routes import register_memory_lint_routes
