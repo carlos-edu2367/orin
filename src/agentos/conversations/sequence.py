@@ -11,7 +11,7 @@ from typing import TypeVar
 
 from sqlalchemy import func, select
 from sqlalchemy.engine import Connection, Engine
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from agentos.persistence.postgres.schema import conversation_messages, conversations
 
@@ -84,6 +84,36 @@ def allocate_conversation_sequences(
         )
     ).scalar()
     return int(current_max or 0) + 1
+
+
+def is_sqlite_lock_error(exc: BaseException) -> bool:
+    """Return True when an OperationalError reflects transient SQLite write-lock contention."""
+    if not isinstance(exc, OperationalError):
+        return False
+    text = str(exc).lower()
+    return "database is locked" in text or "database is busy" in text or "database table is locked" in text
+
+
+@contextmanager
+def sqlite_immediate_begin(engine: Engine):
+    """Open a write transaction using ``BEGIN IMMEDIATE`` on SQLite (regular ``begin()`` elsewhere).
+
+    Using ``BEGIN IMMEDIATE`` prevents the SQLite WAL ``DEFERRED -> RESERVED`` upgrade hazard
+    where a connection that ran a ``SELECT`` before an ``UPDATE``/``INSERT`` raises ``SQLITE_BUSY``
+    immediately and bypasses ``PRAGMA busy_timeout``.
+    """
+    if engine.dialect.name == "sqlite":
+        with engine.connect() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+    else:
+        with engine.begin() as conn:
+            yield conn
 
 
 def run_serialized_conversation_write(
