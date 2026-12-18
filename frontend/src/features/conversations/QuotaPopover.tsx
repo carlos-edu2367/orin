@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import {
   emptyProviderQuota,
@@ -182,6 +182,7 @@ export function QuotaPopover({
   const [open, setOpen] = useState(false)
   const { nowMs: effectiveNowMs, bump: bumpNow } = useQuotaNow(nowMs, displayEnabled)
   const containerRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const onRefreshRef = useRef(onRefresh)
   const normalizedProvider = normalizeSubscriptionProvider(provider)
 
@@ -201,6 +202,26 @@ export function QuotaPopover({
     )
     return found ?? emptyProviderQuota(normalizedProvider)
   }, [normalizedProvider, subscriptions])
+
+  // The panel is anchored to the ring's left edge; when the ring sits far right in the toolbar
+  // (more controls before it, narrow window) it would spill past the viewport. Shift it back in.
+  useLayoutEffect(() => {
+    if (!open) return
+    const panel = panelRef.current
+    if (!panel) return
+    const clamp = () => {
+      panel.style.transform = ''
+      const rect = panel.getBoundingClientRect()
+      const margin = 12
+      let shift = 0
+      if (rect.right > window.innerWidth - margin) shift = window.innerWidth - margin - rect.right
+      if (rect.left + shift < margin) shift = margin - rect.left
+      if (shift !== 0) panel.style.transform = `translateX(${shift}px)`
+    }
+    clamp()
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -262,6 +283,7 @@ export function QuotaPopover({
 
       {open && (
         <div
+          ref={panelRef}
           className="quota-popover__panel"
           role="dialog"
           aria-label="Cota das assinaturas"

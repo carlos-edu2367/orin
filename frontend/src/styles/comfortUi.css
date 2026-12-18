@@ -254,9 +254,12 @@ html[data-chat-contrast="enhanced"] .turn-timeline__activity + .turn-timeline__t
   border-top: 1px solid var(--orin-border);
 }
 
-/* Subagent groups & thought blocks */
+/* Subagent groups & thought blocks.
+   Opaque surface-0 background (like tool cards): stacked translucent tints
+   lightened the backdrop and pushed muted/secondary text below WCAG 4.5:1.
+   Status is conveyed by the border colors instead. */
 html[data-chat-contrast="enhanced"] .subagent-task-group {
-  background: var(--orin-accent-bg);
+  background: var(--orin-surface-0);
   border: 1px solid var(--orin-accent-border);
   border-left: 3px solid var(--orin-accent);
   border-radius: 9px;
@@ -265,7 +268,6 @@ html[data-chat-contrast="enhanced"] .subagent-task-group {
 }
 
 html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="running"] {
-  background: var(--orin-warn-bg);
   border-color: var(--orin-warn-border);
   border-left-color: var(--orin-warn);
 }
@@ -275,13 +277,12 @@ html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="completed"
 }
 
 html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="failed"] {
-  background: var(--orin-danger-bg);
   border-color: var(--orin-danger-border);
   border-left-color: var(--orin-danger);
 }
 
 html[data-chat-contrast="enhanced"] .parallel-subagents-group {
-  background: var(--orin-surface-translucent);
+  background: var(--orin-surface-0);
   border: 1px solid var(--orin-border);
   border-left: 3px solid var(--orin-accent);
   border-radius: 10px;
