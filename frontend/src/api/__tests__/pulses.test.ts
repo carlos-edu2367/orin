@@ -385,4 +385,76 @@ describe('pulses API contracts and constants', () => {
       resolved_via: 'web',
     })
   })
+
+  it('sends mascot_family: plush directly on createPulse/updatePulse and never retries with mascot on 400/422 (M4)', async () => {
+    const fetchOk = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            pulse: {
+              ...SAMPLE_PULSE,
+              mascot_family: 'plush',
+              mascot_preset: 'cloud',
+              mascot_config: { mascot_family: 'plush', plush_preset: 'cloud' },
+            },
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          pulse: {
+            ...SAMPLE_PULSE,
+            mascot_family: 'plush',
+            mascot_preset: 'frog',
+            mascot_config: { mascot_family: 'plush', plush_preset: 'frog' },
+          },
+        }),
+      )
+
+    const okClient = makeClient(fetchOk)
+    const created = await createPulse(okClient, {
+      display_name: 'Ameixa',
+      mascot_family: 'plush',
+      mascot_preset: 'cloud',
+    })
+    expect(created.mascot_family).toBe('plush')
+    expect(created.mascot_preset).toBe('cloud')
+    expect(fetchOk).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(fetchOk.mock.calls[0][1]?.body))).toMatchObject({
+      mascot_family: 'plush',
+      mascot_preset: 'cloud',
+      mascot_config: { mascot_family: 'plush', plush_preset: 'cloud' },
+    })
+
+    const updated = await updatePulse(okClient, 'pls_main', {
+      mascot_family: 'plush',
+      mascot_preset: 'frog',
+    })
+    expect(updated.mascot_family).toBe('plush')
+    expect(updated.mascot_preset).toBe('frog')
+    expect(fetchOk).toHaveBeenCalledTimes(2)
+
+    const fetch422 = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ error: { code: 'validation_error', message: 'Invalid field' } }, 422),
+    )
+    const errClient = makeClient(fetch422)
+    await expect(
+      createPulse(errClient, {
+        display_name: 'Bad',
+        mascot_family: 'plush',
+        mascot_preset: 'cloud',
+      }),
+    ).rejects.toThrow()
+    expect(fetch422).toHaveBeenCalledTimes(1)
+
+    await expect(
+      updatePulse(errClient, 'pls_main', {
+        mascot_family: 'plush',
+        mascot_preset: 'sunny',
+      }),
+    ).rejects.toThrow()
+    expect(fetch422).toHaveBeenCalledTimes(2)
+  })
 })

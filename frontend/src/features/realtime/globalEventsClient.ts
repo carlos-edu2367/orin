@@ -7,6 +7,7 @@ export type GlobalEventKind =
   | 'schedule.alert'
   | 'execution.event'
   | 'pulse.status.changed'
+  | 'pulse.message.delivered'
   | 'pulse.initiative.created'
   | 'pulse.initiative.updated'
   | 'pulse.initiative.resolved'
@@ -39,6 +40,7 @@ export type GlobalEventsHandle = {
 
 export const PULSE_GLOBAL_EVENT_TYPES: readonly GlobalEventKind[] = [
   'pulse.status.changed',
+  'pulse.message.delivered',
   'pulse.initiative.created',
   'pulse.initiative.updated',
   'pulse.initiative.resolved',
@@ -52,7 +54,7 @@ export function isPulseGlobalEventKind(kind: string): boolean {
   return PULSE_GLOBAL_EVENT_SET.has(kind)
 }
 
-const GLOBAL_EVENT_TYPES: readonly GlobalEventKind[] = [
+export const GLOBAL_EVENT_TYPES: readonly GlobalEventKind[] = [
   'activity.updated',
   'approval.pending',
   'notification.pushed',

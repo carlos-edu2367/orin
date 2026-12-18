@@ -4,6 +4,10 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '../../api/client'
 import type { PulseInstance } from '../../api/pulses'
+import {
+  PULSE_MESSAGE_EVENT,
+  resetSharedPulseNoticeDeduplicatorForTests,
+} from '../../features/pulse/pulseMessageNotice'
 import { PulseLiveContext } from '../../features/pulse/PulseLiveContext'
 import { OrinActivityCenter } from '../OrinActivityCenter'
 
@@ -1238,5 +1242,173 @@ describe('OrinActivityCenter (Caso 4)', () => {
     const avatar = screen.getByTestId('pulse-avatar')
     expect(avatar).toHaveAttribute('data-pulse-family', 'mascot')
     expect(avatar).toHaveAttribute('data-pulse-preset', 'spark_spirit')
+  })
+
+  it('does not send native notification while system_notifications is still loading (unknown) and forwards liveVoiceOpen to dispatchPulseMessageNotice (MINOR 9)', async () => {
+    resetSharedPulseNoticeDeduplicatorForTests()
+    window.sessionStorage.clear()
+
+    let resolveSettings!: (resp: Response) => void
+    const settingsPromise = new Promise<Response>((resolve) => {
+      resolveSettings = resolve
+    })
+
+    class FakeEventSource {
+      static latest: FakeEventSource | null = null
+      readonly url: string
+      onerror: (() => void) | null = null
+      private listeners = new Map<string, Array<(ev: Event) => void>>()
+
+      constructor(url: string) {
+        this.url = url
+        FakeEventSource.latest = this
+      }
+
+      addEventListener(type: string, cb: (ev: Event) => void) {
+        const list = this.listeners.get(type) ?? []
+        list.push(cb)
+        this.listeners.set(type, list)
+      }
+
+      emit(type: string, payload: Record<string, unknown>) {
+        const event = new MessageEvent(type, { data: JSON.stringify(payload) })
+        for (const cb of this.listeners.get(type) ?? []) {
+          cb(event)
+        }
+      }
+
+      close() {
+        // noop
+      }
+    }
+
+    const originalEventSource = globalThis.EventSource
+    ;(globalThis as unknown as { EventSource: typeof FakeEventSource }).EventSource = FakeEventSource
+
+    const originalDesktop = window.orinDesktop
+    const notifyCodeModeSpy = vi.fn(async () => ({ ok: true }))
+    window.orinDesktop = {
+      ...(originalDesktop ?? {}),
+      notifyCodeMode: notifyCodeModeSpy,
+    } as unknown as Window['orinDesktop']
+
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    const receivedToasts: string[] = []
+    const onToast = (raw: Event) => {
+      const custom = raw as CustomEvent<{ messageId?: string }>
+      if (custom.detail?.messageId) {
+        receivedToasts.push(custom.detail.messageId)
+      }
+    }
+    window.addEventListener(PULSE_MESSAGE_EVENT, onToast)
+
+    try {
+      const client = new ApiClient({
+        maxAttempts: 1,
+        fetchImpl: vi.fn<typeof fetch>((input) => {
+          const url = typeof input === 'string' ? input : String(input)
+          if (url.includes('/v1/code-mode/settings')) {
+            return settingsPromise
+          }
+          return Promise.resolve(jsonResponse({ items: [] }))
+        }),
+      })
+
+      const { rerender, unmount } = render(
+        <MemoryRouter>
+          <OrinActivityCenter
+            client={client}
+            activeConversationId="conv_pulse_1"
+            liveVoiceOpen={false}
+          />
+        </MemoryRouter>,
+      )
+
+      expect(FakeEventSource.latest).not.toBeNull()
+
+      // 1. Before settings resolve (`system_notifications` still unknown) + window away -> NO native notification
+      act(() => {
+        FakeEventSource.latest!.emit('pulse.message.delivered', {
+          pulse_id: 'pulse_1',
+          pulse_name: 'Ameixa',
+          conversation_id: 'conv_pulse_1',
+          message_id: 'msg_before_settings',
+          preview: 'Chegou antes das preferências.',
+          kind: 'proactive',
+        })
+      })
+      expect(notifyCodeModeSpy).not.toHaveBeenCalled()
+      expect(receivedToasts).toHaveLength(0)
+
+      // Resolve settings with `system_notifications: true` -> away event now sends native notification
+      await act(async () => {
+        resolveSettings(
+          jsonResponse({
+            autonomy: 'ask_permissions',
+            system_notifications: true,
+            monitoring_enabled: true,
+          }),
+        )
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      })
+
+      act(() => {
+        FakeEventSource.latest!.emit('pulse.message.delivered', {
+          pulse_id: 'pulse_1',
+          pulse_name: 'Ameixa',
+          conversation_id: 'conv_pulse_1',
+          message_id: 'msg_after_settings',
+          preview: 'Chegou após carregar preferências.',
+          kind: 'proactive',
+        })
+      })
+      expect(notifyCodeModeSpy).toHaveBeenCalledTimes(1)
+
+      // 2. Window visible on active Pulse chat: liveVoiceOpen=false suppresses toast; liveVoiceOpen=true emits toast
+      hasFocusSpy.mockReturnValue(true)
+      act(() => {
+        FakeEventSource.latest!.emit('pulse.message.delivered', {
+          pulse_id: 'pulse_1',
+          pulse_name: 'Ameixa',
+          conversation_id: 'conv_pulse_1',
+          message_id: 'msg_chat_visible',
+          preview: 'Visível no chat aberto.',
+          kind: 'proactive',
+        })
+      })
+      expect(receivedToasts).toHaveLength(0)
+
+      rerender(
+        <MemoryRouter>
+          <OrinActivityCenter
+            client={client}
+            activeConversationId="conv_pulse_1"
+            liveVoiceOpen={true}
+          />
+        </MemoryRouter>,
+      )
+
+      act(() => {
+        FakeEventSource.latest!.emit('pulse.message.delivered', {
+          pulse_id: 'pulse_1',
+          pulse_name: 'Ameixa',
+          conversation_id: 'conv_pulse_1',
+          message_id: 'msg_voice_covering',
+          preview: 'Entregue com voz ao vivo aberta.',
+          kind: 'proactive',
+        })
+      })
+      expect(receivedToasts).toEqual(['msg_voice_covering'])
+      expect(notifyCodeModeSpy).toHaveBeenCalledTimes(1)
+
+      unmount()
+    } finally {
+      window.removeEventListener(PULSE_MESSAGE_EVENT, onToast)
+      window.orinDesktop = originalDesktop
+      hasFocusSpy.mockRestore()
+      ;(globalThis as unknown as { EventSource: typeof EventSource }).EventSource =
+        originalEventSource
+      resetSharedPulseNoticeDeduplicatorForTests()
+    }
   })
 })

@@ -1182,6 +1182,7 @@ def test_m1_reflection_llm_cannot_forge_curated_informational_only_bypass(monkey
     store = PulseStore(engine)
     pulse = store.ensure_primary("alice")
     pulse = store.update_pulse("alice", pulse.pulse_id, autonomy_level=4)
+    obj_m1 = store.create_objective("alice", pulse.pulse_id, title="Monitorar segurança de RSS")
     now = datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
 
     tainted_batch = ObservationBatch(
@@ -1211,6 +1212,8 @@ def test_m1_reflection_llm_cannot_forge_curated_informational_only_bypass(monkey
                 "why_now": "Now",
                 "urgency": "immediate",
                 "source_kind": "web_curation",
+                "objective_id": obj_m1.objective_id,
+                "anchor": {"kind": "objective", "id": obj_m1.objective_id, "label": obj_m1.title},
                 "actions_schema": [],
                 "scores": {
                     "relevance": 0.95,

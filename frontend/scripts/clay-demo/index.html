@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pulse — mascotes 3D (demo)</title>
+  <style>
+    :root { color-scheme: dark; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; background: #100e16; color: #f6f2ff; }
+    body { margin: 0; padding: 28px 32px 48px; }
+    h1 { margin: 0 0 6px; font-size: 34px; letter-spacing: -0.04em; font-weight: 650; }
+    p { margin: 0 0 18px; color: #b4adbf; font-size: 14px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 20px; }
+    .controls button { background: #1d1927; color: inherit; border: 1px solid #f6eaff22; border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+    .controls button[aria-pressed="true"] { background: #d8bdff; color: #1a1030; border-color: transparent; }
+    .controls label { font-size: 13px; color: #b4adbf; display: flex; gap: 8px; align-items: center; margin-left: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .card { background: #1a1622; border: 1px solid #f6eaff14; border-radius: 22px; padding: 10px 10px 14px; text-align: center; }
+    .card canvas { width: 100%; aspect-ratio: 1; display: block; border-radius: 16px; background: radial-gradient(ellipse at 50% 55%, #2a2238, #15121d 70%); cursor: pointer; }
+    .card span { display: block; margin-top: 8px; font-size: 14px; font-weight: 600; }
+    .sizes { display: flex; gap: 18px; align-items: end; margin-top: 26px; padding: 18px; background: #1a1622; border-radius: 22px; }
+    .sizes div { text-align: center; font-size: 12px; color: #b4adbf; }
+  </style>
+</head>
+<body>
+  <h1>Mascotes 3D do Pulse</h1>
+  <p>Renderização ao vivo em WebGL. Passe o mouse para eles olharem, clique para cutucar.</p>
+  <div class="controls" id="moods"></div>
+  <div class="controls">
+    <label>Áudio (fala) <input id="audio" type="range" min="0" max="100" value="0"></label>
+    <label><input id="reduced" type="checkbox"> Movimento reduzido</label>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="sizes" id="sizes"></div>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

@@ -52,6 +52,7 @@ EXPECTED_013_CHAIN = [
     "0087_agent_usage_cached_tokens",
     "0088_queue_person_authority",
     "0089_conversation_orin_pc",
+    "0090_pulse_proactive_goals_and_cycle",
 ]
 
 

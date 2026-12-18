@@ -8,6 +8,7 @@ from typing import Callable
 
 from agentos.installation import RuntimeProfile
 from agentos.installation.versions import installation_root
+from agentos.persistence.postgres.migrate import sqlite_foreign_keys_suspended
 from agentos.persistence.sqlite import create_local_engine, optimize_database
 
 from .db_backup import (
@@ -104,12 +105,15 @@ def apply_migrations(
 
     engine = create_local_engine(environment.database_url)
     try:
-        with engine.begin() as connection:
-            config = Config()
-            config.set_main_option("script_location", str(migrations))
-            config.attributes["connection"] = connection
-            log.info("applying local SQLite migrations from %s", migrations)
-            command.upgrade(config, "head")
+        # FK enforcement is suspended while Alembic batch-rebuilds tables, otherwise the
+        # rebuild's DROP TABLE cascades into the child rows (see sqlite_foreign_keys_suspended).
+        with engine.connect() as connection, sqlite_foreign_keys_suspended(connection):
+            with connection.begin():
+                config = Config()
+                config.set_main_option("script_location", str(migrations))
+                config.attributes["connection"] = connection
+                log.info("applying local SQLite migrations from %s", migrations)
+                command.upgrade(config, "head")
         # Fresh planner statistics once the schema is at head (a no-op when they are current); a
         # failure is logged by ``optimize_database`` and never blocks startup.
         optimize_database(engine)

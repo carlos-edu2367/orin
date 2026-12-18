@@ -40,7 +40,6 @@ from agentos.shared_pool.auto_router import AutoRouteResolution, resolve_orin_au
 from agentos.shared_pool.budget import (
     SharedPoolBudgetService,
     SharedPoolDailyLimitReached,
-    SharedPoolMeteredTransport,
 )
 
 from .collectors import (
@@ -56,12 +55,22 @@ from .decision import (
     evaluate_proposal,
     is_in_quiet_hours,
 )
-from .dossier import UserDossier, build_user_dossier
+from .dossier import UserDossier, build_user_dossier, normalize_topic
 from .feedback import PulseFeedbackService
+from .goal_miner import GoalExtractorRunner, GoalMiner
 from .link_previews import build_safe_link_previews
+from .model_route import (
+    PULSE_PROVIDER_CIRCUIT_BREAKER,
+    SHORT_BUSY_CIRCUIT_BREAKER_TTL_SECONDS,
+    ProviderCircuitBreaker,
+    PulseModelRoute,
+    invoke_pulse_single_shot,
+    resolve_pulse_model_route,
+)
 from .models import (
     DecisionScores,
     ObservationBatch,
+    ObservationDelta,
     ProactivePacingConfig,
     PulseContextSnapshot,
     PulseCycleResult,
@@ -72,15 +81,21 @@ from .models import (
     ReflectionProposal,
     default_feed_instructions_for_language,
 )
-from .objective_checker import ObjectiveCheckExecutor, ObjectiveCheckResult
+from .objective_checker import ObjectiveCheckEvidence, ObjectiveCheckExecutor, ObjectiveCheckResult
 from .orchestrator import PulseOrchestrator
 from .proactive_delivery import deliver_proactive_chat_message, format_proactive_message_text
 from .soul_sync import PulseSoulSync
 from .store import (
     PulseStore,
+    compute_next_review_at,
     normalize_objective_category,
     normalize_objective_horizon,
     normalize_objective_priority,
+)
+from .task_events import (
+    TASK_FINISHED_COLLECTOR_NAME,
+    build_task_finished_proposals,
+    has_pending_task_finished_events,
 )
 
 _LOGGER = logging.getLogger("agentos.pulse.engine")
@@ -89,6 +104,198 @@ _ACTIVE_CODE_TURN_STATES = ("queued", "running", "streaming", "waiting_user", "p
 _REFLECTION_TIMEOUT_SECONDS = 90.0
 _REFLECTION_MAX_OUTPUT_TOKENS = 4096
 _REFLECTION_DEEP_MAX_OUTPUT_TOKENS = 6144
+_REFLECTION_RETRY_STATE_CURSOR = "reflection_retry_state"
+_DELIVERY_FAILURE_STATE_CURSOR = "delivery_failure_state"
+_DELIVERY_POISON_MAX_FAILURES = 3
+_RETRY_STATE_TTL_SECONDS = 2.0 * 3600.0
+_BUSY_DEFER_MAX_CONSECUTIVE = 3
+_BUSY_DEFER_MAX_WINDOW_SECONDS = 30.0 * 60.0
+_NON_DETERMINISTIC_COLLECTOR_NAMES: frozenset[str] = frozenset(
+    {"conversations", "files_projects", "objectives_goals", "external_monitors", "memories"}
+)
+
+
+def _empty_retry_state() -> dict[str, Any]:
+    return {
+        "consecutive_busy": 0,
+        "first_busy_at": None,
+        "last_busy_at": None,
+        "provider": None,
+        "reflection_pending": False,
+        "pending_deltas": [],
+        "checked_objective_ids": [],
+        "checked_objective_results": {},
+    }
+
+
+def _is_retry_state_expired(retry_state: Mapping[str, Any], *, now: datetime) -> bool:
+    if not (
+        retry_state.get("consecutive_busy")
+        or retry_state.get("reflection_pending")
+        or retry_state.get("pending_deltas")
+        or retry_state.get("checked_objective_ids")
+        or retry_state.get("checked_objective_results")
+    ):
+        return False
+    last_ts = _parse_utc_iso(retry_state.get("last_busy_at"))
+    first_ts = _parse_utc_iso(retry_state.get("first_busy_at"))
+    if last_ts is not None and (now - last_ts).total_seconds() > _RETRY_STATE_TTL_SECONDS:
+        return True
+    if first_ts is not None and (now - first_ts).total_seconds() > _RETRY_STATE_TTL_SECONDS:
+        return True
+    return False
+
+
+def _serialize_objective_check_results(
+    results: Mapping[str, ObjectiveCheckResult],
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for oid, res in list(results.items())[:25]:
+        oid_s = str(oid or res.objective_id or "").strip()
+        if not oid_s:
+            continue
+        ev_list: list[dict[str, Any]] = []
+        for ev in res.evidence[:4]:
+            ev_list.append(
+                {
+                    "source": str(ev.source or "")[:80],
+                    "kind": str(ev.kind or "")[:40],
+                    "checked_at": str(ev.checked_at or "")[:40],
+                    "items_scanned": int(ev.items_scanned or 0),
+                    "highlights": [str(h or "")[:200] for h in ev.highlights[:4]],
+                }
+            )
+        rec = dict(res.recommended_action) if isinstance(res.recommended_action, Mapping) else None
+        out[oid_s] = {
+            "objective_id": oid_s,
+            "status": str(res.status),
+            "summary": str(res.summary or "")[:400],
+            "evidence": ev_list,
+            "has_material_update": bool(res.has_material_update),
+            "unverified_external_sources": [str(s or "")[:120] for s in res.unverified_external_sources[:6]],
+            "recommended_action": rec,
+        }
+    return out
+
+
+def _deserialize_objective_check_results(raw: Any) -> dict[str, ObjectiveCheckResult]:
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, ObjectiveCheckResult] = {}
+    for oid, item in list(raw.items())[:25]:
+        if not isinstance(item, Mapping):
+            continue
+        oid_s = str(item.get("objective_id") or oid or "").strip()
+        status = str(item.get("status") or "").strip()
+        if not oid_s or not status:
+            continue
+        ev_items: list[ObjectiveCheckEvidence] = []
+        raw_ev = item.get("evidence")
+        if isinstance(raw_ev, list):
+            for ev in raw_ev[:4]:
+                if not isinstance(ev, Mapping):
+                    continue
+                ev_items.append(
+                    ObjectiveCheckEvidence(
+                        source=str(ev.get("source") or ""),
+                        kind=str(ev.get("kind") or ""),
+                        checked_at=str(ev.get("checked_at") or ""),
+                        items_scanned=int(ev.get("items_scanned") or 0),
+                        highlights=tuple(str(h) for h in (ev.get("highlights") or [])[:4]),
+                    )
+                )
+        raw_rec = item.get("recommended_action")
+        rec = dict(raw_rec) if isinstance(raw_rec, Mapping) else None
+        raw_ext = item.get("unverified_external_sources")
+        ext_tuple = (
+            tuple(str(s) for s in raw_ext[:6] if str(s).strip())
+            if isinstance(raw_ext, list)
+            else ()
+        )
+        out[oid_s] = ObjectiveCheckResult(
+            objective_id=oid_s,
+            status=status,  # type: ignore[arg-type]
+            summary=str(item.get("summary") or ""),
+            evidence=tuple(ev_items),
+            has_material_update=bool(item.get("has_material_update")),
+            unverified_external_sources=ext_tuple,
+            recommended_action=rec,
+        )
+    return out
+
+
+class _CycleLeaseLostError(RuntimeError):
+    """Raised internally when a Pulse cycle loses ownership of its DB lease mid-flight."""
+
+
+def _serialize_pending_deltas(deltas: Sequence[ObservationDelta]) -> list[dict[str, Any]]:
+    serialized: list[dict[str, Any]] = []
+    for d in deltas:
+        if d.collector_name in {"system_events", TASK_FINISHED_COLLECTOR_NAME}:
+            continue
+        serialized.append(
+            {
+                "collector_name": d.collector_name,
+                "kind": d.kind,
+                "summary": str(d.summary or "")[:400],
+                "source_ref": str(d.source_ref or "")[:300],
+                "tainted": bool(d.tainted),
+                "project_id": d.project_id,
+                "topic_tags": list(d.topic_tags[:8]),
+                "occurred_at": d.occurred_at.isoformat() if isinstance(d.occurred_at, datetime) else None,
+            }
+        )
+        if len(serialized) >= 25:
+            break
+    return serialized
+
+
+def _deserialize_pending_deltas(raw_items: Any) -> tuple[ObservationDelta, ...]:
+    if not isinstance(raw_items, list):
+        return ()
+    out: list[ObservationDelta] = []
+    for item in raw_items[:25]:
+        if not isinstance(item, Mapping):
+            continue
+        cname = str(item.get("collector_name") or "").strip()
+        kind = str(item.get("kind") or "").strip()
+        summary = str(item.get("summary") or "").strip()
+        if not cname or not kind or not summary:
+            continue
+        occ = None
+        raw_occ = item.get("occurred_at")
+        if isinstance(raw_occ, str) and raw_occ.strip():
+            try:
+                parsed = datetime.fromisoformat(raw_occ.replace("Z", "+00:00"))
+                occ = parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+            except ValueError:
+                occ = None
+        tags = tuple(str(t) for t in (item.get("topic_tags") or []) if str(t).strip())
+        out.append(
+            ObservationDelta(
+                collector_name=cname,
+                kind=kind,
+                summary=summary,
+                source_ref=str(item.get("source_ref") or ""),
+                tainted=bool(item.get("tainted")),
+                project_id=str(item.get("project_id")) if item.get("project_id") else None,
+                topic_tags=tags,
+                occurred_at=occ,
+            )
+        )
+    return tuple(out)
+
+
+def _parse_utc_iso(raw: Any) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw.astimezone(UTC) if raw.tzinfo is not None else raw.replace(tzinfo=UTC)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 _SAFE_PROMPT_TOPIC_TAG_RE = re.compile(r"^[\w \-]{1,80}$")
 
@@ -161,6 +368,9 @@ _PRIVILEGED_PROPOSAL_METADATA_KEYS: tuple[str, ...] = (
     "informational_only",
     "curated_external",
     "verified_urls",
+    "task_report",
+    "never_orchestrate",
+    "pulse_anchor",
 )
 
 
@@ -180,6 +390,11 @@ def _coerce_proposal(raw: ReflectionProposal | Mapping[str, Any], *, inherited_t
             if is_tainted and str(raw.urgency or "").strip().lower() == "immediate"
             else raw.urgency
         )
+        clean_anchor = raw.anchor
+        if isinstance(clean_anchor, Mapping):
+            a_kind = str(clean_anchor.get("kind") or "").strip().lower()
+            if a_kind not in {"objective", "interest"}:
+                clean_anchor = None
         return replace(
             raw,
             tainted=is_tainted,
@@ -187,6 +402,8 @@ def _coerce_proposal(raw: ReflectionProposal | Mapping[str, Any], *, inherited_t
             topic_tags=clean_tags,
             source_kind=clean_source_kind,
             metadata=clean_meta,
+            anchor=clean_anchor,
+            message_kind=None,
         )
     raw_scores = raw.get("scores")
     scores: DecisionScores | None = None
@@ -306,6 +523,19 @@ def _coerce_proposal(raw: ReflectionProposal | Mapping[str, Any], *, inherited_t
     if is_tainted and urgency == "immediate":
         urgency = "normal"
 
+    raw_anchor = raw.get("anchor")
+    anchor: dict[str, Any] | None = None
+    if isinstance(raw_anchor, Mapping):
+        a_kind = str(raw_anchor.get("kind") or "").strip().lower()
+        a_id = str(raw_anchor.get("id") or "").strip()[:128]
+        a_label = " ".join(str(raw_anchor.get("label") or "").split()).strip()[:120]
+        # LLM proposals may ONLY anchor to an objective or interest (never forge kind="task").
+        if a_kind in {"objective", "interest"} and (a_id or a_label):
+            anchor = {"kind": a_kind, "id": a_id or a_label, "label": a_label or a_id}
+
+    # LLM proposals cannot forge delivery message_kind (only deterministic builders set task_report/system_alert/etc.).
+    message_kind: str | None = None
+
     return ReflectionProposal(
         kind=str(raw.get("kind") or "proposal").strip().lower(),
         title=str(raw.get("title") or "Pulse Update").strip()[:180],
@@ -327,7 +557,93 @@ def _coerce_proposal(raw: ReflectionProposal | Mapping[str, Any], *, inherited_t
         source_kind=source_kind,
         topic_slug=topic_slug,
         action_slug=action_slug,
+        anchor=anchor,
+        message_kind=message_kind,
     )
+
+
+def validate_proposal_anchor(
+    proposal: ReflectionProposal,
+    *,
+    objectives_by_id: Mapping[str, PulseObjective],
+    user_dossier: UserDossier | None,
+) -> dict[str, str] | None:
+    """Validate and canonicalize a proposal's anchor against trusted DB/dossier state.
+
+    Security & anti-noise invariant:
+    - Deterministic system proposals (``metadata.deterministic_system == True``) bypass LLM
+      anchor enforcement and return their deterministic anchor if present.
+    - LLM proposals MUST point to an existing, non-rejected objective owned by this user/pulse
+      OR a real recurring interest / active project in ``user_dossier``.
+    - Forged objective IDs or invented interests are strictly rejected (returns ``None``).
+    """
+    meta = proposal.metadata if isinstance(proposal.metadata, Mapping) else {}
+    if meta.get("deterministic_system") is True:
+        raw_det = proposal.anchor or meta.get("pulse_anchor")
+        if isinstance(raw_det, Mapping):
+            kind = str(raw_det.get("kind") or "task").strip().lower()
+            aid = str(raw_det.get("id") or "").strip()[:128]
+            label = " ".join(str(raw_det.get("label") or "").split()).strip()[:120]
+            if kind in {"objective", "interest", "task"} and (aid or label):
+                return {"kind": kind, "id": aid or label, "label": label or aid}
+        return {"kind": "task", "id": proposal.dedupe_key or "system", "label": proposal.title[:120]}
+
+    raw_anchor = proposal.anchor or (
+        meta.get("pulse_anchor") if isinstance(meta.get("pulse_anchor"), Mapping) else None
+    )
+
+    # 1) Explicit objective anchor or objective_id — ONLY active objectives qualify as anchors.
+    if isinstance(raw_anchor, Mapping) and str(raw_anchor.get("kind") or "").strip().lower() == "objective":
+        oid = str(raw_anchor.get("id") or proposal.objective_id or "").strip()
+        obj = objectives_by_id.get(oid) if oid else None
+        if obj is not None and obj.status == "active":
+            return {"kind": "objective", "id": obj.objective_id, "label": obj.title[:120]}
+        return None
+
+    if proposal.objective_id:
+        obj = objectives_by_id.get(proposal.objective_id)
+        if obj is not None and obj.status == "active":
+            return {"kind": "objective", "id": obj.objective_id, "label": obj.title[:120]}
+        return None
+
+    # 2) Explicit interest anchor validated strictly against UserDossier
+    if isinstance(raw_anchor, Mapping) and str(raw_anchor.get("kind") or "").strip().lower() == "interest":
+        if user_dossier is None:
+            return None
+        cand_id = normalize_topic(raw_anchor.get("id") or "")
+        cand_label = normalize_topic(raw_anchor.get("label") or "")
+        candidates = {c for c in (cand_id, cand_label) if c}
+        if not candidates:
+            return None
+        for interest in user_dossier.recurring_interests:
+            norm_int = normalize_topic(interest)
+            if norm_int and (norm_int in candidates or any(c in norm_int or norm_int in c for c in candidates if len(c) >= 3)):
+                return {"kind": "interest", "id": norm_int[:80], "label": str(interest).strip()[:120]}
+        for proj in user_dossier.active_projects:
+            pid = str(proj.get("project_id") or "").strip()
+            pname = str(proj.get("name") or "").strip()
+            norm_name = normalize_topic(pname)
+            if (pid and str(raw_anchor.get("id") or "").strip() == pid) or (norm_name and norm_name in candidates):
+                return {"kind": "interest", "id": pid or norm_name[:80], "label": (pname or pid)[:120]}
+        for goal_line in user_dossier.active_goals:
+            norm_goal = normalize_topic(goal_line)
+            if norm_goal and any(len(c) >= 4 and c in norm_goal for c in candidates):
+                return {"kind": "interest", "id": norm_goal[:80], "label": str(goal_line).strip()[:120]}
+        for seed in user_dossier.curated_query_seeds:
+            norm_seed = normalize_topic(seed)
+            if norm_seed and (norm_seed in candidates or any(len(c) >= 4 and (c in norm_seed or norm_seed in c) for c in candidates)):
+                return {"kind": "interest", "id": norm_seed[:80], "label": str(seed).strip()[:120]}
+        return None
+
+    # 3) Fallback to owned active project in dossier ONLY when no explicit anchor/objective_id was provided
+    if raw_anchor is None and not proposal.objective_id and proposal.project_id and user_dossier is not None:
+        for proj in user_dossier.active_projects:
+            pid = str(proj.get("project_id") or "").strip()
+            if pid and pid == proposal.project_id:
+                pname = str(proj.get("name") or pid).strip()
+                return {"kind": "interest", "id": pid, "label": pname[:120]}
+
+    return None
 
 
 def _extract_array_objects_tolerant(text: str, key: str) -> tuple[list[dict[str, Any]], bool]:
@@ -416,6 +732,21 @@ def parse_reflection_output_v1(
             partial_parse = True
         else:
             return ReflectionOutput(partial_parse=True if "{" in text else False)
+
+    # Typed silence ("no_reply" / "nothing_to_say") short-circuits proposal parsing cleanly.
+    if (
+        parsed.get("no_reply") is True
+        or parsed.get("nothing_to_say") is True
+        or str(parsed.get("decision") or "").strip().lower() in {"no_reply", "silent", "nothing_to_say"}
+    ):
+        return ReflectionOutput(
+            proposals=(),
+            feed_items=(),
+            objective_checks=(),
+            suggested_objectives=(),
+            digest_summary=None,
+            partial_parse=partial_parse,
+        )
 
     ideas: list[ReflectionProposal] = []
     feed_items: list[ReflectionProposal] = []
@@ -531,7 +862,8 @@ def _build_reflection_system_prompt(*, effective_language: str, deep: bool) -> s
             "",
             "New-Value Rule (strict — anti-noise):",
             "- NEVER generate proposals (`ideas`) or `feed_items` recounting what the user just did, committed, deployed, discussed, or saved to memory. If the user already knows it, stay silent and return empty arrays.",
-            "- Default to silence: return {\"schema_version\": 1, \"ideas\": [], \"feed_items\": [], \"objective_checks\": [], \"suggested_objectives\": []} unless there is genuinely NEW, non-obvious, actionable value right now.",
+            "- Default to silence: return {\"schema_version\": 1, \"no_reply\": true, \"ideas\": [], \"feed_items\": [], \"objective_checks\": [], \"suggested_objectives\": []} unless there is genuinely NEW, non-obvious, actionable value right now.",
+            "- Anchor Rule (mandatory): every item in `ideas` MUST include an `anchor` pointing to an existing active objective (`{\"kind\": \"objective\", \"id\": \"obj_...\", \"label\": \"...\"}`) OR a real interest/project from the User Dossier (`{\"kind\": \"interest\", \"id\": \"...\", \"label\": \"...\"}`). Unanchored proposals or forged IDs are automatically discarded.",
             "- Never suggest work already running in Currently Active Sessions or just handled in Recent Conversations.",
             "- Never repeat topics listed under Recently Sent Proactive Messages or Suppressed / Rejected Topics (DO NOT SUGGEST).",
             f"- Return at most {max_proposals_hint} highest-signal proposal(s) in `ideas`, ranked best first.",
@@ -548,6 +880,7 @@ def _build_reflection_system_prompt(*, effective_language: str, deep: bool) -> s
             '     "title": "<=120 chars (1st person)", "summary_markdown": "<=400 chars",',
             '     "proactive_message": "1-3 natural sentences", "why_now": "<=180 chars",',
             '     "urgency": "immediate|normal|digest", "objective_id": null, "project_id": null,',
+            '     "anchor": {"kind": "objective|interest", "id": "obj_... or interest", "label": "short label"},',
             '     "action_slug": "short-stable-slug", "icon_kind": "spark|code|video|home|calendar|chart|message|shield|search|news|goal",',
             '     "source_links": [], "topic_tags": ["..."], "dedupe_key": "", "actions_schema": [],',
             '     "scores": {"relevance": 0.75, "urgency": 0.65, "impact": 0.75, "novelty": 0.80,',
@@ -689,8 +1022,24 @@ def build_reflection_prompt(
             priority = getattr(obj, "priority", "normal")
             category = getattr(obj, "category", "custom")
             check_status = getattr(obj, "last_check_status", None)
-            extra = f" [category={category}" + (f", last_check={check_status}" if check_status else "") + "]"
+            target_dt = getattr(obj, "target_date", None)
+            due_part = f", due={target_dt.strftime('%Y-%m-%d')}" if target_dt is not None else ""
+            extra = f" [category={category}{due_part}" + (f", last_check={check_status}" if check_status else "") + "]"
             lines.append(f"- ({oid}) [{priority}/{horizon}]{extra} {title}")
+        lines.append("")
+
+    due_review_deltas = [d for d in batch.deltas if d.kind == "objective_review_due"]
+    if due_review_deltas:
+        lines.append("## Due Goal Reviews (evaluate progress, deadline, what is missing, and linked project signals; speak ONLY if genuinely useful)")
+        for rd in due_review_deltas[:5]:
+            rm = rd.metadata or {}
+            oid = str(rm.get("objective_id") or "")
+            rtitle = str(rm.get("title") or rd.summary)
+            days_rem = rm.get("days_remaining")
+            due_str = f" | days_remaining={days_rem}" if days_rem is not None else ""
+            pid_str = f" | project_id={rm.get('project_id')}" if rm.get("project_id") else ""
+            rdesc = str(rm.get("description") or "").strip()
+            lines.append(f"- ({oid}) {rtitle}{due_str}{pid_str}" + (f" — {rdesc[:200]}" if rdesc else ""))
         lines.append("")
 
     if objective_check_results:
@@ -902,9 +1251,11 @@ def _build_deterministic_system_proposals(
                     why_now=why_now,
                     urgency="normal",
                     topic_tags=("system", "update", "orin"),
-                    dedupe_key=f"system:orin_update:{latest}:{'ready' if prepared else 'available'}",
+                    dedupe_key=f"system:orin_update:{latest}",
                     tainted=False,
-                    metadata={"informational_only": True, "deterministic_system": True},
+                    message_kind="system_alert",
+                    anchor={"kind": "task", "id": f"orin_update:{latest}", "label": f"Orin v{latest}"},
+                    metadata={"informational_only": True, "deterministic_system": True, "never_orchestrate": True},
                     scores=DecisionScores(
                         relevance=0.92,
                         urgency=0.88 if prepared else 0.78,
@@ -921,15 +1272,21 @@ def _build_deterministic_system_proposals(
             conv_title = str(meta.get("conversation_title") or "Conversa").strip()
             waiting_min = int(meta.get("waiting_minutes") or 10)
             turn_id = str(meta.get("turn_id") or "").strip()
+            conv_id = str(meta.get("conversation_id") or "").strip()
+            conv_link = (
+                f"\n[Abrir conversa](/conversations/{conv_id})"
+                if (is_pt and conv_id)
+                else (f"\n[Open conversation](/conversations/{conv_id})" if conv_id else "")
+            )
             if is_pt:
                 title = f"Tarefa aguardando sua resposta: {conv_title}"[:120]
-                summary = f"A conversa **{conv_title}** está esperando sua resposta ou aprovação há **{waiting_min} min**."
-                proactive_msg = f"Só te avisando: a sessão **{conv_title}** está parada esperando sua resposta há {waiting_min} min. Quer continuar de lá?"
+                summary = f"A conversa **{conv_title}** está esperando sua resposta ou aprovação há **{waiting_min} min**.{conv_link}"
+                proactive_msg = f"Só te avisando: a sessão **{conv_title}** está parada esperando sua resposta há {waiting_min} min. Quer continuar de lá?{conv_link}"
                 why_now = f"Sessão pausada aguardando decisão humana há {waiting_min} minutos."
             else:
                 title = f"Task waiting for your input: {conv_title}"[:120]
-                summary = f"Conversation **{conv_title}** has been waiting for your input or approval for **{waiting_min} min**."
-                proactive_msg = f"Quick heads-up: **{conv_title}** has been waiting for your input for {waiting_min} min. Want to pick it up?"
+                summary = f"Conversation **{conv_title}** has been waiting for your input or approval for **{waiting_min} min**.{conv_link}"
+                proactive_msg = f"Quick heads-up: **{conv_title}** has been waiting for your input for {waiting_min} min. Want to pick it up?{conv_link}"
                 why_now = f"Session paused awaiting user input for {waiting_min} minutes."
             proposals.append(
                 ReflectionProposal(
@@ -943,6 +1300,13 @@ def _build_deterministic_system_proposals(
                     topic_tags=("conversation", "waiting_user"),
                     dedupe_key=f"system:waiting_user:{turn_id or conv_title}",
                     tainted=False,
+                    source_links=(
+                        ({"conversation_id": conv_id, "url": f"/conversations/{conv_id}", "title": conv_title},)
+                        if conv_id
+                        else ()
+                    ),
+                    anchor={"kind": "task", "id": turn_id or conv_id or conv_title, "label": conv_title[:120]},
+                    message_kind="task_report",
                     metadata={"informational_only": True, "deterministic_system": True},
                     scores=DecisionScores(
                         relevance=0.88,
@@ -958,20 +1322,33 @@ def _build_deterministic_system_proposals(
 
         elif delta.kind == "scheduled_chat_failed":
             sched_id = str(meta.get("schedule_id") or "").strip()
+            display_title = str(meta.get("schedule_title") or sched_id).strip()[:100] or sched_id
+            conv_id = str(meta.get("conversation_id") or "").strip()
             failures = int(meta.get("consecutive_failures") or 1)
             err = str(meta.get("last_error") or "").strip()
             paused = str(meta.get("auto_paused_reason") or "").strip()
+            conv_link = (
+                f"\n[Abrir conversa](/conversations/{conv_id})"
+                if (is_pt and conv_id)
+                else (f"\n[Open conversation](/conversations/{conv_id})" if conv_id else "")
+            )
             if is_pt:
-                title = f"Agendamento falhou ({failures}x): {sched_id}"[:120]
-                summary = f"A rotina agendada **{sched_id}** falhou **{failures}** vez(es)." + (
-                    f" Erro: `{err}`" if err else ""
-                ) + (f" (pausada automaticamente: {paused})" if paused else "")
+                title = f"Agendamento falhou ({failures}x): {display_title}"[:120]
+                summary = (
+                    f"A rotina agendada **{display_title}** falhou **{failures}** vez(es)."
+                    + (f" Erro: `{err}`" if err else "")
+                    + (f" (pausada automaticamente: {paused})" if paused else "")
+                    + conv_link
+                )
                 why_now = "Falha detectada em execução agendada em segundo plano."
             else:
-                title = f"Scheduled task failed ({failures}x): {sched_id}"[:120]
-                summary = f"Scheduled task **{sched_id}** failed **{failures}** time(s)." + (
-                    f" Error: `{err}`" if err else ""
-                ) + (f" (auto-paused: {paused})" if paused else "")
+                title = f"Scheduled task failed ({failures}x): {display_title}"[:120]
+                summary = (
+                    f"Scheduled task **{display_title}** failed **{failures}** time(s)."
+                    + (f" Error: `{err}`" if err else "")
+                    + (f" (auto-paused: {paused})" if paused else "")
+                    + conv_link
+                )
                 why_now = "Background scheduled task failure detected."
             proposals.append(
                 ReflectionProposal(
@@ -984,7 +1361,14 @@ def _build_deterministic_system_proposals(
                     topic_tags=("schedule", "failure"),
                     dedupe_key=f"system:schedule_failed:{sched_id}:{failures}",
                     tainted=False,
-                    metadata={"deterministic_system": True},
+                    source_links=(
+                        ({"conversation_id": conv_id, "url": f"/conversations/{conv_id}", "title": display_title},)
+                        if conv_id
+                        else ()
+                    ),
+                    anchor={"kind": "task", "id": sched_id or display_title, "label": display_title},
+                    message_kind="system_alert",
+                    metadata={"deterministic_system": True, "informational_only": True, "conversation_id": conv_id or None},
                     scores=DecisionScores(
                         relevance=0.90,
                         urgency=0.88 if failures >= 3 else 0.78,
@@ -1045,6 +1429,9 @@ def _build_deterministic_fallback_proposals(
                     topic_tags=("conversation", "failure", f"turn:{turn_id}" if turn_id else "recovery"),
                     dedupe_key=f"fallback:turn_failed:{turn_id or conv_title}",
                     tainted=delta.tainted,
+                    anchor={"kind": "task", "id": turn_id or conv_id or conv_title, "label": conv_title[:120]},
+                    message_kind="task_report",
+                    metadata={"deterministic_system": True, "informational_only": True},
                     scores=DecisionScores(
                         relevance=0.84,
                         urgency=0.76,
@@ -1085,6 +1472,9 @@ def _build_deterministic_fallback_proposals(
                     topic_tags=("checks", category.lower() or "code"),
                     dedupe_key=f"fallback:check_failed:{check_id or delta.source_ref}",
                     tainted=delta.tainted,
+                    anchor={"kind": "task", "id": check_id or delta.source_ref or category, "label": title[:120]},
+                    message_kind="task_report",
+                    metadata={"deterministic_system": True, "informational_only": True},
                     scores=DecisionScores(
                         relevance=0.85,
                         urgency=0.78,
@@ -1120,6 +1510,10 @@ class PulseEngine:
         notification_router: Any | None = None,
         search_client_factory: Callable[..., Any] | None = None,
         curation_editorial_runner: Callable[..., Any] | None = None,
+        goal_miner_enabled: bool = True,
+        goal_extractor_runner: GoalExtractorRunner | None = None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+        enforce_anchor: bool = True,
     ) -> None:
         resolved_profile_files = (
             InstanceCapabilities.for_mode(current_mode()).profile_files
@@ -1145,6 +1539,10 @@ class PulseEngine:
         self._notification_router = notification_router
         self._search_client_factory = search_client_factory
         self._curation_editorial_runner = curation_editorial_runner
+        self._goal_miner_enabled = bool(goal_miner_enabled)
+        self._goal_extractor_runner = goal_extractor_runner
+        self._circuit_breaker = circuit_breaker or PULSE_PROVIDER_CIRCUIT_BREAKER
+        self._enforce_anchor = bool(enforce_anchor)
 
     def _owned_project_ids(self, user_id: str) -> frozenset[str]:
         with self._engine.connect() as conn:
@@ -1251,6 +1649,7 @@ class PulseEngine:
                 "title": created.title[:120],
                 "summary": " ".join(created.summary_markdown.split())[:200],
                 "pulse_name": pulse.display_name,
+                "occurred_at": _utcnow(now).isoformat(),
             },
             created_at=now,
         )
@@ -1279,159 +1678,44 @@ class PulseEngine:
         *,
         effective_language: str,
         deep: bool,
-        route: AutoRouteResolution | None,
+        route: AutoRouteResolution | PulseModelRoute | None,
     ) -> ReflectionOutput:
-        """Invoke the real provider transport for LLM reflection (never fabricates tokens or outputs)."""
+        """Invoke the real provider transport (HTTP or CLI) for LLM reflection with circuit breaker."""
         if route is None or not str(route.provider or "").strip() or not str(route.model_id or "").strip():
             return ReflectionOutput(skipped_reason="reflection_unavailable")
 
         tier = "pulse_deep" if deep else "pulse_reflect"
-        try:
-            transport = build_provider_transport(
-                self._engine,
-                user_id=pulse.user_id,
-                provider=route.provider,
-                model_id=route.model_id,
-                task_tier=tier,
-                force_shared_pool=(route.source == "shared_pool"),
-            )
-        except SharedPoolDailyLimitReached:
-            return ReflectionOutput(skipped_reason="shared_pool_daily_limit_reached")
-        except Exception:
-            _LOGGER.warning(
-                "Pulse reflection transport unavailable for user=%s pulse=%s provider=%s",
-                pulse.user_id,
-                pulse.pulse_id,
-                route.provider,
-                exc_info=True,
-            )
-            return ReflectionOutput(skipped_reason="reflection_unavailable")
-
-        if transport is None:
-            return ReflectionOutput(skipped_reason="reflection_unavailable")
-
         system_prompt = _build_reflection_system_prompt(
             effective_language=effective_language,
             deep=deep,
         )
-        request: dict[str, Any] = {
-            "turn_id": f"pulse-reflect-{pulse.pulse_id}-{uuid.uuid4().hex[:8]}",
-            "provider": route.provider,
-            "model": route.model_id,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ],
-            "tools": [],
-            "max_output_tokens": (
+        shot = invoke_pulse_single_shot(
+            self._engine,
+            user_id=pulse.user_id,
+            pulse=pulse,
+            system_prompt=system_prompt,
+            user_prompt=prompt,
+            task_tier=tier,
+            max_output_tokens=(
                 _REFLECTION_DEEP_MAX_OUTPUT_TOKENS if deep else _REFLECTION_MAX_OUTPUT_TOKENS
             ),
-        }
+            timeout_seconds=_REFLECTION_TIMEOUT_SECONDS,
+            turn_id_prefix="pulse-reflect",
+            route=route,
+            circuit_breaker=self._circuit_breaker,
+            transport_builder=build_provider_transport,
+        )
+        if shot.skipped_reason is not None:
+            return ReflectionOutput(skipped_reason=shot.skipped_reason)
 
-        # SharedPoolMeteredTransport already records usage inside its stream() finally block.
-        metered_by_transport = isinstance(transport, SharedPoolMeteredTransport)
-        parts: list[str] = []
-        input_tokens = 0
-        output_tokens = 0
-        total_tokens_reported = 0
-        cost_usd: float | None = None
-        deadline = time.monotonic() + _REFLECTION_TIMEOUT_SECONDS
-
-        try:
-            stream_fn = getattr(transport, "stream", None)
-            complete_fn = getattr(transport, "complete", None)
-            if callable(stream_fn):
-                from agentos.agentic.provider_stream import StreamKind
-                from agentos.agentic.runtime import AgenticTurnRuntime
-
-                stream = stream_fn(request)
-                try:
-                    for raw in stream:
-                        if time.monotonic() > deadline:
-                            raise TimeoutError("Pulse reflection timed out")
-                        event = AgenticTurnRuntime._coerce(raw)
-                        if event.kind is StreamKind.ERROR:
-                            err_code = (
-                                event.error_code
-                                or getattr(event.error, "code", None)
-                                or "provider_error"
-                            )
-                            raise RuntimeError(f"provider error: {err_code}")
-                        if event.kind is StreamKind.TEXT and event.text:
-                            parts.append(str(event.text))
-                        if event.usage is not None:
-                            if event.usage.input_tokens is not None:
-                                input_tokens = max(input_tokens, int(event.usage.input_tokens))
-                            if event.usage.output_tokens is not None:
-                                output_tokens = max(output_tokens, int(event.usage.output_tokens))
-                            raw_total = getattr(event.usage, "total_tokens", None)
-                            if raw_total is not None:
-                                total_tokens_reported = max(total_tokens_reported, int(raw_total))
-                        if event.cost is not None:
-                            raw_cost = getattr(event.cost, "total_usd", event.cost)
-                            if raw_cost is not None:
-                                cost_usd = max(cost_usd or 0.0, float(raw_cost))
-                finally:
-                    stream_closer = getattr(stream, "close", None)
-                    if callable(stream_closer):
-                        try:
-                            stream_closer()
-                        except Exception:
-                            _LOGGER.debug("could not close pulse reflection stream", exc_info=True)
-            elif callable(complete_fn):
-                reply = complete_fn(request)
-                if isinstance(reply, Mapping):
-                    parts.append(str(reply.get("text") or reply.get("content") or ""))
-                    input_tokens = max(0, int(reply.get("input_tokens") or 0))
-                    output_tokens = max(0, int(reply.get("output_tokens") or 0))
-                    total_tokens_reported = max(0, int(reply.get("total_tokens") or 0))
-                    raw_cost = reply.get("cost_usd")
-                    cost_usd = float(raw_cost) if raw_cost is not None else None
-                else:
-                    parts.append(str(getattr(reply, "text", "") or ""))
-                    input_tokens = max(0, int(getattr(reply, "input_tokens", 0) or 0))
-                    output_tokens = max(0, int(getattr(reply, "output_tokens", 0) or 0))
-                    total_tokens_reported = max(0, int(getattr(reply, "total_tokens", 0) or 0))
-                    raw_cost = getattr(reply, "cost_usd", None)
-                    cost_usd = float(raw_cost) if raw_cost is not None else None
-            else:
-                return ReflectionOutput(skipped_reason="reflection_unavailable")
-        except SharedPoolDailyLimitReached:
-            return ReflectionOutput(skipped_reason="shared_pool_daily_limit_reached")
-        except Exception:
-            _LOGGER.warning(
-                "Pulse reflection invocation failed for user=%s pulse=%s provider=%s",
-                pulse.user_id,
-                pulse.pulse_id,
-                route.provider,
-                exc_info=True,
-            )
-            return ReflectionOutput(skipped_reason="reflection_error")
-        finally:
-            closer = getattr(transport, "close", None)
-            if callable(closer):
-                try:
-                    closer()
-                except Exception:
-                    _LOGGER.debug("could not close pulse reflection transport", exc_info=True)
-
-        parsed_out = parse_reflection_output_v1("".join(parts), inherited_taint=batch.tainted)
-        total_tokens = max(total_tokens_reported, input_tokens + output_tokens)
-        if cost_usd is None and total_tokens > 0:
-            cost_usd = estimate_cost_usd(
-                provider=route.provider,
-                model_id=route.model_id,
-                input_tokens=input_tokens or total_tokens,
-                output_tokens=output_tokens,
-            )
-
+        parsed_out = parse_reflection_output_v1(shot.text, inherited_taint=batch.tainted)
         return replace(
             parsed_out,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            tokens_used=total_tokens,
-            cost_usd=cost_usd,
-            metered_by_transport=metered_by_transport,
+            input_tokens=shot.input_tokens,
+            output_tokens=shot.output_tokens,
+            tokens_used=shot.total_tokens,
+            cost_usd=shot.cost_usd,
+            metered_by_transport=shot.metered_by_transport,
         )
 
     def run_cycle(
@@ -1447,6 +1731,12 @@ class PulseEngine:
     ) -> PulseCycleResult:
         """Execute one complete cognitive cycle for a single Pulse instance."""
         utc_now = _utcnow(now)
+        cycle_started_mono = time.monotonic()
+
+        def _current_cycle_time() -> datetime:
+            elapsed = max(0.0, time.monotonic() - cycle_started_mono)
+            return utc_now + timedelta(seconds=elapsed)
+
         pulse = self._store.get_pulse(user_id, pulse_id)
 
         if pulse.status != "active":
@@ -1511,6 +1801,23 @@ class PulseEngine:
                 )
 
             # Stage 1: Observe (Zero-LLM Delta Gate) — closes all DB connections upon return.
+            retry_state = dict(self._store.get_cursor(pulse.pulse_id, _REFLECTION_RETRY_STATE_CURSOR))
+            if _is_retry_state_expired(retry_state, now=utc_now):
+                _LOGGER.info(
+                    "Expiring stale reflection retry_state (>2h) for user=%s pulse=%s",
+                    user_id,
+                    pulse.pulse_id,
+                )
+                retry_state = _empty_retry_state()
+                self._store.set_cursor(
+                    user_id,
+                    pulse.pulse_id,
+                    _REFLECTION_RETRY_STATE_CURSOR,
+                    retry_state,
+                    last_delta_count=0,
+                )
+            has_pending_reflection_retry = bool(retry_state.get("reflection_pending"))
+
             batch = collect_all_deltas(
                 self._engine,
                 self._store,
@@ -1519,8 +1826,17 @@ class PulseEngine:
                 sandbox_manager=self._sandbox_manager,
                 monitor_providers=self._monitor_providers,
                 update_status_provider=self._update_status_provider,
+                defer_cursors=("system_events", TASK_FINISHED_COLLECTOR_NAME),
                 now=utc_now,
             )
+            if has_pending_reflection_retry and batch.delta_count == 0:
+                rehydrated = _deserialize_pending_deltas(retry_state.get("pending_deltas"))
+                if rehydrated:
+                    batch = replace(
+                        batch,
+                        deltas=rehydrated,
+                        tainted=batch.tainted or any(d.tainted for d in rehydrated),
+                    )
 
             lang_prefs = UserLanguageStore(self._engine).get(user_id)
 
@@ -1581,17 +1897,93 @@ class PulseEngine:
                 )
                 return eff_lang, digest_locale
 
+            def _renew_lease() -> None:
+                renewed = self._store.renew_cycle_lease(
+                    pulse.pulse_id,
+                    lease_owner,
+                    ttl_seconds=180,
+                    now=_current_cycle_time(),
+                )
+                if not renewed:
+                    _LOGGER.warning(
+                        "Pulse cycle lost lease ownership mid-flight for user=%s pulse=%s owner=%s; aborting cycle",
+                        user_id,
+                        pulse.pulse_id,
+                        lease_owner,
+                    )
+                    raise _CycleLeaseLostError(f"Lost cycle lease for pulse={pulse.pulse_id}")
+
+            deferred_cursors_committed = False
+
+            def _commit_deferred_cursors(*, verify_lease: bool = False) -> None:
+                nonlocal deferred_cursors_committed
+                if deferred_cursors_committed or not batch.deferred_cursors:
+                    return
+                if verify_lease:
+                    _renew_lease()
+                for cname, dcount in batch.deferred_cursors.items():
+                    next_cur = batch.cursors.get(cname)
+                    if isinstance(next_cur, Mapping):
+                        self._store.set_cursor(
+                            user_id,
+                            pulse.pulse_id,
+                            cname,
+                            dict(next_cur),
+                            last_delta_count=int(dcount),
+                        )
+                deferred_cursors_committed = True
+
+            def _run_goal_miner(gm_lang: str) -> tuple[int, int]:
+                if not (
+                    self._goal_miner_enabled
+                    and int(pulse.autonomy_level) > 0
+                    and (self._goal_extractor_runner is not None or self._reflection_runner is None)
+                ):
+                    return 0, 0
+                try:
+                    _renew_lease()
+                    miner = GoalMiner(
+                        self._engine,
+                        self._store,
+                        extractor_runner=self._goal_extractor_runner,
+                        include_global_files=not self._profile_files,
+                        profile_files=self._profile_files,
+                        circuit_breaker=self._circuit_breaker,
+                        on_progress=_renew_lease,
+                    )
+                    mining_res = miner.mine_all(
+                        pulse,
+                        effective_language=gm_lang,
+                        now=utc_now,
+                        deliver_messages=True,
+                    )
+                    return len(mining_res.delivered_message_ids), mining_res.tokens_spent
+                except _CycleLeaseLostError:
+                    raise
+                except Exception:
+                    _LOGGER.warning(
+                        "GoalMiner failed during Pulse cycle for user=%s pulse=%s",
+                        user_id,
+                        pulse.pulse_id,
+                        exc_info=True,
+                    )
+                    return 0, 0
+
             # Zero-LLM Delta Gate: skip reflection entirely when nothing changed.
             # On periodic deep context checks (deep=True, force_reflect=False), also skip LLM
             # if the user has no recent context UNLESS opt-in web curation is enabled with a populated dossier.
+            goal_mining_delivered = 0
+            goal_mining_tokens = 0
             context_snapshot: PulseContextSnapshot | None = None
             preloaded_user_dossier: UserDossier | None = None
-            if batch.delta_count == 0 and not force_reflect:
+            if batch.delta_count == 0 and not force_reflect and not has_pending_reflection_retry:
                 if not deep:
+                    _gm_lang, digest_locale = _resolve_cycle_language(None)
+                    goal_mining_delivered, goal_mining_tokens = _run_goal_miner(_gm_lang)
+                    _commit_deferred_cursors(verify_lease=True)
                     self._store.update_pulse(user_id, pulse.pulse_id, last_observed_at=utc_now)
                     created_digests: list[str] = []
                     if pulse.quiet_hours and not is_in_quiet_hours(pulse.quiet_hours, utc_now):
-                        _eff_lang, digest_locale = _resolve_cycle_language(None)
                         digest_id = self._consolidate_daily_digest(
                             user_id,
                             pulse,
@@ -1600,13 +1992,20 @@ class PulseEngine:
                         )
                         if digest_id:
                             created_digests.append(digest_id)
+                    self._store.record_last_cycle(
+                        user_id,
+                        pulse.pulse_id,
+                        outcome="delivered" if goal_mining_delivered > 0 else "silent",
+                        note="metas atualizadas" if goal_mining_delivered > 0 else "sem sinais novos",
+                        at=utc_now,
+                    )
                     return PulseCycleResult(
                         pulse_id=pulse.pulse_id,
                         status=pulse.status,
                         delta_count=0,
                         llm_called=False,
                         initiatives_created=tuple(created_digests),
-                        tokens_spent=0,
+                        tokens_spent=goal_mining_tokens,
                         skipped_reason="no_delta",
                         tainted=False,
                     )
@@ -1626,10 +2025,12 @@ class PulseEngine:
                         )
                         can_run_idle_curation = preloaded_user_dossier.has_content
                     if not can_run_idle_curation:
+                        _eff_lang, digest_locale = _resolve_cycle_language(context_snapshot)
+                        goal_mining_delivered, goal_mining_tokens = _run_goal_miner(_eff_lang)
+                        _commit_deferred_cursors(verify_lease=True)
                         self._store.update_pulse(user_id, pulse.pulse_id, last_observed_at=utc_now)
                         created_digests = []
                         if pulse.quiet_hours and not is_in_quiet_hours(pulse.quiet_hours, utc_now):
-                            _eff_lang, digest_locale = _resolve_cycle_language(context_snapshot)
                             digest_id = self._consolidate_daily_digest(
                                 user_id,
                                 pulse,
@@ -1638,13 +2039,20 @@ class PulseEngine:
                             )
                             if digest_id:
                                 created_digests.append(digest_id)
+                        self._store.record_last_cycle(
+                            user_id,
+                            pulse.pulse_id,
+                            outcome="delivered" if goal_mining_delivered > 0 else "silent",
+                            note="metas atualizadas" if goal_mining_delivered > 0 else "sem sinais novos",
+                            at=utc_now,
+                        )
                         return PulseCycleResult(
                             pulse_id=pulse.pulse_id,
                             status=pulse.status,
                             delta_count=0,
                             llm_called=False,
                             initiatives_created=tuple(created_digests),
-                            tokens_spent=0,
+                            tokens_spent=goal_mining_tokens,
                             skipped_reason="no_delta",
                             tainted=False,
                         )
@@ -1672,6 +2080,17 @@ class PulseEngine:
             )
 
             # Stage 1b: Execute verifiable ObjectiveCheckExecutor on due objectives before reflection.
+            # On deferred reflection retries, do NOT re-execute check_objective for objectives already
+            # checked in the prior deferred attempt — reuse cached results stored in retry_state (or skip).
+            cached_check_results = _deserialize_objective_check_results(
+                retry_state.get("checked_objective_results")
+            )
+            already_checked_oids: set[str] = {
+                str(x).strip()
+                for x in (retry_state.get("checked_objective_ids") or [])
+                if str(x).strip()
+            } | set(cached_check_results.keys())
+            persisted_check_oids: set[str] = set()
             due_objective_ids: list[str] = []
             for delta in batch.deltas:
                 if delta.kind == "objective_check_due":
@@ -1679,11 +2098,19 @@ class PulseEngine:
                     if oid and oid not in due_objective_ids:
                         due_objective_ids.append(oid)
             verified_check_results: dict[str, ObjectiveCheckResult] = {}
+            for oid, cached_res in cached_check_results.items():
+                obj = objectives_by_id.get(oid)
+                if obj is not None and obj.status == "active":
+                    verified_check_results[oid] = cached_res
             if due_objective_ids:
                 checker = ObjectiveCheckExecutor(self._engine, self._store)
                 for oid in due_objective_ids:
                     obj = objectives_by_id.get(oid)
                     if obj is None or obj.status != "active":
+                        continue
+                    if oid in already_checked_oids:
+                        if oid in cached_check_results:
+                            verified_check_results[oid] = cached_check_results[oid]
                         continue
                     check_res = checker.check_objective(
                         user_id,
@@ -1693,15 +2120,47 @@ class PulseEngine:
                         persist=True,
                     )
                     verified_check_results[oid] = check_res
+                    persisted_check_oids.add(oid)
                     objectives_by_id[oid] = self._store.get_objective(user_id, oid)
                 active_objectives = [o for o in objectives_by_id.values() if o.status == "active"]
 
-            deterministic_proposals = _build_deterministic_system_proposals(
+            task_finished_proposals = build_task_finished_proposals(
                 batch,
+                engine=self._engine,
+                pulse=pulse,
                 effective_language=effective_language,
             )
-            has_non_system_deltas = any(d.collector_name != "system_events" for d in batch.deltas)
-            needs_llm_reflection = has_non_system_deltas or force_reflect or deep
+            covered_sched_ids: set[str] = set()
+            for tp in task_finished_proposals:
+                raw_cov = (tp.metadata or {}).get("covered_schedule_ids") if isinstance(tp.metadata, Mapping) else None
+                if isinstance(raw_cov, (list, tuple)):
+                    covered_sched_ids.update(str(s).strip() for s in raw_cov if str(s).strip())
+            system_proposals = [
+                sp
+                for sp in _build_deterministic_system_proposals(
+                    batch,
+                    effective_language=effective_language,
+                )
+                if not (
+                    sp.dedupe_key.startswith("system:schedule_failed:")
+                    and str((sp.anchor or {}).get("id") or "").strip() in covered_sched_ids
+                )
+            ]
+            deterministic_proposals = system_proposals + task_finished_proposals
+            has_non_system_deltas = any(
+                d.collector_name not in {"system_events", TASK_FINISHED_COLLECTOR_NAME}
+                for d in batch.deltas
+            )
+            needs_llm_reflection = (
+                has_non_system_deltas or force_reflect or deep or has_pending_reflection_retry
+            )
+
+            due_review_objective_ids: list[str] = []
+            for delta in batch.deltas:
+                if delta.kind == "objective_review_due":
+                    oid = str(delta.metadata.get("objective_id") or "").strip()
+                    if oid and oid not in due_review_objective_ids:
+                        due_review_objective_ids.append(oid)
 
             topic_weights = self._feedback.get_topic_weights(pulse.pulse_id)
             suppressed_topics = tuple(
@@ -1722,6 +2181,47 @@ class PulseEngine:
             llm_called = False
             output = ReflectionOutput()
             user_dossier: UserDossier | None = preloaded_user_dossier
+            active_fallback_reason: str | None = None
+            reflection_was_busy = False
+            busy_fallback_triggered = False
+            busy_deferred_count = 0
+            busy_deferred_first_dt: datetime | None = None
+            busy_deferred_provider: str = ""
+
+            def _preserve_deferred_reflection_state(
+                *,
+                busy_count: int,
+                first_busy_dt: datetime,
+                provider_name: str,
+            ) -> None:
+                nonlocal retry_state, reflection_was_busy
+                for cname, prev_cur in (batch.previous_cursors or {}).items():
+                    if cname in _NON_DETERMINISTIC_COLLECTOR_NAMES:
+                        self._store.set_cursor(
+                            user_id,
+                            pulse.pulse_id,
+                            cname,
+                            prev_cur,
+                            last_delta_count=0,
+                        )
+                retry_state = {
+                    "consecutive_busy": busy_count,
+                    "first_busy_at": first_busy_dt.isoformat(),
+                    "last_busy_at": utc_now.isoformat(),
+                    "provider": provider_name,
+                    "reflection_pending": True,
+                    "pending_deltas": _serialize_pending_deltas(batch.deltas),
+                    "checked_objective_ids": sorted(already_checked_oids | persisted_check_oids),
+                    "checked_objective_results": _serialize_objective_check_results(verified_check_results),
+                }
+                self._store.set_cursor(
+                    user_id,
+                    pulse.pulse_id,
+                    _REFLECTION_RETRY_STATE_CURSOR,
+                    retry_state,
+                    last_delta_count=len(retry_state["pending_deltas"]),
+                )
+                reflection_was_busy = True
 
             if needs_llm_reflection:
                 if user_dossier is None:
@@ -1732,21 +2232,44 @@ class PulseEngine:
                         topic_weights=topic_weights,
                     )
                 failed_providers: list[str] = []
-                max_attempts = 1 if self._reflection_runner is not None else 3
+                max_attempts = 3
                 skip_reason: str | None = None
+                skip_note: str | None = None
 
                 for _attempt in range(max_attempts):
                     route = None
+                    pulse_route: PulseModelRoute | None = None
                     try:
-                        route = resolve_orin_auto(
+                        pulse_route = resolve_pulse_model_route(
                             self._engine,
-                            user_id=user_id,
+                            user_id,
+                            pulse,
                             task_tier=tier,
-                            preferred_provider=pulse.reflection_provider,
-                            preferred_model_id=pulse.reflection_model_id,
                             exclude_providers=failed_providers,
+                            circuit_breaker=self._circuit_breaker,
+                            auto_resolver=resolve_orin_auto,
                             now=utc_now,
                         )
+                        route = pulse_route.to_auto_route()
+                        if pulse_route.fallback_used:
+                            active_fallback_reason = (
+                                "provider ocupado/lento"
+                                if busy_fallback_triggered
+                                else (
+                                    pulse_route.fallback_reason
+                                    or f"fallback:{pulse_route.provider}/{pulse_route.model_id}"
+                                )
+                            )
+                            _LOGGER.info(
+                                "Pulse reflection using fallback model %s/%s (origin=%s, reason=%s) for pulse=%s",
+                                pulse_route.provider,
+                                pulse_route.model_id,
+                                pulse_route.origin,
+                                active_fallback_reason,
+                                pulse.pulse_id,
+                            )
+                        elif not busy_fallback_triggered:
+                            active_fallback_reason = None
                     except SharedPoolDailyLimitReached:
                         skip_reason = "shared_pool_daily_limit_reached"
                         break
@@ -1756,7 +2279,7 @@ class PulseEngine:
                             quota_constrained = True
                             skip_reason = skip_reason or "quota_constrained"
                             break
-                        if self._reflection_runner is None:
+                        if self._reflection_runner is None or busy_fallback_triggered:
                             skip_reason = skip_reason or reason or "no_provider_available"
                             break
 
@@ -1773,7 +2296,8 @@ class PulseEngine:
                         rejected_titles=rejected_titles,
                     )
 
-                    # Stage 2: Reflect — executed with ZERO open SQLite transactions!
+                    # Stage 2: Reflect — executed with ZERO open SQLite transactions; renew lease first.
+                    _renew_lease()
                     runner = self._reflection_runner or self._invoke_default_reflection
                     raw_output = runner(
                         pulse,
@@ -1784,17 +2308,121 @@ class PulseEngine:
                         route=route,
                     )
                     candidate = _normalize_reflection_output(raw_output, inherited_taint=batch.tainted)
+                    if candidate.skipped_reason == "provider_busy_or_timeout":
+                        # MAJOR-1 + M6: Defer on transient busy/timeout WITHOUT losing deltas,
+                        # and after 3 consecutive deferrals (or >=30 min) open a short 5-min breaker
+                        # for that (user_id, provider) and step to the next auto-router candidate.
+                        route_prov = str(route.provider or "").strip().lower() if route is not None else ""
+                        prev_prov = str(retry_state.get("provider") or "").strip().lower()
+                        prev_count = (
+                            int(retry_state.get("consecutive_busy") or 0)
+                            if (not prev_prov or not route_prov or prev_prov == route_prov)
+                            else 0
+                        )
+                        new_count = prev_count + 1
+                        first_busy_dt = (
+                            _parse_utc_iso(retry_state.get("first_busy_at"))
+                            if prev_count > 0
+                            else None
+                        ) or utc_now
+                        elapsed_busy = max(0.0, (utc_now - first_busy_dt).total_seconds())
+
+                        if (
+                            route is not None
+                            and route_prov
+                            and not busy_fallback_triggered
+                            and (
+                                new_count >= _BUSY_DEFER_MAX_CONSECUTIVE
+                                or elapsed_busy >= _BUSY_DEFER_MAX_WINDOW_SECONDS
+                            )
+                        ):
+                            self._circuit_breaker.trip(
+                                route_prov,
+                                "provider_busy_or_timeout_threshold",
+                                user_id=user_id,
+                                ttl_seconds=SHORT_BUSY_CIRCUIT_BREAKER_TTL_SECONDS,
+                            )
+                            failed_providers.append(route_prov)
+                            busy_fallback_triggered = True
+                            busy_deferred_count = new_count
+                            busy_deferred_first_dt = first_busy_dt
+                            busy_deferred_provider = route_prov
+                            active_fallback_reason = "provider ocupado/lento"
+                            skip_reason = "provider_busy_or_timeout"
+                            _LOGGER.warning(
+                                "Pulse model %s/%s stayed busy/slow (%d deferrals, %.0fs); opened 5m short breaker and trying fallback for pulse=%s",
+                                route.provider,
+                                route.model_id,
+                                new_count,
+                                elapsed_busy,
+                                pulse.pulse_id,
+                            )
+                            continue
+
+                        # Restore previous cursors for non-deterministic collectors so deltas are NOT consumed.
+                        _preserve_deferred_reflection_state(
+                            busy_count=new_count,
+                            first_busy_dt=first_busy_dt,
+                            provider_name=route_prov,
+                        )
+                        skip_reason = "provider_busy_or_timeout"
+                        prov_label = f"{route.provider}/{route.model_id}" if route is not None else "chat_model"
+                        skip_note = (
+                            f"modelo ocupado/lento ({prov_label}); adiado para o próximo ciclo "
+                            f"({new_count}/{_BUSY_DEFER_MAX_CONSECUTIVE})"
+                        )
+                        break
                     if candidate.skipped_reason in {"reflection_error", "reflection_unavailable"} and (
                         self._reflection_runner is None and route is not None
                     ):
-                        failed_providers.append(route.provider)
-                        skip_reason = candidate.skipped_reason
-                        continue
+                        # M6: For the Pulse's chosen chat model, only fall back when genuinely unavailable
+                        # (missing cred/disabled or connection-refused circuit breaker). For auto_router routes,
+                        # allow stepping to the next auto-router candidate on reflection_error as well.
+                        is_primary_chat_model = (
+                            pulse_route is not None and pulse_route.origin == "primary_conversation"
+                        )
+                        if (
+                            not is_primary_chat_model
+                            or candidate.skipped_reason == "reflection_unavailable"
+                            or self._circuit_breaker.is_open(route.provider, user_id=user_id)
+                        ):
+                            failed_providers.append(route.provider)
+                            skip_reason = candidate.skipped_reason
+                            continue
                     output = candidate
                     skip_reason = candidate.skipped_reason
                     if not skip_reason:
                         llm_called = True
+                        if busy_fallback_triggered:
+                            active_fallback_reason = "provider ocupado/lento"
+                        if (
+                            retry_state.get("consecutive_busy")
+                            or retry_state.get("reflection_pending")
+                            or retry_state.get("checked_objective_ids")
+                            or retry_state.get("checked_objective_results")
+                        ):
+                            self._store.set_cursor(
+                                user_id,
+                                pulse.pulse_id,
+                                _REFLECTION_RETRY_STATE_CURSOR,
+                                _empty_retry_state(),
+                                last_delta_count=0,
+                            )
                     break
+
+                # MINOR: If the short busy breaker opened and NO fallback candidate existed (single-provider
+                # or fallback failed), preserve cursors and retry_state so newly collected deltas are NOT lost.
+                if busy_fallback_triggered and not llm_called and not reflection_was_busy:
+                    _preserve_deferred_reflection_state(
+                        busy_count=max(1, busy_deferred_count),
+                        first_busy_dt=busy_deferred_first_dt or utc_now,
+                        provider_name=busy_deferred_provider,
+                    )
+                    if not skip_note:
+                        skip_note = (
+                            f"modelo ocupado/lento sem alternativa disponível ({skip_reason or 'no_provider_available'}); "
+                            "deltas preservados para o próximo ciclo"
+                        )
 
                 if skip_reason and not deterministic_proposals:
                     if skip_reason in {"no_provider_available", "reflection_unavailable", "reflection_error"}:
@@ -1810,22 +2438,44 @@ class PulseEngine:
                         if fallback_proposals:
                             deterministic_proposals = list(fallback_proposals)
                     if not deterministic_proposals:
+                        _commit_deferred_cursors(verify_lease=True)
                         self._store.emit_event(
                             user_id,
                             pulse.pulse_id,
                             "pulse.cycle.skipped",
-                            {"reason": skip_reason},
+                            {"reason": skip_reason, **({"note": skip_note} if skip_note else {})},
                             created_at=utc_now,
+                        )
+                        self._store.record_last_cycle(
+                            user_id,
+                            pulse.pulse_id,
+                            outcome="skipped",
+                            note=skip_note or skip_reason,
+                            at=utc_now,
                         )
                         return PulseCycleResult(
                             pulse_id=pulse.pulse_id,
                             status=pulse.status,
                             delta_count=batch.delta_count,
                             llm_called=False,
-                            tokens_spent=0,
+                            tokens_spent=goal_mining_tokens,
                             skipped_reason=skip_reason,
                             tainted=batch.tainted,
                         )
+
+            # Advance next_review_at for active objectives whose scheduled review ran in this cycle.
+            if due_review_objective_ids and (llm_called or not needs_llm_reflection):
+                for rev_oid in due_review_objective_ids:
+                    rev_obj = objectives_by_id.get(rev_oid)
+                    if rev_obj is not None and rev_obj.status == "active":
+                        try:
+                            self._store.update_objective(
+                                user_id,
+                                rev_oid,
+                                next_review_at=compute_next_review_at(rev_obj.target_date, now=utc_now),
+                            )
+                        except Exception:
+                            _LOGGER.debug("Could not advance next_review_at for %s", rev_oid, exc_info=True)
 
             # Record reflection tokens BEFORE checking remaining budget for active curation.
             reflection_tokens = max(
@@ -1856,6 +2506,7 @@ class PulseEngine:
                         search_client_factory=self._search_client_factory,
                         editorial_runner=self._curation_editorial_runner,
                     )
+                    _renew_lease()
                     curation_result = active_curator.curate(
                         pulse,
                         user_dossier,
@@ -2210,7 +2861,32 @@ class PulseEngine:
 
                 ordered_proposals.sort(key=_priority_key, reverse=True)
 
+            chat_messages_delivered = goal_mining_delivered
+            if ordered_proposals:
+                # Re-verify lease ownership before persisting initiatives or delivering chat messages.
+                _renew_lease()
             for proposal in ordered_proposals:
+                # Validate proposal anchor BEFORE sanitizing/stripping forged objective_id so forged IDs are caught.
+                if user_dossier is None and self._enforce_anchor:
+                    user_dossier = build_user_dossier(
+                        self._engine,
+                        self._store,
+                        pulse,
+                        topic_weights=topic_weights,
+                    )
+                had_explicit_anchor = proposal.anchor is not None or (
+                    isinstance(proposal.metadata, Mapping) and isinstance(proposal.metadata.get("pulse_anchor"), Mapping)
+                )
+                had_forged_objective_id = bool(
+                    proposal.objective_id and proposal.objective_id not in objectives_by_id
+                )
+                validated_anchor = validate_proposal_anchor(
+                    proposal,
+                    objectives_by_id=objectives_by_id,
+                    user_dossier=user_dossier,
+                )
+                is_det_sys = isinstance(proposal.metadata, Mapping) and proposal.metadata.get("deterministic_system") is True
+
                 # Sanitize hallucinated / foreign project_id and objective_id before evaluation & persistence.
                 safe_pid = (
                     proposal.project_id
@@ -2220,7 +2896,11 @@ class PulseEngine:
                 safe_oid = (
                     proposal.objective_id
                     if (proposal.objective_id and proposal.objective_id in objectives_by_id)
-                    else None
+                    else (
+                        validated_anchor["id"]
+                        if (validated_anchor is not None and validated_anchor.get("kind") == "objective")
+                        else None
+                    )
                 )
                 if safe_pid != proposal.project_id or safe_oid != proposal.objective_id:
                     proposal = replace(proposal, project_id=safe_pid, objective_id=safe_oid)
@@ -2252,6 +2932,33 @@ class PulseEngine:
                         continue
 
                     proactive_text = format_proactive_message_text(proposal)
+                    chat_enabled = True if active_pacing is None else active_pacing.proactive_chat_enabled
+                    will_deliver_chat = (
+                        chat_enabled
+                        and bool(proactive_text)
+                        and outcome.urgency != "digest"
+                        and proposal.kind not in ("daily_digest", "feed_item")
+                    )
+                    # Anchor filter: any LLM proposal delivered to chat (or carrying an explicitly forged anchor
+                    # or forged objective_id) MUST have a valid, DB/dossier-verified anchor; otherwise discard as 'unanchored'.
+                    if (
+                        self._enforce_anchor
+                        and not is_det_sys
+                        and validated_anchor is None
+                        and (will_deliver_chat or had_explicit_anchor or had_forged_objective_id)
+                    ):
+                        self._store.emit_event(
+                            user_id,
+                            pulse.pulse_id,
+                            "pulse.cycle.skipped",
+                            {
+                                "reason": "unanchored",
+                                "proposal_title": proposal.title,
+                                "proposal_kind": proposal.kind,
+                            },
+                            created_at=utc_now,
+                        )
+                        continue
                     effective_summary = proposal.summary_markdown.strip() or proactive_text
                     initial_state = "evaluating" if outcome.should_orchestrate else outcome.target_state
                     safe_previews = build_safe_link_previews(
@@ -2259,6 +2966,8 @@ class PulseEngine:
                         source_links=proposal.source_links,
                     )
                     init_meta = dict(proposal.metadata)
+                    if validated_anchor is not None:
+                        init_meta["pulse_anchor"] = validated_anchor
                     if safe_previews:
                         init_meta["link_previews"] = safe_previews
                     created_init = self._store.create_initiative(
@@ -2311,6 +3020,8 @@ class PulseEngine:
                         and created_init.kind not in ("daily_digest", "feed_item")
                     ):
                         msg_meta: dict[str, Any] = {"source_initiative_id": created_init.initiative_id}
+                        if validated_anchor is not None:
+                            msg_meta["pulse_anchor"] = validated_anchor
                         if safe_previews:
                             msg_meta["link_previews"] = safe_previews
                         qa_block = self._build_proactive_actions_block(
@@ -2320,6 +3031,15 @@ class PulseEngine:
                         )
                         if qa_block is not None:
                             msg_meta["proactive_actions"] = qa_block
+                        resolved_msg_kind = proposal.message_kind or (
+                            "task_report"
+                            if init_meta.get("task_report") is True
+                            else (
+                                "system_alert"
+                                if init_meta.get("deterministic_system") is True and outcome.urgency == "immediate"
+                                else "proactive"
+                            )
+                        )
                         try:
                             chat_delivery = deliver_proactive_chat_message(
                                 self._engine,
@@ -2328,8 +3048,11 @@ class PulseEngine:
                                 content=proactive_text,
                                 metadata=msg_meta,
                                 source_links=proposal.source_links,
+                                message_kind=resolved_msg_kind,
                                 now=utc_now,
                             )
+                            if chat_delivery is not None:
+                                chat_messages_delivered += 1
                         except Exception:
                             _LOGGER.warning(
                                 "Proactive chat message delivery failed for user=%s pulse=%s initiative=%s",
@@ -2350,10 +3073,13 @@ class PulseEngine:
                         "summary": " ".join(created_init.summary_markdown.split())[:200],
                         "proactive_message": " ".join(proactive_text.split())[:400],
                         "pulse_name": pulse.display_name,
+                        "occurred_at": utc_now.isoformat(),
                     }
                     if chat_delivery is not None:
-                        event_payload["conversation_id"] = str(chat_delivery["conversation_id"])
-                        event_payload["message_id"] = str(chat_delivery["message_id"])
+                        if chat_delivery.get("conversation_id"):
+                            event_payload["conversation_id"] = str(chat_delivery["conversation_id"])
+                        if chat_delivery.get("message_id"):
+                            event_payload["message_id"] = str(chat_delivery["message_id"])
 
                     self._store.emit_event(
                         user_id,
@@ -2399,6 +3125,125 @@ class PulseEngine:
                         exc_info=True,
                     )
                     continue
+                except Exception as delivery_exc:
+                    if isinstance(delivery_exc, _CycleLeaseLostError):
+                        raise
+                    if batch.deferred_cursors:
+                        group_key = (
+                            str(proposal.dedupe_key or "").strip()
+                            or "|".join(sorted(batch.deferred_cursors.keys()))
+                            or "delivery_batch"
+                        )
+                        fail_count = 1
+                        try:
+                            poison_state = dict(
+                                self._store.get_cursor(pulse.pulse_id, _DELIVERY_FAILURE_STATE_CURSOR)
+                            )
+                            raw_failures = poison_state.get("consecutive_failures")
+                            failures_map: dict[str, int] = (
+                                {
+                                    str(k): int(v)
+                                    for k, v in raw_failures.items()
+                                    if str(k).strip() and int(v) > 0
+                                }
+                                if isinstance(raw_failures, Mapping)
+                                else {}
+                            )
+                            fail_count = int(failures_map.get(group_key) or 0) + 1
+                            if fail_count >= _DELIVERY_POISON_MAX_FAILURES:
+                                failures_map.pop(group_key, None)
+                            else:
+                                failures_map[group_key] = fail_count
+                                if len(failures_map) > 50:
+                                    for old_k in list(failures_map.keys())[: len(failures_map) - 50]:
+                                        failures_map.pop(old_k, None)
+                            self._store.set_cursor(
+                                user_id,
+                                pulse.pulse_id,
+                                _DELIVERY_FAILURE_STATE_CURSOR,
+                                {
+                                    "consecutive_failures": failures_map,
+                                    "last_failure_at": utc_now.isoformat(),
+                                },
+                                last_delta_count=len(failures_map),
+                            )
+                        except Exception:
+                            _LOGGER.error(
+                                "Failed to persist delivery failure counter for user=%s pulse=%s group=%r",
+                                user_id,
+                                pulse.pulse_id,
+                                group_key,
+                                exc_info=True,
+                            )
+                        if fail_count >= _DELIVERY_POISON_MAX_FAILURES:
+                            _LOGGER.error(
+                                "Pulse delivery failed %d consecutive times for group=%r (user=%s pulse=%s); "
+                                "committing deferred cursors (%s) to break poison wake loop",
+                                fail_count,
+                                group_key,
+                                user_id,
+                                pulse.pulse_id,
+                                ",".join(sorted(batch.deferred_cursors.keys())),
+                                exc_info=True,
+                            )
+                            try:
+                                _commit_deferred_cursors(verify_lease=False)
+                            except Exception:
+                                _LOGGER.error(
+                                    "Failed to force-commit deferred cursors after poison threshold "
+                                    "for user=%s pulse=%s group=%r",
+                                    user_id,
+                                    pulse.pulse_id,
+                                    group_key,
+                                    exc_info=True,
+                                )
+                    raise
+
+            # MAJOR-2: Persist deferred deterministic cursors (system_events, task_finished) ONLY
+            # after Stage 5 delivery has completed so post-collection aborts (e.g. lease_lost)
+            # never silently lose task reports or system alerts.
+            _commit_deferred_cursors(verify_lease=not bool(ordered_proposals))
+            if ordered_proposals and batch.deferred_cursors:
+                # Reset consecutive delivery failure counters for groups that just delivered cleanly.
+                delivered_keys = {
+                    str(p.dedupe_key or "").strip() for p in ordered_proposals if str(p.dedupe_key or "").strip()
+                }
+                delivered_keys.add("|".join(sorted(batch.deferred_cursors.keys())))
+                try:
+                    poison_state = dict(
+                        self._store.get_cursor(pulse.pulse_id, _DELIVERY_FAILURE_STATE_CURSOR)
+                    )
+                    raw_failures = poison_state.get("consecutive_failures")
+                    if isinstance(raw_failures, Mapping) and any(k in raw_failures for k in delivered_keys):
+                        cleaned = {
+                            str(k): int(v)
+                            for k, v in raw_failures.items()
+                            if str(k) not in delivered_keys and int(v) > 0
+                        }
+                        self._store.set_cursor(
+                            user_id,
+                            pulse.pulse_id,
+                            _DELIVERY_FAILURE_STATE_CURSOR,
+                            {"consecutive_failures": cleaned, "last_failure_at": poison_state.get("last_failure_at")},
+                            last_delta_count=len(cleaned),
+                        )
+                except Exception:
+                    _LOGGER.warning(
+                        "Failed to clear delivery failure state for user=%s pulse=%s",
+                        user_id,
+                        pulse.pulse_id,
+                        exc_info=True,
+                    )
+
+            # Stage 5b: Goal Miner runs AFTER deterministic/task proposals have been delivered (M5),
+            # bounded by per-cycle source/time budgets and renewing the cycle lease incrementally.
+            # MAJOR-1: Skip GoalMiner in the same cycle when reflection already returned busy/timeout
+            # so we do not hold the lease waiting on occupied CLI slots.
+            if not reflection_was_busy:
+                gm_deliv, gm_tok = _run_goal_miner(effective_language)
+                goal_mining_delivered += gm_deliv
+                goal_mining_tokens += gm_tok
+                chat_messages_delivered += gm_deliv
 
             # Stage 6: Daily digest consolidation & optional autoDream coordination.
             should_digest = deep or (
@@ -2436,6 +3281,28 @@ class PulseEngine:
                         exc_info=True,
                     )
 
+            cycle_outcome = (
+                "delivered" if (chat_messages_delivered > 0 or bool(initiatives_created)) else "silent"
+            )
+            cycle_note = (
+                f"{chat_messages_delivered} mensagem(ns) entregue(s)"
+                if chat_messages_delivered > 0
+                else (
+                    f"{len(initiatives_created)} item(ns) no feed/digest"
+                    if initiatives_created
+                    else ("nada a dizer" if llm_called else "sem sinais novos")
+                )
+            )
+            if active_fallback_reason:
+                cycle_note = f"{cycle_note} (fallback: {active_fallback_reason})"[:280]
+            self._store.record_last_cycle(
+                user_id,
+                pulse.pulse_id,
+                outcome=cycle_outcome,
+                note=cycle_note,
+                at=utc_now,
+            )
+
             return PulseCycleResult(
                 pulse_id=pulse.pulse_id,
                 status=pulse.status,
@@ -2443,9 +3310,15 @@ class PulseEngine:
                 llm_called=llm_called,
                 initiatives_created=tuple(initiatives_created),
                 objectives_suggested=tuple(objectives_suggested),
-                tokens_spent=total_tokens,
+                tokens_spent=total_tokens + goal_mining_tokens,
                 skipped_reason=None,
                 tainted=batch.tainted,
+            )
+        except _CycleLeaseLostError:
+            return PulseCycleResult(
+                pulse_id=pulse.pulse_id,
+                status=pulse.status,
+                skipped_reason="lease_lost",
             )
         finally:
             self._store.release_cycle_lease(pulse.pulse_id, lease_owner)
@@ -2634,8 +3507,9 @@ class PulseEngine:
             "resolved_via": None,
             "resolved_by_message_id": None,
         }
+        chat_delivery: dict[str, Any] | None = None
         try:
-            deliver_proactive_chat_message(
+            chat_delivery = deliver_proactive_chat_message(
                 self._engine,
                 user_id=user_id,
                 pulse=pulse,
@@ -2653,17 +3527,24 @@ class PulseEngine:
                 objective.objective_id,
                 exc_info=True,
             )
+        ext_event_payload: dict[str, Any] = {
+            "initiative_id": created_init.initiative_id,
+            "kind": created_init.kind,
+            "state": created_init.state,
+            "objective_id": objective.objective_id,
+            "title": created_init.title[:120],
+            "occurred_at": utc_now.isoformat(),
+        }
+        if chat_delivery is not None:
+            if chat_delivery.get("conversation_id"):
+                ext_event_payload["conversation_id"] = str(chat_delivery["conversation_id"])
+            if chat_delivery.get("message_id"):
+                ext_event_payload["message_id"] = str(chat_delivery["message_id"])
         self._store.emit_event(
             user_id,
             pulse.pulse_id,
             "pulse.initiative.created",
-            {
-                "initiative_id": created_init.initiative_id,
-                "kind": created_init.kind,
-                "state": created_init.state,
-                "objective_id": objective.objective_id,
-                "title": created_init.title[:120],
-            },
+            ext_event_payload,
             created_at=utc_now,
         )
         return created_init
@@ -2717,6 +3598,7 @@ class PulseEngine:
                         pulse_instances.c.deep_reflect_hours,
                         pulse_instances.c.last_observed_at,
                         pulse_instances.c.last_deep_reflected_at,
+                        pulse_instances.c.quiet_hours_json,
                     ).where(
                         pulse_instances.c.status == "active",
                         pulse_instances.c.autonomy_level > 0,
@@ -2734,15 +3616,46 @@ class PulseEngine:
             deep_hours = max(1, int(row.get("deep_reflect_hours") or 6))
             last_obs = _ensure_utc(row.get("last_observed_at"))
             last_deep = _ensure_utc(row.get("last_deep_reflected_at"))
+            raw_qh = row.get("quiet_hours_json")
+            qh: Mapping[str, Any] | None = None
+            if isinstance(raw_qh, str) and raw_qh.strip():
+                try:
+                    loaded = json.loads(raw_qh)
+                    if isinstance(loaded, Mapping):
+                        qh = loaded
+                except ValueError:
+                    qh = None
+            elif isinstance(raw_qh, Mapping):
+                qh = raw_qh
 
             is_due = last_obs is None or (utc_now - last_obs) >= timedelta(minutes=interval)
+            has_task_wakeup = False
             if not is_due:
+                has_task_wakeup = has_pending_task_finished_events(
+                    self._engine,
+                    self._store,
+                    pid,
+                    uid,
+                    quiet_hours=qh,
+                    now=utc_now,
+                )
+            if not is_due and not has_task_wakeup:
                 continue
-            is_deep = last_deep is None or (utc_now - last_deep) >= timedelta(hours=deep_hours)
+            is_deep = is_due and (last_deep is None or (utc_now - last_deep) >= timedelta(hours=deep_hours))
             try:
                 results.append(self.run_cycle(uid, pid, deep=is_deep, now=utc_now))
             except Exception:
                 _LOGGER.exception("Pulse cycle failed for user=%s pulse=%s", uid, pid)
+                try:
+                    self._store.record_last_cycle(
+                        uid,
+                        pid,
+                        outcome="failed",
+                        note="cycle_exception",
+                        at=utc_now,
+                    )
+                except Exception:
+                    pass
         return results
 
 
@@ -2752,4 +3665,5 @@ __all__ = [
     "ReflectionRunner",
     "build_reflection_prompt",
     "parse_reflection_output_v1",
+    "validate_proposal_anchor",
 ]

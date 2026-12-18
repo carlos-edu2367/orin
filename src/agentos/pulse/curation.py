@@ -16,10 +16,8 @@ import hashlib
 import json
 import logging
 import re
-import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
-import uuid
 
 from sqlalchemy.engine import Engine
 
@@ -27,15 +25,20 @@ from agentos.agentic.tools._shared import AgentToolError, _public_url
 from agentos.agentic.transport_factory import build_provider_transport
 from agentos.i18n.language import build_language_policy_block
 from agentos.permissions.taint import frame_untrusted_content
-from agentos.provider_catalog.pricing import estimate_cost_usd
 from agentos.shared_pool.auto_router import AutoRouteResolution
-from agentos.shared_pool.budget import SharedPoolDailyLimitReached, SharedPoolMeteredTransport
+from agentos.shared_pool.budget import SharedPoolDailyLimitReached
 
 if TYPE_CHECKING:
     from agentos.agentic.web_search import SearchResult
 
 from .decision import is_in_quiet_hours
 from .dossier import UserDossier, normalize_topic
+from .model_route import (
+    PULSE_PROVIDER_CIRCUIT_BREAKER,
+    PulseModelRoute,
+    invoke_pulse_single_shot,
+    resolve_pulse_model_route,
+)
 from .models import DecisionScores, PulseInstance, ReflectionProposal
 from .store import PulseStore
 
@@ -715,139 +718,48 @@ class PulseActiveCurator:
                 return str(text or ""), in_tok, out_tok, total_tok, cost_usd, bool(raw.get("metered_by_transport")), None
             return str(raw), 0, 0, 0, None, False, None
 
-        if route is None or not str(route.provider or "").strip() or not str(route.model_id or "").strip():
-            return None, 0, 0, 0, None, False, "reflection_unavailable"
+        effective_route: AutoRouteResolution | PulseModelRoute | None = route
+        if effective_route is None:
+            try:
+                effective_route = resolve_pulse_model_route(
+                    self._engine,
+                    pulse.user_id,
+                    pulse,
+                    task_tier="pulse_deep",
+                )
+            except SharedPoolDailyLimitReached:
+                return None, 0, 0, 0, None, False, "shared_pool_daily_limit_reached"
+            except Exception:
+                return None, 0, 0, 0, None, False, "reflection_unavailable"
 
-        try:
-            transport = build_provider_transport(
-                self._engine,
-                user_id=pulse.user_id,
-                provider=route.provider,
-                model_id=route.model_id,
-                task_tier="pulse_deep",
-                force_shared_pool=(route.source == "shared_pool"),
+        shot = invoke_pulse_single_shot(
+            self._engine,
+            user_id=pulse.user_id,
+            pulse=pulse,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            task_tier="pulse_deep",
+            max_output_tokens=_EDITORIAL_MAX_OUTPUT_TOKENS,
+            timeout_seconds=_EDITORIAL_TIMEOUT_SECONDS,
+            turn_id_prefix="pulse-curate",
+            route=effective_route,
+            circuit_breaker=PULSE_PROVIDER_CIRCUIT_BREAKER,
+            transport_builder=build_provider_transport,
+        )
+        if shot.skipped_reason is not None:
+            mapped_skip = (
+                "editorial_error" if shot.skipped_reason == "reflection_error" else shot.skipped_reason
             )
-        except SharedPoolDailyLimitReached:
-            return None, 0, 0, 0, None, False, "shared_pool_daily_limit_reached"
-        except Exception:
-            _LOGGER.warning(
-                "Pulse active curation transport unavailable for user=%s pulse=%s provider=%s",
-                pulse.user_id,
-                pulse.pulse_id,
-                route.provider,
-                exc_info=True,
-            )
-            return None, 0, 0, 0, None, False, "reflection_unavailable"
-
-        if transport is None:
-            return None, 0, 0, 0, None, False, "reflection_unavailable"
-
-        request: dict[str, Any] = {
-            "turn_id": f"pulse-curate-{pulse.pulse_id}-{uuid.uuid4().hex[:8]}",
-            "provider": route.provider,
-            "model": route.model_id,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "tools": [],
-            "max_output_tokens": _EDITORIAL_MAX_OUTPUT_TOKENS,
-        }
-
-        metered_by_transport = isinstance(transport, SharedPoolMeteredTransport)
-        parts: list[str] = []
-        input_tokens = 0
-        output_tokens = 0
-        total_tokens_reported = 0
-        cost_usd: float | None = None
-        deadline = time.monotonic() + _EDITORIAL_TIMEOUT_SECONDS
-
-        try:
-            stream_fn = getattr(transport, "stream", None)
-            complete_fn = getattr(transport, "complete", None)
-            if callable(stream_fn):
-                from agentos.agentic.provider_stream import StreamKind
-                from agentos.agentic.runtime import AgenticTurnRuntime
-
-                stream = stream_fn(request)
-                try:
-                    for raw_ev in stream:
-                        if time.monotonic() > deadline:
-                            raise TimeoutError("Pulse active curation editorial call timed out")
-                        event = AgenticTurnRuntime._coerce(raw_ev)
-                        if event.kind is StreamKind.ERROR:
-                            err_code = (
-                                event.error_code
-                                or getattr(event.error, "code", None)
-                                or "provider_error"
-                            )
-                            raise RuntimeError(f"provider error: {err_code}")
-                        if event.kind is StreamKind.TEXT and event.text:
-                            parts.append(str(event.text))
-                        if event.usage is not None:
-                            if event.usage.input_tokens is not None:
-                                input_tokens = max(input_tokens, int(event.usage.input_tokens))
-                            if event.usage.output_tokens is not None:
-                                output_tokens = max(output_tokens, int(event.usage.output_tokens))
-                            raw_total = getattr(event.usage, "total_tokens", None)
-                            if raw_total is not None:
-                                total_tokens_reported = max(total_tokens_reported, int(raw_total))
-                        if event.cost is not None:
-                            raw_cost = getattr(event.cost, "total_usd", event.cost)
-                            if raw_cost is not None:
-                                cost_usd = max(cost_usd or 0.0, float(raw_cost))
-                finally:
-                    stream_closer = getattr(stream, "close", None)
-                    if callable(stream_closer):
-                        try:
-                            stream_closer()
-                        except Exception:
-                            _LOGGER.debug("could not close pulse curation stream", exc_info=True)
-            elif callable(complete_fn):
-                reply = complete_fn(request)
-                if isinstance(reply, Mapping):
-                    parts.append(str(reply.get("text") or reply.get("content") or ""))
-                    input_tokens = max(0, int(reply.get("input_tokens") or 0))
-                    output_tokens = max(0, int(reply.get("output_tokens") or 0))
-                    total_tokens_reported = max(0, int(reply.get("total_tokens") or 0))
-                    raw_cost = reply.get("cost_usd")
-                    cost_usd = float(raw_cost) if raw_cost is not None else None
-                else:
-                    parts.append(str(getattr(reply, "text", "") or ""))
-                    input_tokens = max(0, int(getattr(reply, "input_tokens", 0) or 0))
-                    output_tokens = max(0, int(getattr(reply, "output_tokens", 0) or 0))
-                    total_tokens_reported = max(0, int(getattr(reply, "total_tokens", 0) or 0))
-                    raw_cost = getattr(reply, "cost_usd", None)
-                    cost_usd = float(raw_cost) if raw_cost is not None else None
-            else:
-                return None, 0, 0, 0, None, metered_by_transport, "reflection_unavailable"
-        except SharedPoolDailyLimitReached:
-            return None, 0, 0, 0, None, metered_by_transport, "shared_pool_daily_limit_reached"
-        except Exception:
-            _LOGGER.warning(
-                "Pulse active curation editorial LLM failed for user=%s pulse=%s",
-                pulse.user_id,
-                pulse.pulse_id,
-                exc_info=True,
-            )
-            return None, 0, 0, 0, None, metered_by_transport, "editorial_error"
-        finally:
-            closer = getattr(transport, "close", None)
-            if callable(closer):
-                try:
-                    closer()
-                except Exception:
-                    _LOGGER.debug("could not close pulse curation transport", exc_info=True)
-
-        total_tokens = max(total_tokens_reported, input_tokens + output_tokens)
-        if cost_usd is None and total_tokens > 0:
-            cost_usd = estimate_cost_usd(
-                provider=route.provider,
-                model_id=route.model_id,
-                input_tokens=input_tokens or total_tokens,
-                output_tokens=output_tokens,
-            )
-        return "".join(parts), input_tokens, output_tokens, total_tokens, cost_usd, metered_by_transport, None
+            return None, 0, 0, 0, None, shot.metered_by_transport, mapped_skip
+        return (
+            shot.text,
+            shot.input_tokens,
+            shot.output_tokens,
+            shot.total_tokens,
+            shot.cost_usd,
+            shot.metered_by_transport,
+            None,
+        )
 
     def curate(
         self,
@@ -909,6 +821,7 @@ class PulseActiveCurator:
         from agentos.agentic.web_search import SearchResult
 
         verified_by_norm: dict[str, SearchResult] = {}
+        url_origin_query: dict[str, str] = {}
         ordered_results: list[SearchResult] = []
         executed_queries: list[str] = []
         had_search_error = False
@@ -946,6 +859,7 @@ class PulseActiveCurator:
                         snippet=_sanitize_prompt_line(getattr(item, "snippet", "") or "", max_chars=400),
                     )
                     verified_by_norm[norm_url] = clean_res
+                    url_origin_query[norm_url] = query
                     ordered_results.append(clean_res)
         finally:
             closer = getattr(search_client, "close", None)
@@ -1230,6 +1144,48 @@ class PulseActiveCurator:
                 metered_by_transport=metered_by_transport,
             )
 
+        # Derive the anchor from the ACTUAL query/interest that produced the matched result(s).
+        curated_anchor: dict[str, str] | None = None
+        origin_query = url_origin_query.get(matched_norms[0], "") if matched_norms else ""
+        norm_origin_query = normalize_topic(origin_query)
+        if norm_origin_query:
+            for interest in dossier.recurring_interests:
+                norm_int = normalize_topic(interest)
+                if norm_int and (norm_int == norm_origin_query or norm_int in norm_origin_query or norm_origin_query in norm_int):
+                    curated_anchor = {"kind": "interest", "id": norm_int[:80], "label": str(interest).strip()[:120]}
+                    break
+            if curated_anchor is None:
+                for goal_line in dossier.active_goals:
+                    norm_goal = normalize_topic(goal_line)
+                    if norm_goal and (norm_origin_query in norm_goal or norm_goal in norm_origin_query):
+                        curated_anchor = {"kind": "interest", "id": norm_goal[:80], "label": str(goal_line).strip()[:120]}
+                        break
+            if curated_anchor is None:
+                for proj in dossier.active_projects:
+                    pid = str(proj.get("project_id") or "").strip()
+                    pname = str(proj.get("name") or pid).strip()
+                    norm_name = normalize_topic(pname)
+                    if norm_name and (norm_name in norm_origin_query or norm_origin_query in norm_name):
+                        curated_anchor = {"kind": "interest", "id": pid or norm_name[:80], "label": pname[:120]}
+                        break
+            if curated_anchor is None:
+                curated_anchor = {"kind": "interest", "id": norm_origin_query[:80], "label": origin_query[:120]}
+        if curated_anchor is None:
+            if dossier.recurring_interests:
+                first_int = str(dossier.recurring_interests[0]).strip()
+                if first_int:
+                    curated_anchor = {"kind": "interest", "id": normalize_topic(first_int)[:80] or first_int[:80], "label": first_int[:120]}
+            elif dossier.active_goals:
+                first_goal = str(dossier.active_goals[0]).strip()
+                if first_goal:
+                    curated_anchor = {"kind": "interest", "id": normalize_topic(first_goal)[:80] or "goal", "label": first_goal[:120]}
+            elif dossier.active_projects:
+                first_proj = dossier.active_projects[0]
+                pid = str(first_proj.get("project_id") or "").strip()
+                pname = str(first_proj.get("name") or pid).strip()
+                if pname:
+                    curated_anchor = {"kind": "interest", "id": pid or normalize_topic(pname)[:80], "label": pname[:120]}
+
         url_digest = hashlib.sha256("|".join(sorted(matched_norms)).encode("utf-8")).hexdigest()[:24]
         proposal = ReflectionProposal(
             kind="discovery",
@@ -1244,6 +1200,8 @@ class PulseActiveCurator:
             actions_schema=(),
             source_links=verified_source_links,
             source_kind="web_curation",
+            anchor=curated_anchor,
+            message_kind="proactive",
             scores=DecisionScores(
                 relevance=0.84,
                 urgency=0.58,
@@ -1258,6 +1216,7 @@ class PulseActiveCurator:
                 "curated_external": True,
                 "source_kind": "web_curation",
                 "verified_urls": [res.url for res in matched_results],
+                **({"pulse_anchor": curated_anchor} if curated_anchor is not None else {}),
             },
         )
 

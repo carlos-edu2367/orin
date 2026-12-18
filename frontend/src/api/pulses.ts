@@ -1,8 +1,17 @@
 import type { ApiClient } from './client'
 import { invalidResponseError } from './errors'
+import { DEFAULT_PLUSH_PRESET, isPlushPreset } from '../components/PulseAvatar/types'
 
 export type PulseStatus = 'active' | 'paused' | 'sleeping' | 'quota_limited'
-export type PulseMascotFamily = 'orb' | 'mascot'
+export type PulseMascotFamily = 'plush' | 'orb' | 'mascot'
+
+export type PulseLastCycleOutcome = 'silent' | 'delivered' | 'skipped' | 'failed'
+
+export type PulseLastCycle = {
+  at: string
+  outcome: PulseLastCycleOutcome
+  note?: string | null
+}
 
 export type PulseTraitKey =
   | 'warmth'
@@ -102,6 +111,7 @@ export type PulseInstance = {
   pending_initiatives_count: number
   active_objectives_count: number
   suggested_objectives_count: number
+  last_cycle?: PulseLastCycle | null
   created_at: string | null
   updated_at: string | null
 }
@@ -505,7 +515,60 @@ function parseStatus(value: unknown): PulseStatus {
 }
 
 function parseMascotFamily(value: unknown): PulseMascotFamily {
+  if (value === 'plush') return 'plush'
   return value === 'mascot' ? 'mascot' : 'orb'
+}
+
+function resolvePersistedMascot(
+  rawFamily: unknown,
+  rawPreset: unknown,
+  rawConfig: Record<string, unknown>,
+): { family: PulseMascotFamily; preset: string } {
+  if (rawFamily === 'plush') {
+    const preset = isPlushPreset(rawPreset)
+      ? rawPreset
+      : isPlushPreset(rawConfig.plush_preset)
+        ? rawConfig.plush_preset
+        : DEFAULT_PLUSH_PRESET
+    return { family: 'plush', preset }
+  }
+  if (isPlushPreset(rawConfig.plush_preset)) {
+    return { family: 'plush', preset: rawConfig.plush_preset }
+  }
+  if (rawConfig.mascot_family === 'plush') {
+    return {
+      family: 'plush',
+      preset: isPlushPreset(rawPreset) ? rawPreset : DEFAULT_PLUSH_PRESET,
+    }
+  }
+  if (isPlushPreset(rawPreset)) {
+    return { family: 'plush', preset: rawPreset }
+  }
+  return {
+    family: parseMascotFamily(rawFamily),
+    preset: typeof rawPreset === 'string' && rawPreset ? rawPreset : 'aura',
+  }
+}
+
+function parseLastCycle(value: unknown): PulseLastCycle | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record.at !== 'string' || !record.at) return undefined
+  const rawOutcome = record.outcome
+  const outcome: PulseLastCycleOutcome =
+    rawOutcome === 'silent' ||
+    rawOutcome === 'delivered' ||
+    rawOutcome === 'skipped' ||
+    rawOutcome === 'failed'
+      ? rawOutcome
+      : 'silent'
+  return {
+    at: record.at,
+    outcome,
+    note: asNullableString(record.note),
+  }
 }
 
 function parseInitiativeKind(value: unknown): PulseInitiativeKind {
@@ -534,6 +597,13 @@ export function parsePulseInstance(value: unknown): PulseInstance {
   if (typeof data.pulse_id !== 'string' || typeof data.slug !== 'string') {
     throw invalidResponseError()
   }
+  const rawConfig = asOptionalRecord(data.mascot_config)
+  const resolvedMascot = resolvePersistedMascot(
+    data.mascot_family,
+    data.mascot_preset,
+    rawConfig,
+  )
+  const parsedLastCycle = parseLastCycle(data.last_cycle)
   const instance: PulseInstance = {
     pulse_id: data.pulse_id,
     user_id: typeof data.user_id === 'string' ? data.user_id : '',
@@ -546,9 +616,9 @@ export function parsePulseInstance(value: unknown): PulseInstance {
     role_summary: asNullableString(data.role_summary),
     status: parseStatus(data.status),
     autonomy_level: asNumber(data.autonomy_level, 2),
-    mascot_family: parseMascotFamily(data.mascot_family),
-    mascot_preset: typeof data.mascot_preset === 'string' && data.mascot_preset ? data.mascot_preset : 'aura',
-    mascot_config: asOptionalRecord(data.mascot_config),
+    mascot_family: resolvedMascot.family,
+    mascot_preset: resolvedMascot.preset,
+    mascot_config: rawConfig,
     traits: asNumberRecord(data.traits),
     bond_stage: typeof data.bond_stage === 'string' ? data.bond_stage : 'buddy',
     affinity_score: asNumber(data.affinity_score, 25),
@@ -570,6 +640,7 @@ export function parsePulseInstance(value: unknown): PulseInstance {
     pending_initiatives_count: asNumber(data.pending_initiatives_count, 0),
     active_objectives_count: asNumber(data.active_objectives_count, 0),
     suggested_objectives_count: asNumber(data.suggested_objectives_count, 0),
+    ...(parsedLastCycle !== undefined ? { last_cycle: parsedLastCycle } : {}),
     created_at: asNullableString(data.created_at),
     updated_at: asNullableString(data.updated_at),
   }
@@ -591,6 +662,12 @@ export function parsePulseInstance(value: unknown): PulseInstance {
 export function parsePulseTemplate(value: unknown): PulseTemplate {
   const data = asRecord(value)
   if (typeof data.template_id !== 'string') throw invalidResponseError()
+  const rawConfig = asOptionalRecord(data.mascot_config)
+  const resolvedMascot = resolvePersistedMascot(
+    data.mascot_family,
+    data.mascot_preset,
+    rawConfig,
+  )
   return {
     template_id: data.template_id,
     display_name_default:
@@ -598,9 +675,9 @@ export function parsePulseTemplate(value: unknown): PulseTemplate {
         ? data.display_name_default
         : data.template_id,
     role_summary: typeof data.role_summary === 'string' ? data.role_summary : '',
-    mascot_family: parseMascotFamily(data.mascot_family),
-    mascot_preset: typeof data.mascot_preset === 'string' && data.mascot_preset ? data.mascot_preset : 'aura',
-    mascot_config: asOptionalRecord(data.mascot_config),
+    mascot_family: resolvedMascot.family,
+    mascot_preset: resolvedMascot.preset,
+    mascot_config: rawConfig,
     daily_token_budget: asNumber(data.daily_token_budget, 250000),
     autonomy_level: asNumber(data.autonomy_level, 2),
     traits: asNumberRecord(data.traits),
@@ -771,15 +848,55 @@ export function listPulses(
   })
 }
 
+function normalizeMascotWriteBody<T extends CreatePulseInput | UpdatePulseInput>(
+  input: T,
+): T {
+  if (input.mascot_family === 'plush') {
+    const plushPreset = isPlushPreset(input.mascot_preset)
+      ? input.mascot_preset
+      : DEFAULT_PLUSH_PRESET
+    const mergedConfig: Record<string, unknown> = {
+      ...(input.mascot_config ?? {}),
+      mascot_family: 'plush',
+      plush_preset: plushPreset,
+    }
+    return {
+      ...input,
+      mascot_family: 'plush',
+      mascot_preset: plushPreset,
+      mascot_config: mergedConfig,
+    }
+  }
+
+  if (
+    (input.mascot_family === 'orb' || input.mascot_family === 'mascot') &&
+    input.mascot_config &&
+    ('plush_preset' in input.mascot_config || input.mascot_config.mascot_family === 'plush')
+  ) {
+    const cleanedConfig = { ...input.mascot_config }
+    delete cleanedConfig.plush_preset
+    if (cleanedConfig.mascot_family === 'plush') {
+      delete cleanedConfig.mascot_family
+    }
+    return {
+      ...input,
+      mascot_config: cleanedConfig,
+    }
+  }
+
+  return input
+}
+
 export function createPulse(
   client: ApiClient,
   input: CreatePulseInput,
 ): Promise<PulseInstance> {
+  const body = normalizeMascotWriteBody(input)
   return client.request({
     path: '/v1/pulses',
     method: 'POST',
     expectedStatus: 201,
-    body: input,
+    body,
     parse: (value) => {
       const data = asRecord(value)
       return parsePulseInstance(data.pulse ?? data)
@@ -841,10 +958,11 @@ export function updatePulse(
   pulseId: string,
   patch: UpdatePulseInput,
 ): Promise<PulseInstance> {
+  const body = normalizeMascotWriteBody(patch)
   return client.request({
     path: `/v1/pulses/${encodeURIComponent(pulseId)}`,
     method: 'PATCH',
-    body: patch,
+    body,
     parse: (value) => {
       const data = asRecord(value)
       return parsePulseInstance(data.pulse ?? data)

@@ -134,7 +134,8 @@ export interface UpdatePreferencesInput {
 }
 
 export type PulseStatus = 'active' | 'paused' | 'sleeping' | 'quota_limited';
-export type PulseMascotFamily = 'orb' | 'mascot';
+/** `plush` is rendered on desktop only; mobile falls back to an orb visual. */
+export type PulseMascotFamily = 'orb' | 'mascot' | 'plush';
 
 export interface PulseInstance {
   readonly pulse_id: string;

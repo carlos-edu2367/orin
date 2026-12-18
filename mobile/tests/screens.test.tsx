@@ -1211,6 +1211,38 @@ describe('WS6.4 Mobile Screens', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('PulseStudioSheet keeps a desktop plush avatar when only autonomy changes', async () => {
+      const updatePulse = jest.fn(async (_id: string, input: Record<string, unknown>) =>
+        makePulse(input as Partial<PulseInstance>),
+      );
+      const mockClient = { updatePulse } as unknown as OrinMobileClient;
+      const plushPulse = makePulse({
+        mascot_family: 'plush',
+        mascot_preset: 'plum',
+      } as Partial<PulseInstance>);
+
+      const { renderer } = renderWithProviders(
+        <PulseStudioSheet pulse={plushPulse} client={mockClient} onClose={jest.fn()} />,
+      );
+
+      await act(async () => {
+        findByTestID(renderer.root, 'studio-tab-accessories').props.onPress();
+      });
+      await act(async () => {
+        findByTestID(renderer.root, 'studio-autonomy-3').props.onPress();
+      });
+      await act(async () => {
+        await findByTestID(renderer.root, 'studio-save-button').props.onPress();
+      });
+
+      expect(updatePulse).toHaveBeenCalledTimes(1);
+      const payload = updatePulse.mock.calls[0][1];
+      expect(payload).toEqual(expect.objectContaining({ autonomy_level: 3 }));
+      expect(payload).not.toHaveProperty('mascot_family');
+      expect(payload).not.toHaveProperty('mascot_preset');
+      expect(payload).not.toHaveProperty('mascot_config');
+    });
+
     it('ObjectivesSheet confirms inferred objectives and creates new ones', async () => {
       const updateObjective = jest.fn(async (id: string, input: Record<string, unknown>) => ({
         objective_id: id,

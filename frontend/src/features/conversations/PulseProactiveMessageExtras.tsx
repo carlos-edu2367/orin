@@ -159,6 +159,32 @@ export function extractProactiveActionGroup(
   }
 }
 
+export type PulseAnchorKind = 'objective' | 'interest' | 'task'
+
+export type PulseMessageAnchor = {
+  kind: PulseAnchorKind
+  id: string | null
+  label: string
+}
+
+export function extractPulseAnchor(
+  metadata: Record<string, unknown> | null | undefined,
+): PulseMessageAnchor | null {
+  if (!metadata) return null
+  const raw = metadata.pulse_anchor
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+  if (!label) return null
+  const rawKind = rec.kind
+  const kind: PulseAnchorKind =
+    rawKind === 'objective' || rawKind === 'interest' || rawKind === 'task'
+      ? rawKind
+      : 'objective'
+  const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : null
+  return { kind, id, label }
+}
+
 export function extractSourceInitiativeId(
   metadata: Record<string, unknown> | null | undefined,
 ): string | null {
@@ -190,6 +216,7 @@ export function PulseProactiveMessageExtras({
   const { t } = useI18n()
   const metadata = message.metadata
 
+  const pulseAnchor = useMemo(() => extractPulseAnchor(metadata), [metadata])
   const linkPreviews = useMemo(() => extractLinkPreviews(metadata), [metadata])
   const actionGroup = useMemo(() => extractProactiveActionGroup(metadata), [metadata])
   const sourceInitiativeId = useMemo(() => extractSourceInitiativeId(metadata), [metadata])
@@ -299,7 +326,7 @@ export function PulseProactiveMessageExtras({
     [client, feedbackBusy, feedbackChoice, sourceInitiativeId, t],
   )
 
-  if (linkPreviews.length === 0 && !actionGroup && !sourceInitiativeId) {
+  if (!pulseAnchor && linkPreviews.length === 0 && !actionGroup && !sourceInitiativeId) {
     return null
   }
 
@@ -319,6 +346,15 @@ export function PulseProactiveMessageExtras({
 
   return (
     <div className="pulse-proactive-extras" data-testid="pulse-proactive-extras">
+      {pulseAnchor && (
+        <p
+          className="pulse-proactive-anchor"
+          data-testid="pulse-proactive-anchor"
+          data-anchor-kind={pulseAnchor.kind}
+        >
+          {t('pulse.chat.anchorBecauseOf', { label: pulseAnchor.label })}
+        </p>
+      )}
       {linkPreviews.length > 0 && (
         <div
           className="pulse-link-previews"

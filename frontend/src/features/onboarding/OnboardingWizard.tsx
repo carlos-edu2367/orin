@@ -22,13 +22,17 @@ import { Brand } from '../../components/Brand'
 import {
   DEFAULT_MASCOT_PRESET,
   DEFAULT_ORB_PRESET,
+  DEFAULT_PLUSH_PRESET,
   PULSE_MASCOT_PRESETS,
   PULSE_ORB_PRESETS,
+  PULSE_PLUSH_PRESETS,
   PulseAvatar,
   isMascotPreset,
   isOrbPreset,
+  isPlushPreset,
   type MascotPreset,
   type OrbPreset,
+  type PlushPreset,
   type PulseAvatarFamily,
   type PulseAvatarPreset,
 } from '../../components/PulseAvatar'
@@ -140,6 +144,28 @@ const GOAL_CHIPS: ReadonlyArray<{
   { id: 'create', labelKey: 'onboarding.step3.goals.writeCreate' },
   { id: 'code', labelKey: 'onboarding.step3.goals.buildSoftware' },
 ]
+
+const PLUSH_NAME_KEYS: Record<PlushPreset, TranslationKey> = {
+  cloud: 'pulse.plush.cloud.name',
+  star: 'pulse.plush.star.name',
+  drop: 'pulse.plush.drop.name',
+  heart: 'pulse.plush.heart.name',
+  frog: 'pulse.plush.frog.name',
+  pebble: 'pulse.plush.pebble.name',
+  flame: 'pulse.plush.flame.name',
+  bunny: 'pulse.plush.bunny.name',
+}
+
+const PLUSH_DESC_KEYS: Record<PlushPreset, TranslationKey> = {
+  cloud: 'pulse.plush.cloud.description',
+  star: 'pulse.plush.star.description',
+  drop: 'pulse.plush.drop.description',
+  heart: 'pulse.plush.heart.description',
+  frog: 'pulse.plush.frog.description',
+  pebble: 'pulse.plush.pebble.description',
+  flame: 'pulse.plush.flame.description',
+  bunny: 'pulse.plush.bunny.description',
+}
 
 const ORB_NAME_KEYS: Record<OrbPreset, TranslationKey> = {
   aura: 'pulse.orbs.aura.name',
@@ -311,11 +337,14 @@ export function OnboardingWizard({
   const [connectionVerified, setConnectionVerified] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  // Step 3 state
-  const [mascotFamily, setMascotFamily] = useState<PulseAvatarFamily>('orb')
-  const [mascotPreset, setMascotPreset] = useState<PulseAvatarPreset>(DEFAULT_ORB_PRESET)
+  // Step 3 state (default to 3D plush `plum` for new Pulses)
+  const [mascotFamily, setMascotFamily] = useState<PulseAvatarFamily>('plush')
+  const [mascotPreset, setMascotPreset] = useState<PulseAvatarPreset>(DEFAULT_PLUSH_PRESET)
+  const [classicFamilyTab, setClassicFamilyTab] = useState<'orb' | 'mascot'>('orb')
+  const [lastPlushPreset, setLastPlushPreset] = useState<PlushPreset>(DEFAULT_PLUSH_PRESET)
   const [lastOrbPreset, setLastOrbPreset] = useState<OrbPreset>(DEFAULT_ORB_PRESET)
   const [lastMascotPreset, setLastMascotPreset] = useState<MascotPreset>(DEFAULT_MASCOT_PRESET)
+  const [hoveredAvatarTile, setHoveredAvatarTile] = useState<string | null>(null)
   const [pulseName, setPulseName] = useState<string>(() =>
     readStoredString(ONBOARDING_FRIEND_NAME_KEY, 'Pulse'),
   )
@@ -556,9 +585,13 @@ export function OnboardingWizard({
 
   function handleSelectFamily(family: PulseAvatarFamily) {
     setMascotFamily(family)
-    if (family === 'orb') {
+    if (family === 'plush') {
+      setMascotPreset(isPlushPreset(lastPlushPreset) ? lastPlushPreset : DEFAULT_PLUSH_PRESET)
+    } else if (family === 'orb') {
+      setClassicFamilyTab('orb')
       setMascotPreset(isOrbPreset(lastOrbPreset) ? lastOrbPreset : DEFAULT_ORB_PRESET)
     } else {
+      setClassicFamilyTab('mascot')
       setMascotPreset(isMascotPreset(lastMascotPreset) ? lastMascotPreset : DEFAULT_MASCOT_PRESET)
     }
   }
@@ -566,9 +599,13 @@ export function OnboardingWizard({
   function handleSelectAvatarPreset(family: PulseAvatarFamily, preset: PulseAvatarPreset) {
     setMascotFamily(family)
     setMascotPreset(preset)
-    if (family === 'orb' && isOrbPreset(preset)) {
+    if (family === 'plush' && isPlushPreset(preset)) {
+      setLastPlushPreset(preset)
+    } else if (family === 'orb' && isOrbPreset(preset)) {
+      setClassicFamilyTab('orb')
       setLastOrbPreset(preset)
     } else if (family === 'mascot' && isMascotPreset(preset)) {
+      setClassicFamilyTab('mascot')
       setLastMascotPreset(preset)
     }
   }
@@ -807,7 +844,7 @@ export function OnboardingWizard({
           {currentStep === 1 && (
             <div className="onboarding-step-body" data-testid="onboarding-step-1">
               <div className="onboarding-hero">
-                <PulseAvatar family="orb" preset="aura" state="idle" size={76} />
+                <PulseAvatar family="plush" preset="cloud" state="idle" size={76} />
                 <h1 ref={headingRef} tabIndex={-1} className="onboarding-heading">
                   {t('onboarding.step1.title')}
                 </h1>
@@ -1357,10 +1394,55 @@ export function OnboardingWizard({
               <div className="onboarding-card orin-glass-card">
                 <div className="onboarding-avatar-header">
                   <span className="onboarding-label">{t('onboarding.step3.avatarSectionTitle')}</span>
+                </div>
+
+                <div className="onboarding-avatar-grid" data-testid="onboarding-plush-gallery">
+                  {PULSE_PLUSH_PRESETS.map((preset) => {
+                    const selected = mascotFamily === 'plush' && mascotPreset === preset
+                    const tileKey = `plush:${preset}`
+                    const tileActive = selected || hoveredAvatarTile === tileKey
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`onboarding-avatar-option${selected ? ' is-selected' : ''}`}
+                        aria-pressed={selected}
+                        data-testid={`onboarding-avatar-${preset}`}
+                        onMouseEnter={() => setHoveredAvatarTile(tileKey)}
+                        onMouseLeave={() =>
+                          setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                        }
+                        onFocus={() => setHoveredAvatarTile(tileKey)}
+                        onBlur={() =>
+                          setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                        }
+                        onClick={() => handleSelectAvatarPreset('plush', preset)}
+                      >
+                        <PulseAvatar
+                          family="plush"
+                          preset={preset}
+                          state="idle"
+                          size={52}
+                          reducedMotion={tileActive ? undefined : true}
+                          decorative
+                        />
+                        <span className="onboarding-avatar-option__name">
+                          {t(PLUSH_NAME_KEYS[preset])}
+                        </span>
+                        <span className="onboarding-avatar-option__desc">
+                          {t(PLUSH_DESC_KEYS[preset])}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+
+                <div className="onboarding-avatar-header">
+                  <span className="onboarding-label">{t('onboarding.step3.familyClassics')}</span>
                   <div
                     className="onboarding-family-tabs orin-glass-pill"
                     role="tablist"
-                    aria-label={t('onboarding.step3.avatarSectionTitle')}
+                    aria-label={t('onboarding.step3.familyClassics')}
                   >
                     <button
                       type="button"
@@ -1385,10 +1467,12 @@ export function OnboardingWizard({
                   </div>
                 </div>
 
-                {mascotFamily === 'orb' ? (
+                {classicFamilyTab === 'orb' ? (
                   <div className="onboarding-avatar-grid" data-testid="onboarding-orbs-gallery">
                     {PULSE_ORB_PRESETS.map((preset) => {
                       const selected = mascotFamily === 'orb' && mascotPreset === preset
+                      const tileKey = `orb:${preset}`
+                      const tileActive = selected || hoveredAvatarTile === tileKey
                       return (
                         <button
                           key={preset}
@@ -1396,9 +1480,24 @@ export function OnboardingWizard({
                           className={`onboarding-avatar-option${selected ? ' is-selected' : ''}`}
                           aria-pressed={selected}
                           data-testid={`onboarding-avatar-${preset}`}
+                          onMouseEnter={() => setHoveredAvatarTile(tileKey)}
+                          onMouseLeave={() =>
+                            setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                          }
+                          onFocus={() => setHoveredAvatarTile(tileKey)}
+                          onBlur={() =>
+                            setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                          }
                           onClick={() => handleSelectAvatarPreset('orb', preset)}
                         >
-                          <PulseAvatar family="orb" preset={preset} state="idle" size={44} decorative />
+                          <PulseAvatar
+                            family="orb"
+                            preset={preset}
+                            state="idle"
+                            size={44}
+                            reducedMotion={tileActive ? undefined : true}
+                            decorative
+                          />
                           <span className="onboarding-avatar-option__name">
                             {t(ORB_NAME_KEYS[preset])}
                           </span>
@@ -1413,6 +1512,8 @@ export function OnboardingWizard({
                   <div className="onboarding-avatar-grid" data-testid="onboarding-mascots-gallery">
                     {PULSE_MASCOT_PRESETS.map((preset) => {
                       const selected = mascotFamily === 'mascot' && mascotPreset === preset
+                      const tileKey = `mascot:${preset}`
+                      const tileActive = selected || hoveredAvatarTile === tileKey
                       return (
                         <button
                           key={preset}
@@ -1420,9 +1521,24 @@ export function OnboardingWizard({
                           className={`onboarding-avatar-option${selected ? ' is-selected' : ''}`}
                           aria-pressed={selected}
                           data-testid={`onboarding-avatar-${preset}`}
+                          onMouseEnter={() => setHoveredAvatarTile(tileKey)}
+                          onMouseLeave={() =>
+                            setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                          }
+                          onFocus={() => setHoveredAvatarTile(tileKey)}
+                          onBlur={() =>
+                            setHoveredAvatarTile((cur) => (cur === tileKey ? null : cur))
+                          }
                           onClick={() => handleSelectAvatarPreset('mascot', preset)}
                         >
-                          <PulseAvatar family="mascot" preset={preset} state="idle" size={44} decorative />
+                          <PulseAvatar
+                            family="mascot"
+                            preset={preset}
+                            state="idle"
+                            size={44}
+                            reducedMotion={tileActive ? undefined : true}
+                            decorative
+                          />
                           <span className="onboarding-avatar-option__name">
                             {t(MASCOT_NAME_KEYS[preset])}
                           </span>

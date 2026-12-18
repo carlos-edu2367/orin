@@ -38,8 +38,10 @@ ACTIVITY_PRUNE_BACKLOG_INTERVAL_SECONDS = 60.0
 ACTIVITY_PRUNE_IDLE_INTERVAL_SECONDS = 6 * 3600.0
 PIPELINE_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
 PULSE_CYCLE_POLL_INTERVAL_SECONDS = 30.0
+PULSE_TASK_WAKEUP_CHECK_INTERVAL_SECONDS = 3.0
 PULSE_NOTIFICATION_FLUSH_INTERVAL_SECONDS = 15.0
 PULSE_EVENT_PRUNE_INTERVAL_SECONDS = 6 * 3600.0
+OPTIMIZE_INITIAL_DELAY_SECONDS = 120.0
 QUOTA_SNAPSHOT_RETENTION_DAYS = 14
 DEFAULT_TOMBSTONE_RETENTION_DAYS = 90
 
@@ -198,7 +200,20 @@ def _maybe_run_pulse_cycles(
 
     next_run_mono = float(state.get("next_run_mono") or 0.0)
     if now_mono < next_run_mono:
-        return False
+        # Check for urgent pulse.task.finished events on a lightweight 3s cadence to wake an immediate cycle.
+        last_wake_check = float(state.get("last_wakeup_check_mono") or 0.0)
+        if now_mono - last_wake_check < PULSE_TASK_WAKEUP_CHECK_INTERVAL_SECONDS:
+            return False
+        state["last_wakeup_check_mono"] = now_mono
+        has_wakeup = False
+        try:
+            from agentos.pulse.task_events import has_any_pending_pulse_task_events
+
+            has_wakeup = has_any_pending_pulse_task_events(engine, now=datetime.now(UTC))
+        except Exception:
+            has_wakeup = False
+        if not has_wakeup:
+            return False
 
     profile_files: bool = False
     sandbox_manager: object | None = None
@@ -249,8 +264,9 @@ def _maybe_optimize_database(
     *,
     now_mono: float,
     interval_seconds: float = OPTIMIZE_INTERVAL_SECONDS,
+    pulse_state: dict[str, object] | None = None,
 ) -> bool:
-    """Non-blocking ``PRAGMA optimize`` (planner statistics) at scheduler start and every ``interval_seconds``."""
+    """Non-blocking ``PRAGMA optimize`` scheduled outside the Pulse cycle critical path."""
     in_flight = state.get("future")
     if isinstance(in_flight, Future):
         if not in_flight.done():
@@ -263,6 +279,11 @@ def _maybe_optimize_database(
 
     if now_mono < float(state.get("next_run_mono") or 0.0):
         return False
+    # Never contend on SQLite write lock while a Pulse cycle is actively running.
+    if pulse_state is not None:
+        pulse_future = pulse_state.get("future")
+        if isinstance(pulse_future, Future) and not pulse_future.done():
+            return False
     state["future"] = executor.submit(optimize_database, engine)
     state["next_run_mono"] = now_mono + max(60.0, float(interval_seconds))
     return True
@@ -481,7 +502,10 @@ def run_scheduler_loop(
     next_pulse_prune_mono = 0.0
     pulse_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
     notif_flush_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
-    optimize_state: dict[str, object] = {"future": None, "next_run_mono": 0.0}
+    optimize_state: dict[str, object] = {
+        "future": None,
+        "next_run_mono": time.monotonic() + OPTIMIZE_INITIAL_DELAY_SECONDS,
+    }
     _resolve_pulse_runtime_security(pulse_state)
     pulse_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="orin-pulse-cycle")
     maintenance_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orin-db-optimize")
@@ -521,6 +545,7 @@ def run_scheduler_loop(
                     maintenance_executor,
                     optimize_state,
                     now_mono=time.monotonic(),
+                    pulse_state=pulse_state,
                 )
                 next_prune_mono = _maybe_prune_activity_events(
                     chat_store,

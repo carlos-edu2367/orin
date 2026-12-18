@@ -1906,6 +1906,7 @@ pulse_instances = Table(
     Column("last_observed_at", DateTime(timezone=True), nullable=True),
     Column("last_reflected_at", DateTime(timezone=True), nullable=True),
     Column("last_deep_reflected_at", DateTime(timezone=True), nullable=True),
+    Column("last_cycle_json", Text, nullable=True),
     UniqueConstraint("user_id", "slug", name="uq_pulse_instances_user_slug"),
     CheckConstraint(
         "status IN ('active', 'paused', 'sleeping', 'quota_limited')",
@@ -1916,7 +1917,7 @@ pulse_instances = Table(
         name="ck_pulse_instances_autonomy_level",
     ),
     CheckConstraint(
-        "mascot_family IN ('orb', 'mascot')",
+        "mascot_family IN ('orb', 'mascot', 'plush')",
         name="ck_pulse_instances_mascot_family",
     ),
     CheckConstraint(
@@ -1968,6 +1969,11 @@ pulse_objectives = Table(
     Column("last_check_status", String(24), nullable=True),
     Column("last_check_evidence_json", Text, nullable=False, server_default="[]"),
     Column("tracking_config_json", Text, nullable=False, server_default="{}"),
+    Column("origin", String(24), nullable=False, server_default="user"),
+    Column("evidence_quote", String(240), nullable=True),
+    Column("source_ref", String(500), nullable=True),
+    Column("next_review_at", DateTime(timezone=True), nullable=True),
+    Column("fingerprint", String(128), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(
@@ -1981,8 +1987,12 @@ pulse_objectives = Table(
         name="ck_pulse_objectives_source_kind",
     ),
     CheckConstraint(
-        "status IN ('suggested', 'active', 'paused', 'completed', 'archived')",
+        "status IN ('suggested', 'active', 'paused', 'completed', 'archived', 'rejected')",
         name="ck_pulse_objectives_status",
+    ),
+    CheckConstraint(
+        "origin IN ('instruction_file', 'memory', 'conversation', 'user', 'inferred')",
+        name="ck_pulse_objectives_origin",
     ),
     CheckConstraint(
         "priority IN ('critical', 'high', 'normal', 'low')",
@@ -2021,6 +2031,22 @@ Index(
     pulse_objectives.c.user_id,
     pulse_objectives.c.status,
     pulse_objectives.c.next_check_at,
+)
+Index(
+    "uq_pulse_objectives_user_pulse_fingerprint",
+    pulse_objectives.c.user_id,
+    pulse_objectives.c.pulse_id,
+    pulse_objectives.c.fingerprint,
+    unique=True,
+    sqlite_where=text("fingerprint IS NOT NULL"),
+    postgresql_where=text("fingerprint IS NOT NULL"),
+)
+Index(
+    "ix_pulse_objectives_next_review",
+    pulse_objectives.c.user_id,
+    pulse_objectives.c.pulse_id,
+    pulse_objectives.c.status,
+    pulse_objectives.c.next_review_at,
 )
 
 pulse_initiatives = Table(

@@ -1,9 +1,46 @@
 {
   "family": {
+    "plush": "3D characters",
+    "plushDescription": "Live 3D characters whose expressions and motion follow what the Pulse is doing.",
+    "classics": "Classics",
     "orb": "Cute Shapes",
     "orbDescription": "Plush Dots-inspired shapes you can personalize with eyes, glasses, accessories, and soft colors.",
     "mascot": "Figurative Mascots",
     "mascotDescription": "Expressive characters inspired by Orin with distinct silhouettes and moods."
+  },
+  "plush": {
+    "cloud": {
+      "name": "Cloud",
+      "description": "A curious lilac cloud with a monocle."
+    },
+    "star": {
+      "name": "Star",
+      "description": "A cheerful golden star that winks at you."
+    },
+    "drop": {
+      "name": "Droplet",
+      "description": "A calm, attentive mint droplet."
+    },
+    "heart": {
+      "name": "Heart",
+      "description": "A warm, rosy heart."
+    },
+    "frog": {
+      "name": "Froggy",
+      "description": "A green frog with bulging eyes."
+    },
+    "pebble": {
+      "name": "Pebble",
+      "description": "A calm pebble with a little sprout."
+    },
+    "flame": {
+      "name": "Ember",
+      "description": "A lively orange flame."
+    },
+    "bunny": {
+      "name": "Mochi",
+      "description": "A soft mochi with twitchy ears."
+    }
   },
   "orbs": {
     "aura": {
@@ -107,12 +144,17 @@
     "idle": "Calm and ready",
     "observing": "Observing quietly",
     "reflecting": "Reflecting",
+    "thinking": "Thinking",
     "orchestrating": "Working on a task",
+    "working": "Working on a task",
     "listening": "Listening",
     "speaking": "Speaking",
     "needs_approval": "Waiting for your approval",
+    "alert": "Needs your attention",
     "celebrating": "Task complete",
-    "paused": "Paused"
+    "happy": "Happy",
+    "paused": "Paused",
+    "sleeping": "Sleeping"
   },
   "aria": {
     "avatarLabel": "{{name}} — {{state}}",
@@ -287,6 +329,8 @@
     "promptHint": "Orin will pick a matching personality, cadence, and starting goal for you.",
     "nameLabel": "Pulse name",
     "namePlaceholder": "e.g. Research Partner",
+    "characterLabel": "Character",
+    "classicsToggle": "Classics",
     "languageLabel": "Reply language",
     "inheritLanguage": "Follow my account default",
     "projectsLabel": "Focus projects",
@@ -504,6 +548,28 @@
     "feedbackNotRelevant": "Not relevant",
     "feedbackThanks": "Thanks",
     "feedbackNoted": "Noted",
-    "feedbackError": "Could not save feedback."
+    "feedbackError": "Could not save feedback.",
+    "anchorBecauseOf": "because of {{label}}",
+    "hero": {
+      "openStudioAria": "Customize {{name}}",
+      "silentAt": "checked at {{time}}, nothing to report",
+      "deliveredAt": "messaged at {{time}}",
+      "skippedAt": "checked at {{time}}, nothing to report",
+      "failedAt": "tried checking at {{time}}",
+      "thinking": "thinking…",
+      "working": "working…",
+      "workingOn": "working on {{detail}}",
+      "speaking": "replying…",
+      "paused": "paused",
+      "needsApproval": "waiting for your decision"
+    }
+  },
+  "toast": {
+    "regionLabel": "Pulse proactive messages",
+    "openAria": "Open conversation with {{name}}",
+    "openAction": "Open conversation",
+    "dismissAria": "Dismiss notification",
+    "becauseOf": "because of {{label}}",
+    "batchedCount": "+{{count}} new"
   }
 }

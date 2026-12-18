@@ -25,9 +25,9 @@ from agentos.persistence.postgres.schema import (
     workspace_roots,
 )
 from agentos.profile_files.binding import ProfileFolderRejected, resolve_inside
-from agentos.shared_pool.auto_router import resolve_orin_auto
 
 from .decision import build_pulse_worktree_branch
+from .model_route import resolve_pulse_model_route
 from .models import (
     PulseInitiative,
     PulseInstance,
@@ -197,12 +197,11 @@ class PulseOrchestrator:
             return str(provider).strip(), str(model_id).strip()
         tier = "pulse_deep" if is_code else "pulse_reflect"
         try:
-            route = resolve_orin_auto(
+            route = resolve_pulse_model_route(
                 self._engine,
-                user_id=user_id,
+                user_id,
+                pulse,
                 task_tier=tier,
-                preferred_provider=pulse.reflection_provider,
-                preferred_model_id=pulse.reflection_model_id,
             )
             return route.provider, route.model_id
         except Exception:

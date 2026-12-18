@@ -32,6 +32,7 @@ export type ChatHeaderCenterPillProps = {
   openSignal?: number
   contextUsage?: ContextUsage | null
   conversationMetaLabel?: string | null
+  hidePulseIdentity?: boolean
 }
 
 const ARC_RADIUS = 5
@@ -59,23 +60,32 @@ export function ChatHeaderCenterPill({
   openSignal,
   contextUsage = null,
   conversationMetaLabel = null,
+  hidePulseIdentity = false,
 }: ChatHeaderCenterPillProps) {
   const { t } = useI18n()
   const isPulseConversation = conversationMode === 'friend' || conversationMode === 'pulse'
+  const showPulseIdentity = isPulseConversation && !hidePulseIdentity
   const resolvedPulseName = pulseName?.trim() || t('pulse.aria.defaultName')
-  const resolvedPulseIdentity = resolvePulseAvatarIdentity(pulseMascotFamily, pulseMascotPreset)
+  const resolvedPulseIdentity = resolvePulseAvatarIdentity(
+    pulseMascotFamily,
+    pulseMascotPreset,
+    pulseMascotConfig,
+  )
   const resolvedPulseState = pulseAvatarState ?? 'idle'
   const showContextAlert = Boolean(contextUsage && contextUsage.percentage >= 75)
   const clampedPercent = contextUsage ? Math.min(100, Math.max(0, contextUsage.percentage)) : 0
   const dashOffset = ARC_CIRCUMFERENCE * (1 - clampedPercent / 100)
   const alertTone = contextUsage && contextUsage.percentage >= 90 ? 'danger' : 'warn'
+  const isVisuallyEmpty = !showPulseIdentity && !provider && !showContextAlert
 
   return (
     <div
-      className={`orin-glass-pill chat-header-center-pill${isPulseConversation ? ' chat-header-center-pill--pulse' : ''}`}
+      className={`orin-glass-pill chat-header-center-pill${
+        isPulseConversation ? ' chat-header-center-pill--pulse' : ''
+      }${isVisuallyEmpty ? ' chat-header-center-pill--empty' : ''}`}
       data-testid="chat-header-center-pill"
     >
-      {isPulseConversation && (
+      {showPulseIdentity && (
         <span
           className="chat-header-center-pill__pulse"
           data-testid="chat-header-pulse-indicator"
@@ -96,7 +106,7 @@ export function ChatHeaderCenterPill({
         </span>
       )}
 
-      {isPulseConversation && provider && (
+      {showPulseIdentity && provider && (
         <span className="chat-header-center-pill__divider" aria-hidden="true" />
       )}
 

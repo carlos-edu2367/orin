@@ -619,7 +619,9 @@ def evaluate_proposal(
         return _skip("below_threshold")
 
     # 5) Anti-spam & pacing gates (non-immediate outreach only).
-    if pacing is not None and effective_urgency != "immediate":
+    # Task-report proposals use their own coalescence/anti-spam/daily-cap pipeline outside max_daily_proactive=2.
+    is_task_report = isinstance(proposal.metadata, Mapping) and proposal.metadata.get("task_report") is True
+    if pacing is not None and effective_urgency != "immediate" and not is_task_report:
         if int(cycle_accepted_count) >= max(1, int(pacing.max_per_cycle)):
             return _skip("cycle_proactive_cap")
 

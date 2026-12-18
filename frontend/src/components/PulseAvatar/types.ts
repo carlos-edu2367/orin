@@ -1,4 +1,30 @@
-export type PulseAvatarFamily = 'orb' | 'mascot'
+/**
+ * The `plush` family is rendered live in 3D (see `clay/`). Ids match `CLAY_CHARACTERS`;
+ * a unit test keeps both lists in sync.
+ */
+export const PULSE_PLUSH_PRESETS = [
+  'cloud',
+  'star',
+  'drop',
+  'heart',
+  'frog',
+  'pebble',
+  'flame',
+  'bunny',
+] as const
+export type PlushPreset = (typeof PULSE_PLUSH_PRESETS)[number]
+
+/** Ids of the earlier sprite characters, kept so saved Pulses map to a close 3D character. */
+export const LEGACY_PLUSH_PRESET_MAP: Readonly<Record<string, PlushPreset>> = {
+  plum: 'cloud',
+  mint_frog: 'frog',
+  ember: 'flame',
+  berry: 'heart',
+  sunny: 'star',
+  tide: 'drop',
+}
+
+export type PulseAvatarFamily = 'plush' | 'orb' | 'mascot'
 
 export const PULSE_ORB_PRESETS = ['aura', 'prism', 'solar', 'nebula', 'monolith'] as const
 export type OrbPreset = (typeof PULSE_ORB_PRESETS)[number]
@@ -11,7 +37,7 @@ export const PULSE_MASCOT_PRESETS = [
 ] as const
 export type MascotPreset = (typeof PULSE_MASCOT_PRESETS)[number]
 
-export type PulseAvatarPreset = OrbPreset | MascotPreset
+export type PulseAvatarPreset = PlushPreset | OrbPreset | MascotPreset
 
 export const PULSE_AVATAR_SHAPES = [
   'cloud',
@@ -78,9 +104,10 @@ export type PulseAvatarConfig = {
   accessory?: PulseAvatarAccessory
   color?: PulseAvatarColorId
   accent?: string
+  plush_preset?: PlushPreset
 }
 
-export const PULSE_SEMANTIC_STATES = [
+export const PULSE_CLASSIC_SEMANTIC_STATES = [
   'idle',
   'observing',
   'reflecting',
@@ -91,11 +118,21 @@ export const PULSE_SEMANTIC_STATES = [
   'celebrating',
   'paused',
 ] as const
+export type PulseClassicSemanticState = (typeof PULSE_CLASSIC_SEMANTIC_STATES)[number]
+
+export const PULSE_SEMANTIC_STATES = [
+  ...PULSE_CLASSIC_SEMANTIC_STATES,
+  'thinking',
+  'working',
+  'happy',
+  'sleeping',
+  'alert',
+] as const
 export type PulseSemanticState = (typeof PULSE_SEMANTIC_STATES)[number]
 
 export type PulseAvatarProps = {
   family?: PulseAvatarFamily
-  preset?: PulseAvatarPreset
+  preset?: PulseAvatarPreset | string
   config?: Record<string, unknown> | PulseAvatarConfig | null
   state?: PulseSemanticState
   size?: number
@@ -111,6 +148,7 @@ export type PulseAvatarProps = {
   testId?: string
 }
 
+const PLUSH_PRESET_SET: ReadonlySet<string> = new Set<string>(PULSE_PLUSH_PRESETS)
 const ORB_PRESET_SET: ReadonlySet<string> = new Set<string>(PULSE_ORB_PRESETS)
 const MASCOT_PRESET_SET: ReadonlySet<string> = new Set<string>(PULSE_MASCOT_PRESETS)
 const SEMANTIC_STATE_SET: ReadonlySet<string> = new Set<string>(PULSE_SEMANTIC_STATES)
@@ -129,8 +167,22 @@ const LEGACY_ORB_THEME_MAP: Readonly<Record<string, OrbPreset>> = {
 }
 
 export const DEFAULT_PULSE_AVATAR_SIZE = 40
+export const DEFAULT_PLUSH_PRESET: PlushPreset = 'cloud'
 export const DEFAULT_ORB_PRESET: OrbPreset = 'aura'
 export const DEFAULT_MASCOT_PRESET: MascotPreset = 'orin_glass'
+
+export function isPlushPreset(preset: unknown): preset is PlushPreset {
+  return typeof preset === 'string' && PLUSH_PRESET_SET.has(preset)
+}
+
+/** Current or legacy plush id to a current one; null when it is not a plush id at all. */
+export function toPlushPreset(preset: unknown): PlushPreset | null {
+  if (isPlushPreset(preset)) return preset
+  if (typeof preset === 'string' && preset in LEGACY_PLUSH_PRESET_MAP) {
+    return LEGACY_PLUSH_PRESET_MAP[preset]
+  }
+  return null
+}
 
 export function isOrbPreset(preset: unknown): preset is OrbPreset {
   return typeof preset === 'string' && ORB_PRESET_SET.has(preset)
@@ -178,6 +230,10 @@ export function parsePulseAvatarConfig(
   if (typeof record.accent === 'string' && record.accent.trim()) {
     parsed.accent = record.accent.trim()
   }
+  const plushPreset = toPlushPreset(record.plush_preset)
+  if (plushPreset) {
+    parsed.plush_preset = plushPreset
+  }
   return parsed
 }
 
@@ -201,27 +257,89 @@ export function normalizePulseSemanticState(state?: unknown): PulseSemanticState
   if (isPulseSemanticState(state)) {
     return state
   }
-  if (typeof state === 'string' && state.trim().toLowerCase() === 'sleeping') {
-    return 'paused'
+  if (typeof state === 'string') {
+    const cleaned = state.trim().toLowerCase()
+    if (isPulseSemanticState(cleaned)) {
+      return cleaned
+    }
   }
   return 'idle'
 }
 
+export function toClassicSemanticState(state: PulseSemanticState): PulseClassicSemanticState {
+  switch (state) {
+    case 'thinking':
+      return 'reflecting'
+    case 'working':
+      return 'orchestrating'
+    case 'happy':
+      return 'celebrating'
+    case 'sleeping':
+      return 'paused'
+    case 'alert':
+      return 'needs_approval'
+    default:
+      return state
+  }
+}
+
+export type ResolvedPulseAvatarIdentity =
+  | { family: 'plush'; preset: PlushPreset }
+  | { family: 'orb'; preset: OrbPreset }
+  | { family: 'mascot'; preset: MascotPreset }
+
 export function resolvePulseAvatarIdentity(
   family?: unknown,
   preset?: unknown,
-): { family: 'orb'; preset: OrbPreset } | { family: 'mascot'; preset: MascotPreset } {
-  if (family === 'mascot') {
-    return {
-      family: 'mascot',
-      preset: isMascotPreset(preset) ? preset : DEFAULT_MASCOT_PRESET,
+  config?: Record<string, unknown> | PulseAvatarConfig | null,
+): ResolvedPulseAvatarIdentity {
+  const cfgRecord =
+    config && typeof config === 'object' && !Array.isArray(config)
+      ? (config as Record<string, unknown>)
+      : null
+
+  if (cfgRecord) {
+    const configured = toPlushPreset(cfgRecord.plush_preset)
+    if (configured) {
+      return { family: 'plush', preset: configured }
+    }
+    if (cfgRecord.mascot_family === 'plush') {
+      return {
+        family: 'plush',
+        preset: toPlushPreset(preset) ?? DEFAULT_PLUSH_PRESET,
+      }
     }
   }
-  if (family === 'orb') {
+
+  if (family === 'plush') {
     return {
-      family: 'orb',
-      preset: isOrbPreset(preset) ? preset : DEFAULT_ORB_PRESET,
+      family: 'plush',
+      preset: toPlushPreset(preset) ?? DEFAULT_PLUSH_PRESET,
     }
+  }
+  if (family === 'mascot') {
+    if (isMascotPreset(preset)) {
+      return { family: 'mascot', preset }
+    }
+    const plush = toPlushPreset(preset)
+    if (plush) {
+      return { family: 'plush', preset: plush }
+    }
+    return { family: 'mascot', preset: DEFAULT_MASCOT_PRESET }
+  }
+  if (family === 'orb') {
+    if (isOrbPreset(preset)) {
+      return { family: 'orb', preset }
+    }
+    const plush = toPlushPreset(preset)
+    if (plush) {
+      return { family: 'plush', preset: plush }
+    }
+    return { family: 'orb', preset: DEFAULT_ORB_PRESET }
+  }
+  const plush = toPlushPreset(preset)
+  if (plush) {
+    return { family: 'plush', preset: plush }
   }
   if (isMascotPreset(preset)) {
     return { family: 'mascot', preset }

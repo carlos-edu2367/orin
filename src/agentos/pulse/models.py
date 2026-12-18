@@ -7,9 +7,30 @@ from datetime import datetime
 from typing import Any
 
 VALID_PULSE_STATUSES: tuple[str, ...] = ("active", "paused", "sleeping", "quota_limited")
-VALID_MASCOT_FAMILIES: tuple[str, ...] = ("orb", "mascot")
+VALID_MASCOT_FAMILIES: tuple[str, ...] = ("orb", "mascot", "plush")
 VALID_OBJECTIVE_SOURCES: tuple[str, ...] = ("declared", "inferred", "goal_bridge")
-VALID_OBJECTIVE_STATUSES: tuple[str, ...] = ("suggested", "active", "paused", "completed", "archived")
+VALID_OBJECTIVE_ORIGINS: tuple[str, ...] = (
+    "instruction_file",
+    "memory",
+    "conversation",
+    "user",
+    "inferred",
+)
+VALID_OBJECTIVE_STATUSES: tuple[str, ...] = (
+    "suggested",
+    "active",
+    "paused",
+    "completed",
+    "archived",
+    "rejected",
+)
+VALID_PULSE_CYCLE_OUTCOMES: tuple[str, ...] = ("silent", "delivered", "skipped", "failed")
+VALID_PULSE_MESSAGE_KINDS: tuple[str, ...] = (
+    "proactive",
+    "task_report",
+    "goal_confirmation",
+    "system_alert",
+)
 VALID_OBJECTIVE_PRIORITIES: tuple[str, ...] = ("critical", "high", "normal", "low")
 VALID_OBJECTIVE_HORIZONS: tuple[str, ...] = ("short_term", "mid_term", "long_term", "ongoing")
 VALID_OBJECTIVE_CATEGORIES: tuple[str, ...] = (
@@ -103,6 +124,8 @@ VALID_PULSE_EVENT_TYPES: tuple[str, ...] = (
     "pulse.action.resolved",
     "pulse.feed.updated",
     "pulse.reflection.partial_parse",
+    "pulse.task.finished",
+    "pulse.message.delivered",
     "notification.dismiss",
 )
 
@@ -178,6 +201,7 @@ class PulseInstance:
     last_observed_at: datetime | None = None
     last_reflected_at: datetime | None = None
     last_deep_reflected_at: datetime | None = None
+    last_cycle: dict[str, Any] | None = None
     pending_initiatives_count: int = 0
     active_objectives_count: int = 0
     suggested_objectives_count: int = 0
@@ -230,6 +254,7 @@ class PulseInstance:
             "last_observed_at": _iso(self.last_observed_at),
             "last_reflected_at": _iso(self.last_reflected_at),
             "last_deep_reflected_at": _iso(self.last_deep_reflected_at),
+            "last_cycle": dict(self.last_cycle) if isinstance(self.last_cycle, dict) else None,
             "pending_initiatives_count": self.pending_initiatives_count,
             "active_objectives_count": self.active_objectives_count,
             "suggested_objectives_count": self.suggested_objectives_count,
@@ -262,6 +287,11 @@ class PulseObjective:
     last_check_status: str | None = None
     last_check_evidence: tuple[dict[str, Any], ...] = ()
     tracking_config: dict[str, Any] = field(default_factory=dict)
+    origin: str = "user"
+    evidence_quote: str | None = None
+    source_ref: str | None = None
+    next_review_at: datetime | None = None
+    fingerprint: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -283,6 +313,7 @@ class PulseObjective:
             "freshness_score": round(float(self.freshness_score), 4),
             "last_signal_at": _iso(self.last_signal_at),
             "target_date": _iso(self.target_date),
+            "due_at": _iso(self.target_date),
             "category": self.category,
             "cadence_minutes": self.cadence_minutes,
             "last_checked_at": _iso(self.last_checked_at),
@@ -291,6 +322,11 @@ class PulseObjective:
             "last_check_status": self.last_check_status,
             "last_check_evidence": [dict(e) for e in self.last_check_evidence],
             "tracking_config": dict(self.tracking_config),
+            "origin": self.origin,
+            "evidence_quote": self.evidence_quote,
+            "source_ref": self.source_ref,
+            "next_review_at": _iso(self.next_review_at),
+            "fingerprint": self.fingerprint,
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),
         }
@@ -377,6 +413,8 @@ class ObservationBatch:
     user_id: str
     deltas: tuple[ObservationDelta, ...] = ()
     cursors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    previous_cursors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    deferred_cursors: dict[str, int] = field(default_factory=dict)
     tainted: bool = False
     observed_at: datetime | None = None
 
@@ -431,6 +469,8 @@ class ReflectionProposal:
     source_kind: str | None = None
     topic_slug: str | None = None
     action_slug: str | None = None
+    anchor: dict[str, Any] | None = None
+    message_kind: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,6 +483,7 @@ class ProactivePacingConfig:
     similar_topic_hours: int = 48
     active_chat_grace_minutes: int = 10
     proactive_chat_enabled: bool = True
+    max_daily_task_reports: int = 12
 
     @classmethod
     def from_pulse(cls, pulse: PulseInstance) -> ProactivePacingConfig:
@@ -466,6 +507,7 @@ class ProactivePacingConfig:
             similar_topic_hours=_int_opt("similar_topic_hours", 48, low=0, high=168),
             active_chat_grace_minutes=_int_opt("active_chat_grace_minutes", 10, low=0, high=120),
             proactive_chat_enabled=chat_enabled,
+            max_daily_task_reports=_int_opt("max_daily_task_reports", 12, low=1, high=100),
         )
 
 

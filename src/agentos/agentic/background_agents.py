@@ -22,7 +22,7 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
-from agentos.persistence.postgres.schema import agent_runs, conversation_agents
+from agentos.persistence.postgres.schema import agent_runs, conversation_agents, conversations
 
 logger = logging.getLogger("agentos.agentic.background_agents")
 
@@ -124,6 +124,12 @@ class BackgroundAgentRegistry:
         self._histories: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._executors: dict[str, ThreadPoolExecutor] = {}
         self._progress_trackers: dict[str, Any] = {}
+        self._pulse_engine: Engine | None = None
+
+    def set_pulse_engine(self, engine: Engine | None) -> None:
+        """Register the DB engine so finished background subagents can emit ``pulse.task.finished``."""
+        with self._lock:
+            self._pulse_engine = engine
 
     def get_or_create_progress_tracker(self, conversation_id: str, factory: Callable[[], Any]) -> Any:
         """Share a live ``ProgressTracker`` across turns for the same ``conversation_id`` (RT-B-06)."""
@@ -293,6 +299,38 @@ class BackgroundAgentRegistry:
                 cb(entry)
             except Exception:  # noqa: BLE001
                 logger.warning("background agent on_finish callback failed for %s", clean_id, exc_info=True)
+        # Emit structured pulse.task.finished for Pulse (subagent only alerts user on failure unless report requested).
+        pulse_eng = self._pulse_engine
+        if pulse_eng is not None and entry is not None and entry.conversation_id:
+            try:
+                with pulse_eng.connect() as conn:
+                    crow = (
+                        conn.execute(
+                            select(conversations.c.user_id).where(
+                                conversations.c.conversation_id == entry.conversation_id
+                            )
+                        )
+                        .mappings()
+                        .first()
+                    )
+                uid = str(crow["user_id"]) if crow and crow.get("user_id") else ""
+                if uid:
+                    from agentos.pulse.task_events import emit_pulse_task_finished
+
+                    emit_pulse_task_finished(
+                        pulse_eng,
+                        user_id=uid,
+                        source="subagent",
+                        title=str(entry.name or entry.agent_id)[:140],
+                        status="succeeded" if entry.status == "completed" else entry.status,
+                        conversation_id=entry.conversation_id,
+                        agent_id=entry.agent_id,
+                        error=entry.summary[:240] if entry.status in {"failed", "interrupted"} else None,
+                        result_text=entry.summary or None,
+                        report_requested=False,
+                    )
+            except Exception:
+                logger.debug("could not emit pulse.task.finished for background subagent %s", clean_id, exc_info=True)
 
     def cancel_conversation(self, conversation_id: str) -> list[str]:
         conv_id = str(conversation_id or "")

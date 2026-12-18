@@ -1,19 +1,28 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { ThemeProvider } from '../../app/ThemeContext'
 import { I18nProvider } from '../../i18n'
+import { CLAY_CHARACTER_IDS, getClayCharacter } from '../PulseAvatar/clay/characters'
+import { moodForSemanticState, type ClayMood } from '../PulseAvatar/clay/rig'
+import { buildClayShell } from '../PulseAvatar/clay/shell'
 import {
+  LEGACY_PLUSH_PRESET_MAP,
   PULSE_AVATAR_ACCESSORIES,
   PULSE_AVATAR_COLORS,
   PULSE_AVATAR_EYEWEAR,
   PULSE_AVATAR_EYE_STYLES,
   PULSE_AVATAR_SHAPES,
+  PULSE_CLASSIC_SEMANTIC_STATES,
   PULSE_MASCOT_PRESETS,
   PULSE_ORB_PRESETS,
+  PULSE_PLUSH_PRESETS,
   PULSE_SEMANTIC_STATES,
   PulseAvatar,
   clampAudioLevel,
   isMascotPreset,
   isOrbPreset,
+  isPlushPreset,
+  toPlushPreset,
   resolveMascotFromLegacyOrbTheme,
   resolvePulseAvatarIdentity,
   type MascotPreset,
@@ -137,7 +146,7 @@ describe('PulseAvatar unified system (WS3.3)', () => {
       paused: 'paused-eyes',
     }
 
-    for (const state of PULSE_SEMANTIC_STATES) {
+    for (const state of PULSE_CLASSIC_SEMANTIC_STATES) {
       const orbRender = render(
         <I18nProvider initialLocale="en">
           <PulseAvatar family="orb" preset="aura" state={state} audioLevel={0.7} />
@@ -300,5 +309,118 @@ describe('PulseAvatar unified system (WS3.3)', () => {
     expect(decorativeEl).toHaveAttribute('aria-hidden', 'true')
     expect(decorativeEl).not.toHaveAttribute('role')
     expect(decorativeEl).not.toHaveAttribute('aria-label')
+  })
+
+  it('keeps the plush presets in sync with the 3D clay characters and renders the live renderer host', async () => {
+    expect([...PULSE_PLUSH_PRESETS]).toEqual(CLAY_CHARACTER_IDS)
+
+    for (const preset of PULSE_PLUSH_PRESETS) {
+      expect(isPlushPreset(preset)).toBe(true)
+      const { container, unmount } = render(
+        <I18nProvider initialLocale="pt-BR">
+          <PulseAvatar family="plush" preset={preset} size={72} reducedMotion />
+        </I18nProvider>,
+      )
+      const root = screen.getByTestId('pulse-avatar')
+      expect(root).toHaveAttribute('data-pulse-family', 'plush')
+      expect(root).toHaveAttribute('data-pulse-preset', preset)
+      const renderer = container.querySelector('[data-pulse-renderer="clay3d"]')
+      expect(renderer).not.toBeNull()
+      expect(renderer?.querySelector('canvas')).not.toBeNull()
+      // jsdom has no WebGL: the soft fallback shape stays visible instead of a blank canvas.
+      await waitFor(() => expect(renderer).toHaveAttribute('data-pulse-clay-status', 'unsupported'))
+      expect(renderer?.querySelector('.pulse-clay__fallback')).not.toBeNull()
+      unmount()
+    }
+  })
+
+  it('maps every semantic state to a clay mood', () => {
+    const expected: Record<PulseSemanticState, ClayMood> = {
+      idle: 'idle',
+      observing: 'observing',
+      listening: 'listening',
+      reflecting: 'thinking',
+      thinking: 'thinking',
+      orchestrating: 'working',
+      working: 'working',
+      speaking: 'speaking',
+      needs_approval: 'alert',
+      alert: 'alert',
+      celebrating: 'happy',
+      happy: 'happy',
+      paused: 'sleeping',
+      sleeping: 'sleeping',
+    }
+    for (const state of PULSE_SEMANTIC_STATES) {
+      expect(moodForSemanticState(state)).toBe(expected[state])
+      const { container, unmount } = render(
+        <I18nProvider initialLocale="pt-BR">
+          <PulseAvatar family="plush" preset="cloud" state={state} size={64} reducedMotion />
+        </I18nProvider>,
+      )
+      expect(container.querySelector('[data-pulse-renderer="clay3d"]')).toHaveAttribute(
+        'data-pulse-clay-mood',
+        expected[state],
+      )
+      unmount()
+    }
+  })
+
+  it('maps legacy sprite ids and unknown presets to a 3D character', () => {
+    expect(resolvePulseAvatarIdentity('plush', 'unknown')).toEqual({ family: 'plush', preset: 'cloud' })
+    expect(resolvePulseAvatarIdentity('plush', 'plum')).toEqual({ family: 'plush', preset: 'cloud' })
+    expect(resolvePulseAvatarIdentity('plush', 'mint_frog')).toEqual({ family: 'plush', preset: 'frog' })
+    expect(resolvePulseAvatarIdentity('mascot', 'orin_glass', { plush_preset: 'sunny' })).toEqual({
+      family: 'plush',
+      preset: 'star',
+    })
+    for (const [legacy, current] of Object.entries(LEGACY_PLUSH_PRESET_MAP)) {
+      expect(toPlushPreset(legacy)).toBe(current)
+      expect(isPlushPreset(current)).toBe(true)
+    }
+    expect(toPlushPreset('aura')).toBeNull()
+  })
+
+  it('inflates every character into a closed, finite shell with the face on its front surface', () => {
+    for (const id of CLAY_CHARACTER_IDS) {
+      const spec = getClayCharacter(id)
+      // Contours are clockwise (negative signed area), which the analytic normals rely on.
+      let area = 0
+      spec.contour.forEach(([x1, y1], i) => {
+        const [x2, y2] = spec.contour[(i + 1) % spec.contour.length]
+        area += x1 * y2 - x2 * y1
+      })
+      expect(area).toBeLessThan(0)
+
+      const shell = buildClayShell(spec, { rows: 16, samplesPerPoint: 2 })
+      expect(shell.positions.every(Number.isFinite)).toBe(true)
+      expect(shell.normals.every(Number.isFinite)).toBe(true)
+      const vertexCount = shell.positions.length / 3
+      expect(Math.max(...shell.indices)).toBeLessThan(vertexCount)
+      expect(shell.bounds.maxX - shell.bounds.minX).toBeGreaterThan(1)
+      expect(shell.bounds.maxY - shell.bounds.minY).toBeGreaterThan(0.9)
+      for (const [x, y] of [...spec.face.eyes, ...spec.face.cheeks]) {
+        expect(shell.front(x, y)).toBeGreaterThan(0)
+        const [, , nz] = shell.frontNormal(x, y)
+        expect(nz).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('never lets reducedMotion={false} override the user preference', () => {
+    window.localStorage.setItem('orin.theme.reduceMotion', 'true')
+    try {
+      const prefGuard = render(
+        <ThemeProvider>
+          <I18nProvider initialLocale="pt-BR">
+            <PulseAvatar family="plush" preset="cloud" state="speaking" size={72} reducedMotion={false} />
+          </I18nProvider>
+        </ThemeProvider>,
+      )
+      expect(screen.getByTestId('pulse-avatar')).toHaveAttribute('data-pulse-reduced-motion', 'true')
+      prefGuard.unmount()
+    } finally {
+      window.localStorage.removeItem('orin.theme.reduceMotion')
+    }
   })
 })

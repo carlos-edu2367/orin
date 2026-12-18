@@ -1,9 +1,46 @@
 {
   "family": {
+    "plush": "Personagens 3D",
+    "plushDescription": "Personagens 3D ao vivo, com expressões e movimentos que acompanham o que o Pulse está fazendo.",
+    "classics": "Clássicos",
     "orb": "Formas Fofas",
     "orbDescription": "Formas macias inspiradas no Dots para personalizar com olhos, óculos, acessórios e cores suaves.",
     "mascot": "Mascotes Figurativos",
     "mascotDescription": "Personagens expressivos inspirados no Orin com silhuetas e estilos próprios."
+  },
+  "plush": {
+    "cloud": {
+      "name": "Nuvem",
+      "description": "Nuvem lilás e curiosa, de monóculo."
+    },
+    "star": {
+      "name": "Estrela",
+      "description": "Estrela dourada e animada que pisca para você."
+    },
+    "drop": {
+      "name": "Gotinha",
+      "description": "Gotinha menta, calma e atenta."
+    },
+    "heart": {
+      "name": "Coração",
+      "description": "Coração rosado e carinhoso."
+    },
+    "frog": {
+      "name": "Sapinho",
+      "description": "Sapinho verde de olhos saltados."
+    },
+    "pebble": {
+      "name": "Seixo",
+      "description": "Seixo tranquilo com um brotinho na cabeça."
+    },
+    "flame": {
+      "name": "Brasa",
+      "description": "Chaminha laranja cheia de energia."
+    },
+    "bunny": {
+      "name": "Mochi",
+      "description": "Mochi macio de orelhinhas que mexem."
+    }
   },
   "orbs": {
     "aura": {
@@ -107,12 +144,17 @@
     "idle": "Calmo e pronto",
     "observing": "Observando em silêncio",
     "reflecting": "Refletindo",
+    "thinking": "Pensando",
     "orchestrating": "Trabalhando em uma tarefa",
+    "working": "Trabalhando em uma tarefa",
     "listening": "Ouvindo",
     "speaking": "Falando",
     "needs_approval": "Aguardando sua aprovação",
+    "alert": "Aguardando sua atenção",
     "celebrating": "Tarefa concluída",
-    "paused": "Pausado"
+    "happy": "Contente",
+    "paused": "Pausado",
+    "sleeping": "Dormindo"
   },
   "aria": {
     "avatarLabel": "{{name}} — {{state}}",
@@ -287,6 +329,8 @@
     "promptHint": "O Orin escolhe personalidade, ritmo e um objetivo inicial automaticamente.",
     "nameLabel": "Nome do Pulse",
     "namePlaceholder": "ex.: Parceiro de Pesquisa",
+    "characterLabel": "Personagem",
+    "classicsToggle": "Clássicos",
     "languageLabel": "Idioma das respostas",
     "inheritLanguage": "Seguir padrão da minha conta",
     "projectsLabel": "Projetos em foco",
@@ -504,6 +548,28 @@
     "feedbackNotRelevant": "Não relevante",
     "feedbackThanks": "Obrigado",
     "feedbackNoted": "Anotado",
-    "feedbackError": "Não foi possível salvar o feedback."
+    "feedbackError": "Não foi possível salvar o feedback.",
+    "anchorBecauseOf": "por causa de {{label}}",
+    "hero": {
+      "openStudioAria": "Personalizar {{name}}",
+      "silentAt": "olhei às {{time}}, nada a dizer",
+      "deliveredAt": "falei às {{time}}",
+      "skippedAt": "olhei às {{time}}, nada a dizer",
+      "failedAt": "tentei olhar às {{time}}",
+      "thinking": "pensando…",
+      "working": "trabalhando…",
+      "workingOn": "trabalhando em {{detail}}",
+      "speaking": "respondendo…",
+      "paused": "em pausa",
+      "needsApproval": "aguardando sua decisão"
+    }
+  },
+  "toast": {
+    "regionLabel": "Mensagens proativas do Pulse",
+    "openAria": "Abrir conversa com {{name}}",
+    "openAction": "Abrir conversa",
+    "dismissAria": "Fechar notificação",
+    "becauseOf": "por causa de {{label}}",
+    "batchedCount": "+{{count}} novas"
   }
 }

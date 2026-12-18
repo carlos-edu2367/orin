@@ -1,0 +1,195 @@
+/* In-app Proactive Pulse Toast Stack — Bottom-Right Liquid Glass Companion Card
+   Uses exclusively Orin semantic CSS custom properties (--orin-*). */
+
+.pulse-toast-host {
+  position: fixed;
+  right: 24px;
+  bottom: calc(var(--orin-composer-offset, 24px) + var(--orin-new-activity-offset, 0px));
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  width: min(376px, calc(100vw - 32px));
+  pointer-events: none;
+  transition: bottom 140ms ease;
+}
+
+.pulse-proactive-toast {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px 12px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--orin-glass-border);
+  background: var(--orin-glass-fill-elevated);
+  box-shadow: var(--orin-glass-shadow-sm);
+  backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
+  color: var(--orin-text-primary);
+  pointer-events: auto;
+  transform-origin: 100% 100%;
+}
+
+.pulse-proactive-toast--stacked-1 {
+  opacity: 0.94;
+}
+
+.pulse-proactive-toast--stacked-2 {
+  opacity: 0.88;
+}
+
+.pulse-proactive-toast__open-area {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 14px;
+}
+
+.pulse-proactive-toast__open-area:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-proactive-toast__avatar-wrap {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 1px;
+}
+
+.pulse-proactive-toast__body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pulse-proactive-toast__header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.pulse-proactive-toast__name {
+  font-size: 0.85rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1.3;
+  color: var(--orin-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-proactive-toast__count {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-accent-border);
+  background: var(--orin-accent-bg);
+  color: var(--orin-text-primary);
+  font-size: 0.7rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.pulse-proactive-toast__preview {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.42;
+  color: var(--orin-text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.pulse-proactive-toast__anchor {
+  margin: 2px 0 0;
+  font-size: 0.73rem;
+  line-height: 1.35;
+  color: var(--orin-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulse-proactive-toast__close {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin: -2px -4px 0 0;
+  padding: 0;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--orin-text-muted);
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.pulse-proactive-toast__close:hover {
+  color: var(--orin-text-primary);
+  background: var(--orin-surface-hover);
+  border-color: var(--orin-border-subtle);
+}
+
+.pulse-proactive-toast__close:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-proactive-toast__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 640px) {
+  .pulse-toast-host {
+    right: 12px;
+    left: 12px;
+    bottom: calc(
+      var(--orin-composer-offset, 20px) + var(--orin-new-activity-offset, 0px) +
+        env(safe-area-inset-bottom, 0px)
+    );
+    width: auto;
+    align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-toast-host,
+  .pulse-proactive-toast__close {
+    transition: none;
+  }
+}

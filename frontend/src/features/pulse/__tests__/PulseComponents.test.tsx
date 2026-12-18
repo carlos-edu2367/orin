@@ -895,6 +895,12 @@ describe('CreatePulseModal', () => {
       template_id: 'code_guardian',
       response_language: null,
       scoped_project_ids: [],
+      mascot_family: 'plush',
+      mascot_preset: 'cloud',
+      mascot_config: {
+        mascot_family: 'plush',
+        plush_preset: 'cloud',
+      },
     })
     expect(updatedSpy).toHaveBeenCalledTimes(1)
     unmount()
@@ -922,6 +928,7 @@ describe('CreatePulseModal', () => {
     fireEvent.change(screen.getByTestId('create-pulse-language-select'), {
       target: { value: 'pt-BR' },
     })
+    fireEvent.click(screen.getByTestId('create-pulse-avatar-frog'))
     fireEvent.click(screen.getByTestId('create-pulse-project-proj-alpha'))
     fireEvent.click(screen.getByTestId('create-pulse-submit'))
 
@@ -935,6 +942,12 @@ describe('CreatePulseModal', () => {
       display_name: 'Guardiao',
       response_language: 'pt-BR',
       scoped_project_ids: ['proj-alpha'],
+      mascot_family: 'plush',
+      mascot_preset: 'frog',
+      mascot_config: {
+        mascot_family: 'plush',
+        plush_preset: 'frog',
+      },
     })
 
     fireEvent.keyDown(document, { key: 'Escape' })

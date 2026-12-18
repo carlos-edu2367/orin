@@ -38,7 +38,12 @@ import {
   createGlobalEventsClient,
   isPulseGlobalEventKind,
 } from '../features/realtime/globalEventsClient'
+import { getCodeModeSettings } from '../api/codeMode'
 import { emitPulseUpdatedEvent } from '../features/pulse/pulseNavigation'
+import {
+  dispatchPulseMessageNotice,
+  parsePulseMessageNotice,
+} from '../features/pulse/pulseMessageNotice'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
 import { PulseAvatar, resolvePulseAvatarIdentity, type PulseSemanticState } from './PulseAvatar'
 
@@ -95,6 +100,7 @@ const INSPECTABLE_SESSION_STATES = new Set([
 export interface OrinActivityCenterProps {
   client?: ApiClient
   activeConversationId?: string
+  liveVoiceOpen?: boolean
   celebrating?: boolean
   className?: string
   onApprovalResolved?: () => void
@@ -564,6 +570,7 @@ function extractPendingApprovalsFromConversation(
 export function OrinActivityCenter({
   client,
   activeConversationId,
+  liveVoiceOpen = false,
   celebrating = false,
   className,
   onApprovalResolved,
@@ -572,9 +579,34 @@ export function OrinActivityCenter({
   const navigate = useNavigate()
   const { primaryPulse } = usePulseLive()
   const primaryPulseIdentity = useMemo(
-    () => resolvePulseAvatarIdentity(primaryPulse?.mascot_family, primaryPulse?.mascot_preset),
-    [primaryPulse?.mascot_family, primaryPulse?.mascot_preset],
+    () =>
+      resolvePulseAvatarIdentity(
+        primaryPulse?.mascot_family,
+        primaryPulse?.mascot_preset,
+        primaryPulse?.mascot_config,
+      ),
+    [primaryPulse?.mascot_config, primaryPulse?.mascot_family, primaryPulse?.mascot_preset],
   )
+
+  // Initial state is unknown (`null`) until settings resolve so native OS notifications
+  // never fire prematurely when `system_notifications` is disabled by the user.
+  const systemNotificationsEnabledRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    let active = true
+    systemNotificationsEnabledRef.current = null
+    getCodeModeSettings(apiClient)
+      .then((settings) => {
+        if (!active) return
+        systemNotificationsEnabledRef.current = Boolean(settings.system_notifications)
+      })
+      .catch(() => {
+        if (!active) return
+        systemNotificationsEnabledRef.current = false
+      })
+    return () => {
+      active = false
+    }
+  }, [apiClient])
 
   const [open, setOpen] = useState(false)
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([])
@@ -638,6 +670,7 @@ export function OrinActivityCenter({
   const globalRefreshTimerRef = useRef<number | null>(null)
   const globalRefreshUrgentRef = useRef<boolean>(false)
   const activeConversationIdRef = useRef<string | undefined>(activeConversationId)
+  const liveVoiceOpenRef = useRef<boolean>(Boolean(liveVoiceOpen))
   const suppressSelfRefreshEventRef = useRef<boolean>(false)
   const detailCacheRef = useRef<
     Map<
@@ -1022,6 +1055,10 @@ export function OrinActivityCenter({
   // Updating the viewed conversation must mark it seen locally without restarting the
   // global SSE stream or triggering a burst of conversation snapshot fetches on every tab switch.
   useEffect(() => {
+    liveVoiceOpenRef.current = Boolean(liveVoiceOpen)
+  }, [liveVoiceOpen])
+
+  useEffect(() => {
     activeConversationIdRef.current = activeConversationId
     if (!activeConversationId) return
     activeBackgroundIdsRef.current.delete(activeConversationId)
@@ -1069,29 +1106,16 @@ export function OrinActivityCenter({
         if (!mountedRef.current) return
         if (isPulseGlobalEventKind(event.kind)) {
           emitPulseUpdatedEvent(event)
-          if (event.kind === 'pulse.initiative.created') {
-            const rawData =
-              event.payload.payload && typeof event.payload.payload === 'object' && !Array.isArray(event.payload.payload)
-                ? (event.payload.payload as Record<string, unknown>)
-                : event.payload
-            const initiativeId = typeof rawData.initiative_id === 'string' ? rawData.initiative_id.trim() : ''
-            const rawKind = typeof rawData.kind === 'string' ? rawData.kind.trim().toLowerCase() : ''
-            const rawUrgency = typeof rawData.urgency === 'string' ? rawData.urgency.trim().toLowerCase() : 'normal'
-            const rawTitle = typeof rawData.title === 'string' ? rawData.title.trim() : ''
-            const rawProactiveMessage =
-              typeof rawData.proactive_message === 'string' ? rawData.proactive_message.trim() : ''
-            const rawSummary = typeof rawData.summary === 'string' ? rawData.summary.trim() : ''
-            const pulseName = typeof rawData.pulse_name === 'string' && rawData.pulse_name.trim()
-              ? rawData.pulse_name.trim()
-              : 'Orin Pulse'
-            const isQueuedQuietDigest = rawUrgency === 'digest' && rawKind !== 'daily_digest'
-            if (!isQueuedQuietDigest && (rawTitle || rawProactiveMessage)) {
-              const safeId = initiativeId.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64)
-              notifySystem({
-                title: rawTitle ? `${pulseName}: ${rawTitle}` : pulseName,
-                body: rawProactiveMessage || rawSummary || rawTitle,
-                kind: 'attention',
-                tag: safeId ? `orin:pulse:${safeId}` : 'orin:pulse:initiative',
+          if (
+            event.kind === 'pulse.message.delivered' ||
+            event.kind === 'pulse.initiative.created'
+          ) {
+            const parsedNotice = parsePulseMessageNotice(event.kind, event.payload)
+            if (parsedNotice) {
+              dispatchPulseMessageNotice(parsedNotice, {
+                activeConversationId: activeConversationIdRef.current,
+                liveVoiceOpen: liveVoiceOpenRef.current,
+                systemNotificationsEnabled: systemNotificationsEnabledRef.current,
               })
             }
           }

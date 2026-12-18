@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 import json
+import logging
+import re
 from typing import Any
 import uuid
 
@@ -18,7 +20,63 @@ from agentos.conversations.sequence import (
 from agentos.persistence.postgres.schema import conversation_messages, conversations
 
 from .link_previews import build_safe_link_previews
-from .models import PulseInstance, ReflectionProposal
+from .models import VALID_PULSE_MESSAGE_KINDS, PulseInstance, ReflectionProposal
+
+_LOGGER = logging.getLogger("agentos.pulse.proactive_delivery")
+_MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_MD_CODE_BLOCK_RE = re.compile(r"```[a-zA-Z0-9_-]*\s*([\s\S]*?)```")
+_MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_HEADING_RE = re.compile(r"(?m)^\s{0,3}#{1,6}\s+")
+_MD_BLOCKQUOTE_RE = re.compile(r"(?m)^\s*>\s?")
+_MD_LIST_BULLET_RE = re.compile(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+")
+_MD_BOLD_STAR_RE = re.compile(r"\*\*([^\n]+?)\*\*")
+_MD_BOLD_UNDER_RE = re.compile(r"(?<!\w)__([^\n]+?)__(?!\w)")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
+_MD_ITALIC_UNDER_RE = re.compile(r"(?<!\w)_([^_\n]+?)_(?!\w)")
+_MD_STRIKE_RE = re.compile(r"~~([^\n]+?)~~")
+_WS_RE = re.compile(r"\s+")
+
+
+def strip_markdown_preview(content: str, *, max_chars: int = 280) -> str:
+    """Strip Markdown syntax into clean single-line plain text bounded to ``max_chars`` without corrupting ``snake_case``."""
+    text = str(content or "")
+    text = _MD_CODE_BLOCK_RE.sub(r" \1 ", text)
+    text = _MD_IMAGE_RE.sub(r"\1", text)
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = _MD_INLINE_CODE_RE.sub(r"\1", text)
+    text = _MD_HEADING_RE.sub("", text)
+    text = _MD_BLOCKQUOTE_RE.sub("", text)
+    text = _MD_LIST_BULLET_RE.sub("", text)
+    text = _MD_BOLD_STAR_RE.sub(r"\1", text)
+    text = _MD_BOLD_UNDER_RE.sub(r"\1", text)
+    text = _MD_STRIKE_RE.sub(r"\1", text)
+    text = _MD_ITALIC_STAR_RE.sub(r"\1", text)
+    text = _MD_ITALIC_UNDER_RE.sub(r"\1", text)
+    text = text.replace("`", "")
+    clean = _WS_RE.sub(" ", text).strip()
+    limit = max(1, int(max_chars))
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _derive_anchor_label(
+    anchor_label: str | None,
+    metadata: Mapping[str, Any],
+) -> str | None:
+    if anchor_label is not None and str(anchor_label).strip():
+        return _WS_RE.sub(" ", str(anchor_label)).strip()[:140]
+    anchor = metadata.get("pulse_anchor")
+    if isinstance(anchor, Mapping):
+        label = _WS_RE.sub(" ", str(anchor.get("label") or "")).strip()
+        if not label:
+            return None
+        kind = str(anchor.get("kind") or "").strip().lower()
+        if kind == "objective" and not label.lower().startswith("meta "):
+            return f"meta {label}"[:140]
+        return label[:140]
+    return None
 
 
 def _utcnow(now: datetime | None = None) -> datetime:
@@ -78,6 +136,8 @@ def deliver_proactive_chat_message(
     metadata: Mapping[str, Any] | None = None,
     source_links: Sequence[Mapping[str, Any]] = (),
     local_image_attachment_id: str | None = None,
+    message_kind: str = "proactive",
+    anchor_label: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, object] | None:
     """Append a standalone proactive assistant message into ``pulse.primary_conversation_id``.
@@ -157,6 +217,39 @@ def deliver_proactive_chat_message(
         fn=_insert_message,
     )
     _notify_user_activity(user_id)
+
+    clean_kind = str(message_kind or "proactive").strip().lower()
+    if clean_kind not in VALID_PULSE_MESSAGE_KINDS:
+        clean_kind = "proactive"
+    resolved_anchor_label = _derive_anchor_label(anchor_label, enriched_metadata)
+    delivered_event_payload: dict[str, Any] = {
+        "pulse_id": pulse.pulse_id,
+        "pulse_name": pulse.display_name,
+        "conversation_id": conversation_id,
+        "message_id": message_id,
+        "preview": strip_markdown_preview(clean_content, max_chars=280),
+        "kind": clean_kind,
+        "anchor_label": resolved_anchor_label,
+        "occurred_at": ts.isoformat(),
+    }
+    try:
+        from .store import PulseStore
+
+        PulseStore(engine).emit_event(
+            user_id,
+            pulse.pulse_id,
+            "pulse.message.delivered",
+            delivered_event_payload,
+            created_at=ts,
+        )
+    except Exception:
+        _LOGGER.debug(
+            "Could not emit pulse.message.delivered for user=%s pulse=%s message=%s",
+            user_id,
+            pulse.pulse_id,
+            message_id,
+            exc_info=True,
+        )
 
     result: dict[str, object] = {
         "conversation_id": conversation_id,

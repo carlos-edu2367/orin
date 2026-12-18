@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import inspect
 import json
 import logging
+import re
 from typing import Any
 import uuid
 
@@ -18,12 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from agentos.conversations.sequence import conversation_write_lock
 from agentos.persistence.postgres.schema import (
     conversation_messages,
-    conversations,
     pulse_action_resolutions,
 )
-from agentos.shared_pool.auto_router import resolve_orin_auto
 
 from .feedback import PulseFeedbackService
+from .model_route import resolve_pulse_reply_model
 from .models import (
     PulseConflictError,
     PulseInitiative,
@@ -48,6 +48,7 @@ _MUTATING_OR_EXTERNAL_ACTION_TYPES = frozenset(
         "approve_initiative",
         "update_objective_tracking",
         "confirm_objective",
+        "confirm_objectives",
         "trigger_objective_check",
         "send_reply",
     }
@@ -60,6 +61,7 @@ _SUPPORTED_ACTION_TYPES = frozenset(
         "snooze_initiative",
         "update_objective_tracking",
         "confirm_objective",
+        "confirm_objectives",
         "trigger_objective_check",
         "send_reply",
     }
@@ -247,6 +249,14 @@ class ActionInspection:
     initiative: PulseInitiative | None
     objective: PulseObjective | None
     requires_approve: bool
+
+
+def _sanitize_confirmed_description(raw: str | None, *, max_chars: int = 500) -> str:
+    """Sanitize and clamp an inferred/tainted objective description before clearing ``tainted=False``."""
+    text = str(raw or "")
+    text = re.sub(r"<[^>]{1,200}>", " ", text)
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
+    return " ".join(text.split()).strip()[:max_chars]
 
 
 class PulseActionResolver:
@@ -448,28 +458,7 @@ class PulseActionResolver:
             return int(res.rowcount or 0) == 1
 
     def _resolve_reply_model(self, user_id: str, pulse: PulseInstance) -> tuple[str, str]:
-        with self._engine.connect() as conn:
-            conv_row = (
-                conn.execute(
-                    select(conversations.c.provider, conversations.c.model_id).where(
-                        conversations.c.conversation_id == pulse.primary_conversation_id,
-                        conversations.c.user_id == user_id,
-                    )
-                )
-                .mappings()
-                .first()
-            )
-        if conv_row and conv_row.get("provider") and conv_row.get("model_id"):
-            return str(conv_row["provider"]), str(conv_row["model_id"])
-        if pulse.reflection_provider and pulse.reflection_model_id:
-            return str(pulse.reflection_provider), str(pulse.reflection_model_id)
-        try:
-            route = resolve_orin_auto(self._engine, user_id, task_type="chat")
-            if route is not None:
-                return str(route.provider), str(route.model_id)
-        except Exception:
-            pass
-        return "openai", "gpt-4o-mini"
+        return resolve_pulse_reply_model(self._engine, user_id, pulse, task_tier="chat")
 
     def _execute_durable_dispatch(
         self,
@@ -1052,10 +1041,13 @@ class PulseActionResolver:
                     elif action_type == "confirm_objective":
                         if updated_obj is None:
                             raise PulseNotFoundError("Linked objective not found for confirm_objective")
+                        sanitized_desc = _sanitize_confirmed_description(updated_obj.description)
                         updated_obj = self._store.update_objective(
                             user_id,
                             updated_obj.objective_id,
                             status="active",
+                            description=sanitized_desc,
+                            tainted=False,
                             conn=conn,
                         )
                         if updated_init is not None:
@@ -1075,6 +1067,52 @@ class PulseActionResolver:
                             f"Goal '{updated_obj.title}' is now active."
                             if lang_en
                             else f"Meta '{updated_obj.title}' ativada no acompanhamento."
+                        )
+
+                    elif action_type == "confirm_objectives":
+                        raw_ids = payload.get("objective_ids")
+                        obj_ids = [
+                            str(oid).strip()
+                            for oid in (raw_ids if isinstance(raw_ids, list) else [])
+                            if str(oid).strip()
+                        ]
+                        if not obj_ids and updated_obj is not None:
+                            obj_ids = [updated_obj.objective_id]
+                        if not obj_ids:
+                            raise PulseNotFoundError("No objective_ids provided for confirm_objectives")
+                        confirmed_objs: list[PulseObjective] = []
+                        for oid in obj_ids[:20]:
+                            try:
+                                current = self._store.get_objective(user_id, oid)
+                            except PulseNotFoundError:
+                                continue
+                            # Guard: only confirm 'suggested' objectives belonging to this exact user_id AND pulse_id.
+                            # Never resurrect 'rejected' or 'archived' objectives.
+                            if current.pulse_id != insp.pulse.pulse_id or current.status != "suggested":
+                                continue
+                            try:
+                                sanitized_desc = _sanitize_confirmed_description(current.description)
+                                confirmed_objs.append(
+                                    self._store.update_objective(
+                                        user_id,
+                                        oid,
+                                        status="active",
+                                        description=sanitized_desc,
+                                        tainted=False,
+                                        conn=conn,
+                                    )
+                                )
+                            except PulseNotFoundError:
+                                continue
+                        if not confirmed_objs:
+                            raise PulseNotFoundError("No suggested objectives found for confirm_objectives")
+                        updated_obj = confirmed_objs[0]
+                        exec_status = "approved"
+                        count_confirmed = len(confirmed_objs)
+                        assistant_bubble = (
+                            f"Confirmed {count_confirmed} goal(s) — now actively tracking them."
+                            if lang_en
+                            else f"{count_confirmed} meta(s) confirmada(s) e ativa(s) no acompanhamento."
                         )
 
                     elif action_type == "trigger_objective_check":

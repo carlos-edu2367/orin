@@ -400,6 +400,7 @@ def test_dots_proactive_heartbeat_delivers_chat_message_sse_and_multichannel_wit
                     title="Melhorar contraste da sidebar",
                     proactive_message="Vi que você mexeu na sidebar, quer que eu revise o contraste?",
                     why_now="Alteração recente de CSS",
+                    project_id="proj_a",
                     topic_tags=("css", "sidebar"),
                     scores=_high_scores(),
                 ),
@@ -741,6 +742,7 @@ def test_multichannel_router_delivers_proactive_message_to_discord_and_mobile_an
     pulse = store.ensure_primary("alice")
     now = datetime(2026, 12, 5, 18, 0, tzinfo=UTC)
 
+    obj_mc = store.create_objective("alice", pulse.pulse_id, title="Entregar revisão do gateway")
     _seed_memory(
         engine,
         memory_id="mem_mc_1",
@@ -800,6 +802,8 @@ def test_multichannel_router_delivers_proactive_message_to_discord_and_mobile_an
                     proactive_message="Lembrei que você anotou revisar o PR do gateway antes das 20h — quer que eu já faça a revisão inicial?",
                     why_now="Memória com horário alvo próximo",
                     urgency="normal",
+                    objective_id=obj_mc.objective_id,
+                    anchor={"kind": "objective", "id": obj_mc.objective_id, "label": obj_mc.title},
                     topic_tags=("gateway", "review"),
                     scores=_high_scores(),
                 ),

@@ -288,13 +288,17 @@ describe('PulseChat Dot Polish (WS6.2)', () => {
     // Friendly placeholder uses Pulse's display name (also ensures /v1/pulses resolved)
     expect(await screen.findByPlaceholderText('Message Nova')).toBeInTheDocument()
 
-    // Assistant replies display the active Pulse's custom PulseAvatar inside assistant-turn-mascot
-    const mascots = screen.getAllByTestId('assistant-turn-mascot')
-    expect(mascots).toHaveLength(2)
-    const firstPulseAvatar = within(mascots[0]).getByTestId('pulse-avatar')
-    expect(firstPulseAvatar).toHaveAttribute('data-pulse-family', 'orb')
-    expect(firstPulseAvatar).toHaveAttribute('data-pulse-preset', 'nebula')
-    expect(firstPulseAvatar.querySelector('[data-pulse-color="blush"]')).not.toBeNull()
+    // Centered PulseChatHero displays the active Pulse's custom PulseAvatar + clickable name trigger,
+    // while individual assistant replies omit the redundant 28px row avatar (Dot reference 59)
+    const hero = screen.getByTestId('pulse-chat-hero')
+    // M5: hero lives outside the `role="log"` live region so status mutations are never announced as log messages
+    expect(hero.closest('[role="log"]')).toBeNull()
+    const heroAvatar = within(hero).getByTestId('pulse-chat-hero-avatar')
+    expect(heroAvatar).toHaveAttribute('data-pulse-family', 'orb')
+    expect(heroAvatar).toHaveAttribute('data-pulse-preset', 'nebula')
+    expect(heroAvatar.querySelector('[data-pulse-color="blush"]')).not.toBeNull()
+    expect(within(hero).getByTestId('pulse-chat-hero-trigger')).toHaveTextContent('Nova')
+    expect(screen.queryAllByTestId('assistant-turn-mascot')).toHaveLength(0)
 
     // Standard Mode hides engineering chrome & work-duration noise
     expect(screen.queryByTestId('effort-picker-trigger')).not.toBeInTheDocument()

@@ -8,6 +8,7 @@ untrusted external input, and enforces profile jail confinement in server mode.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import copy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -33,8 +34,10 @@ from agentos.persistence.postgres.schema import (
     conversations,
     pipeline_runs,
     projects,
+    pulse_events,
     pulse_initiatives,
     pulse_objectives,
+    scheduled_chat_tasks,
     schedules,
     skill_versions,
     skills,
@@ -897,6 +900,35 @@ class ObjectivesAndGoalsCollector:
                     )
                 )
 
+            # 1c) Due proactive goal review (next_review_at <= now, tightening cadence near deadline)
+            next_review_dt = _ensure_utc(row.get("next_review_at"))
+            if not tainted and next_review_dt is not None and next_review_dt <= utc_now:
+                days_remaining: float | None = None
+                if target_dt is not None:
+                    days_remaining = round((target_dt - utc_now).total_seconds() / 86400.0, 1)
+                due_desc = f" (prazo em {days_remaining} dias)" if days_remaining is not None else ""
+                deltas.append(
+                    ObservationDelta(
+                        collector_name=self.name,
+                        kind="objective_review_due",
+                        summary=f"Active goal `{title}` is due for scheduled progress review{due_desc}.",
+                        source_ref=f"objective:{obj_id}",
+                        tainted=False,
+                        project_id=project_id,
+                        topic_tags=("objective", "review", str(row.get("category") or "custom")),
+                        occurred_at=utc_now,
+                        metadata={
+                            "objective_id": obj_id,
+                            "title": title,
+                            "description": str(row.get("description") or "")[:300],
+                            "target_date": target_dt.isoformat() if target_dt is not None else None,
+                            "days_remaining": days_remaining,
+                            "project_id": project_id,
+                            "origin": str(row.get("origin") or "user"),
+                        },
+                    )
+                )
+
             # 2) Freshness decay for objectives without signal > 14 days
             last_sig = _ensure_utc(row.get("last_signal_at") or row.get("updated_at") or row.get("created_at"))
             if last_sig is not None and (utc_now - last_sig) > _OBJECTIVE_STALE_AFTER:
@@ -1109,7 +1141,6 @@ class SystemEventsCollector:
         now: datetime | None = None,
     ) -> tuple[list[ObservationDelta], dict[str, Any]]:
         utc_now = _utcnow(now)
-        day_bucket = utc_now.strftime("%Y-%m-%d")
         deltas: list[ObservationDelta] = []
 
         notified_updates: dict[str, str] = {
@@ -1142,9 +1173,18 @@ class SystemEventsCollector:
                 release_url = str(upd.get("release_url") or "").strip()
                 if latest_version:
                     stage = "ready" if prepared else "available"
-                    sig = f"{latest_version}:{stage}:{day_bucket}"
-                    if notified_updates.get("orin") != sig:
-                        notified_updates["orin"] = sig
+                    # Deduplicate strictly by version (at most ONE message per Orin release version).
+                    raw_notified_versions = notified_updates.get("orin_versions") or ""
+                    notified_version_set = {
+                        v.strip() for v in str(raw_notified_versions).split(",") if v.strip()
+                    }
+                    legacy_sig = str(notified_updates.get("orin") or "").strip()
+                    if legacy_sig:
+                        notified_version_set.add(legacy_sig.split(":", 1)[0].strip())
+                    if latest_version not in notified_version_set:
+                        notified_version_set.add(latest_version)
+                        notified_updates["orin"] = latest_version
+                        notified_updates["orin_versions"] = ",".join(sorted(notified_version_set)[-50:])
                         state_desc = (
                             f"Orin v{latest_version} is downloaded and ready to restart (current: v{current_version})."
                             if prepared
@@ -1155,7 +1195,7 @@ class SystemEventsCollector:
                                 collector_name=self.name,
                                 kind="orin_update_available",
                                 summary=state_desc,
-                                source_ref=f"system:update:{latest_version}:{stage}",
+                                source_ref=f"system:update:{latest_version}",
                                 tainted=False,
                                 topic_tags=("system", "update", "orin"),
                                 occurred_at=utc_now,
@@ -1163,6 +1203,7 @@ class SystemEventsCollector:
                                     "latest_version": latest_version,
                                     "current_version": current_version,
                                     "prepared": prepared,
+                                    "stage": stage,
                                     "release_url": release_url,
                                 },
                             )
@@ -1220,6 +1261,19 @@ class SystemEventsCollector:
                         schedules.c.last_status,
                         schedules.c.last_error,
                         schedules.c.auto_paused_reason,
+                        scheduled_chat_tasks.c.message.label("schedule_message"),
+                        scheduled_chat_tasks.c.conversation_id.label("schedule_conversation_id"),
+                        conversations.c.title.label("schedule_conv_title"),
+                    )
+                    .select_from(
+                        schedules.outerjoin(
+                            scheduled_chat_tasks,
+                            scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id,
+                        ).outerjoin(
+                            conversations,
+                            (conversations.c.conversation_id == scheduled_chat_tasks.c.conversation_id)
+                            & (conversations.c.user_id == pulse.user_id),
+                        )
                     )
                     .where(
                         schedules.c.user_id == pulse.user_id,
@@ -1263,6 +1317,62 @@ class SystemEventsCollector:
                 )
             )
 
+        # M3: Ignore failed schedules already covered by structured `pulse.task.finished` events
+        # ONLY when the task-finished failure event occurred at or after `last_run_at - 60s`,
+        # so newer launch/reap failures are never suppressed by stale historical task events.
+        covered_failed_schedule_latest: dict[str, datetime] = {}
+        if failed_sched_rows:
+            with engine.connect() as conn:
+                tf_rows = (
+                    conn.execute(
+                        select(pulse_events.c.payload_json, pulse_events.c.created_at)
+                        .where(
+                            pulse_events.c.user_id == pulse.user_id,
+                            pulse_events.c.pulse_id == pulse.pulse_id,
+                            pulse_events.c.event_type == "pulse.task.finished",
+                        )
+                        .order_by(pulse_events.c.id.desc())
+                        .limit(100)
+                    )
+                    .mappings()
+                    .all()
+                )
+            for tf_row in tf_rows:
+                raw_tf = tf_row.get("payload_json")
+                tf_payload: Mapping[str, Any] | None = None
+                if isinstance(raw_tf, Mapping):
+                    tf_payload = raw_tf
+                elif isinstance(raw_tf, str) and raw_tf.strip():
+                    try:
+                        loaded_tf = json.loads(raw_tf)
+                        if isinstance(loaded_tf, Mapping):
+                            tf_payload = loaded_tf
+                    except ValueError:
+                        tf_payload = None
+                if not tf_payload:
+                    continue
+                tf_sched_id = str(tf_payload.get("schedule_id") or "").strip()
+                tf_status = str(tf_payload.get("status") or "").strip().lower()
+                if tf_sched_id and (
+                    tf_status in {"failed", "interrupted", "budget_exceeded"}
+                    or bool(tf_payload.get("auto_paused"))
+                ):
+                    raw_occ = tf_payload.get("occurred_at")
+                    tf_dt: datetime | None = None
+                    if isinstance(raw_occ, datetime):
+                        tf_dt = _ensure_utc(raw_occ)
+                    elif isinstance(raw_occ, str) and raw_occ.strip():
+                        try:
+                            tf_dt = _ensure_utc(datetime.fromisoformat(raw_occ.replace("Z", "+00:00")))
+                        except ValueError:
+                            tf_dt = None
+                    if tf_dt is None:
+                        tf_dt = _ensure_utc(tf_row.get("created_at"))
+                    if tf_dt is not None:
+                        prev_dt = covered_failed_schedule_latest.get(tf_sched_id)
+                        if prev_dt is None or tf_dt > prev_dt:
+                            covered_failed_schedule_latest[tf_sched_id] = tf_dt
+
         for row in failed_sched_rows:
             sched_id = str(row["schedule_id"])
             failures = int(row.get("consecutive_failures") or 0)
@@ -1273,15 +1383,24 @@ class SystemEventsCollector:
             if notified_failed_schedules.get(sched_id) == sig:
                 continue
             notified_failed_schedules[sched_id] = sig
+            covered_dt = covered_failed_schedule_latest.get(sched_id)
+            if covered_dt is not None and (
+                last_run is None or covered_dt >= (last_run - timedelta(seconds=60))
+            ):
+                continue
             err_snippet = " ".join(str(row.get("last_error") or "").split()).strip()[:160]
+            conv_title = " ".join(str(row.get("schedule_conv_title") or "").split()).strip()
+            sched_msg = " ".join(str(row.get("schedule_message") or "").split()).strip()
+            display_title = (conv_title or sched_msg or sched_id)[:100]
+            sched_conv_id = str(row.get("schedule_conversation_id") or "").strip() or None
             deltas.append(
                 ObservationDelta(
                     collector_name=self.name,
                     kind="scheduled_chat_failed",
                     summary=(
-                        f"Scheduled task `{sched_id}` failed ({failures} consecutive failure(s)): {err_snippet}"
+                        f"Scheduled task `{display_title}` failed ({failures} consecutive failure(s)): {err_snippet}"
                         if err_snippet
-                        else f"Scheduled task `{sched_id}` failed ({failures} consecutive failure(s))."
+                        else f"Scheduled task `{display_title}` failed ({failures} consecutive failure(s))."
                     ),
                     source_ref=f"schedule:{sched_id}",
                     tainted=False,
@@ -1289,6 +1408,8 @@ class SystemEventsCollector:
                     occurred_at=last_run or utc_now,
                     metadata={
                         "schedule_id": sched_id,
+                        "schedule_title": display_title,
+                        "conversation_id": sched_conv_id,
                         "consecutive_failures": failures,
                         "auto_paused_reason": paused_reason or None,
                         "last_error": err_snippet or None,
@@ -1906,60 +2027,86 @@ def collect_all_deltas(
     sandbox_manager: Any | None = None,
     monitor_providers: Sequence[MonitorProvider] = (),
     update_status_provider: UpdateStatusProvider | None = None,
+    defer_cursors: Sequence[str] = (),
     now: datetime | None = None,
 ) -> ObservationBatch:
-    """Run all 6 deterministic Zero-LLM collectors and persist updated cursors idempotently."""
+    """Run all 7 deterministic Zero-LLM collectors and persist updated cursors idempotently.
+
+    Collectors listed in ``defer_cursors`` compute their next cursor in memory and expose
+    it via ``batch.cursors`` + ``batch.deferred_cursors`` without writing to the DB yet, so
+    callers (e.g. ``PulseEngine.run_cycle``) can commit deterministic cursors ONLY after
+    delivery succeeds (preventing silent loss on post-collection aborts like ``lease_lost``).
+    """
     utc_now = _utcnow(now)
+    defer_set = {str(name).strip() for name in defer_cursors if str(name).strip()}
     all_deltas: list[ObservationDelta] = []
     updated_cursors: dict[str, dict[str, Any]] = {}
+    previous_cursors: dict[str, dict[str, Any]] = {}
+    deferred_cursors: dict[str, int] = {}
+
+    def _record_cursor(cname: str, next_cur: dict[str, Any], delta_count: int) -> None:
+        updated_cursors[cname] = next_cur
+        if cname in defer_set:
+            deferred_cursors[cname] = delta_count
+        else:
+            store.set_cursor(pulse.user_id, pulse.pulse_id, cname, next_cur, last_delta_count=delta_count)
 
     conv_collector = ConversationsCollector()
     conv_cursor = store.get_cursor(pulse.pulse_id, conv_collector.name)
+    previous_cursors[conv_collector.name] = copy.deepcopy(conv_cursor)
     conv_deltas, conv_next = conv_collector.collect(engine, pulse, conv_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, conv_collector.name, conv_next, last_delta_count=len(conv_deltas))
+    _record_cursor(conv_collector.name, conv_next, len(conv_deltas))
     all_deltas.extend(conv_deltas)
-    updated_cursors[conv_collector.name] = conv_next
 
     files_collector = FilesAndProjectsCollector(
         profile_files=profile_files,
         sandbox_manager=sandbox_manager,
     )
     files_cursor = store.get_cursor(pulse.pulse_id, files_collector.name)
+    previous_cursors[files_collector.name] = copy.deepcopy(files_cursor)
     files_deltas, files_next = files_collector.collect(engine, pulse, files_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, files_collector.name, files_next, last_delta_count=len(files_deltas))
+    _record_cursor(files_collector.name, files_next, len(files_deltas))
     all_deltas.extend(files_deltas)
-    updated_cursors[files_collector.name] = files_next
 
     obj_collector = ObjectivesAndGoalsCollector()
     obj_cursor = store.get_cursor(pulse.pulse_id, obj_collector.name)
+    previous_cursors[obj_collector.name] = copy.deepcopy(obj_cursor)
     obj_deltas, obj_next = obj_collector.collect(engine, store, pulse, obj_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, obj_collector.name, obj_next, last_delta_count=len(obj_deltas))
+    _record_cursor(obj_collector.name, obj_next, len(obj_deltas))
     all_deltas.extend(obj_deltas)
-    updated_cursors[obj_collector.name] = obj_next
 
     ext_collector = ExternalMonitorsCollector(providers=monitor_providers)
     ext_cursor = store.get_cursor(pulse.pulse_id, ext_collector.name)
+    previous_cursors[ext_collector.name] = copy.deepcopy(ext_cursor)
     ext_deltas, ext_next = ext_collector.collect(pulse, ext_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, ext_collector.name, ext_next, last_delta_count=len(ext_deltas))
+    _record_cursor(ext_collector.name, ext_next, len(ext_deltas))
     all_deltas.extend(ext_deltas)
-    updated_cursors[ext_collector.name] = ext_next
 
     sys_collector = SystemEventsCollector(
         profile_files=profile_files,
         update_status_provider=update_status_provider,
     )
     sys_cursor = store.get_cursor(pulse.pulse_id, sys_collector.name)
+    previous_cursors[sys_collector.name] = copy.deepcopy(sys_cursor)
     sys_deltas, sys_next = sys_collector.collect(engine, pulse, sys_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, sys_collector.name, sys_next, last_delta_count=len(sys_deltas))
+    _record_cursor(sys_collector.name, sys_next, len(sys_deltas))
     all_deltas.extend(sys_deltas)
-    updated_cursors[sys_collector.name] = sys_next
 
     mem_collector = MemoriesCollector()
     mem_cursor = store.get_cursor(pulse.pulse_id, mem_collector.name)
+    previous_cursors[mem_collector.name] = copy.deepcopy(mem_cursor)
     mem_deltas, mem_next = mem_collector.collect(engine, pulse, mem_cursor, now=utc_now)
-    store.set_cursor(pulse.user_id, pulse.pulse_id, mem_collector.name, mem_next, last_delta_count=len(mem_deltas))
+    _record_cursor(mem_collector.name, mem_next, len(mem_deltas))
     all_deltas.extend(mem_deltas)
-    updated_cursors[mem_collector.name] = mem_next
+
+    from .task_events import TaskFinishedCollector
+
+    task_collector = TaskFinishedCollector()
+    task_cursor = store.get_cursor(pulse.pulse_id, task_collector.name)
+    previous_cursors[task_collector.name] = copy.deepcopy(task_cursor)
+    task_deltas, task_next = task_collector.collect(engine, pulse, task_cursor, now=utc_now)
+    _record_cursor(task_collector.name, task_next, len(task_deltas))
+    all_deltas.extend(task_deltas)
 
     any_tainted = any(d.tainted for d in all_deltas)
     return ObservationBatch(
@@ -1967,6 +2114,8 @@ def collect_all_deltas(
         user_id=pulse.user_id,
         deltas=tuple(all_deltas),
         cursors=updated_cursors,
+        previous_cursors=previous_cursors,
+        deferred_cursors=deferred_cursors,
         tainted=any_tainted,
         observed_at=utc_now,
     )

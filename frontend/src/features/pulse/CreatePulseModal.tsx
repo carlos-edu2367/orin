@@ -7,15 +7,24 @@ import {
   listPulseTemplates,
   type CreatePulseInput,
   type PulseInstance,
+  type PulseMascotFamily,
   type PulseTemplate,
 } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import {
+  DEFAULT_PLUSH_PRESET,
+  PULSE_MASCOT_PRESETS,
+  PULSE_ORB_PRESETS,
+  PULSE_PLUSH_PRESETS,
   PulseAvatar,
   resolvePulseAvatarIdentity,
+  type MascotPreset,
+  type OrbPreset,
+  type PlushPreset,
+  type PulseAvatarPreset,
 } from '../../components/PulseAvatar'
-import { LANGUAGE_PRESETS, useI18n } from '../../i18n'
+import { LANGUAGE_PRESETS, useI18n, type TranslationKey } from '../../i18n'
 import { motionTransition, ORIN_SPRING_SHEET } from '../../styles/motion'
 import { emitPulseUpdatedEvent } from './pulseNavigation'
 import './pulseWorkspace.css'
@@ -31,6 +40,32 @@ type CreatePulseTab = 'templates' | 'prompt'
 
 const EXPLICIT_LANGUAGE_PRESETS = LANGUAGE_PRESETS.filter((preset) => preset.code !== 'auto')
 
+const PLUSH_LABEL_KEYS: Readonly<Record<PlushPreset, TranslationKey>> = {
+  cloud: 'pulse.plush.cloud.name',
+  star: 'pulse.plush.star.name',
+  drop: 'pulse.plush.drop.name',
+  heart: 'pulse.plush.heart.name',
+  frog: 'pulse.plush.frog.name',
+  pebble: 'pulse.plush.pebble.name',
+  flame: 'pulse.plush.flame.name',
+  bunny: 'pulse.plush.bunny.name',
+}
+
+const ORB_LABEL_KEYS: Readonly<Record<OrbPreset, TranslationKey>> = {
+  aura: 'pulse.orbs.aura.name',
+  prism: 'pulse.orbs.prism.name',
+  solar: 'pulse.orbs.solar.name',
+  nebula: 'pulse.orbs.nebula.name',
+  monolith: 'pulse.orbs.monolith.name',
+}
+
+const MASCOT_LABEL_KEYS: Readonly<Record<MascotPreset, TranslationKey>> = {
+  orin_glass: 'pulse.mascots.orin_glass.name',
+  orin_soft_3d: 'pulse.mascots.orin_soft_3d.name',
+  spark_spirit: 'pulse.mascots.spark_spirit.name',
+  pixel_companion: 'pulse.mascots.pixel_companion.name',
+}
+
 export function CreatePulseModal({
   isOpen,
   client,
@@ -45,6 +80,10 @@ export function CreatePulseModal({
   const [templates, setTemplates] = useState<PulseTemplate[]>([])
   const [loadingTemplates, setLoadingTemplates] = useState<boolean>(false)
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null)
+  const [selectedFamily, setSelectedFamily] = useState<PulseMascotFamily>('plush')
+  const [selectedPreset, setSelectedPreset] = useState<PulseAvatarPreset>(DEFAULT_PLUSH_PRESET)
+  const [showClassics, setShowClassics] = useState<boolean>(false)
+  const [hoveredTileKey, setHoveredTileKey] = useState<string | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([])
   const [displayName, setDisplayName] = useState<string>('')
@@ -144,6 +183,8 @@ export function CreatePulseModal({
     const payload: CreatePulseInput = {
       response_language: responseLanguage === '' ? null : responseLanguage,
       scoped_project_ids: selectedProjectIds,
+      mascot_family: selectedFamily,
+      mascot_preset: selectedPreset,
     }
 
     const trimmedName = displayName.trim()
@@ -167,6 +208,9 @@ export function CreatePulseModal({
       setFromPrompt('')
       setSelectedProjectIds([])
       setResponseLanguage('')
+      setSelectedFamily('plush')
+      setSelectedPreset(DEFAULT_PLUSH_PRESET)
+      setShowClassics(false)
       onCreated(created)
       onClose()
     } catch {
@@ -276,9 +320,12 @@ export function CreatePulseModal({
                 <div className="pulse-modal__templates-grid">
                   {templates.map((template) => {
                     const isSelected = template.template_id === selectedTemplateId
+                    const tileKey = `tpl:${template.template_id}`
+                    const tileActive = isSelected || hoveredTileKey === tileKey
                     const identity = resolvePulseAvatarIdentity(
-                      template.mascot_family,
-                      template.mascot_preset,
+                      isSelected ? selectedFamily : template.mascot_family,
+                      isSelected ? selectedPreset : template.mascot_preset,
+                      isSelected ? undefined : template.mascot_config,
                     )
                     return (
                       <button
@@ -289,6 +336,14 @@ export function CreatePulseModal({
                         }`}
                         data-testid={`create-pulse-template-${template.template_id}`}
                         aria-pressed={isSelected}
+                        onMouseEnter={() => setHoveredTileKey(tileKey)}
+                        onMouseLeave={() =>
+                          setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                        }
+                        onFocus={() => setHoveredTileKey(tileKey)}
+                        onBlur={() =>
+                          setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                        }
                         onClick={() => setSelectedTemplateId(template.template_id)}
                       >
                         <PulseAvatar
@@ -296,7 +351,7 @@ export function CreatePulseModal({
                           preset={identity.preset}
                           state="idle"
                           size={40}
-                          reducedMotion={reduceMotion}
+                          reducedMotion={!tileActive || reduceMotion ? true : undefined}
                           decorative
                         />
                         <span className="pulse-modal__template-body">
@@ -329,6 +384,149 @@ export function CreatePulseModal({
               <p className="pulse-modal__hint">{t('pulse.create.promptHint')}</p>
             </div>
           )}
+
+          <div className="pulse-modal__field" data-testid="create-pulse-character-picker">
+            <div className="pulse-modal__character-head">
+              <span className="pulse-modal__label">{t('pulse.create.characterLabel')}</span>
+              <button
+                type="button"
+                className={`orin-glass-pill pulse-modal__classics-toggle${
+                  showClassics ? ' pulse-modal__classics-toggle--open' : ''
+                }`}
+                data-testid="create-pulse-classics-toggle"
+                aria-expanded={showClassics}
+                onClick={() => setShowClassics((prev) => !prev)}
+              >
+                {t('pulse.create.classicsToggle')}
+              </button>
+            </div>
+            <div className="pulse-modal__character-grid" data-testid="create-pulse-plush-grid">
+              {PULSE_PLUSH_PRESETS.map((preset) => {
+                const selected = selectedFamily === 'plush' && selectedPreset === preset
+                const tileKey = `plush:${preset}`
+                const tileActive = selected || hoveredTileKey === tileKey
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`pulse-modal__character-option${
+                      selected ? ' pulse-modal__character-option--selected' : ''
+                    }`}
+                    data-testid={`create-pulse-avatar-${preset}`}
+                    aria-pressed={selected}
+                    onMouseEnter={() => setHoveredTileKey(tileKey)}
+                    onMouseLeave={() =>
+                      setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                    }
+                    onFocus={() => setHoveredTileKey(tileKey)}
+                    onBlur={() =>
+                      setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                    }
+                    onClick={() => {
+                      setSelectedFamily('plush')
+                      setSelectedPreset(preset)
+                    }}
+                  >
+                    <PulseAvatar
+                      family="plush"
+                      preset={preset}
+                      state="idle"
+                      size={44}
+                      reducedMotion={!tileActive || reduceMotion ? true : undefined}
+                      decorative
+                    />
+                    <span className="pulse-modal__character-name">
+                      {t(PLUSH_LABEL_KEYS[preset])}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {showClassics ? (
+              <div className="pulse-modal__character-grid" data-testid="create-pulse-classics-grid">
+                {PULSE_ORB_PRESETS.map((preset) => {
+                  const selected = selectedFamily === 'orb' && selectedPreset === preset
+                  const tileKey = `orb:${preset}`
+                  const tileActive = selected || hoveredTileKey === tileKey
+                  return (
+                    <button
+                      key={`orb-${preset}`}
+                      type="button"
+                      className={`pulse-modal__character-option${
+                        selected ? ' pulse-modal__character-option--selected' : ''
+                      }`}
+                      data-testid={`create-pulse-avatar-${preset}`}
+                      aria-pressed={selected}
+                      onMouseEnter={() => setHoveredTileKey(tileKey)}
+                      onMouseLeave={() =>
+                        setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                      }
+                      onFocus={() => setHoveredTileKey(tileKey)}
+                      onBlur={() =>
+                        setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                      }
+                      onClick={() => {
+                        setSelectedFamily('orb')
+                        setSelectedPreset(preset)
+                      }}
+                    >
+                      <PulseAvatar
+                        family="orb"
+                        preset={preset}
+                        state="idle"
+                        size={40}
+                        reducedMotion={!tileActive || reduceMotion ? true : undefined}
+                        decorative
+                      />
+                      <span className="pulse-modal__character-name">
+                        {t(ORB_LABEL_KEYS[preset])}
+                      </span>
+                    </button>
+                  )
+                })}
+                {PULSE_MASCOT_PRESETS.map((preset) => {
+                  const selected = selectedFamily === 'mascot' && selectedPreset === preset
+                  const tileKey = `mascot:${preset}`
+                  const tileActive = selected || hoveredTileKey === tileKey
+                  return (
+                    <button
+                      key={`mascot-${preset}`}
+                      type="button"
+                      className={`pulse-modal__character-option${
+                        selected ? ' pulse-modal__character-option--selected' : ''
+                      }`}
+                      data-testid={`create-pulse-avatar-${preset}`}
+                      aria-pressed={selected}
+                      onMouseEnter={() => setHoveredTileKey(tileKey)}
+                      onMouseLeave={() =>
+                        setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                      }
+                      onFocus={() => setHoveredTileKey(tileKey)}
+                      onBlur={() =>
+                        setHoveredTileKey((cur) => (cur === tileKey ? null : cur))
+                      }
+                      onClick={() => {
+                        setSelectedFamily('mascot')
+                        setSelectedPreset(preset)
+                      }}
+                    >
+                      <PulseAvatar
+                        family="mascot"
+                        preset={preset}
+                        state="idle"
+                        size={40}
+                        reducedMotion={!tileActive || reduceMotion ? true : undefined}
+                        decorative
+                      />
+                      <span className="pulse-modal__character-name">
+                        {t(MASCOT_LABEL_KEYS[preset])}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
 
           <div className="pulse-modal__field">
             <label className="pulse-modal__label" htmlFor="create-pulse-name-field">

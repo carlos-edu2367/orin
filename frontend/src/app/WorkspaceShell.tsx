@@ -10,6 +10,7 @@ import {
   type WorkspaceNavigationConversationSummary,
 } from '../features/projects/WorkspaceNavigation'
 import { usePulseLive } from '../features/pulse/PulseLiveContext'
+import { PulseToastHost } from '../features/pulse/PulseToastHost'
 import { openPulseConversation } from '../features/pulse/pulseNavigation'
 import { usePresenceHeartbeat } from '../features/realtime/usePresenceHeartbeat'
 import { PreferencesModal, type PreferencesTab } from '../features/settings/PreferencesModal'
@@ -198,6 +199,7 @@ function WorkspaceShellFrame({
               client={apiClient}
               celebrating={slots.celebrating}
               activeConversationId={slots.activeConversationId}
+              liveVoiceOpen={slots.liveVoiceOpen}
               className="canvas-header__mascot"
             />
           </div>
@@ -217,6 +219,8 @@ function WorkspaceShellFrame({
       <div className="workspace-shell__palette-host">
         <CommandPalette conversations={effectiveChats} />
       </div>
+
+      <PulseToastHost client={apiClient} />
 
       <PreferencesModal
         open={preferencesOpen}

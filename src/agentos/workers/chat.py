@@ -515,6 +515,14 @@ class ChatWorker:
         sandbox_manager: Any | None = None,
     ) -> None:
         self.store, self._executions, self._queries = store, ExecutionApplicationAdapter(store._engine), ExecutionQueryAdapter(store._engine)
+        try:
+            eng = getattr(store, "_engine", None)
+            if eng is not None:
+                from agentos.agentic.background_agents import BACKGROUND_AGENTS
+
+                BACKGROUND_AGENTS.set_pulse_engine(eng)
+        except Exception:
+            pass
         if (
             isinstance(store, PostgresChatStore)
             and getattr(store, "activity_store", None) is None
@@ -688,6 +696,38 @@ class ChatWorker:
                     schedule_id=schedule_id,
                     notify_kind=str(notify_kind),
                 )
+        # Emit structured pulse.task.finished event (Zero-LLM in chat worker) and wake a lightweight Pulse cycle.
+        try:
+            eng = getattr(self.store, "_engine", None)
+            uid = str(result.get("user_id") or turn.get("user_id") or "").strip()
+            if eng is not None and uid:
+                from agentos.pulse.task_events import emit_pulse_task_finished
+
+                rule_kind = str(result.get("rule_kind") or "once").strip().lower()
+                sched_source = str(result.get("source") or "user").strip().lower()
+                sched_title = str(result.get("message") or "").strip().splitlines()[0][:100] if str(result.get("message") or "").strip() else schedule_id
+                emit_pulse_task_finished(
+                    eng,
+                    user_id=uid,
+                    source="schedule",
+                    title=sched_title,
+                    status=str(result.get("status") or status),
+                    conversation_id=str(result.get("conversation_id") or turn.get("conversation_id") or "") or None,
+                    turn_id=str(turn.get("turn_id") or "") or None,
+                    schedule_id=schedule_id,
+                    error=str(result.get("error") or err or "") or None,
+                    schedule_source=sched_source,
+                    is_recurring=(rule_kind != "once"),
+                    report_requested=bool(result.get("report_requested")),
+                    auto_paused=(notify_kind == "auto_paused" or bool(result.get("auto_paused_reason"))),
+                    consecutive_failures=int(result.get("consecutive_failures") or 0),
+                )
+        except Exception:
+            _LOGGER.debug(
+                "could not emit pulse.task.finished for schedule %s",
+                schedule_id,
+                exc_info=True,
+            )
 
     def _notify_schedule_failure_discord(
         self,

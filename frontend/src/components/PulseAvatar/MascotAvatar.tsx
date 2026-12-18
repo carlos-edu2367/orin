@@ -3,6 +3,7 @@ import { AVATAR_COLOR_PALETTES } from './avatarGeometry'
 import {
   clampAudioLevel,
   normalizeAvatarSize,
+  toClassicSemanticState,
   type MascotPreset,
   type PulseAvatarConfig,
   type PulseSemanticState,
@@ -116,11 +117,12 @@ function resolveMascotPalette(preset: MascotPreset, config?: PulseAvatarConfig |
 export function MascotAvatar({
   preset,
   config,
-  state,
+  state: rawState,
   size = 40,
   audioLevel = 0,
   accentColor,
 }: MascotAvatarProps): JSX.Element {
+  const state = toClassicSemanticState(rawState)
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const pxSize = normalizeAvatarSize(size)
   const level = clampAudioLevel(audioLevel)

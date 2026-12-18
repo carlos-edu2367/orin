@@ -88,13 +88,36 @@ export function PulseStudioSheet({
     setSaveError(null);
     setSaving(true);
     try {
+      // The mobile studio cannot edit families it does not render (e.g. the desktop
+      // `plush` characters). Only send the avatar fields when the person actually
+      // changed the visual here, so saving the name or autonomy never downgrades it.
+      const visualChanged =
+        family !== initialVisual.family ||
+        (family === 'mascot' && mascotPreset !== initialVisual.preset) ||
+        shape !== initialVisual.shape ||
+        eyes !== initialVisual.eyes ||
+        glasses !== initialVisual.glasses ||
+        accessory !== initialVisual.accessory ||
+        color !== initialVisual.color;
+      const keepsUnsupportedFamily = pulse.mascot_family === 'plush' && !visualChanged;
       const payload = {
         display_name: displayName.trim() || pulse.display_name,
         autonomy_level: autonomyLevel,
         response_language: responseLanguage.trim() || null,
-        mascot_family: family,
-        mascot_preset: family === 'mascot' ? mascotPreset : pulse.mascot_preset || 'aura',
-        mascot_config: previewConfig,
+        ...(keepsUnsupportedFamily
+          ? {}
+          : {
+              mascot_family: family,
+              // A preset only belongs to its own family: leaving `plush` (or switching
+              // between families) must not carry the old preset id into the orb family.
+              mascot_preset:
+                family === 'mascot'
+                  ? mascotPreset
+                  : pulse.mascot_family === 'orb'
+                    ? pulse.mascot_preset || 'aura'
+                    : 'aura',
+              mascot_config: previewConfig,
+            }),
       };
       if (client) {
         const updated = await client.updatePulse(pulse.pulse_id, payload);

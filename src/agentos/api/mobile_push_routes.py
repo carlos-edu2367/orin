@@ -52,6 +52,7 @@ MOBILE_STREAM_EVENT_TYPES: frozenset[str] = frozenset(
         "pulse.objective.suggested",
         "pulse.digest.ready",
         "pulse.status.changed",
+        "pulse.message.delivered",
         "notification.dismiss",
     }
 )

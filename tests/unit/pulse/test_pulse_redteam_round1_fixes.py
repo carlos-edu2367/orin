@@ -193,6 +193,7 @@ def test_default_reflection_invokes_real_transport_parses_json_and_tracks_real_t
     store = PulseStore(engine)
     pulse = store.ensure_primary("user-1")
     pulse = store.update_pulse("user-1", pulse.pulse_id, autonomy_level=2)
+    active_obj = store.create_objective("user-1", pulse.pulse_id, title="Keep auth CI green")
 
     captured_requests: list[dict[str, Any]] = []
 
@@ -212,6 +213,8 @@ def test_default_reflection_invokes_real_transport_parses_json_and_tracks_real_t
                 "summary_markdown": "Warnings appeared in ci/run-42.",
                 "why_now": "Detected immediately after latest CI run.",
                 "urgency": "normal",
+                "objective_id": active_obj.objective_id,
+                "anchor": {"kind": "objective", "id": active_obj.objective_id, "label": active_obj.title},
                 "topic_tags": ["ci", "auth"],
                 "scores": {
                     "relevance": 0.85,
@@ -594,7 +597,7 @@ def test_create_initiative_rejects_foreign_objective_and_run_cycle_sanitizes_llm
             tokens_used=60,
         )
 
-    pe = PulseEngine(engine, store=store, reflection_runner=_runner)
+    pe = PulseEngine(engine, store=store, reflection_runner=_runner, enforce_anchor=False)
     res = pe.run_cycle("user-1", pulse_u1.pulse_id, force_reflect=True)
 
     assert len(res.objectives_suggested) == 1

@@ -7,6 +7,7 @@ import {
 import {
   clampAudioLevel,
   normalizeAvatarSize,
+  toClassicSemanticState,
   type OrbPreset,
   type PulseAvatarAccessory,
   type PulseAvatarConfig,
@@ -463,11 +464,12 @@ function renderAccessory({
 export function OrbAvatar({
   preset,
   config,
-  state,
+  state: rawState,
   size = 40,
   audioLevel = 0,
   accentColor,
 }: OrbAvatarProps): JSX.Element {
+  const state = toClassicSemanticState(rawState)
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const pxSize = normalizeAvatarSize(size)
   const level = clampAudioLevel(audioLevel)

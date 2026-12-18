@@ -141,6 +141,17 @@
   border-color: var(--orin-glass-border);
 }
 
+.chat-header-center-pill--empty {
+  padding: 0;
+  gap: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  pointer-events: none;
+}
+
 .chat-header-center-pill--pulse .chat-header-center-pill__pulse {
   gap: 8px;
   padding: 0 6px 0 2px;
@@ -490,7 +501,103 @@
   gap: 10px;
 }
 
+/* ==========================================================================
+   7. Centered Pulse Companion Hero & Proactive Anchor Attribution
+   ========================================================================== */
+
+.pulse-chat-hero {
+  --pulse-hero-progress: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 12px 10px;
+  margin: 0 auto 4px;
+  text-align: center;
+  transform-origin: 50% 0%;
+  transform: translate3d(0, calc(var(--pulse-hero-progress, 0) * -10px), 0)
+    scale(calc(1 - var(--pulse-hero-progress, 0) * 0.24));
+  opacity: calc(1 - var(--pulse-hero-progress, 0));
+  will-change: transform, opacity;
+}
+
+.pulse-chat-hero--reduced-motion {
+  transform: none;
+}
+
+.pulse-chat-hero__avatar-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pulse-chat-hero__name-btn,
+.pulse-chat-hero__name-static {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 3px 11px 3px 12px;
+  border-radius: var(--orin-radius-pill);
+  border: 1px solid var(--orin-border-subtle);
+  background: var(--orin-glass-fill-subtle);
+  color: var(--orin-text-primary);
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.pulse-chat-hero__name-btn {
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 150ms ease;
+}
+
+.pulse-chat-hero__name-btn:hover {
+  border-color: var(--orin-accent-border);
+  background: var(--orin-surface-hover);
+}
+
+.pulse-chat-hero__name-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--orin-focus-ring);
+}
+
+.pulse-chat-hero__chevron {
+  font-size: 0.95rem;
+  line-height: 1;
+  color: var(--orin-text-muted);
+  transform: translateY(-0.5px);
+}
+
+.pulse-chat-hero__status {
+  margin: 0;
+  min-height: 1.4em;
+  max-width: min(100%, 440px);
+  font-size: 0.76rem;
+  font-weight: var(--orin-font-weight-regular, 400);
+  line-height: 1.4;
+  color: var(--orin-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pulse-proactive-anchor {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--orin-text-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .pulse-chat-hero {
+    transform: none;
+  }
+  .pulse-chat-hero__name-btn,
   .pulse-link-preview-card,
   .pulse-proactive-actions__chip {
     transition: none;

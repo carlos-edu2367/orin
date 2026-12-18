@@ -588,6 +588,30 @@ class PipelineEngine:
                 steps_succeeded=outcome.steps_succeeded, steps_failed=outcome.steps_failed,
             )
         )
+        try:
+            eng = getattr(store, "engine", None) or getattr(store, "_engine", None)
+            uid = str(getattr(run, "user_id", "") or "").strip()
+            if eng is not None and uid:
+                from agentos.pulse.task_events import emit_pulse_task_finished
+
+                pipeline_title = str(
+                    getattr(self.definition, "name", None)
+                    or getattr(run, "pipeline_id", None)
+                    or self.run_id
+                )
+                emit_pulse_task_finished(
+                    eng,
+                    user_id=uid,
+                    source="pipeline",
+                    title=pipeline_title,
+                    status=outcome.state,
+                    conversation_id=str(getattr(run, "conversation_id", "") or "") or None,
+                    pipeline_run_id=self.run_id,
+                    error=outcome.message if outcome.state != "succeeded" else None,
+                    result_text=outcome.message or None,
+                )
+        except Exception:
+            logger.debug("could not emit pulse.task.finished for pipeline %s", self.run_id, exc_info=True)
         return outcome
 
 

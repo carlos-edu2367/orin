@@ -42,6 +42,7 @@ export type WorkspaceShellSlots = {
   voiceButtonTestId?: string
   celebrating?: boolean
   activeConversationId?: string
+  liveVoiceOpen?: boolean
   hideVoiceButton?: boolean
   shellClassName?: string
   hasPortalHeaderCenter?: boolean

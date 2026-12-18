@@ -40,6 +40,7 @@ import {
   AVATAR_COLOR_PALETTES,
   DEFAULT_MASCOT_PRESET,
   DEFAULT_ORB_PRESET,
+  DEFAULT_PLUSH_PRESET,
   PULSE_AVATAR_ACCESSORIES,
   PULSE_AVATAR_COLORS,
   PULSE_AVATAR_EYEWEAR,
@@ -47,15 +48,18 @@ import {
   PULSE_AVATAR_SHAPES,
   PULSE_MASCOT_PRESETS,
   PULSE_ORB_PRESETS,
+  PULSE_PLUSH_PRESETS,
   PulseAvatar,
   SHAPE_SPECS,
   isMascotPreset,
   isOrbPreset,
+  isPlushPreset,
   parsePulseAvatarConfig,
   resolveOrbStyle,
   resolvePulseAvatarIdentity,
   type MascotPreset,
   type OrbPreset,
+  type PlushPreset,
   type PulseAvatarAccessory,
   type PulseAvatarColorId,
   type PulseAvatarConfig,
@@ -214,6 +218,19 @@ const BOND_STAGE_KEYS: Readonly<Record<string, TranslationKey>> = {
   close_friend: 'pulse.studio.bondStages.close_friend',
   confidant: 'pulse.studio.bondStages.confidant',
   partner: 'pulse.studio.bondStages.partner',
+}
+
+const PLUSH_COPY: Readonly<
+  Record<PlushPreset, { nameKey: TranslationKey; descKey: TranslationKey }>
+> = {
+  cloud: { nameKey: 'pulse.plush.cloud.name', descKey: 'pulse.plush.cloud.description' },
+  star: { nameKey: 'pulse.plush.star.name', descKey: 'pulse.plush.star.description' },
+  drop: { nameKey: 'pulse.plush.drop.name', descKey: 'pulse.plush.drop.description' },
+  heart: { nameKey: 'pulse.plush.heart.name', descKey: 'pulse.plush.heart.description' },
+  frog: { nameKey: 'pulse.plush.frog.name', descKey: 'pulse.plush.frog.description' },
+  pebble: { nameKey: 'pulse.plush.pebble.name', descKey: 'pulse.plush.pebble.description' },
+  flame: { nameKey: 'pulse.plush.flame.name', descKey: 'pulse.plush.flame.description' },
+  bunny: { nameKey: 'pulse.plush.bunny.name', descKey: 'pulse.plush.bunny.description' },
 }
 
 const ORB_COPY: Readonly<Record<OrbPreset, { nameKey: TranslationKey; descKey: TranslationKey }>> = {
@@ -519,8 +536,13 @@ function PulseStudioSheet({
 
   const panelRef = useRef<HTMLElement | null>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const [hoveredGalleryPreset, setHoveredGalleryPreset] = useState<string | null>(null)
 
-  const initialIdentity = resolvePulseAvatarIdentity(pulse.mascot_family, pulse.mascot_preset)
+  const initialIdentity = resolvePulseAvatarIdentity(
+    pulse.mascot_family,
+    pulse.mascot_preset,
+    pulse.mascot_config,
+  )
   const initialLang = resolveLanguageDraft(pulse.response_language)
   const initialQuiet = resolveQuietHours(pulse.quiet_hours)
 
@@ -706,7 +728,11 @@ function PulseStudioSheet({
   }, [activeTab, client, isDeveloper, pulse.pulse_id, pulse.soul_markdown_path, soulFetchKey, t])
 
   const syncDraftFromPulse = useCallback((updated: PulseInstance) => {
-    const resolved = resolvePulseAvatarIdentity(updated.mascot_family, updated.mascot_preset)
+    const resolved = resolvePulseAvatarIdentity(
+      updated.mascot_family,
+      updated.mascot_preset,
+      updated.mascot_config,
+    )
     const lang = resolveLanguageDraft(updated.response_language)
     const quiet = resolveQuietHours(updated.quiet_hours)
 
@@ -739,7 +765,9 @@ function PulseStudioSheet({
 
   function handleSelectFamily(nextFamily: PulseMascotFamily) {
     setDraftFamily(nextFamily)
-    if (nextFamily === 'orb' && !isOrbPreset(draftPreset)) {
+    if (nextFamily === 'plush' && !isPlushPreset(draftPreset)) {
+      setDraftPreset(DEFAULT_PLUSH_PRESET)
+    } else if (nextFamily === 'orb' && !isOrbPreset(draftPreset)) {
       setDraftPreset(DEFAULT_ORB_PRESET)
     } else if (nextFamily === 'mascot' && !isMascotPreset(draftPreset)) {
       setDraftPreset(DEFAULT_MASCOT_PRESET)
@@ -1294,12 +1322,26 @@ function PulseStudioSheet({
                   >
                     <button
                       type="button"
+                      data-testid="pulse-studio-family-plush"
+                      aria-pressed={draftFamily === 'plush'}
+                      className={`pulse-studio__family-btn${draftFamily === 'plush' ? ' is-active' : ''}`}
+                      onClick={() => handleSelectFamily('plush')}
+                    >
+                      <span className="pulse-studio__family-name">{t('pulse.family.plush')}</span>
+                      <span className="pulse-studio__family-desc">
+                        {t('pulse.family.plushDescription')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       data-testid="pulse-studio-family-orb"
                       aria-pressed={draftFamily === 'orb'}
                       className={`pulse-studio__family-btn${draftFamily === 'orb' ? ' is-active' : ''}`}
                       onClick={() => handleSelectFamily('orb')}
                     >
-                      <span className="pulse-studio__family-name">{t('pulse.family.orb')}</span>
+                      <span className="pulse-studio__family-name">
+                        {t('pulse.family.classics')} · {t('pulse.family.orb')}
+                      </span>
                       <span className="pulse-studio__family-desc">
                         {t('pulse.family.orbDescription')}
                       </span>
@@ -1311,7 +1353,9 @@ function PulseStudioSheet({
                       className={`pulse-studio__family-btn${draftFamily === 'mascot' ? ' is-active' : ''}`}
                       onClick={() => handleSelectFamily('mascot')}
                     >
-                      <span className="pulse-studio__family-name">{t('pulse.family.mascot')}</span>
+                      <span className="pulse-studio__family-name">
+                        {t('pulse.family.classics')} · {t('pulse.family.mascot')}
+                      </span>
                       <span className="pulse-studio__family-desc">
                         {t('pulse.family.mascotDescription')}
                       </span>
@@ -1320,9 +1364,45 @@ function PulseStudioSheet({
                 </div>
 
                 <div className="pulse-studio__avatar-gallery">
-                  {draftFamily === 'orb'
+                  {draftFamily === 'plush'
+                    ? PULSE_PLUSH_PRESETS.map((preset) => {
+                        const active = draftPreset === preset
+                        const tileActive = active || hoveredGalleryPreset === preset
+                        const copy = PLUSH_COPY[preset]
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            data-testid={`pulse-studio-preset-${preset}`}
+                            aria-pressed={active}
+                            className={`pulse-studio__avatar-card${active ? ' is-active' : ''}`}
+                            onMouseEnter={() => setHoveredGalleryPreset(preset)}
+                            onMouseLeave={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
+                            onFocus={() => setHoveredGalleryPreset(preset)}
+                            onBlur={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
+                            onClick={() => handleSelectPreset(preset)}
+                          >
+                            <PulseAvatar
+                              family="plush"
+                              preset={preset}
+                              state="idle"
+                              size={52}
+                              reducedMotion={tileActive ? undefined : true}
+                              decorative
+                            />
+                            <span className="pulse-studio__avatar-name">{t(copy.nameKey)}</span>
+                            <span className="pulse-studio__avatar-desc">{t(copy.descKey)}</span>
+                          </button>
+                        )
+                      })
+                    : draftFamily === 'orb'
                     ? PULSE_ORB_PRESETS.map((preset) => {
                         const active = draftPreset === preset
+                        const tileActive = active || hoveredGalleryPreset === preset
                         const copy = ORB_COPY[preset]
                         return (
                           <button
@@ -1331,6 +1411,14 @@ function PulseStudioSheet({
                             data-testid={`pulse-studio-preset-${preset}`}
                             aria-pressed={active}
                             className={`pulse-studio__avatar-card${active ? ' is-active' : ''}`}
+                            onMouseEnter={() => setHoveredGalleryPreset(preset)}
+                            onMouseLeave={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
+                            onFocus={() => setHoveredGalleryPreset(preset)}
+                            onBlur={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
                             onClick={() => handleSelectPreset(preset)}
                           >
                             <PulseAvatar
@@ -1338,6 +1426,7 @@ function PulseStudioSheet({
                               preset={preset}
                               state="idle"
                               size={44}
+                              reducedMotion={tileActive ? undefined : true}
                               decorative
                             />
                             <span className="pulse-studio__avatar-name">{t(copy.nameKey)}</span>
@@ -1347,6 +1436,7 @@ function PulseStudioSheet({
                       })
                     : PULSE_MASCOT_PRESETS.map((preset) => {
                         const active = draftPreset === preset
+                        const tileActive = active || hoveredGalleryPreset === preset
                         const copy = MASCOT_COPY[preset]
                         return (
                           <button
@@ -1355,6 +1445,14 @@ function PulseStudioSheet({
                             data-testid={`pulse-studio-preset-${preset}`}
                             aria-pressed={active}
                             className={`pulse-studio__avatar-card${active ? ' is-active' : ''}`}
+                            onMouseEnter={() => setHoveredGalleryPreset(preset)}
+                            onMouseLeave={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
+                            onFocus={() => setHoveredGalleryPreset(preset)}
+                            onBlur={() =>
+                              setHoveredGalleryPreset((cur) => (cur === preset ? null : cur))
+                            }
                             onClick={() => handleSelectPreset(preset)}
                           >
                             <PulseAvatar
@@ -1362,6 +1460,7 @@ function PulseStudioSheet({
                               preset={preset}
                               state="idle"
                               size={44}
+                              reducedMotion={tileActive ? undefined : true}
                               decorative
                             />
                             <span className="pulse-studio__avatar-name">{t(copy.nameKey)}</span>
@@ -1371,6 +1470,7 @@ function PulseStudioSheet({
                       })}
                 </div>
 
+                {draftFamily !== 'plush' && (
                 <div className="pulse-studio__customizer" data-testid="pulse-studio-customizer">
                   <div className="pulse-studio__customizer-head">
                     <span className="pulse-studio__label">{t('pulse.customizer.title')}</span>
@@ -1571,6 +1671,7 @@ function PulseStudioSheet({
                     })}
                   </div>
                 </div>
+                )}
 
                 <div className="pulse-studio__field">
                   <span className="pulse-studio__label">{t('pulse.studio.accentLabel')}</span>

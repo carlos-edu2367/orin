@@ -320,7 +320,7 @@ def poll_global_events_batch(
                 },
             })
 
-        # 4. Indexed high-water query on pulse_events.id (user-scoped; exclude audit-only pulse.cycle.skipped)
+        # 4. Indexed high-water query on pulse_events.id (user-scoped; exclude internal audit/queue events)
         pulse_rows = conn.execute(
             select(
                 pulse_events.c.id,
@@ -332,7 +332,7 @@ def poll_global_events_batch(
             .where(
                 pulse_events.c.user_id == user_id,
                 pulse_events.c.id > cursors.last_pulse_event_id,
-                pulse_events.c.event_type != "pulse.cycle.skipped",
+                pulse_events.c.event_type.notin_(("pulse.cycle.skipped", "pulse.task.finished")),
             )
             .order_by(pulse_events.c.id.asc())
             .limit(max(1, min(pulse_limit, 100)))

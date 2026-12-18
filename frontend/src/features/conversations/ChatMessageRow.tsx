@@ -7,7 +7,7 @@ import type { ConversationMessage, ConversationMode } from '../../api/conversati
 import type { ProviderModel, ProviderName } from '../../api/providers'
 import type { PulseMascotFamily } from '../../api/pulses'
 import { OrinMascot } from '../../components/OrinMascot'
-import { PulseAvatar, type PulseAvatarPreset } from '../../components/PulseAvatar'
+import type { PulseAvatarPreset } from '../../components/PulseAvatar'
 import { useI18n } from '../../i18n'
 import type { ConversationActivityEvent, ToolPermissionDecision } from './activityTypes'
 import type { AgentMessagesState } from './agentMessages'
@@ -158,7 +158,6 @@ export const ChatMessageRow = memo(function ChatMessageRow({
   pulseId = null,
   onProactiveActionResolved,
   hideWorkDuration = false,
-  pulseAvatar,
 }: ChatMessageRowProps) {
   const { t } = useI18n()
   const reduceMotion = useReducedMotion()
@@ -288,21 +287,9 @@ export const ChatMessageRow = memo(function ChatMessageRow({
 
   const inner = (
     <>
-      {item.role === 'assistant' && (
+      {item.role === 'assistant' && !isPulseMode && (
         <div className="chat__assistant-mascot" data-testid="assistant-turn-mascot">
-          {isPulseMode && pulseAvatar ? (
-            <PulseAvatar
-              family={pulseAvatar.family}
-              preset={pulseAvatar.preset}
-              config={pulseAvatar.mascotConfig}
-              name={pulseAvatar.displayName}
-              size={28}
-              state={item.status === 'streaming' ? 'speaking' : 'idle'}
-              decorative
-            />
-          ) : (
-            <OrinMascot size={28} variant="flat" ariaHidden />
-          )}
+          <OrinMascot size={28} variant="flat" ariaHidden />
         </div>
       )}
       {item.role === 'user' && (

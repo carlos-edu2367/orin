@@ -75,6 +75,12 @@ import {
   emitPulseUpdatedEvent,
   pulseAvatarLayoutId,
 } from '../pulse/pulseNavigation'
+import {
+  extractLiveWorkingDetail,
+  findExecutingTurnId,
+  useLivePulseAvatarState,
+} from '../pulse/pulseAvatarState'
+import { PulseChatHero } from './PulseChatHero'
 import { LiveVoiceQuickSettings } from './LiveVoiceQuickSettings'
 import { LiveVoiceStage } from './LiveVoiceStage'
 import { CodeSessionLiveCard } from './CodeSessionLiveCard'
@@ -1106,7 +1112,123 @@ function ConversationPaneInner({
     pulseResponseLanguage,
     pulseStudioOpen,
   ])
-  const headerPulseState = running ? 'orchestrating' : derivePulseSemanticState(activePulse)
+  const executingTurnId = useMemo(
+    () =>
+      isPulseConversation
+        ? findExecutingTurnId(conversation?.turns, {
+            cancelledTurnIds,
+            terminalTurnIds: rootTerminalTurns.ids,
+            anyRootTerminal: rootTerminalTurns.anyTurn,
+          })
+        : null,
+    [
+      cancelledTurnIds,
+      conversation?.turns,
+      isPulseConversation,
+      rootTerminalTurns.anyTurn,
+      rootTerminalTurns.ids,
+    ],
+  )
+  const livePulseState = useLivePulseAvatarState({
+    events: isPulseConversation ? activity.events : undefined,
+    executingTurnId,
+    running: isPulseConversation && running,
+    awaitingTurnApproval:
+      isPulseConversation && (liveTurnAwaitingAnswer || openQuestionTurnIds.size > 0),
+    pulseStatus: isPulseConversation ? activePulse?.status : undefined,
+    pendingInitiativesCount: isPulseConversation
+      ? activePulse?.pending_initiatives_count
+      : undefined,
+    turnFailedOrCancelled:
+      isPulseConversation &&
+      (stopping || activity.status === 'failed' || activity.status === 'cancelled'),
+  })
+  const livePulseWorkingDetail = useMemo(
+    () =>
+      isPulseConversation && running
+        ? extractLiveWorkingDetail(activity.events, executingTurnId)
+        : null,
+    [activity.events, executingTurnId, isPulseConversation, running],
+  )
+  const headerPulseState = isPulseConversation
+    ? livePulseState
+    : running
+      ? 'orchestrating'
+      : derivePulseSemanticState(activePulse)
+  const [collapsedHeroConvId, setCollapsedHeroConvId] = useState<string | null>(null)
+  const pulseHeroCollapsed = Boolean(conversationId && collapsedHeroConvId === conversationId)
+  const handlePulseHeroCollapsedChange = useCallback(
+    (collapsed: boolean) => {
+      setCollapsedHeroConvId(collapsed ? conversationId : null)
+    },
+    [conversationId],
+  )
+  const showPulseChatHero = !isPanel && isPulseConversation && !sceneOpen
+  const isPulseHeroVisible = showPulseChatHero && !pulseHeroCollapsed
+  const showNewActivityButton = newActivityCount > 0 && !atBottom && !sceneOpen
+  const composerFootRef = useRef<HTMLElement | null>(null)
+  const newActivityButtonRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    if (isPanel || typeof document === 'undefined') return
+    const rootStyle = document.documentElement.style
+    const footEl = composerFootRef.current
+    if (!footEl || loadFailure || liveVoiceOpen) {
+      rootStyle.removeProperty('--orin-composer-offset')
+      return
+    }
+
+    const syncComposerOffset = () => {
+      const rectHeight = footEl.getBoundingClientRect().height
+      const measured = Math.ceil(rectHeight || footEl.offsetHeight || 0)
+      if (measured > 0) {
+        rootStyle.setProperty('--orin-composer-offset', `${measured + 16}px`)
+      }
+    }
+
+    syncComposerOffset()
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        syncComposerOffset()
+      })
+      observer.observe(footEl)
+    }
+
+    return () => {
+      observer?.disconnect()
+      rootStyle.removeProperty('--orin-composer-offset')
+    }
+  }, [isPanel, liveVoiceOpen, loadFailure])
+
+  useEffect(() => {
+    if (isPanel || typeof document === 'undefined') return
+    const rootStyle = document.documentElement.style
+    if (!showNewActivityButton || loadFailure || liveVoiceOpen) {
+      rootStyle.removeProperty('--orin-new-activity-offset')
+      return
+    }
+
+    const btnEl = newActivityButtonRef.current
+    const syncNewActivityOffset = () => {
+      const rectHeight = btnEl?.getBoundingClientRect().height ?? 0
+      const measuredBtn = Math.ceil(rectHeight || btnEl?.offsetHeight || 36)
+      rootStyle.setProperty('--orin-new-activity-offset', `${measuredBtn + 16}px`)
+    }
+
+    syncNewActivityOffset()
+    let observer: ResizeObserver | null = null
+    if (btnEl && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        syncNewActivityOffset()
+      })
+      observer.observe(btnEl)
+    }
+
+    return () => {
+      observer?.disconnect()
+      rootStyle.removeProperty('--orin-new-activity-offset')
+    }
+  }, [isPanel, liveVoiceOpen, loadFailure, showNewActivityButton])
   const isPulseStandardMode = isPulseConversation && resolvedExperienceMode !== 'developer'
   const pulseRowAvatar = useMemo(
     () =>
@@ -2331,7 +2453,12 @@ function ConversationPaneInner({
       pulseMascotPreset={pulseMascotPreset}
       pulseMascotConfig={activePulse?.mascot_config}
       pulseAvatarState={headerPulseState}
-      pulseAvatarLayoutId={!liveVoiceOpen ? pulseAvatarLayoutId(activePulse?.pulse_id) : undefined}
+      pulseAvatarLayoutId={
+        !liveVoiceOpen && !isPulseHeroVisible
+          ? pulseAvatarLayoutId(activePulse?.pulse_id)
+          : undefined
+      }
+      hidePulseIdentity={isPulseHeroVisible}
       provider={effectiveChatProvider}
       providers={[...PROVIDER_NAMES]}
       onProviderChange={changeChatProvider}
@@ -2414,9 +2541,10 @@ function ConversationPaneInner({
             onStartVoice: toggleLiveVoiceFromShell,
             voiceButtonTestId: 'chat-voice-button',
             activeConversationId: conversationId,
+            liveVoiceOpen,
           }
         : null,
-    [conversationId, inWorkspaceShell, isPanel, toggleLiveVoiceFromShell],
+    [conversationId, inWorkspaceShell, isPanel, liveVoiceOpen, toggleLiveVoiceFromShell],
   )
   useWorkspaceShellSlots(chatShellSlots)
 
@@ -2492,7 +2620,11 @@ function ConversationPaneInner({
             <div className="chat__bar-actions canvas-header__right">
               {chatHeaderRight}
               <CommandPalette conversations={chats} />
-              <OrinActivityCenter client={client} activeConversationId={conversationId} />
+              <OrinActivityCenter
+                client={client}
+                activeConversationId={conversationId}
+                liveVoiceOpen={liveVoiceOpen}
+              />
             </div>
           </header>
           {chatPinnedBar && (
@@ -2598,6 +2730,27 @@ function ConversationPaneInner({
               }}
             />
           ) : (
+          <>
+          {showPulseChatHero && (
+            <PulseChatHero
+              displayName={pulseDisplayName || t('pulse.aria.defaultName')}
+              family={pulseMascotFamily}
+              preset={pulseMascotPreset}
+              mascotConfig={activePulse?.mascot_config ?? null}
+              state={livePulseState}
+              lastCycle={activePulse?.last_cycle ?? null}
+              workingDetail={livePulseWorkingDetail}
+              running={running}
+              layoutId={
+                !liveVoiceOpen && !pulseHeroCollapsed
+                  ? pulseAvatarLayoutId(activePulse?.pulse_id)
+                  : undefined
+              }
+              scrollContainerRef={scrollRef}
+              onCollapsedChange={handlePulseHeroCollapsedChange}
+              onOpenStudio={() => setPulseStudioOpen(true)}
+            />
+          )}
           <div className="chat__thread" ref={threadRef} role="log" aria-live="polite" aria-relevant="additions text">
             {!loading && loadFailure && (
               <section className="chat__load-error" role="alert">
@@ -3053,11 +3206,17 @@ function ConversationPaneInner({
               )}
             </AnimatePresence>
           </div>
+          </>
           )}
         </div>
 
-        {newActivityCount > 0 && !atBottom && !sceneOpen && (
-          <button type="button" className="chat__new-activity" onClick={scrollToLatest}>
+        {showNewActivityButton && (
+          <button
+            ref={newActivityButtonRef}
+            type="button"
+            className="chat__new-activity"
+            onClick={scrollToLatest}
+          >
             Ir para o fim · {newActivityCount} novas atividades
           </button>
         )}
@@ -3181,7 +3340,7 @@ function ConversationPaneInner({
         )
       })()}
 
-      {!loadFailure && <footer className="chat__foot" data-testid="chat-composer" data-at-bottom={atBottom || running || stopping} aria-hidden={liveVoiceOpen || undefined}>
+      {!loadFailure && <footer ref={composerFootRef} className="chat__foot" data-testid="chat-composer" data-at-bottom={atBottom || running || stopping} aria-hidden={liveVoiceOpen || undefined}>
         {activity.connection === 'degraded' && (
           <p className="chat__connection" role="status">Atualizações em tempo real indisponíveis; tentando reconectar.</p>
         )}

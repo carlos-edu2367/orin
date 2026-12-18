@@ -62,8 +62,48 @@ _IDENTITY_TAGS: frozenset[str] = frozenset(
 )
 _GOAL_KINDS: frozenset[str] = frozenset({"milestone", "goal", "objective"})
 _GOAL_TAGS: frozenset[str] = frozenset(
-    {"goal", "meta", "objective", "objetivo", "milestone", "pulse_goal"}
+    {"goal", "goals", "meta", "metas", "objective", "objectives", "objetivo", "objetivos", "milestone", "pulse_goal"}
 )
+_GOAL_TAG_HEAD_TOKENS: frozenset[str] = frozenset(
+    {"meta", "metas", "goal", "goals", "objetivo", "objetivos", "objective", "objectives"}
+)
+_GOAL_TAG_SEPARATED_PREFIXES: tuple[str, ...] = (
+    "meta-",
+    "metas-",
+    "meta_",
+    "metas_",
+    "goal-",
+    "goals-",
+    "goal_",
+    "goals_",
+    "objetivo-",
+    "objetivos-",
+    "objetivo_",
+    "objetivos_",
+    "objective-",
+    "objectives-",
+    "objective_",
+    "objectives_",
+)
+
+
+def is_goal_tag(raw_tag: Any) -> bool:
+    """Return True if a memory tag refers to a goal/meta/objective (without matching ``metadata``/``metal``)."""
+    raw_norm = unicodedata.normalize("NFKD", str(raw_tag or "").strip().lower())
+    raw_ascii = "".join(ch for ch in raw_norm if not unicodedata.combining(ch)).strip()
+    if not raw_ascii:
+        return False
+    if raw_ascii in _GOAL_TAGS:
+        return True
+    if any(raw_ascii.startswith(prefix) for prefix in _GOAL_TAG_SEPARATED_PREFIXES):
+        return True
+    norm = normalize_topic(raw_tag)
+    if not norm:
+        return False
+    if norm in _GOAL_TAGS:
+        return True
+    first_token = norm.split(" ", 1)[0]
+    return first_token in _GOAL_TAG_HEAD_TOKENS
 _PROJECT_DETAIL_KINDS: frozenset[str] = frozenset({"architecture", "operational"})
 _GENERIC_TAGS: frozenset[str] = frozenset(
     {
@@ -73,9 +113,13 @@ _GENERIC_TAGS: frozenset[str] = frozenset(
         "note",
         "notes",
         "goal",
+        "goals",
         "meta",
+        "metas",
         "objective",
+        "objectives",
         "objetivo",
+        "objetivos",
         "milestone",
         "pulse_goal",
         "preference",
@@ -440,7 +484,7 @@ def build_user_dossier(
         if len(goal_items) >= 10:
             break
         norm_tags = {normalize_topic(t) for t in mem["tags"] if normalize_topic(t)}
-        if mem["kind"] in _GOAL_KINDS or (norm_tags & _GOAL_TAGS):
+        if mem["kind"] in _GOAL_KINDS or any(is_goal_tag(t) for t in norm_tags):
             key = mem["fact"].lower()
             if key not in seen_goals:
                 seen_goals.add(key)

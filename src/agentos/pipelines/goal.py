@@ -1213,11 +1213,34 @@ class GoalController:
         ))
         return "continued"
 
+    def _emit_pulse_goal_finished(self, run: RunRecord, view: _View, *, status: str, reason: str | None = None) -> None:
+        engine = getattr(self._runs, "engine", None) or getattr(self._runs, "_engine", None)
+        if engine is None:
+            return
+        try:
+            from agentos.pulse.task_events import emit_pulse_task_finished
+
+            emit_pulse_task_finished(
+                engine,
+                user_id=run.user_id,
+                source="goal",
+                title=str(view.objective or run.run_id)[:140],
+                status=status,
+                conversation_id=run.conversation_id,
+                goal_id=run.run_id,
+                error=reason if status in {"failed", "interrupted"} else None,
+                result_text=view.last_update or None,
+            )
+        except Exception:
+            logger.debug("could not emit pulse.task.finished for goal %s", run.run_id, exc_info=True)
+
     def _park(self, run: RunRecord, turn: Mapping[str, Any] | None, result_state: str) -> str:
         reason = _PARKED_REASONS.get(result_state, "turn_failed")
         self._cancel_nudges(run)
         self._runs.set_run_state(run.run_id, "interrupted", stop_reason=reason)
-        self._emit(turn, self._finished_event(self._view(run)))
+        view = self._view(run)
+        self._emit(turn, self._finished_event(view))
+        self._emit_pulse_goal_finished(run, view, status="interrupted", reason=reason)
         return "parked"
 
     def _park_with(self, run: RunRecord, turn: Mapping[str, Any] | None, reason: str, notify_key: str, **params: Any) -> str:
@@ -1225,8 +1248,10 @@ class GoalController:
         view = self._view(run)
         self._cancel_nudges(run)
         self._runs.set_run_state(run.run_id, "interrupted", stop_reason=reason)
-        self._emit(turn, self._finished_event(self._view(run)))
+        fresh_view = self._view(run)
+        self._emit(turn, self._finished_event(fresh_view))
         self._notify(turn, run.user_id, notify_key, discord=True, objective=view.objective, **params)
+        self._emit_pulse_goal_finished(run, fresh_view, status="interrupted", reason=reason)
         return reason
 
     def _stop(self, view: _View, turn: Mapping[str, Any] | None, state: str, reason: str) -> str:
@@ -1240,9 +1265,11 @@ class GoalController:
                     ScheduledChatService(engine).pause_for_completed_goal(view.run.run_id, user_id=view.run.user_id)
                 except Exception:  # noqa: BLE001 - pausing linked schedules must never fail goal completion
                     logger.warning("could not pause schedules linked to goal %s", view.run.run_id, exc_info=True)
-        self._emit(turn, self._finished_event(self._view(view.run)))
+        fresh_view = self._view(view.run)
+        self._emit(turn, self._finished_event(fresh_view))
         if reason in {"done", "blocked", "budget"}:
             self._notify(turn, view.run.user_id, f"goal.notify.{reason}", discord=reason != "done", objective=view.objective)
+        self._emit_pulse_goal_finished(view.run, fresh_view, status=state, reason=reason)
         return reason
 
     def _finished_event(self, view: _View) -> PipelineEvent:

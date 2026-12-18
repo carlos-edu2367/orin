@@ -1,9 +1,10 @@
 import { type CSSProperties, type JSX } from 'react'
-import { motion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useTheme } from '../../app/ThemeContext'
 import { useI18n } from '../../i18n'
 import { MascotAvatar } from './MascotAvatar'
 import { OrbAvatar } from './OrbAvatar'
+import { ClayAvatar } from './ClayAvatar'
 import {
   clampAudioLevel,
   normalizeAvatarSize,
@@ -32,15 +33,20 @@ export function PulseAvatar({
   testId = 'pulse-avatar',
 }: PulseAvatarProps): JSX.Element {
   const theme = useTheme()
+  const osReducedMotion = useReducedMotion()
   const { t } = useI18n()
 
-  const identity = resolvePulseAvatarIdentity(family, preset)
+  const identity = resolvePulseAvatarIdentity(family, preset, config)
   const parsedConfig = parsePulseAvatarConfig(config)
   const resolvedState = normalizePulseSemanticState(state)
   const pxSize = normalizeAvatarSize(size)
   const clampedAudio = clampAudioLevel(audioLevel)
-  const effectiveReducedMotion = Boolean(reducedMotion ?? theme.reduceMotion)
-  const isAnimated = !effectiveReducedMotion && resolvedState !== 'paused'
+  const effectiveReducedMotion = Boolean(
+    reducedMotion || theme.reduceMotion || osReducedMotion,
+  )
+  const isPausedLike = resolvedState === 'paused' || resolvedState === 'sleeping'
+  const isAnimated =
+    !effectiveReducedMotion && (identity.family === 'plush' ? pxSize > 28 : !isPausedLike)
   const isVoiceActive = resolvedState === 'listening' || resolvedState === 'speaking'
 
   const stateLabel = t(`pulse.states.${resolvedState}`)
@@ -68,7 +74,11 @@ export function PulseAvatar({
     .filter(Boolean)
     .join(' ')
 
-  const voiceScale = isVoiceActive && !effectiveReducedMotion ? 1 + clampedAudio * 0.14 : 1
+  // The 3D characters animate speech themselves (mouth, nod), so only SVG avatars pulse.
+  const voiceScale =
+    isVoiceActive && !effectiveReducedMotion && pxSize > 28 && identity.family !== 'plush'
+      ? 1 + clampedAudio * 0.14
+      : 1
 
   return (
     <motion.div
@@ -93,7 +103,15 @@ export function PulseAvatar({
           : { type: 'spring', stiffness: 360, damping: 28, mass: 0.7 }
       }
     >
-      {identity.family === 'orb' ? (
+      {identity.family === 'plush' ? (
+        <ClayAvatar
+          preset={identity.preset}
+          state={resolvedState}
+          size={pxSize}
+          audioLevel={clampedAudio}
+          reducedMotion={effectiveReducedMotion}
+        />
+      ) : identity.family === 'orb' ? (
         <OrbAvatar
           preset={identity.preset}
           config={parsedConfig}
