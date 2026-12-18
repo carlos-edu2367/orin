@@ -33,6 +33,7 @@ import { Composer } from '../features/conversations/Composer'
 import { useComposerAttachments } from '../features/conversations/useComposerAttachments'
 import { newSessionDraftKey, useComposerDraft } from '../features/conversations/useComposerDraft'
 import { useEffortSelection } from '../features/conversations/useEffortSelection'
+import { useCliAccounts } from '../features/conversations/useCliAccounts'
 import { useSubscriptionQuota } from '../features/conversations/useSubscriptionQuota'
 import { inspectNewWorkspaceFolder, type WorkspaceState } from '../api/workspace'
 import { WorkspaceNavigation, type WorkspaceNavigationConversationSummary } from '../features/projects/WorkspaceNavigation'
@@ -313,6 +314,11 @@ export function Home({ client, bootstrap }: HomeProps) {
   const subscriptionQuota = useSubscriptionQuota({
     client: apiClient,
     provider,
+  })
+  const cliAccounts = useCliAccounts({
+    client: apiClient,
+    provider,
+    model: modelId,
   })
 
   /**
@@ -636,6 +642,21 @@ export function Home({ client, bootstrap }: HomeProps) {
               onToggleBoost: showEffortBoost ? effortSelection.toggleBoost : undefined,
               disabled: submitting,
             }}
+            cliAccountControl={
+              cliAccounts.visible
+                ? {
+                    overview: cliAccounts.overview,
+                    busy: cliAccounts.busy,
+                    error: cliAccounts.error,
+                    onSelectMode: cliAccounts.selectMode,
+                    onRefreshQuotas: cliAccounts.refreshQuotas,
+                    onOpenSettings: () =>
+                      navigate('/settings/ai-models#providers', {
+                        state: { focusProvider: 'google-antigravity' },
+                      }),
+                  }
+                : undefined
+            }
             quotaControl={{
               provider: subscriptionQuota.provider,
               subscriptions: subscriptionQuota.subscriptions,

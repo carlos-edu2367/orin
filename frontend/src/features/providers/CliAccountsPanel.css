@@ -1,0 +1,249 @@
+.cli-accounts-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: 14px;
+  background: var(--orin-surface-1, var(--surface));
+}
+
+.cli-accounts-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cli-accounts-panel__head h3 {
+  margin: 2px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--orin-text-primary, var(--text));
+}
+
+.cli-accounts-panel__lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--orin-text-secondary, var(--muted));
+  max-width: 62ch;
+}
+
+.cli-accounts-panel__head-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cli-accounts-panel__empty {
+  padding: 14px;
+  border: 1px dashed var(--orin-border-subtle, var(--line));
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--orin-text-secondary, var(--muted));
+}
+
+.cli-accounts-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cli-accounts-panel__card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: 12px;
+  background: var(--orin-surface-2, var(--surface));
+}
+
+.cli-accounts-panel__card.is-disabled {
+  opacity: 0.65;
+}
+
+.cli-accounts-panel__card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cli-accounts-panel__card-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.cli-accounts-panel__card-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--orin-text-primary, var(--text));
+}
+
+.cli-accounts-panel__pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--orin-border-subtle, var(--line));
+  color: var(--orin-text-secondary, var(--muted));
+}
+
+.cli-accounts-panel__pill--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.cli-accounts-panel__pill--ok {
+  border-color: var(--success, var(--accent));
+  color: var(--success, var(--accent));
+}
+
+.cli-accounts-panel__pill--warn {
+  border-color: var(--warning, var(--accent));
+  color: var(--warning, var(--accent));
+}
+
+.cli-accounts-panel__pill--danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.cli-accounts-panel__card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--orin-text-secondary, var(--muted));
+}
+
+.cli-accounts-panel__card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cli-accounts-panel__quota-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--orin-text-secondary, var(--muted));
+}
+
+.cli-accounts-panel__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--orin-border-strong, var(--line-strong));
+  border-radius: 12px;
+  background: var(--orin-surface-2, var(--surface));
+}
+
+.cli-accounts-panel__form h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--orin-text-primary, var(--text));
+}
+
+.cli-accounts-panel__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.cli-accounts-panel__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--orin-text-secondary, var(--muted));
+}
+
+.cli-accounts-panel__field input,
+.cli-accounts-panel__field select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: 8px;
+  background: var(--orin-surface-1, var(--surface));
+  color: var(--orin-text-primary, var(--text));
+  font-size: 12.5px;
+}
+
+.cli-accounts-panel__fallback-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cli-accounts-panel__fallback-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 84px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.cli-accounts-panel__login-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--orin-surface-1, var(--surface));
+}
+
+.cli-accounts-panel__login-url {
+  padding: 8px;
+  border: 1px solid var(--orin-border-subtle, var(--line));
+  border-radius: 8px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  word-break: break-all;
+  color: var(--orin-text-primary, var(--text));
+  background: var(--orin-surface-2, var(--surface));
+}
+
+.cli-accounts-panel__routing {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--orin-border-subtle, var(--line));
+}
+
+.cli-accounts-panel__routing h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--orin-text-primary, var(--text));
+}
+
+.cli-accounts-panel__toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cli-accounts-panel__error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.cli-accounts-panel__notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--success, var(--accent));
+}
