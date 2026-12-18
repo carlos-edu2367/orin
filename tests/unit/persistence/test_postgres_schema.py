@@ -115,6 +115,9 @@ def test_persistence_schema_contains_only_the_durable_boundary_tables():
         "discord_pulse_routes",
         "pulse_notification_deliveries",
         "user_presence_heartbeats",
+        "cli_provider_accounts",
+        "cli_account_routing_prefs",
+        "cli_conversation_account_bindings",
     }
 
 

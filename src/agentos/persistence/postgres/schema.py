@@ -2338,6 +2338,68 @@ Index(
 )
 
 
+cli_provider_accounts = Table(
+    "cli_provider_accounts", metadata,
+    Column("id", String(64), primary_key=True),
+    Column("user_id", String(255), nullable=False),
+    Column("provider", String(64), nullable=False),
+    Column("label", String(120), nullable=False),
+    Column("email", String(256), nullable=True),
+    Column("account_kind", String(32), nullable=False),
+    Column("position", Integer, nullable=False, server_default="0"),
+    Column("enabled", Boolean, nullable=False, server_default=true()),
+    Column("status", String(32), nullable=False, server_default="active"),
+    Column("cooldown_until", DateTime(timezone=True), nullable=True),
+    Column("config_json", Text, nullable=False, server_default="{}"),
+    Column("proxy_url_ciphertext", Text, nullable=True),
+    Column("last_quota_json", Text, nullable=True),
+    Column("last_health_json", Text, nullable=True),
+    Column("last_error", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_cli_provider_accounts_user_provider",
+    cli_provider_accounts.c.user_id,
+    cli_provider_accounts.c.provider,
+)
+
+
+cli_account_routing_prefs = Table(
+    "cli_account_routing_prefs", metadata,
+    Column("user_id", String(255), primary_key=True),
+    Column("provider", String(64), primary_key=True),
+    Column("mode", String(16), nullable=False, server_default="auto"),
+    Column("primary_account_id", String(64), nullable=True),
+    Column("fixed_account_id", String(64), nullable=True),
+    Column("weekly_switch_pct", Integer, nullable=False, server_default="85"),
+    Column("five_hour_switch_pct", Integer, nullable=False, server_default="80"),
+    Column("sticky_by_conversation", Boolean, nullable=False, server_default=true()),
+    Column("fallback_to_local", Boolean, nullable=False, server_default=true()),
+    Column("stage_media_to_remote", Boolean, nullable=False, server_default=true()),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+
+cli_conversation_account_bindings = Table(
+    "cli_conversation_account_bindings", metadata,
+    Column("user_id", String(255), primary_key=True),
+    Column("conversation_id", String(128), primary_key=True),
+    Column("provider", String(64), primary_key=True),
+    Column("mode", String(16), nullable=False, server_default="inherit"),
+    Column("fixed_account_id", String(64), nullable=True),
+    Column("sticky_account_id", String(64), nullable=True),
+    Column("last_used_account_id", String(64), nullable=True),
+    Column("last_route", String(64), nullable=True),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+Index(
+    "ix_cli_conv_account_bindings_user_provider",
+    cli_conversation_account_bindings.c.user_id,
+    cli_conversation_account_bindings.c.provider,
+)
+
+
 def create_engine_for_tests(url: str = "sqlite:///:memory:", **kwargs):
     return create_engine(url, future=True, **kwargs)
 
@@ -2383,6 +2445,9 @@ __all__ = [
     "execution_skills",
     "provider_configurations",
     "provider_api_keys",
+    "cli_provider_accounts",
+    "cli_account_routing_prefs",
+    "cli_conversation_account_bindings",
     "mcp_servers",
     "mcp_server_tools",
     "plugins",
