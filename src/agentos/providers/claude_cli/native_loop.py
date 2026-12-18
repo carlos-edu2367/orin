@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -775,6 +776,7 @@ class NativeTurnHandle:
         win_job: Any | None = None,
         first_message_bytes: int = 0,
         mcp_bridge: Any | None = None,
+        on_account_outcome: Callable[..., None] | None = None,
     ) -> None:
         self._process_cwd = process_cwd
         self._allowed_media_root = allowed_media_root
@@ -782,6 +784,8 @@ class NativeTurnHandle:
         self._win_job = win_job
         self._first_message_bytes = max(0, int(first_message_bytes))
         self._mcp_bridge = mcp_bridge
+        self._on_account_outcome = on_account_outcome
+        self._account_outcome_reported = False
         self._adapter: CliAgentAdapter = (
             adapter if adapter is not None else ClaudeCliAdapter()
         )
@@ -1231,9 +1235,20 @@ class NativeTurnHandle:
                     err.output_tail = tail
                     err.stderr_tail = tail
                     err.exit_code = self._exit_code
+                    self._notify_account_outcome(
+                        ok=False,
+                        is_rate_limited=(
+                            err_info.kind == CliErrorKind.RATE_LIMITED
+                            or bool(getattr(err, "exhausted", False))
+                        ),
+                        is_auth_error=(err_info.kind == CliErrorKind.AUTH),
+                        error_text=str(err),
+                    )
                     raise err
                 if res.is_error:
                     self._end_reason = "error_result"
+                else:
+                    self._notify_account_outcome(ok=True)
                 final_text = "".join(text_parts) or res.result_text
                 return NativeTurnOutcome(
                     result=res,
@@ -1244,6 +1259,27 @@ class NativeTurnHandle:
                     output_tail=self._build_output_tail(),
                 )
         return None
+
+    def _notify_account_outcome(
+        self,
+        *,
+        ok: bool,
+        is_rate_limited: bool = False,
+        is_auth_error: bool = False,
+        error_text: str | None = None,
+    ) -> None:
+        if self._account_outcome_reported or not callable(self._on_account_outcome):
+            return
+        self._account_outcome_reported = True
+        try:
+            self._on_account_outcome(
+                ok=ok,
+                is_rate_limited=is_rate_limited,
+                is_auth_error=is_auth_error,
+                error_text=error_text,
+            )
+        except Exception:  # noqa: BLE001 - account telemetry never breaks turn delivery
+            pass
 
     def _record_non_json_line(self, raw_line: str) -> None:
         stripped = raw_line.strip()
@@ -1668,7 +1704,43 @@ def start_native_turn_for_provider(
             exhausted=False,
         )
 
-    resolved_binary = provider._resolve_binary()
+    adapter: CliAgentAdapter = getattr(provider, "adapter", None) or ClaudeCliAdapter()
+    sandbox_runner = request.sandbox_runner or getattr(provider, "sandbox_runner", None)
+    effective_user_id = (
+        request.user_id
+        or getattr(sandbox_runner, "user_id", None)
+        or getattr(provider, "user_id", None)
+        or getattr(provider, "_account_user_id", None)
+        or "unknown"
+    )
+    effective_base_env = merge_with_system_env(provider._env)
+
+    resolved_cli_account: Any = None
+    cli_account_service = getattr(provider, "_cli_account_service", None)
+    cli_account_provider = getattr(provider, "_account_provider_id", None)
+    if (
+        cli_account_service is not None
+        and cli_account_provider
+        and sandbox_runner is None
+    ):
+        try:
+            resolved_cli_account = cli_account_service.resolve_turn_execution(
+                user_id=str(effective_user_id),
+                provider=str(cli_account_provider),
+                conversation_id=request.conversation_id or None,
+                model=request.model or provider.model or None,
+            )
+        except Exception:  # noqa: BLE001 - fall back cleanly to default host execution
+            resolved_cli_account = None
+
+    is_ssh_remote_account = bool(
+        resolved_cli_account is not None
+        and getattr(resolved_cli_account, "ssh_route", None) is not None
+    )
+
+    resolved_binary = (
+        "ssh-remote:agy" if is_ssh_remote_account else provider._resolve_binary()
+    )
     if not resolved_binary:
         raise NativeLoopUnavailable(
             "Claude Code CLI executable ('claude') was not found on this machine.",
@@ -1676,17 +1748,7 @@ def start_native_turn_for_provider(
             exhausted=False,
         )
 
-    adapter: CliAgentAdapter = getattr(provider, "adapter", None) or ClaudeCliAdapter()
-    sandbox_runner = request.sandbox_runner or getattr(provider, "sandbox_runner", None)
-    effective_user_id = (
-        request.user_id
-        or getattr(sandbox_runner, "user_id", None)
-        or getattr(provider, "user_id", None)
-        or "unknown"
-    )
-    effective_base_env = merge_with_system_env(provider._env)
-
-    if provider._popen_factory is None and sandbox_runner is None:
+    if provider._popen_factory is None and sandbox_runner is None and not is_ssh_remote_account:
         if getattr(adapter, "name", "claude") == "claude":
             ver: Any = claude_cli_version(resolved_binary, env=effective_base_env)
         else:
@@ -2033,6 +2095,28 @@ def start_native_turn_for_provider(
             )
             if wiring.env:
                 isolated_env.update(wiring.env)
+            if (
+                resolved_cli_account is not None
+                and resolved_cli_account.account.account_kind == "local_isolated"
+            ):
+                from agentos.providers.antigravity_cli.command import (
+                    build_isolated_antigravity_env,
+                )
+
+                profile_dir = str(
+                    resolved_cli_account.account.config.get("profile_dir") or ""
+                ).strip()
+                if profile_dir:
+                    Path(profile_dir).mkdir(parents=True, exist_ok=True)
+                    acct_env = build_isolated_antigravity_env(
+                        effective_base_env,
+                        profile_home=profile_dir,
+                        force_file_token_storage=True,
+                        proxy_url=resolved_cli_account.proxy_url,
+                    )
+                    isolated_env.update(acct_env)
+                    if wiring.env:
+                        isolated_env.update(wiring.env)
 
         session_kwargs: dict[str, Any] = {}
         if request.session is not None and hasattr(request.session, "cli_flags"):
@@ -2100,11 +2184,68 @@ def start_native_turn_for_provider(
             except Exception:  # noqa: BLE001 - adjustment notice never blocks turn
                 pass
 
-        popen_cmd = (
-            [sys.executable, *cmd]
-            if provider._popen_factory is None and str(cmd[0]).lower().endswith(".py")
-            else cmd
-        )
+        remote_setup_line: str | None = None
+        if is_ssh_remote_account and resolved_cli_account is not None:
+            from agentos.cli_accounts.remote_ssh import build_remote_turn_launch
+
+            stage_candidates: list[str | Path] = [
+                *(request.user_image_paths or ()),
+                *(resolved_allowed_media_files or ()),
+            ]
+            for block in request.user_content or ():
+                if not isinstance(block, Mapping):
+                    continue
+                for key in ("path", "file_path", "local_path"):
+                    raw_val = block.get(key)
+                    if isinstance(raw_val, str) and raw_val.strip():
+                        stage_candidates.append(raw_val.strip())
+                text_val = block.get("text")
+                if isinstance(text_val, str) and (".orin/uploads" in text_val or "uploads" in text_val):
+                    for match in re.findall(
+                        r"(?:[A-Za-z]:[/\\]|/)[^\s\"'<>()\[\]]+\.(?:png|jpe?g|webp|gif|bmp|mp3|wav|ogg|m4a|mp4|webm|mov)",
+                        text_val,
+                        flags=re.IGNORECASE,
+                    ):
+                        stage_candidates.append(match)
+
+            remote_launch = build_remote_turn_launch(
+                resolved_cli_account.account,
+                resolved_cli_account.ssh_route,
+                system_prompt=system_text,
+                model=effective_model,
+                effort=request.effort,
+                mcp_url=bg_server.handle.url if bg_server is not None else None,
+                mcp_token=(
+                    getattr(bg_server.handle, "token", None)
+                    or getattr(bg_server.handle, "bearer_token", None)
+                )
+                if bg_server is not None
+                else None,
+                server_name=request.server_name,
+                tool_timeout_ms=mcp_tool_timeout_ms,
+                media_paths=stage_candidates,
+                stage_media=bool(resolved_cli_account.stage_media_to_remote),
+            )
+            popen_cmd = list(remote_launch.argv)
+            remote_setup_line = remote_launch.setup_line
+            # Preserve host SSH_AUTH_SOCK / USERPROFILE / HOME for the local `ssh` binary only;
+            # the remote runner builds its own sanitized env for `agy`.
+            ssh_env = dict(os.environ)
+            for forbidden_key in (
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "ANTHROPIC_API_KEY",
+                "OPENAI_API_KEY",
+            ):
+                ssh_env.pop(forbidden_key, None)
+            isolated_env = ssh_env
+        else:
+            popen_cmd = (
+                [sys.executable, *cmd]
+                if provider._popen_factory is None and str(cmd[0]).lower().endswith(".py")
+                else cmd
+            )
         popen_fn = provider._popen_factory or subprocess.Popen
         creationflags = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -2239,6 +2380,8 @@ def start_native_turn_for_provider(
 
         if proc.stdin is not None:
             try:
+                if remote_setup_line is not None:
+                    proc.stdin.write(remote_setup_line)
                 proc.stdin.write(initial_payload)
                 proc.stdin.flush()
             except (BrokenPipeError, OSError):
@@ -2250,6 +2393,42 @@ def start_native_turn_for_provider(
                     pass
 
         from agentos.providers.claude_cli.provider import kill_process_tree, log_cli_run
+
+        account_outcome_cb: Callable[..., None] | None = None
+        if (
+            cli_account_service is not None
+            and cli_account_provider
+            and resolved_cli_account is not None
+        ):
+            _svc = cli_account_service
+            _uid = str(effective_user_id)
+            _prov = str(cli_account_provider)
+            _cid = request.conversation_id or None
+            _acct_id = resolved_cli_account.account.id
+            _route = resolved_cli_account.route_name
+            _sticky = bool(resolved_cli_account.sticky_by_conversation)
+
+            def _record_outcome(
+                *,
+                ok: bool,
+                is_rate_limited: bool = False,
+                is_auth_error: bool = False,
+                error_text: str | None = None,
+            ) -> None:
+                _svc.record_turn_outcome(
+                    user_id=_uid,
+                    provider=_prov,
+                    conversation_id=_cid,
+                    account_id=_acct_id,
+                    route_name=_route,
+                    ok=ok,
+                    sticky_by_conversation=_sticky,
+                    is_rate_limited=is_rate_limited,
+                    is_auth_error=is_auth_error,
+                    error_text=error_text,
+                )
+
+            account_outcome_cb = _record_outcome
 
         handle = NativeTurnHandle(
             proc=proc,
@@ -2279,6 +2458,7 @@ def start_native_turn_for_provider(
             win_job=win_job,
             first_message_bytes=len(initial_payload.encode("utf-8")),
             mcp_bridge=mcp_bridge,
+            on_account_outcome=account_outcome_cb,
         )
         wrapped_executor.handle = handle
         return handle

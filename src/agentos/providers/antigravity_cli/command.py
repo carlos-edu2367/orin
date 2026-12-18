@@ -209,6 +209,9 @@ def build_isolated_antigravity_env(
     base: Mapping[str, str] | None = None,
     *,
     sandbox_home: str | None = None,
+    profile_home: str | Path | None = None,
+    force_file_token_storage: bool = False,
+    proxy_url: str | None = None,
 ) -> dict[str, str]:
     """Build a strict allowlisted environment for `agy`, stripping cloud API keys."""
     if sandbox_home is not None:
@@ -239,6 +242,27 @@ def build_isolated_antigravity_env(
         for forbidden in list(isolated.keys()):
             if forbidden.upper() in _FORBIDDEN_API_KEY_ENVS:
                 isolated.pop(forbidden, None)
+
+        if profile_home is not None:
+            profile_str = str(Path(profile_home).expanduser())
+            isolated["HOME"] = profile_str
+            isolated["USERPROFILE"] = profile_str
+            isolated["XDG_CONFIG_HOME"] = str(Path(profile_str) / ".config")
+            isolated["XDG_DATA_HOME"] = str(Path(profile_str) / ".local" / "share")
+            isolated["XDG_CACHE_HOME"] = str(Path(profile_str) / ".cache")
+
+        if force_file_token_storage:
+            isolated["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+
+        if proxy_url:
+            clean_proxy = str(proxy_url).strip()
+            if clean_proxy:
+                isolated["HTTP_PROXY"] = clean_proxy
+                isolated["HTTPS_PROXY"] = clean_proxy
+                isolated["ALL_PROXY"] = clean_proxy
+                # Never proxy Orin's local loopback MCP server.
+                isolated["NO_PROXY"] = "127.0.0.1,localhost,::1"
+                isolated["no_proxy"] = "127.0.0.1,localhost,::1"
 
     isolated["NO_COLOR"] = "1"
     isolated["TERM"] = "dumb"

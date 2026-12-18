@@ -53,6 +53,7 @@ from agentos.persistence.postgres.tool_invocations import PostgresToolInvocation
 from agentos.persistence.postgres.execution_adapters import ExecutionApplicationAdapter, ExecutionQueryAdapter
 from agentos.persistence.postgres.provider_configuration import PostgresProviderConfigurationAdapter
 from agentos.persistence.postgres.provider_api_keys import PostgresProviderApiKeyAdapter
+from agentos.cli_accounts.service import CliAccountService
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 from agentos.persistence.postgres.provider_models import PostgresProviderCatalogRepository
 from agentos.persistence.postgres.security import PostgresSecurityService
@@ -510,6 +511,7 @@ def compose_production_services(engine: Engine, *, localhost_trust_enabled: bool
         plugins=plugin_service,
         provider_configuration=PostgresProviderConfigurationAdapter(engine, cipher=provider_cipher),
         provider_api_keys=PostgresProviderApiKeyAdapter(engine, cipher=provider_cipher),
+        cli_accounts=CliAccountService(engine, cipher=provider_cipher),
         provider_catalog=provider_catalog_service,
         conversation_application=chat_application,
         projects=project_store,

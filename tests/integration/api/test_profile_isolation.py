@@ -116,6 +116,10 @@ OWNED = {
     ("GET", "/v1/plugins/{plugin_id}/config"), ("PUT", "/v1/plugins/{plugin_id}/config"),
     ("PATCH", "/v1/providers/{provider}/keys/{key_id}"), ("DELETE", "/v1/providers/{provider}/keys/{key_id}"),
     ("POST", "/v1/providers/{provider}/keys/{key_id}:activate"),
+    ("PATCH", "/v1/providers/{provider}/accounts/{account_id}"), ("DELETE", "/v1/providers/{provider}/accounts/{account_id}"),
+    ("POST", "/v1/providers/{provider}/accounts/{account_id}/test"),
+    ("POST", "/v1/providers/{provider}/accounts/{account_id}/login/start"),
+    ("POST", "/v1/providers/{provider}/accounts/{account_id}/login/complete"),
     ("POST", "/v1/events/streams/{stream_id}/read"), ("GET", "/v1/events/streams/{stream_id}"),
     # Pipelines (0.13.2): /goal hangs off A's conversation; a run, its steps and a pipeline file
     # are looked up through the caller's own conversations and folders.
@@ -175,6 +179,8 @@ SCOPED = {
     ("GET", "/v1/providers/{provider}"), ("PUT", "/v1/providers/{provider}"), ("DELETE", "/v1/providers/{provider}"),
     ("GET", "/v1/providers/{provider}/keys"), ("POST", "/v1/providers/{provider}/keys"),
     ("PUT", "/v1/providers/{provider}/keys:reorder"), ("PUT", "/v1/providers/{provider}/keys:cooldown"),
+    ("GET", "/v1/providers/{provider}/accounts"), ("POST", "/v1/providers/{provider}/accounts"),
+    ("PUT", "/v1/providers/{provider}/accounts/routing"), ("POST", "/v1/providers/{provider}/accounts/refresh-quotas"),
     ("POST", "/v1/providers/{provider}/models:refresh"), ("GET", "/v1/providers/{provider}/models"),
     ("POST", "/v1/providers/{provider}/models"), ("DELETE", "/v1/providers/{provider}/custom-models/{model_id:path}"),
     ("PUT", "/v1/providers/{provider}/favorites/{model_id:path}"), ("DELETE", "/v1/providers/{provider}/favorites/{model_id:path}"),
@@ -651,6 +657,45 @@ def test_per_profile_settings_do_not_cross(world):
     assert discord_get_a["has_bot_token"] is True
     assert discord_get_a["masked_token_hint"] == "...A9Xz"
     assert discord_get_a["allowed_discord_user_ids"] == ["123456789012345678"]
+
+    # CLI multi-account profiles and routing preferences must stay strictly isolated per profile.
+    acct_a_resp = a.api.post(
+        "/v1/providers/google-antigravity/accounts",
+        json={
+            "label": f"{SECRET} Conta Isolada",
+            "account_kind": "local_isolated",
+            "proxy_url": f"socks5://user:{SECRET}@proxy.example.internal:1080",
+        },
+        headers=a.headers(),
+    )
+    assert acct_a_resp.status_code == 201, acct_a_resp.text
+    assert SECRET not in (acct_a_resp.json()["account"]["proxy_url_masked"] or "")
+    acct_a_id = acct_a_resp.json()["account"]["id"]
+
+    list_b = b.api.get("/v1/providers/google-antigravity/accounts")
+    assert list_b.status_code == 200
+    assert list_b.json()["accounts"] == []
+    assert SECRET not in list_b.text
+
+    assert b.api.patch(
+        f"/v1/providers/google-antigravity/accounts/{acct_a_id}",
+        json={"label": "hijacked"},
+        headers=b.headers(),
+    ).status_code == 404
+    assert b.api.delete(
+        f"/v1/providers/google-antigravity/accounts/{acct_a_id}",
+        headers=b.headers(),
+    ).status_code == 404
+    assert b.api.post(
+        f"/v1/providers/google-antigravity/accounts/{acct_a_id}/test",
+        headers=b.headers(),
+    ).status_code == 404
+    assert b.api.put(
+        "/v1/providers/google-antigravity/accounts/routing",
+        json={"scope": "global", "mode": "fixed", "account_id": acct_a_id},
+        headers=b.headers(),
+    ).status_code == 404
+    assert len(a.api.get("/v1/providers/google-antigravity/accounts").json()["accounts"]) == 1
 
 
 def test_pulse_muse_cross_profile_and_strict_pulse_read_boundary(world):
