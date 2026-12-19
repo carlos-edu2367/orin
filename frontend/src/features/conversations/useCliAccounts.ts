@@ -3,12 +3,15 @@ import type { ApiClient } from '../../api/client'
 import {
   getCliAccountsOverview,
   refreshCliAccountQuotas,
+  testCliAccount,
   updateCliAccountRouting,
   type CliAccountsOverview,
+  type CliAccountTestResponse,
   type CliConversationMode,
 } from '../../api/cliAccounts'
 
 const SUPPORTED_PROVIDERS = new Set(['google-antigravity'])
+const SILENT_POLL_INTERVAL_MS = 60_000
 
 export type UseCliAccountsOptions = {
   client: ApiClient
@@ -30,6 +33,8 @@ export type UseCliAccountsResult = {
     mode: CliConversationMode
     accountId?: string | null
   }) => Promise<void>
+  setPrimary: (accountId: string) => Promise<void>
+  testAccount: (accountId: string) => Promise<CliAccountTestResponse | null>
   refreshQuotas: () => Promise<void>
 }
 
@@ -47,6 +52,7 @@ export function useCliAccounts({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const silentInFlightRef = useRef(false)
 
   const reload = useCallback(async () => {
     if (!supported) {
@@ -78,6 +84,22 @@ export function useCliAccounts({
       if (!controller.signal.aborted) {
         setLoading(false)
       }
+    }
+  }, [client, conversationId, model, normalizedProvider, supported])
+
+  const silentReload = useCallback(async () => {
+    if (!supported || silentInFlightRef.current) return
+    silentInFlightRef.current = true
+    try {
+      const next = await getCliAccountsOverview(client, normalizedProvider, {
+        conversationId: conversationId ?? null,
+        model: model ?? null,
+      })
+      setOverview(next)
+    } catch {
+      // Silent background poll must never flash errors or wipe existing account state.
+    } finally {
+      silentInFlightRef.current = false
     }
   }, [client, conversationId, model, normalizedProvider, supported])
 
@@ -116,6 +138,25 @@ export function useCliAccounts({
     }
   }, [client, conversationId, model, normalizedProvider, supported, refreshSignal])
 
+  const enabledCount = overview ? overview.accounts.filter((acc) => acc.enabled).length : 0
+  const visible = supported && enabledCount >= 2
+
+  useEffect(() => {
+    if (!visible) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void silentReload()
+    }, SILENT_POLL_INTERVAL_MS)
+    const onFocus = () => {
+      void silentReload()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [silentReload, visible])
+
   const selectMode = useCallback(
     async (options: {
       scope: 'global' | 'conversation'
@@ -128,7 +169,7 @@ export function useCliAccounts({
       try {
         const next = await updateCliAccountRouting(client, normalizedProvider, {
           scope: options.scope,
-          conversation_id: options.scope === 'conversation' ? (conversationId ?? null) : null,
+          conversation_id: conversationId ?? null,
           mode: options.mode,
           account_id: options.mode === 'fixed' ? (options.accountId ?? null) : null,
         })
@@ -140,6 +181,52 @@ export function useCliAccounts({
       }
     },
     [client, conversationId, normalizedProvider, supported],
+  )
+
+  const setPrimary = useCallback(
+    async (accountId: string) => {
+      if (!supported || !accountId) return
+      setBusy(true)
+      setError(null)
+      try {
+        const next = await updateCliAccountRouting(client, normalizedProvider, {
+          scope: 'global',
+          conversation_id: conversationId ?? null,
+          primary_account_id: accountId,
+        })
+        setOverview(next)
+      } catch {
+        setError('Não foi possível definir a conta principal agora.')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [client, conversationId, normalizedProvider, supported],
+  )
+
+  const testAccount = useCallback(
+    async (accountId: string): Promise<CliAccountTestResponse | null> => {
+      if (!supported || !accountId) return null
+      setBusy(true)
+      setError(null)
+      try {
+        const res = await testCliAccount(client, normalizedProvider, accountId)
+        setOverview((prev) => {
+          if (!prev) return prev
+          return {
+            ...prev,
+            accounts: prev.accounts.map((acc) => (acc.id === res.account.id ? res.account : acc)),
+          }
+        })
+        return res
+      } catch {
+        setError('Não foi possível testar a rota da conta agora.')
+        return null
+      } finally {
+        setBusy(false)
+      }
+    },
+    [client, normalizedProvider, supported],
   )
 
   const refreshQuotas = useCallback(async () => {
@@ -158,9 +245,6 @@ export function useCliAccounts({
     }
   }, [client, conversationId, normalizedProvider, supported])
 
-  const enabledCount = overview ? overview.accounts.filter((acc) => acc.enabled).length : 0
-  const visible = supported && enabledCount >= 2
-
   return {
     overview: supported ? overview : null,
     loading: supported ? loading : false,
@@ -169,6 +253,8 @@ export function useCliAccounts({
     visible,
     reload,
     selectMode,
+    setPrimary,
+    testAccount,
     refreshQuotas,
   }
 }

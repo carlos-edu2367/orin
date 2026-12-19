@@ -1188,6 +1188,8 @@ export function OrinActivityCenter({
     function handleKeyDown(event: KeyboardEvent) {
       if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
         setOpen(false)
       }
     }

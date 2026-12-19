@@ -1,8 +1,14 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '../../src/api/client'
-import type { CliAccount, CliAccountsOverview } from '../../src/api/cliAccounts'
+import { ApiClient } from '../../src/api/client'
+import {
+  deleteCliAccount,
+  getCliAccountsOverview,
+  refreshCliAccountQuotas,
+  type CliAccount,
+  type CliAccountsOverview,
+} from '../../src/api/cliAccounts'
 import { CliAccountSwitcher } from '../../src/features/conversations/CliAccountSwitcher'
 import { CliAccountsPanel } from '../../src/features/providers/CliAccountsPanel'
 
@@ -188,6 +194,203 @@ describe('CliAccountSwitcher', () => {
 
     await user.click(screen.getByRole('button', { name: 'Atualizar' }))
     expect(onRefreshQuotas).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Portuguese summary, Claude/GPT quota, primary selector, route test, recent bindings, and prevents Escape leak', async () => {
+    const user = userEvent.setup()
+    const onSelectMode = vi.fn().mockResolvedValue(undefined)
+    const onSetPrimary = vi.fn().mockResolvedValue(undefined)
+    const onTestAccount = vi.fn().mockResolvedValue({
+      result: {
+        ok: true,
+        authenticated: true,
+        email: 'secondary@example.com',
+        status: 'active',
+        error: null,
+      },
+      account: makeAccount({
+        id: 'cliacc_vps',
+        label: 'Conta 2 (VPS)',
+        account_kind: 'ssh_remote',
+        last_health: {
+          ok: true,
+          route: 'primary',
+          route_label: 'VPS principal',
+          ssh_host: 'vps-main',
+          latency_ms: 19,
+          error: null,
+          checked_at: '2026-12-18T12:05:00Z',
+        },
+      }),
+    })
+
+    const richOverview = makeOverview({
+      accounts: [
+        makeAccount({
+          id: 'cliacc_vps',
+          label: 'Conta 2 (VPS)',
+          account_kind: 'ssh_remote',
+          position: 0,
+          email: 'secondary@example.com',
+          last_quota: {
+            observed_at: '2026-12-18T12:00:00Z',
+            groups: {
+              gemini: {
+                name: 'Gemini Models',
+                weekly_used_pct: 12,
+                weekly_remaining_pct: 88,
+                weekly_reset_at: null,
+                five_hour_used_pct: 5,
+                five_hour_remaining_pct: 95,
+                five_hour_reset_at: null,
+              },
+              claude_gpt: {
+                name: 'Claude / GPT',
+                weekly_used_pct: 18,
+                weekly_remaining_pct: 82,
+                weekly_reset_at: null,
+                five_hour_used_pct: 10,
+                five_hour_remaining_pct: 90,
+                five_hour_reset_at: null,
+              },
+            },
+          },
+        }),
+        makeAccount(),
+      ],
+      decision: {
+        account_id: 'cliacc_vps',
+        account_label: 'Conta 2 (VPS)',
+        account_kind: 'ssh_remote',
+        effective_mode: 'auto',
+        scope: 'global',
+        quota_group: 'gemini',
+        reason: 'auto sticky conversation cache (Conta 2 (VPS))',
+        switched_by_quota: false,
+        candidate_ids: ['cliacc_vps', 'cliacc_local'],
+      },
+      recent_bindings: [
+        {
+          conversation_id: 'conv_recent_1',
+          title: 'Deploy produção',
+          account_id: 'cliacc_vps',
+          account_label: 'Conta 2 (VPS)',
+          account_kind: 'ssh_remote',
+          mode: 'inherit',
+          route: 'ssh:primary',
+          updated_at: '2026-12-18T12:30:00Z',
+        },
+      ],
+    })
+
+    const leakedEscape = vi.fn()
+    window.addEventListener('keydown', leakedEscape)
+
+    try {
+      render(
+        <CliAccountSwitcher
+          overview={richOverview}
+          conversationId="chat_99"
+          onSelectMode={onSelectMode}
+          onSetPrimary={onSetPrimary}
+          onTestAccount={onTestAccount}
+        />,
+      )
+
+      await user.click(screen.getByTestId('cli-account-switcher-trigger'))
+      const panel = screen.getByTestId('cli-account-switcher-panel')
+      expect(panel).toBeInTheDocument()
+
+      // Portuguese summary replaces raw technical English string.
+      const summary = screen.getByTestId('cli-account-switcher-summary')
+      expect(summary).toHaveTextContent('Próximo turno nesta aba: Conta 2 (VPS)')
+      expect(summary).toHaveTextContent('preservar o cache')
+      expect(panel).not.toHaveTextContent('auto sticky conversation cache')
+
+      // Claude/GPT subquota is displayed when available.
+      expect(screen.getByTestId('cli-account-subquota-cliacc_vps')).toHaveTextContent('82% livre')
+
+      // Change primary account in Auto mode.
+      await user.click(screen.getByTestId('cli-account-primary-cliacc_local'))
+      expect(onSetPrimary).toHaveBeenCalledWith('cliacc_local')
+
+      // Test routes displays latency feedback.
+      await user.click(screen.getByTestId('cli-account-test-routes-btn'))
+      expect(onTestAccount).toHaveBeenCalledWith('cliacc_vps')
+      expect(await screen.findByTestId('cli-account-route-test-results')).toHaveTextContent('19 ms')
+
+      // Expand collapsible recent bindings.
+      await user.click(screen.getByTestId('cli-account-recent-bindings-toggle'))
+      const recentList = screen.getByTestId('cli-account-recent-bindings-list')
+      expect(recentList).toHaveTextContent('Deploy produção')
+      expect(recentList).toHaveTextContent('SSH direta')
+
+      // Pressing Escape closes the popover and stops propagation so it cannot cancel an active turn.
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      const dispatched = panel.dispatchEvent(escEvent)
+      expect(dispatched).toBe(false)
+      expect(escEvent.defaultPrevented).toBe(true)
+      expect(leakedEscape).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(screen.queryByTestId('cli-account-switcher-panel')).not.toBeInTheDocument()
+      })
+    } finally {
+      window.removeEventListener('keydown', leakedEscape)
+    }
+  })
+})
+
+describe('cliAccounts API client query handling', () => {
+  it('passes query parameters separately from path so ApiClient.safeUrl accepts them', async () => {
+    const requestedUrls: string[] = []
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      requestedUrls.push(String(input))
+      return new Response(JSON.stringify(makeOverview()), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    const realClient = new ApiClient({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+      maxAttempts: 1,
+    })
+
+    const overview = await getCliAccountsOverview(realClient, 'google-antigravity', {
+      conversationId: 'conv_abc',
+      model: 'gemini-4-neon-xhigh',
+    })
+    expect(overview.provider).toBe('google-antigravity')
+    expect(requestedUrls[0]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts?conversation_id=conv_abc&model=gemini-4-neon-xhigh',
+    )
+
+    await refreshCliAccountQuotas(realClient, 'google-antigravity', { conversationId: 'conv_abc' })
+    expect(requestedUrls[1]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts/refresh-quotas?conversation_id=conv_abc',
+    )
+
+    await deleteCliAccount(realClient, 'google-antigravity', 'cliacc_local', { purgeProfileDir: true })
+    expect(requestedUrls[2]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts/cliacc_local?purge_profile_dir=true',
+    )
+
+    // Also ensure request options never embed '?' inside `path`.
+    const spyRequest = vi.fn(async (req: { path: string; query?: Record<string, unknown>; parse?: (v: unknown) => unknown }) => {
+      expect(req.path).not.toContain('?')
+      return req.parse ? req.parse(makeOverview()) : undefined
+    })
+    const spyClient = {
+      request: spyRequest,
+      createMutationIntent: vi.fn(() => ({ idempotencyKey: 'k1' })),
+    } as unknown as ApiClient
+    await getCliAccountsOverview(spyClient, 'google-antigravity', { conversationId: 'c1', model: 'm1' })
+    expect(spyRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/v1/providers/google-antigravity/accounts',
+        query: { conversation_id: 'c1', model: 'm1' },
+      }),
+    )
   })
 })
 
