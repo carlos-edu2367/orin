@@ -792,7 +792,12 @@ def test_ollama_embedder_cooldown_404_5xx_network_empty_and_recovery():
         base_url="http://localhost:11434",
         model="nomic-embed-text",
     )
-    assert default_embedder._client.timeout.connect == 3.0
+    assert default_embedder._client.timeout.connect == 0.35
+    remote_embedder = OllamaEmbedder(
+        base_url="http://ollama.example.internal:11434",
+        model="nomic-embed-text",
+    )
+    assert remote_embedder._client.timeout.connect == 3.0
 
     clock_now = [100.0]
     calls: list[dict] = []
