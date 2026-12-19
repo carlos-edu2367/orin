@@ -7,7 +7,7 @@ import os
 import secrets
 import socket
 import threading
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from starlette.applications import Starlette
@@ -48,6 +48,7 @@ class TurnToolServerHandle:
         uvicorn_server: uvicorn.Server,
         serve_task: asyncio.Task[None],
         sock: socket.socket,
+        allowed_hosts: set[str] | None = None,
     ) -> None:
         self.url = url
         self.token = token
@@ -57,9 +58,23 @@ class TurnToolServerHandle:
         self._serve_task = serve_task
         self._sock = sock
         self._lock = threading.Lock()
+        self._allowed_hosts: set[str] = set(allowed_hosts or ())
         self._in_flight = 0
         self._refuse_reason: str | None = None
         self._closed = False
+
+    def allow_loopback_port(self, port: int) -> None:
+        """Authorize an additional loopback port (e.g. an SSH reverse-tunnel port) for Host checks."""
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+            raise ValueError(f"invalid loopback port: {port!r}")
+        with self._lock:
+            self._allowed_hosts.add(f"127.0.0.1:{port}")
+            self._allowed_hosts.add(f"localhost:{port}")
+
+    def is_allowed_host(self, host_header: str) -> bool:
+        cleaned = str(host_header or "").strip().lower()
+        with self._lock:
+            return cleaned in self._allowed_hosts
 
     @property
     def in_flight(self) -> int:
@@ -147,7 +162,12 @@ class TurnToolServer:
         self._server_name = server_name.strip()
         self._host = "127.0.0.1"
 
-    async def start(self, *, port: int = 0) -> TurnToolServerHandle:
+    async def start(
+        self,
+        *,
+        port: int = 0,
+        extra_allowed_loopback_ports: Sequence[int] = (),
+    ) -> TurnToolServerHandle:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if os.name == "nt":
             excl_opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
@@ -167,12 +187,20 @@ class TurnToolServer:
         token = secrets.token_urlsafe(32)
         expected_auth = f"Bearer {token}".encode("utf-8")
         session_id = secrets.token_urlsafe(18)
-        allowed_hosts = frozenset(
-            {
-                f"127.0.0.1:{bound_port}",
-                f"localhost:{bound_port}",
-            }
-        )
+        allowed_hosts: set[str] = {
+            f"127.0.0.1:{bound_port}",
+            f"localhost:{bound_port}",
+        }
+        for extra_port in extra_allowed_loopback_ports:
+            if (
+                isinstance(extra_port, bool)
+                or not isinstance(extra_port, int)
+                or not (1 <= extra_port <= 65535)
+            ):
+                sock.close()
+                raise ValueError(f"invalid extra loopback port: {extra_port!r}")
+            allowed_hosts.add(f"127.0.0.1:{extra_port}")
+            allowed_hosts.add(f"localhost:{extra_port}")
 
         handle_ref: list[TurnToolServerHandle] = []
         # tools/call requests in progress, by JSON-RPC id, so the client can cancel them.
@@ -426,7 +454,13 @@ class TurnToolServer:
 
         async def _mcp_endpoint(request: Request) -> Response:
             host_header = (request.headers.get("host") or "").strip().lower()
-            if host_header not in allowed_hosts:
+            handle = handle_ref[0] if handle_ref else None
+            host_allowed = (
+                handle.is_allowed_host(host_header)
+                if handle is not None
+                else (host_header in allowed_hosts)
+            )
+            if not host_allowed:
                 return Response("Misdirected Request", status_code=421)
 
             origin_header = request.headers.get("origin")
@@ -586,6 +620,7 @@ class TurnToolServer:
             uvicorn_server=uv_server,
             serve_task=serve_task,
             sock=sock,
+            allowed_hosts=allowed_hosts,
         )
         handle_ref.append(handle)
 
@@ -620,7 +655,13 @@ class BackgroundTurnToolServer:
         self._lock = threading.Lock()
 
     @classmethod
-    def start(cls, server: TurnToolServer, *, port: int = 0) -> BackgroundTurnToolServer:
+    def start(
+        cls,
+        server: TurnToolServer,
+        *,
+        port: int = 0,
+        extra_allowed_loopback_ports: Sequence[int] = (),
+    ) -> BackgroundTurnToolServer:
         loop = asyncio.new_event_loop()
         ready = threading.Event()
         holder: dict[str, Any] = {}
@@ -628,7 +669,12 @@ class BackgroundTurnToolServer:
         def _runner() -> None:
             asyncio.set_event_loop(loop)
             try:
-                holder["handle"] = loop.run_until_complete(server.start(port=port))
+                holder["handle"] = loop.run_until_complete(
+                    server.start(
+                        port=port,
+                        extra_allowed_loopback_ports=extra_allowed_loopback_ports,
+                    )
+                )
             except Exception as exc:
                 holder["error"] = exc
                 ready.set()

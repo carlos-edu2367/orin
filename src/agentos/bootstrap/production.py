@@ -717,6 +717,23 @@ def create_production_app(settings: ProductionSettings, *, services: ApiServices
         except Exception:
             return
 
+    @app.on_event("startup")
+    async def _start_cli_account_quota_refresh() -> None:
+        cli_accounts_svc = getattr(services, "cli_accounts", None) if services is not None else None
+        starter = getattr(cli_accounts_svc, "start_background_quota_refresh", None)
+        if callable(starter):
+            try:
+                starter()
+            except Exception:
+                return
+
+    @app.on_event("shutdown")
+    async def _stop_cli_accounts() -> None:
+        cli_accounts_svc = getattr(services, "cli_accounts", None) if services is not None else None
+        stopper = getattr(cli_accounts_svc, "shutdown", None)
+        if callable(stopper):
+            await run_in_threadpool(stopper)
+
     @app.on_event("shutdown")
     async def _stop_remote_access() -> None:
         manager = getattr(services, "remote_access", None) if services is not None else None

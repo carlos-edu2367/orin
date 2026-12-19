@@ -92,6 +92,14 @@ _WARNED_INVALID_NATIVE_FLAGS: set[str] = set()
 _WARNED_OUTDATED_VERSIONS: set[tuple[int, int, int]] = set()
 
 
+def _circuit_breaker_key(binary: str, scope_key: str | None = None) -> str:
+    base = str(binary or "claude")
+    cleaned_scope = str(scope_key or "").strip()
+    if cleaned_scope:
+        return f"{base}::{cleaned_scope}"
+    return base
+
+
 def clear_circuit_breaker() -> None:
     """Reset the native loop circuit breaker state (used in tests)."""
     with _CIRCUIT_LOCK:
@@ -104,9 +112,10 @@ def record_native_unavailable(
     *,
     now: float | None = None,
     reason: object = "",
+    scope_key: str | None = None,
 ) -> None:
-    """Open the circuit breaker for `binary` for 10 minutes (logged once per open period)."""
-    key = str(binary or "claude")
+    """Open the circuit breaker for `binary` (optionally scoped per CLI account/route) for 10 minutes."""
+    key = _circuit_breaker_key(binary, scope_key)
     ts = time.monotonic() if now is None else float(now)
     until = ts + _CIRCUIT_BREAKER_SECONDS
     already_open = False
@@ -118,15 +127,20 @@ def record_native_unavailable(
             _CIRCUIT_BREAKER_UNTIL[key] = until
     if not already_open:
         _LOGGER.warning(
-            "claude_cli native loop circuit breaker opened for %.0fs on binary=%s: %s",
+            "claude_cli native loop circuit breaker opened for %.0fs on key=%s: %s",
             _CIRCUIT_BREAKER_SECONDS,
             key,
             reason,
         )
 
 
-def _is_circuit_open(binary: str, *, now: float | None = None) -> bool:
-    key = str(binary or "claude")
+def _is_circuit_open(
+    binary: str,
+    *,
+    now: float | None = None,
+    scope_key: str | None = None,
+) -> bool:
+    key = _circuit_breaker_key(binary, scope_key)
     ts = time.monotonic() if now is None else float(now)
     with _CIRCUIT_LOCK:
         until = _CIRCUIT_BREAKER_UNTIL.get(key)
@@ -600,11 +614,88 @@ class ClaudeCliProvider:
     def _effective_slots(self) -> CliSlotQueue:
         return self._slots if self._slots is not None else cli_slot_queue()
 
-    def record_native_unavailable(self, reason: object = "") -> None:
+    def record_native_unavailable(
+        self,
+        reason: object = "",
+        *,
+        scope_key: str | None = None,
+        binary: str | None = None,
+    ) -> None:
         if getattr(reason, "status_code", None) == 499:
             return
-        binary = self._resolve_binary() or self._binary or "claude"
-        record_native_unavailable(binary, now=self._clock(), reason=reason)
+        effective_scope = scope_key or getattr(reason, "circuit_scope_key", None)
+        effective_binary = (
+            binary
+            or getattr(reason, "circuit_binary", None)
+            or self._resolve_binary()
+            or self._binary
+            or "claude"
+        )
+        record_native_unavailable(
+            effective_binary,
+            now=self._clock(),
+            reason=reason,
+            scope_key=effective_scope,
+        )
+
+    def _is_turn_circuit_open(
+        self,
+        turn: Mapping[str, object],
+        local_binary: str | None,
+    ) -> bool:
+        now = self._clock()
+        svc = self._cli_account_service
+        if svc is not None and self._account_user_id and self._account_provider_id:
+            try:
+                if svc.store.has_tables():
+                    accounts = svc.store.list_accounts(
+                        self._account_user_id, self._account_provider_id
+                    )
+                    enabled = [acc for acc in accounts if acc.enabled]
+                    if enabled:
+                        from agentos.cli_accounts.routing import resolve_account_decision
+
+                        prefs = svc.store.get_routing_prefs(
+                            self._account_user_id, self._account_provider_id
+                        )
+                        conv_id = str(turn.get("conversation_id") or "").strip() or None
+                        binding = svc.store.get_conversation_binding(
+                            self._account_user_id, self._account_provider_id, conv_id
+                        )
+                        model_hint = str(turn.get("model") or self.model or "").strip() or None
+                        decision = resolve_account_decision(
+                            accounts, prefs, binding, model=model_hint
+                        )
+                        candidates = decision.ordered_candidates or (
+                            (decision.account,) if decision.account is not None else ()
+                        )
+                        if candidates:
+                            for cand in candidates:
+                                cand_scope = f"account:{cand.id}"
+                                if cand.is_remote:
+                                    if not _is_circuit_open(
+                                        "ssh-remote:agy",
+                                        now=now,
+                                        scope_key=cand_scope,
+                                    ):
+                                        return False
+                                else:
+                                    if (
+                                        local_binary
+                                        and not _is_circuit_open(
+                                            local_binary,
+                                            now=now,
+                                            scope_key=cand_scope,
+                                        )
+                                        and not _is_circuit_open(local_binary, now=now)
+                                    ):
+                                        return False
+                            return True
+            except Exception:  # noqa: BLE001 - fall back to local binary check
+                pass
+        if not local_binary:
+            return False
+        return _is_circuit_open(local_binary, now=now)
 
     def _has_remote_cli_account(self) -> bool:
         svc = self._cli_account_service
@@ -634,13 +725,15 @@ class ClaudeCliProvider:
             binary, version = self.adapter.resolve_binary(self._env)
         if not binary:
             if not is_claude and self._has_remote_cli_account():
+                if self._is_turn_circuit_open(turn, None):
+                    return False
                 if is_code_mode_value(turn.get("code_mode")):
                     effective_mode = "code"
                 else:
                     effective_mode = str(turn.get("conversation_mode") or "").strip().lower()
                 return bool(NATIVE_LOOP_VALIDATED and effective_mode in NATIVE_MODES)
             return False
-        if _is_circuit_open(binary, now=self._clock()):
+        if self._is_turn_circuit_open(turn, binary):
             return False
         if not self.adapter.version_supported(version):
             return False

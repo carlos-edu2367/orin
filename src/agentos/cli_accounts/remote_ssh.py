@@ -27,6 +27,39 @@ from .models import (
 )
 from .security import build_ssh_base_argv, validate_remote_path
 
+_VALID_REMOTE_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+_FIXED_EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+def normalize_remote_model_and_effort(
+    model: str | None,
+    effort: str | None,
+) -> tuple[str, str]:
+    """Normalize Antigravity model slug and clamp conflicting `--effort` flags.
+
+    When a model slug embeds a fixed effort suffix (e.g. ``gemini-4-neon-xhigh``),
+    ``agy 1.6+`` rejects a conflicting ``--effort`` argument; in that case the
+    effort flag is omitted rather than failing the turn.
+    """
+    clean_model = str(model or "").strip()
+    if clean_model.startswith("google-antigravity/"):
+        clean_model = clean_model[len("google-antigravity/") :].strip()
+
+    clean_effort = str(effort or "").strip().lower()
+    if clean_effort not in _VALID_REMOTE_EFFORTS:
+        clean_effort = ""
+
+    if clean_model and clean_effort:
+        lower_model = clean_model.lower()
+        for suffix in _FIXED_EFFORT_SUFFIXES:
+            if lower_model.endswith(f"-{suffix}"):
+                if clean_effort != suffix:
+                    clean_effort = ""
+                break
+
+    return clean_model, clean_effort
+
+
 # Compact, self-contained Python 3 runner executed on the remote SSH host.
 # Protocol:
 #   Line 1 on stdin: JSON setup object (never placed in argv/ps):
@@ -34,8 +67,77 @@ from .security import build_ssh_base_argv, validate_remote_path
 #      server_name, timeout_seconds, media_files: [{host_path, rel_name, b64}]}
 #   Subsequent lines on stdin: verbatim agy stream-json lines (media paths rewritten).
 _REMOTE_TURN_RUNNER_SCRIPT = r"""
-import base64, json, os, shutil, signal, subprocess, sys, tempfile, threading
+import base64, ctypes, json, os, shutil, signal, subprocess, sys, tempfile, threading
 from pathlib import Path
+
+_VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+_FIXED_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
+_HISTORY_MARKERS = (
+    "<Earlier turns of this conversation>",
+    "# Earlier turns of this conversation\n",
+    "<orin_conversation_history>",
+    "<orin_conversation_history_>",
+    "# Full current user request\n",
+    "<orin_user_request>",
+)
+_TOOL_DISCOVERY_NOTE = (
+    "# Orin tool discovery\n"
+    "Only a small core of Orin tools is loaded eagerly. For any other tool, call "
+    "Orin's MCP search tool (`mcp_orin_ToolSearch` / `mcp_orin_search_mcp_tools`) with its name or task keywords. "
+    "Then invoke results with Orin's MCP call tool (`mcp_orin_CallMcpTool` / `mcp_orin_call_mcp_tool`, passing "
+    'server="orin", tool=<returned name>, arguments={...} for native results, or the returned server slug for '
+    "external MCP results). NEVER call the CLI's own unprefixed `call_mcp_tool` (which takes ServerName/ToolName): "
+    "it is disabled and will stop the process. This also works when a tool is missing from your declarations; "
+    "do not switch to an unrelated MCP for workspace operations."
+)
+
+def _write_0600(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+def _inject_before_history(body, note, marker_phrase):
+    if not note:
+        return body
+    split_pos = len(body)
+    for marker in _HISTORY_MARKERS:
+        idx = body.find(marker)
+        if idx != -1 and idx < split_pos:
+            split_pos = idx
+    base = body[:split_pos]
+    if marker_phrase in base:
+        return body
+    tail = body[split_pos:]
+    if not tail:
+        return f"{base.rstrip()}\n\n{note}\n"
+    return f"{base.rstrip()}\n\n{note}\n\n{tail}"
+
+def _clamp_model_effort(model, effort):
+    clean_model = str(model or "").strip()
+    if clean_model.startswith("google-antigravity/"):
+        clean_model = clean_model[len("google-antigravity/"):].strip()
+    clean_effort = str(effort or "").strip().lower()
+    if clean_effort not in _VALID_EFFORTS:
+        clean_effort = ""
+    if clean_model and clean_effort:
+        low = clean_model.lower()
+        for suf in _FIXED_SUFFIXES:
+            if low.endswith(f"-{suf}"):
+                if clean_effort != suf:
+                    clean_effort = ""
+                break
+    return clean_model, clean_effort
+
+def _set_pdeathsig_term():
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    except Exception:
+        pass
 
 def main():
     first_line = sys.stdin.buffer.readline()
@@ -53,24 +155,21 @@ def main():
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="orin-agy-turn-"))
     try:
-        os.chmod(tmp_dir, 0o700)
+        try:
+            os.chmod(tmp_dir, 0o700)
+        except OSError:
+            pass
+        resolved_tmp = tmp_dir.resolve()
+        (tmp_dir / ".git").mkdir(exist_ok=True)
         agents_dir = tmp_dir / ".agents"
-        agents_dir.mkdir(parents=True, exist_ok=True)
-
-        system_prompt = str(cfg.get("system_prompt") or "")
-        agent_md = (
-            "---\n"
-            "name: orin\n"
-            "description: Orin native agent turn\n"
-            "---\n\n"
-            + system_prompt
-        )
-        (agents_dir / "orin.md").write_text(agent_md, encoding="utf-8")
+        agents_subdir = agents_dir / "agents"
+        agents_subdir.mkdir(parents=True, exist_ok=True)
 
         media_map = {}
+        staged_paths = []
+        media_dir = tmp_dir / "media"
         media_files = cfg.get("media_files") or []
         if media_files:
-            media_dir = tmp_dir / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
             for item in media_files:
                 host_path = str(item.get("host_path") or "")
@@ -78,59 +177,110 @@ def main():
                 raw_b64 = str(item.get("b64") or "")
                 if not host_path or not raw_b64:
                     continue
-                dest = media_dir / rel_name
+                dest = (media_dir / rel_name).resolve()
                 dest.write_bytes(base64.b64decode(raw_b64))
-                media_map[host_path] = str(dest)
+                media_map[host_path] = dest.as_posix()
+                staged_paths.append(dest)
+        has_media = bool(staged_paths)
 
-        server_name = str(cfg.get("server_name") or "orin")
-        mcp_url = str(cfg.get("mcp_url") or "")
-        mcp_token = str(cfg.get("mcp_token") or "")
+        server_name = str(cfg.get("server_name") or "orin").strip() or "orin"
+        mcp_url = str(cfg.get("mcp_url") or "").strip()
+        mcp_token = str(cfg.get("mcp_token") or "").strip()
         timeout_s = max(10, int(cfg.get("timeout_seconds") or 300))
 
-        deny_rules = [
-            "command(*)",
-            "write_file(*)",
-            "edit_file(*)",
-            "multi_edit(*)",
-            "notebook_edit(*)",
-            "list_dir(*)",
-            "find_by_name(*)",
-            "grep_search(*)",
-            "search_web(*)",
-            "read_url_content(*)",
-            "browser_subagent(*)",
+        system_prompt = str(cfg.get("system_prompt") or "").strip() or "You are a helpful assistant."
+        instructions_body = _inject_before_history(
+            system_prompt,
+            _TOOL_DISCOVERY_NOTE,
+            "Orin tool discovery",
+        )
+        if has_media:
+            media_list = ", ".join(p.as_posix() for p in staged_paths)
+            remote_media_note = (
+                "# Attached media files\n"
+                f"Attached media for this turn is staged locally at: {media_list}. "
+                "To inspect an attached image, audio, or video file, call your native `read_file` tool "
+                "with its exact absolute path from the user message."
+            )
+            instructions_body = _inject_before_history(
+                instructions_body,
+                remote_media_note,
+                "# Attached media files",
+            )
+
+        front_lines = [
+            "---",
+            "name: orin",
+            "description: Orin isolated CLI agent",
+            "mainAgent: true",
+            "excludeDefaultComponents: true",
+            "inheritMcp: false",
         ]
+        if has_media:
+            front_lines.append("tools: [read_file]")
+        if mcp_url:
+            front_lines.append("mcpServers:")
+            front_lines.append(f"  - name: {server_name}")
+            front_lines.append(f"    url: {json.dumps(mcp_url, ensure_ascii=True)}")
+            if mcp_token:
+                front_lines.append("    headers:")
+                front_lines.append(f"      Authorization: {json.dumps(f'Bearer {mcp_token}', ensure_ascii=True)}")
+            front_lines.append(f"    timeoutSeconds: {timeout_s}")
+        front_lines.append("---")
+        agent_md = "\n".join(front_lines) + "\n\n# Instructions\n\n" + instructions_body + "\n"
+        _write_0600(agents_subdir / "orin.md", agent_md)
+
+        if mcp_url:
+            mcp_entry = {"url": mcp_url, "timeoutSeconds": timeout_s}
+            if mcp_token:
+                mcp_entry["headers"] = {"Authorization": f"Bearer {mcp_token}"}
+            _write_0600(
+                agents_dir / "mcp_config.json",
+                json.dumps({"mcpServers": {server_name: mcp_entry}}, ensure_ascii=True, indent=2) + "\n",
+            )
+
         allow_rules = []
         if mcp_url:
-            allow_rules.append(f"mcp:{server_name}:*")
-        if media_map:
-            for remote_media in media_map.values():
-                allow_rules.append(f"read_file({remote_media})")
+            allow_rules.append(f"mcp({server_name}/*)")
+        if has_media:
+            for mdir in (media_dir, media_dir.resolve()):
+                mrule = f"read_file({mdir.as_posix()})"
+                if mrule not in allow_rules:
+                    allow_rules.append(mrule)
+            for staged in staged_paths:
+                srule = f"read_file({staged.as_posix()})"
+                if srule not in allow_rules:
+                    allow_rules.append(srule)
+            deny_rules = [
+                "command(*)",
+                "write_file(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ]
         else:
-            deny_rules.append("read_file(*)")
+            deny_rules = [
+                "command(*)",
+                "read_file(*)",
+                "write_file(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ]
 
         settings_obj = {
+            "trustedWorkspaces": [str(resolved_tmp)],
+            "allowNonWorkspaceAccess": False,
+            "enableTerminalSandbox": True,
+            "disableSlashCommands": True,
             "permissions": {
                 "allow": allow_rules,
                 "deny": deny_rules,
             },
         }
-        if mcp_url:
-            srv = {
-                "httpUrl": mcp_url,
-                "url": mcp_url,
-                "timeoutSeconds": timeout_s,
-            }
-            if mcp_token:
-                srv["headers"] = {"Authorization": f"Bearer {mcp_token}"}
-            settings_obj["mcpServers"] = {server_name: srv}
-
         settings_path = agents_dir / "orin_settings.json"
-        settings_path.write_text(json.dumps(settings_obj, ensure_ascii=False), encoding="utf-8")
-        try:
-            os.chmod(settings_path, 0o600)
-        except OSError:
-            pass
+        _write_0600(
+            settings_path,
+            json.dumps(settings_obj, ensure_ascii=True, indent=2) + "\n",
+        )
 
         resolved_bin = shutil.which(remote_binary) or remote_binary
         if not os.path.isfile(resolved_bin):
@@ -143,6 +293,7 @@ def main():
                     resolved_bin = cand
                     break
 
+        model, effort = _clamp_model_effort(cfg.get("model"), cfg.get("effort"))
         argv = [
             resolved_bin,
             "--input-format", "stream-json",
@@ -151,10 +302,8 @@ def main():
             "--agent", "orin",
             "--settings", str(settings_path),
         ]
-        model = str(cfg.get("model") or "").strip()
         if model:
             argv.extend(["--model", model])
-        effort = str(cfg.get("effort") or "").strip()
         if effort:
             argv.extend(["--effort", effort])
 
@@ -175,14 +324,17 @@ def main():
         ):
             env.pop(k, None)
 
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(tmp_dir),
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        popen_kwargs = {
+            "cwd": str(resolved_tmp),
+            "env": env,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if sys.platform.startswith("linux"):
+            popen_kwargs["preexec_fn"] = _set_pdeathsig_term
+
+        proc = subprocess.Popen(argv, **popen_kwargs)
 
         def _forward_signal(signum, _frame):
             try:
@@ -190,11 +342,13 @@ def main():
             except Exception:
                 pass
 
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            try:
-                signal.signal(sig, _forward_signal)
-            except Exception:
-                pass
+        for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    signal.signal(sig, _forward_signal)
+                except Exception:
+                    pass
 
         def _pump_stdin():
             try:
@@ -205,6 +359,7 @@ def main():
                     if media_map:
                         text = line.decode("utf-8", errors="replace")
                         for h_path, r_path in media_map.items():
+                            text = text.replace(h_path.replace("\\", "\\\\"), r_path)
                             text = text.replace(h_path, r_path)
                             text = text.replace(h_path.replace("\\", "/"), r_path)
                             text = text.replace(h_path.replace("/", "\\"), r_path)
@@ -453,11 +608,12 @@ def build_remote_turn_launch(
         else []
     )
 
+    clean_model, clean_effort = normalize_remote_model_and_effort(model, effort)
     setup_payload: dict[str, Any] = {
         "remote_home": remote_home,
         "remote_binary": remote_binary,
-        "model": model or "",
-        "effort": effort or "",
+        "model": clean_model,
+        "effort": clean_effort,
         "system_prompt": system_prompt,
         "mcp_url": effective_remote_mcp_url,
         "mcp_token": mcp_token or "",

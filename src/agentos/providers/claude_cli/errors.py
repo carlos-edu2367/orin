@@ -49,6 +49,35 @@ class ProviderTransportError(ProviderKeyRejected):
 class NativeLoopUnavailable(ProviderTransportError):
     """Raised before the first user-visible delta when native MCP loop cannot start."""
 
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        status_code: int | None = None,
+        retry_after_seconds: float | None = None,
+        resets_at: float | None = None,
+        exhausted: bool = False,
+        end_reason: str | None = None,
+        output_tail: str = "",
+        exit_code: int | None = None,
+        error_kind: CliErrorKind | str | None = None,
+        circuit_scope_key: str | None = None,
+        circuit_binary: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            status_code=status_code,
+            retry_after_seconds=retry_after_seconds,
+            resets_at=resets_at,
+            exhausted=exhausted,
+            end_reason=end_reason,
+            output_tail=output_tail,
+            exit_code=exit_code,
+            error_kind=error_kind,
+        )
+        self.circuit_scope_key: str | None = circuit_scope_key
+        self.circuit_binary: str | None = circuit_binary
+
 
 class CliSecurityAbort(ProviderTransportError):
     """The CLI would not run on the OAuth subscription (apiKeySource != "none", or no init first).

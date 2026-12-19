@@ -4,8 +4,9 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
+import logging
 import threading
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Collection, Sequence
 
 from sqlalchemy.engine import Engine
 
@@ -36,6 +37,9 @@ from .security import (
 )
 
 
+_LOGGER = logging.getLogger("agentos.cli_accounts.service")
+
+DEFAULT_QUOTA_REFRESH_INTERVAL_SECONDS: float = 240.0
 _PROXY_DECRYPT_ERROR_MESSAGE = (
     "Proxy configurado não pôde ser decifrado; reconfigure o proxy da conta antes de continuar."
 )
@@ -85,6 +89,10 @@ class CliAccountService:
         self._local_login_check_fn = local_login_check_fn
         self._enabled_accounts_cache_lock = threading.Lock()
         self._enabled_accounts_cache: dict[tuple[str, str], bool] = {}
+        self._quota_refresh_guard = threading.Lock()
+        self._quota_refresh_lifecycle_lock = threading.Lock()
+        self._quota_refresh_stop = threading.Event()
+        self._quota_refresh_thread: threading.Thread | None = None
 
     def _cache_key(self, user_id: str, provider: str) -> tuple[str, str]:
         try:
@@ -174,12 +182,14 @@ class CliAccountService:
         self._record_enabled_accounts_state(user_id, norm_provider, accounts)
         prefs = self._store.get_routing_prefs(user_id, norm_provider)
         binding = self._store.get_conversation_binding(user_id, norm_provider, conversation_id)
+        recent_bindings = self._store.list_recent_bindings(user_id, norm_provider, limit=6)
         decision = resolve_account_decision(accounts, prefs, binding, model=model)
         return {
             "provider": norm_provider,
             "accounts": [acc.to_public_dict() for acc in accounts],
             "routing": prefs.to_dict(),
             "conversation_binding": binding.to_dict() if binding is not None else None,
+            "recent_bindings": recent_bindings,
             "decision": decision.to_dict(),
         }
 
@@ -495,6 +505,77 @@ class CliAccountService:
             "account": (updated or account).to_public_dict(),
         }
 
+    def refresh_multi_account_quotas_once(self) -> int:
+        """Refresh quotas silently for every `(user_id, provider)` with >= 2 enabled accounts.
+
+        Uses a non-blocking lock so overlapping ticks are safely skipped without piling up probes.
+        Returns the number of scopes refreshed during this pass.
+        """
+        if not self._quota_refresh_guard.acquire(blocking=False):
+            return 0
+        refreshed = 0
+        try:
+            try:
+                scopes = self._store.list_multi_account_scopes(min_enabled_accounts=2)
+            except Exception as exc:  # noqa: BLE001 - silent background resilience
+                _LOGGER.debug("Skipping CLI quota refresh pass (store lookup failed): %s", exc)
+                return 0
+
+            for uid, prov in scopes:
+                if self._quota_refresh_stop.is_set():
+                    break
+                try:
+                    self.refresh_all_quotas(user_id=uid, provider=prov)
+                    refreshed += 1
+                except Exception as exc:  # noqa: BLE001 - per-scope silent resilience
+                    _LOGGER.debug(
+                        "Background CLI quota refresh failed for provider=%s user=%s: %s",
+                        prov,
+                        uid,
+                        exc,
+                    )
+            return refreshed
+        finally:
+            self._quota_refresh_guard.release()
+
+    def start_background_quota_refresh(
+        self,
+        *,
+        interval_seconds: float = DEFAULT_QUOTA_REFRESH_INTERVAL_SECONDS,
+        initial_delay_seconds: float = 15.0,
+    ) -> None:
+        """Start a lightweight daemon loop refreshing quotas when >= 2 CLI accounts are enabled."""
+        interval = max(30.0, float(interval_seconds))
+        initial_delay = max(0.0, float(initial_delay_seconds))
+        with self._quota_refresh_lifecycle_lock:
+            if self._quota_refresh_thread is not None and self._quota_refresh_thread.is_alive():
+                return
+            self._quota_refresh_stop.clear()
+
+            def _loop() -> None:
+                if initial_delay > 0 and self._quota_refresh_stop.wait(initial_delay):
+                    return
+                while not self._quota_refresh_stop.is_set():
+                    self.refresh_multi_account_quotas_once()
+                    if self._quota_refresh_stop.wait(interval):
+                        break
+
+            thread = threading.Thread(
+                target=_loop,
+                name="orin-cli-quota-refresher",
+                daemon=True,
+            )
+            self._quota_refresh_thread = thread
+            thread.start()
+
+    def stop_background_quota_refresh(self) -> None:
+        with self._quota_refresh_lifecycle_lock:
+            self._quota_refresh_stop.set()
+            thread = self._quota_refresh_thread
+            self._quota_refresh_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
     def resolve_turn_execution(
         self,
         *,
@@ -502,6 +583,7 @@ class CliAccountService:
         provider: str,
         conversation_id: str | None = None,
         model: str | None = None,
+        excluded_account_ids: Collection[str] | None = None,
     ) -> ResolvedTurnAccount | None:
         """Select the runtime account + reachable route for a CLI turn, with cascade failover.
 
@@ -554,8 +636,14 @@ class CliAccountService:
         attempted_remote = False
         attempted_local_default = False
 
+        excluded_set = {str(item) for item in (excluded_account_ids or ()) if item}
         for idx, candidate in enumerate(decision.ordered_candidates):
             fallback_from = primary_choice.id if idx > 0 else None
+            if candidate.id in excluded_set:
+                failure_reasons.append(
+                    f"{candidate.label}: modo nativo temporariamente pausado (circuit breaker)"
+                )
+                continue
             if candidate.is_local:
                 if candidate.account_kind == "local_default":
                     attempted_local_default = True
@@ -723,10 +811,12 @@ class CliAccountService:
             )
 
     def shutdown(self) -> None:
+        self.stop_background_quota_refresh()
         self._login_manager.shutdown()
 
 
 __all__ = [
     "CliAccountService",
+    "DEFAULT_QUOTA_REFRESH_INTERVAL_SECONDS",
     "ResolvedTurnAccount",
 ]
