@@ -136,6 +136,10 @@ if (!hasSingleInstanceLock) {
 
 try {
   configureWindowsGpuSwitches(app.commandLine)
+} catch {
+  // Ignore in test environments where commandLine may not be stubbed.
+}
+try {
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 } catch {
   // Ignore in test environments where commandLine may not be stubbed.

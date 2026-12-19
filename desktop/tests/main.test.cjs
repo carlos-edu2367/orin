@@ -946,3 +946,37 @@ test('main.cjs configures Windows GPU switches before app.whenReady and respects
     assert.equal(ctx.commandLineSwitches.has('use-angle'), false)
   })
 })
+
+test('main.cjs isolates configureWindowsGpuSwitches errors from autoplay-policy switch', async () => {
+  const GPU_FLAGS_CJS = path.resolve(__dirname, '..', 'electron', 'gpu_flags.cjs')
+  const origCached = require.cache[GPU_FLAGS_CJS]
+  const origExports = require(GPU_FLAGS_CJS)
+  try {
+    require.cache[GPU_FLAGS_CJS] = {
+      id: GPU_FLAGS_CJS,
+      filename: GPU_FLAGS_CJS,
+      loaded: true,
+      exports: {
+        ...origExports,
+        configureWindowsGpuSwitches() {
+          throw new Error('simulated GPU switch error')
+        },
+      },
+    }
+    await runMainScenario(async (ctx) => {
+      delete process.env.ORIN_ENABLE_SKIA_GRAPHITE
+      await ctx.boot()
+
+      const autoplayCall = ctx.commandLineCalls.find((c) => c.name === 'autoplay-policy')
+      assert.ok(autoplayCall, 'autoplay-policy switch must still be appended when GPU switch configuration throws')
+      assert.equal(autoplayCall.beforeWhenReady, true)
+      assert.equal(autoplayCall.value, 'no-user-gesture-required')
+    })
+  } finally {
+    if (origCached) {
+      require.cache[GPU_FLAGS_CJS] = origCached
+    } else {
+      delete require.cache[GPU_FLAGS_CJS]
+    }
+  }
+})

@@ -57,11 +57,56 @@ def _backup_rel_path(rel_path: str) -> str:
 
     Mirroring deeply nested workspace paths under ``files/<rel_path>`` can easily exceed
     Windows ``MAX_PATH`` (260 chars) when ``LongPathsEnabled`` is disabled. Hashing
-    ``rel_path`` keeps backup paths short and flat while ``entry["path"]`` preserves the
-    original workspace-relative path.
+    ``rel_path`` keeps backup paths short and flat (30 chars) while ``entry["path"]``
+    preserves the original workspace-relative path.
     """
-    digest = sha256(rel_path.encode("utf-8")).hexdigest()[:32]
+    digest = sha256(rel_path.encode("utf-8")).hexdigest()[:20]
     return f"files/{digest}.bak"
+
+
+def _undo_turn_id(turn_id: str) -> str:
+    """Return a compact, fixed-length undo checkpoint ID that never grows across chained rewinds."""
+    digest = sha256(str(turn_id).encode("utf-8")).hexdigest()[:12]
+    ts_ms = int(datetime.now(UTC).timestamp() * 1000)
+    return f"undo_{digest}_{ts_ms}"
+
+
+def _resolve_backup_file(
+    turn_directory: Path,
+    rel_path: str,
+    meta: Mapping[str, Any],
+) -> Path | None:
+    """Resolve a checkpoint backup path strictly inside ``<turn_directory>/files/``.
+
+    Supports hashed ``backup_rel_path`` entries and legacy manifests that omitted
+    ``backup_rel_path`` (falling back to ``files/<rel_path>`` when ``existed`` is true).
+    Returns ``None`` if the path is absolute, escapes ``files/``, or points to ``files/`` itself.
+    """
+    raw_backup_rel = meta.get("backup_rel_path")
+    if isinstance(raw_backup_rel, str) and raw_backup_rel.strip():
+        backup_rel = raw_backup_rel.strip().replace("\\", "/")
+    elif bool(meta.get("existed")):
+        backup_rel = f"files/{rel_path}".replace("\\", "/")
+    else:
+        return None
+
+    if (
+        backup_rel.startswith("/")
+        or Path(backup_rel).is_absolute()
+        or bool(Path(backup_rel).drive)
+        or (len(backup_rel) >= 2 and backup_rel[1] == ":" and backup_rel[0].isalpha())
+    ):
+        return None
+
+    files_dir = (turn_directory / "files").resolve()
+    backup_file = (turn_directory / backup_rel).resolve()
+    if backup_file == files_dir:
+        return None
+    try:
+        backup_file.relative_to(files_dir)
+    except ValueError:
+        return None
+    return backup_file
 
 
 class FileCheckpointStore:
@@ -168,6 +213,19 @@ class FileCheckpointStore:
         self._save_manifest(turn_id, manifest)
         return dict(entry)
 
+    def has_snapshot(self, turn_id: str | None, path: str) -> bool:
+        """Return True if ``path`` already has a recorded snapshot in ``turn_id``."""
+        if not turn_id or not str(turn_id).strip():
+            return False
+        rel_path = _normalize_rel_path(path, self.workspace_root)
+        if not rel_path:
+            return False
+        manifest = self._load_manifest(turn_id)
+        if manifest is None:
+            return False
+        files_map = manifest.get("files")
+        return isinstance(files_map, Mapping) and isinstance(files_map.get(rel_path), Mapping)
+
     def forget_snapshot(self, turn_id: str | None, path: str) -> None:
         """Drop a snapshot entry recorded for ``path`` in ``turn_id`` (e.g. rolled-back merge)."""
         if not turn_id or not str(turn_id).strip():
@@ -185,22 +243,15 @@ class FileCheckpointStore:
         if not files_map:
             shutil.rmtree(self.turn_dir(turn_id), ignore_errors=True)
             return
-        if isinstance(removed, Mapping):
-            backup_rel = removed.get("backup_rel_path")
-            if isinstance(backup_rel, str) and backup_rel:
-                turn_directory = self.turn_dir(turn_id).resolve()
-                backup_file = (turn_directory / backup_rel.replace("\\", "/")).resolve()
-                try:
-                    backup_file.relative_to(turn_directory)
-                except ValueError:
-                    pass
-                else:
-                    try:
-                        backup_file.unlink(missing_ok=True)
-                    except OSError:
-                        pass
         manifest["updated_at"] = datetime.now(UTC).isoformat()
         self._save_manifest(turn_id, manifest)
+        if isinstance(removed, Mapping):
+            backup_file = _resolve_backup_file(self.turn_dir(turn_id), rel_path, removed)
+            if backup_file is not None and backup_file.is_file():
+                try:
+                    backup_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def get_checkpoint(self, turn_id: str) -> dict[str, Any] | None:
         manifest = self._load_manifest(turn_id)
@@ -265,7 +316,7 @@ class FileCheckpointStore:
             }
 
         # Save an undo snapshot before mutating the workspace so rewind itself is reversible.
-        undo_id = f"{_safe_turn_dir_name(turn_id)}_undo_{int(datetime.now(UTC).timestamp() * 1000)}"
+        undo_id = _undo_turn_id(turn_id)
         undo_manifest: dict[str, Any] = {
             "turn_id": undo_id,
             "source_turn_id": turn_id,
@@ -316,14 +367,13 @@ class FileCheckpointStore:
                 continue
             existed = bool(meta.get("existed"))
             if existed:
-                backup_rel = str(meta.get("backup_rel_path") or f"files/{rel_path}").replace("\\", "/")
-                backup_file = (turn_directory / backup_rel).resolve()
-                try:
-                    backup_file.relative_to(turn_directory.resolve())
-                except ValueError:
+                backup_file = _resolve_backup_file(turn_directory, rel_path, meta)
+                if backup_file is None:
                     continue
                 if not backup_file.exists():
                     raise FileNotFoundError(f"Checkpoint backup missing for '{rel_path}'")
+                if not backup_file.is_file():
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(backup_file, target)
                 restored_files.append(rel_path)

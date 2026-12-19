@@ -563,11 +563,47 @@ class ToolAuditMixin:
             dict(outcome.data or {}),
         )
 
-    def _snapshot_before_write(self, path: str) -> str:
+    def _has_checkpoint_snapshot(self, turn_id: str, path: str) -> bool:
+        has_fn = getattr(self._checkpoint_store, "has_snapshot", None)
+        if callable(has_fn):
+            return bool(has_fn(turn_id, path))
+        get_fn = getattr(self._checkpoint_store, "get_checkpoint", None)
+        if not callable(get_fn):
+            return False
+        cp = get_fn(turn_id)
+        if not isinstance(cp, Mapping):
+            return False
+        files_by_path = cp.get("files_by_path")
+        if not isinstance(files_by_path, Mapping):
+            return False
+        try:
+            rel = self.workspace.resolve(path).relative_to(self.workspace.root).as_posix()
+        except Exception:  # noqa: BLE001
+            rel = str(path or "").replace("\\", "/").lstrip("./")
+        return rel in files_by_path
+
+    def _forget_checkpoint_snapshot(self, turn_id: str, path: str) -> None:
+        forget_fn = getattr(self._checkpoint_store, "forget_snapshot", None)
+        if not callable(forget_fn):
+            return
+        try:
+            forget_fn(turn_id, path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Could not clean up newly created checkpoint snapshot for %s (turn_id=%s): %s",
+                path,
+                turn_id,
+                exc,
+            )
+
+    def _snapshot_before_write_with_status(self, path: str) -> tuple[str, bool]:
         turn_id = self.turn_id or "turn-default"
         try:
-            self._checkpoint_store.snapshot_before_write(turn_id, path)
-        except OSError as exc:
+            had_checkpoint = self._has_checkpoint_snapshot(turn_id, path)
+            cp_entry = self._checkpoint_store.snapshot_before_write(turn_id, path)
+        except AgentToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "Pre-write checkpoint backup failed for %s (turn_id=%s): %s",
                 path,
@@ -578,16 +614,23 @@ class ToolAuditMixin:
                 f"Could not save pre-write checkpoint backup for '{path}', so nothing was changed ({exc}).",
                 error_code="CHECKPOINT_SNAPSHOT_FAILED",
             ) from exc
+        checkpoint_added = not had_checkpoint and cp_entry is not None
         history = self._file_history
         if history is None or not self._history_message_id:
-            return ""
+            return "", checkpoint_added
         try:
             target = self.workspace.resolve(path)
         except Exception:  # noqa: BLE001
-            return ""
+            return "", checkpoint_added
         try:
             entry = history.snapshot_before_write(self._history_message_id, target, turn_id=self.turn_id or "")
-        except OSError as exc:
+        except AgentToolError:
+            if checkpoint_added:
+                self._forget_checkpoint_snapshot(turn_id, path)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if checkpoint_added:
+                self._forget_checkpoint_snapshot(turn_id, path)
             logger.warning(
                 "Pre-write file history backup failed for %s (message_id=%s): %s",
                 path,
@@ -598,14 +641,28 @@ class ToolAuditMixin:
                 f"Could not copy '{path}' to file history before writing, so nothing was changed ({exc}).",
                 error_code="FILE_HISTORY_SNAPSHOT_FAILED",
             ) from exc
+        except BaseException:
+            if checkpoint_added:
+                self._forget_checkpoint_snapshot(turn_id, path)
+            raise
         if entry is None:
-            raise AgentToolError("this file could not be copied to its file history, so nothing was changed; try again.")
+            if checkpoint_added:
+                self._forget_checkpoint_snapshot(turn_id, path)
+            raise AgentToolError(
+                "this file could not be copied to its file history, so nothing was changed; try again.",
+                error_code="FILE_HISTORY_SNAPSHOT_FAILED",
+            )
         if entry.get("too_large"):
-            return UNREWINDABLE_NOTE
-        return ""
+            return UNREWINDABLE_NOTE, checkpoint_added
+        return "", checkpoint_added
+
+    def _snapshot_before_write(self, path: str) -> str:
+        note, _checkpoint_added = self._snapshot_before_write_with_status(path)
+        return note
 
     @contextmanager
     def _recorded_write(self, path: str) -> Iterator[str]:
+        turn_id = self.turn_id or "turn-default"
         history = self._file_history
         target: Path | None = None
         if history is not None and self._history_message_id:
@@ -613,13 +670,39 @@ class ToolAuditMixin:
                 target = self.workspace.resolve(path)
             except Exception:  # noqa: BLE001
                 target = None
-        added = target is not None and history is not None and not history.has_snapshot(self._history_message_id, target)
-        note = self._snapshot_before_write(path)
+        history_added = False
+        if target is not None and history is not None:
+            try:
+                history_added = not history.has_snapshot(self._history_message_id, target)
+            except AgentToolError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Pre-write file history lookup failed for %s (message_id=%s): %s",
+                    path,
+                    self._history_message_id,
+                    exc,
+                )
+                raise AgentToolError(
+                    f"Could not inspect file history for '{path}' before writing, so nothing was changed ({exc}).",
+                    error_code="FILE_HISTORY_SNAPSHOT_FAILED",
+                ) from exc
+        note, checkpoint_added = self._snapshot_before_write_with_status(path)
         try:
             yield note
         except BaseException:
-            if added and history is not None and target is not None:
-                history.forget_snapshot(self._history_message_id, target)
+            if checkpoint_added:
+                self._forget_checkpoint_snapshot(turn_id, path)
+            if history_added and history is not None and target is not None:
+                try:
+                    history.forget_snapshot(self._history_message_id, target)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Could not clean up newly created file history snapshot for %s (message_id=%s): %s",
+                        path,
+                        self._history_message_id,
+                        exc,
+                    )
             raise
 
     def rewind_turn(self, turn_id: str | None = None) -> dict[str, Any]:
