@@ -52,6 +52,18 @@ def _safe_turn_dir_name(turn_id: str) -> str:
     return cleaned
 
 
+def _backup_rel_path(rel_path: str) -> str:
+    """Return a flat, fixed-length backup path relative to the turn checkpoint directory.
+
+    Mirroring deeply nested workspace paths under ``files/<rel_path>`` can easily exceed
+    Windows ``MAX_PATH`` (260 chars) when ``LongPathsEnabled`` is disabled. Hashing
+    ``rel_path`` keeps backup paths short and flat while ``entry["path"]`` preserves the
+    original workspace-relative path.
+    """
+    digest = sha256(rel_path.encode("utf-8")).hexdigest()[:32]
+    return f"files/{digest}.bak"
+
+
 class FileCheckpointStore:
     """Stores pre-modification file snapshots per turn and supports atomic rewind."""
 
@@ -129,7 +141,7 @@ class FileCheckpointStore:
                 return None
             raw_bytes = target.read_bytes()
             digest = sha256(raw_bytes).hexdigest()
-            backup_rel = f"files/{rel_path}"
+            backup_rel = _backup_rel_path(rel_path)
             backup_file = self.turn_dir(turn_id) / backup_rel
             backup_file.parent.mkdir(parents=True, exist_ok=True)
             backup_file.write_bytes(raw_bytes)
@@ -169,10 +181,24 @@ class FileCheckpointStore:
         files_map = manifest.get("files")
         if not isinstance(files_map, dict) or rel_path not in files_map:
             return
-        files_map.pop(rel_path, None)
+        removed = files_map.pop(rel_path, None)
         if not files_map:
             shutil.rmtree(self.turn_dir(turn_id), ignore_errors=True)
             return
+        if isinstance(removed, Mapping):
+            backup_rel = removed.get("backup_rel_path")
+            if isinstance(backup_rel, str) and backup_rel:
+                turn_directory = self.turn_dir(turn_id).resolve()
+                backup_file = (turn_directory / backup_rel.replace("\\", "/")).resolve()
+                try:
+                    backup_file.relative_to(turn_directory)
+                except ValueError:
+                    pass
+                else:
+                    try:
+                        backup_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         manifest["updated_at"] = datetime.now(UTC).isoformat()
         self._save_manifest(turn_id, manifest)
 
@@ -255,7 +281,7 @@ class FileCheckpointStore:
                 continue
             if target.exists() and target.is_file():
                 raw = target.read_bytes()
-                backup_rel = f"files/{rel_path}"
+                backup_rel = _backup_rel_path(rel_path)
                 backup_file = self.turn_dir(undo_id) / backup_rel
                 backup_file.parent.mkdir(parents=True, exist_ok=True)
                 backup_file.write_bytes(raw)
@@ -290,7 +316,7 @@ class FileCheckpointStore:
                 continue
             existed = bool(meta.get("existed"))
             if existed:
-                backup_rel = str(meta.get("backup_rel_path") or f"files/{rel_path}")
+                backup_rel = str(meta.get("backup_rel_path") or f"files/{rel_path}").replace("\\", "/")
                 backup_file = (turn_directory / backup_rel).resolve()
                 try:
                     backup_file.relative_to(turn_directory.resolve())

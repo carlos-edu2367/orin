@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -31,6 +32,8 @@ from agentos.permissions.outcomes import (
     model_message,
     person_label,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ToolAuditMixin:
@@ -561,7 +564,20 @@ class ToolAuditMixin:
         )
 
     def _snapshot_before_write(self, path: str) -> str:
-        self._checkpoint_store.snapshot_before_write(self.turn_id or "turn-default", path)
+        turn_id = self.turn_id or "turn-default"
+        try:
+            self._checkpoint_store.snapshot_before_write(turn_id, path)
+        except OSError as exc:
+            logger.warning(
+                "Pre-write checkpoint backup failed for %s (turn_id=%s): %s",
+                path,
+                turn_id,
+                exc,
+            )
+            raise AgentToolError(
+                f"Could not save pre-write checkpoint backup for '{path}', so nothing was changed ({exc}).",
+                error_code="CHECKPOINT_SNAPSHOT_FAILED",
+            ) from exc
         history = self._file_history
         if history is None or not self._history_message_id:
             return ""
@@ -569,7 +585,19 @@ class ToolAuditMixin:
             target = self.workspace.resolve(path)
         except Exception:  # noqa: BLE001
             return ""
-        entry = history.snapshot_before_write(self._history_message_id, target, turn_id=self.turn_id or "")
+        try:
+            entry = history.snapshot_before_write(self._history_message_id, target, turn_id=self.turn_id or "")
+        except OSError as exc:
+            logger.warning(
+                "Pre-write file history backup failed for %s (message_id=%s): %s",
+                path,
+                self._history_message_id,
+                exc,
+            )
+            raise AgentToolError(
+                f"Could not copy '{path}' to file history before writing, so nothing was changed ({exc}).",
+                error_code="FILE_HISTORY_SNAPSHOT_FAILED",
+            ) from exc
         if entry is None:
             raise AgentToolError("this file could not be copied to its file history, so nothing was changed; try again.")
         if entry.get("too_large"):
