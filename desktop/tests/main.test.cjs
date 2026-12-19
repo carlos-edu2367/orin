@@ -25,6 +25,7 @@ function runMainScenario(fn) {
 
   const origArgv = process.argv
   const origEnvRunDir = process.env.ORIN_RUN_DIR
+  const origEnvSkiaGraphite = process.env.ORIN_ENABLE_SKIA_GRAPHITE
   const origLoad = Module._load
   const origFetch = globalThis.fetch
   const ipcHandlers = new Map()
@@ -155,13 +156,26 @@ function runMainScenario(fn) {
   const registeredShortcuts = new Map()
   const shortcutEvents = []
   let unregisterAllCalls = 0
+  let whenReadyCalled = false
+  const commandLineSwitches = new Map()
+  const commandLineCalls = []
   const appEmitter = new EventEmitter()
   const fakeElectron = {
     app: Object.assign(appEmitter, {
       setAppUserModelId() {},
       requestSingleInstanceLock: () => true,
-      commandLine: { appendSwitch() {} },
-      whenReady: () => Promise.resolve(),
+      commandLine: {
+        hasSwitch: (name) => commandLineSwitches.has(name),
+        getSwitchValue: (name) => (commandLineSwitches.has(name) ? String(commandLineSwitches.get(name)) : ''),
+        appendSwitch: (name, value = '') => {
+          commandLineCalls.push({ name, value, beforeWhenReady: !whenReadyCalled })
+          commandLineSwitches.set(name, value)
+        },
+      },
+      whenReady: () => {
+        whenReadyCalled = true
+        return Promise.resolve()
+      },
       quit: () => { appQuitCount += 1 },
       getPath: () => tmpDir,
       getVersion: () => '0.13.8',
@@ -229,6 +243,8 @@ function runMainScenario(fn) {
     openPathCalls,
     openExternalCalls,
     clipboardWrites,
+    commandLineCalls,
+    commandLineSwitches,
     registeredShortcuts,
     shortcutEvents,
     app: appEmitter,
@@ -274,6 +290,8 @@ function runMainScenario(fn) {
       process.argv = origArgv
       if (origEnvRunDir === undefined) delete process.env.ORIN_RUN_DIR
       else process.env.ORIN_RUN_DIR = origEnvRunDir
+      if (origEnvSkiaGraphite === undefined) delete process.env.ORIN_ENABLE_SKIA_GRAPHITE
+      else process.env.ORIN_ENABLE_SKIA_GRAPHITE = origEnvSkiaGraphite
       globalThis.fetch = origFetch
       delete require.cache[MAIN_CJS]
       for (const win of createdWindows) {
@@ -896,5 +914,35 @@ test('child-process-gone GPU crash reloads the app view automatically and opens 
     await new Promise((r) => setTimeout(r, 80))
     assert.equal(ctx.dialogs.length, 1)
     assert.match(ctx.dialogs[0].opts.title, /processo gráfico/i)
+  })
+})
+
+test('main.cjs configures Windows GPU switches before app.whenReady and respects ORIN_ENABLE_SKIA_GRAPHITE=1', async () => {
+  await runMainScenario(async (ctx) => {
+    delete process.env.ORIN_ENABLE_SKIA_GRAPHITE
+    await ctx.boot()
+
+    const disableCall = ctx.commandLineCalls.find((c) => c.name === 'disable-features')
+    const angleCall = ctx.commandLineCalls.find((c) => c.name === 'use-angle')
+
+    if (process.platform === 'win32') {
+      assert.ok(disableCall, 'disable-features switch appended on Windows')
+      assert.equal(disableCall.beforeWhenReady, true)
+      assert.equal(disableCall.value, 'SkiaGraphite,CalculateNativeWinOcclusion')
+      assert.ok(angleCall, 'use-angle switch appended on Windows')
+      assert.equal(angleCall.beforeWhenReady, true)
+      assert.equal(angleCall.value, 'd3d11')
+    } else {
+      assert.equal(disableCall, undefined)
+      assert.equal(angleCall, undefined)
+    }
+  })
+
+  await runMainScenario(async (ctx) => {
+    process.env.ORIN_ENABLE_SKIA_GRAPHITE = '1'
+    await ctx.boot()
+
+    assert.equal(ctx.commandLineSwitches.has('disable-features'), false)
+    assert.equal(ctx.commandLineSwitches.has('use-angle'), false)
   })
 })
