@@ -507,25 +507,51 @@
 
 .pulse-chat-hero {
   --pulse-hero-progress: 0;
+  width: 100%;
+  margin: 0 0 4px;
+  text-align: center;
+  /* Stays pinned above the conversation: scrolling only shrinks the mascot/content,
+     while the backdrop stays full-width across the scroll area so messages never bleed
+     around the left or right edges. */
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.pulse-chat-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  /* Solid behind the avatar and name so messages scrolling underneath do not show through;
+     only the bottom edge fades into the thread. Scales vertically only so both sides stay
+     sealed edge-to-edge as the hero shrinks on scroll. */
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface) 80%, transparent 100%);
+  transform-origin: 50% 0%;
+  transform: scaleY(calc(1 - var(--pulse-hero-progress, 0) * 0.36));
+  will-change: transform;
+}
+
+.pulse-chat-hero__inner {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 12px 12px 10px;
-  margin: 0 auto 4px;
-  text-align: center;
-  /* Stays pinned above the conversation: scrolling only shrinks it, it never scrolls away. */
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  /* Solid behind the avatar and name so messages scrolling underneath do not show through;
-     only the bottom edge fades into the thread. */
-  background: linear-gradient(180deg, var(--surface) 0%, var(--surface) 80%, transparent 100%);
   transform-origin: 50% 0%;
   transform: translate3d(0, calc(var(--pulse-hero-progress, 0) * -6px), 0)
     scale(calc(1 - var(--pulse-hero-progress, 0) * 0.36));
   will-change: transform;
+}
+
+.pulse-chat-hero__avatar-wrap,
+.pulse-chat-hero__name-btn,
+.pulse-chat-hero__name-static {
+  pointer-events: auto;
 }
 
 /* The status line fades out as the hero shrinks; avatar and name stay. */
@@ -533,7 +559,8 @@
   opacity: calc(1 - var(--pulse-hero-progress, 0));
 }
 
-.pulse-chat-hero--reduced-motion {
+.pulse-chat-hero--reduced-motion::before,
+.pulse-chat-hero--reduced-motion .pulse-chat-hero__inner {
   transform: none;
 }
 
@@ -605,7 +632,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse-chat-hero {
+  .pulse-chat-hero::before,
+  .pulse-chat-hero__inner {
     transform: none;
   }
   .pulse-chat-hero__name-btn,

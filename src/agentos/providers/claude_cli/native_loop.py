@@ -715,29 +715,65 @@ class NativeTurnOutcome:
 
 
 class _SlotReleasingExecutor:
-    """Wraps a `ToolExecutor` so the CLI slot is released while a tool executes (preventing parent/subagent deadlock)."""
+    """Wraps a `ToolExecutor` so the CLI slot is released while a tool executes (preventing parent/subagent deadlock).
+
+    Also supports atomic executor swapping / detaching when a warm live-voice CLI handle is
+    reused across consecutive turns.
+    """
 
     def __init__(self, inner: ToolExecutor) -> None:
-        self._inner = inner
+        self._lock = threading.Lock()
+        self._inner: ToolExecutor | None = inner
+        self._cached_specs: tuple[McpToolSpec, ...] = ()
         self.handle: NativeTurnHandle | None = None
 
+    def swap_inner(self, new_inner: ToolExecutor) -> None:
+        with self._lock:
+            self._inner = new_inner
+
+    def detach_inner(self) -> None:
+        with self._lock:
+            if self._inner is not None:
+                try:
+                    self._cached_specs = tuple(self._inner.list_tools())
+                except Exception:  # noqa: BLE001
+                    pass
+            self._inner = None
+
     def list_tools(self) -> Sequence[McpToolSpec]:
-        return self._inner.list_tools()
+        with self._lock:
+            inner = self._inner
+            cached = self._cached_specs
+        if inner is None:
+            return cached
+        return inner.list_tools()
 
     def is_known_tool(self, name: str) -> bool:
-        fn = getattr(self._inner, "is_known_tool", None)
+        with self._lock:
+            inner = self._inner
+            cached = self._cached_specs
+        if inner is None:
+            return any(s.name == name for s in cached)
+        fn = getattr(inner, "is_known_tool", None)
         if callable(fn):
             return bool(fn(name))
-        return any(s.name == name for s in self._inner.list_tools())
+        return any(s.name == name for s in inner.list_tools())
 
     def call_tool(self, request: ToolCallRequest) -> ToolCallResult:
+        with self._lock:
+            inner = self._inner
+        if inner is None:
+            return ToolCallResult(
+                text="voice session is idle; no active turn bound",
+                is_error=True,
+            )
         handle = self.handle
         if handle is not None:
-            release = getattr(self._inner, "releases_cli_slot", None)
+            release = getattr(inner, "releases_cli_slot", None)
             should_release = bool(release(request)) if callable(release) else True
             handle._before_tool_call(release=should_release)
         try:
-            return self._inner.call_tool(request)
+            return inner.call_tool(request)
         finally:
             if handle is not None:
                 handle._after_tool_call()
@@ -777,7 +813,9 @@ class NativeTurnHandle:
         first_message_bytes: int = 0,
         mcp_bridge: Any | None = None,
         on_account_outcome: Callable[..., None] | None = None,
+        executor_wrapper: _SlotReleasingExecutor | None = None,
     ) -> None:
+        self._executor_wrapper = executor_wrapper
         self._process_cwd = process_cwd
         self._allowed_media_root = allowed_media_root
         self._media_policy = media_policy
@@ -969,6 +1007,87 @@ class NativeTurnHandle:
     def refuse_tools(self, reason: str) -> None:
         if self._bg_server is not None:
             self._bg_server.handle.refuse_calls(reason)
+
+    def park_for_reuse(self) -> bool:
+        """Park this live CLI handle for a follow-up live-voice turn, releasing its CLI slot while idle."""
+        if not (PERSISTENT_STDIN_OK and self._adapter.capabilities.persistent_stdin):
+            return False
+        if self._executor_wrapper is None:
+            return False
+        with self._close_lock:
+            if self._closed or self._proc.poll() is not None:
+                return False
+            stdin = getattr(self._proc, "stdin", None)
+            if stdin is None or getattr(stdin, "closed", False):
+                return False
+            if self._bg_server is not None:
+                self._bg_server.handle.refuse_calls("voice session idle")
+            self._executor_wrapper.detach_inner()
+            with self._slot_cond:
+                if self._holds_slot:
+                    if self._ticket is not None:
+                        self._ticket.release()
+                        self._ticket = None
+                    else:
+                        self._slots.release()
+                    self._holds_slot = False
+                self._slot_cond.notify_all()
+        return True
+
+    def rebind_for_next_turn(
+        self,
+        *,
+        executor: ToolExecutor,
+        cancel_check: Callable[[], bool],
+        deadline_monotonic: float,
+        on_waiting_slot: Callable[..., None] | None = None,
+    ) -> bool:
+        """Reacquire a CLI slot and bind a fresh turn's executor/cancel/deadline to a parked handle."""
+        if not (PERSISTENT_STDIN_OK and self._adapter.capabilities.persistent_stdin):
+            return False
+        if self._executor_wrapper is None:
+            return False
+        with self._close_lock:
+            if self._closed or self._proc.poll() is not None:
+                return False
+            stdin = getattr(self._proc, "stdin", None)
+            if stdin is None or getattr(stdin, "closed", False):
+                return False
+
+        new_ticket = acquire_cli_slot(
+            self._conversation_id,
+            cancel_check=lambda: (
+                self._closed
+                or cancel_check()
+                or self._clock() >= deadline_monotonic
+            ),
+            on_wait=on_waiting_slot,
+            queue=self._slots,
+        )
+        if new_ticket is None:
+            return False
+
+        with self._close_lock:
+            if self._closed or self._proc.poll() is not None:
+                new_ticket.release()
+                return False
+            with self._slot_cond:
+                if self._holds_slot:
+                    new_ticket.release()
+                else:
+                    self._ticket = new_ticket
+                    self._holds_slot = True
+                self._slot_cond.notify_all()
+            self._cancel_check = cancel_check
+            self._deadline_monotonic = deadline_monotonic
+            self._on_waiting_slot = on_waiting_slot
+            self._t0 = self._clock()
+            self._had_visible_output = False
+            self._account_outcome_reported = False
+            self._executor_wrapper.swap_inner(executor)
+            if self._bg_server is not None:
+                self._bg_server.handle.allow_calls()
+        return True
 
     def send_user(self, content: list[dict[str, Any]]) -> None:
         if not (PERSISTENT_STDIN_OK and self._adapter.capabilities.persistent_stdin):
@@ -2544,6 +2663,7 @@ def start_native_turn_for_provider(
             first_message_bytes=len(initial_payload.encode("utf-8")),
             mcp_bridge=mcp_bridge,
             on_account_outcome=account_outcome_cb,
+            executor_wrapper=wrapped_executor,
         )
         wrapped_executor.handle = handle
         return handle

@@ -2576,6 +2576,12 @@ def register_live_voice_routes(
             return
         finally:
             orchestrator.close()
+            try:
+                from agentos.providers.claude_cli.warm_voice_pool import WARM_VOICE_CLI_POOL
+
+                WARM_VOICE_CLI_POOL.invalidate_conversation(str(conversation_id))
+            except Exception:  # noqa: BLE001
+                pass
             if fast_responder is not None:
                 try:
                     fast_responder.close()

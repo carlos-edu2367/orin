@@ -156,47 +156,49 @@ export function PulseChatHero({
       data-testid="pulse-chat-hero"
       data-pulse-hero-state={state}
     >
-      <div className="pulse-chat-hero__avatar-wrap">
-        <PulseAvatar
-          family={family}
-          preset={preset}
-          config={mascotConfig}
-          state={state}
-          size={72}
-          name={resolvedName}
-          layoutId={layoutId}
-          reducedMotion={reduceMotion || undefined}
-          testId="pulse-chat-hero-avatar"
-        />
-      </div>
-
-      {onOpenStudio ? (
-        <button
-          type="button"
-          className="pulse-chat-hero__name-btn"
-          data-testid="pulse-chat-hero-trigger"
-          aria-label={t('pulse.chat.hero.openStudioAria', { name: resolvedName })}
-          onClick={onOpenStudio}
-        >
-          <span className="pulse-chat-hero__name-text">{resolvedName}</span>
-          <span className="pulse-chat-hero__chevron" aria-hidden="true">
-            ›
-          </span>
-        </button>
-      ) : (
-        <div className="pulse-chat-hero__name-static" data-testid="pulse-chat-hero-name">
-          <span className="pulse-chat-hero__name-text">{resolvedName}</span>
+      <div className="pulse-chat-hero__inner">
+        <div className="pulse-chat-hero__avatar-wrap">
+          <PulseAvatar
+            family={family}
+            preset={preset}
+            config={mascotConfig}
+            state={state}
+            size={72}
+            name={resolvedName}
+            layoutId={layoutId}
+            reducedMotion={reduceMotion || undefined}
+            testId="pulse-chat-hero-avatar"
+          />
         </div>
-      )}
 
-      <p
-        className="pulse-chat-hero__status"
-        data-testid="pulse-chat-hero-status"
-        data-empty={statusLine ? 'false' : 'true'}
-        aria-hidden="true"
-      >
-        {statusLine ?? ''}
-      </p>
+        {onOpenStudio ? (
+          <button
+            type="button"
+            className="pulse-chat-hero__name-btn"
+            data-testid="pulse-chat-hero-trigger"
+            aria-label={t('pulse.chat.hero.openStudioAria', { name: resolvedName })}
+            onClick={onOpenStudio}
+          >
+            <span className="pulse-chat-hero__name-text">{resolvedName}</span>
+            <span className="pulse-chat-hero__chevron" aria-hidden="true">
+              ›
+            </span>
+          </button>
+        ) : (
+          <div className="pulse-chat-hero__name-static" data-testid="pulse-chat-hero-name">
+            <span className="pulse-chat-hero__name-text">{resolvedName}</span>
+          </div>
+        )}
+
+        <p
+          className="pulse-chat-hero__status"
+          data-testid="pulse-chat-hero-status"
+          data-empty={statusLine ? 'false' : 'true'}
+          aria-hidden="true"
+        >
+          {statusLine ?? ''}
+        </p>
+      </div>
     </header>
   )
 }

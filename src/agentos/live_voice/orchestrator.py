@@ -1960,6 +1960,12 @@ class LiveSessionOrchestrator:
                 idempotency_key,
                 voice_note,
             )
+            try:
+                from agentos.workers.publisher import notify_pending_turn
+
+                notify_pending_turn()
+            except Exception:  # noqa: BLE001
+                pass
         except Exception as exc:  # noqa: BLE001
             await self._send_json(
                 {

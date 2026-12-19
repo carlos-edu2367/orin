@@ -22,8 +22,37 @@ from agentos.workers.chat import ChatWorker, create_chat_worker
 
 
 _LOGGER = logging.getLogger("agentos.workers.worker")
-# Every turn (and every voice-call utterance) waits up to one poll before a worker claims it.
+# Every turn (and every voice-call utterance) waits up to one poll before a worker claims it,
+# unless woken immediately via ``notify_pending_turn()`` in combined in-process mode.
 POLL_SECONDS = 0.15
+_TURN_WAKEUP_EVENT = threading.Event()
+_WAKEUP_SLICE_SECONDS = 0.05
+
+
+def notify_pending_turn() -> None:
+    """Wake the in-process worker loop immediately after queueing a turn."""
+    _TURN_WAKEUP_EVENT.set()
+
+
+def _wait_for_poll_or_wakeup(stop_event: threading.Event, poll_seconds: float) -> bool:
+    """Sleep up to ``poll_seconds``, returning early on wakeup or ``stop_event``.
+
+    Returns True when ``stop_event`` is set and the loop should terminate.
+    """
+    if stop_event.is_set():
+        return True
+    if _TURN_WAKEUP_EVENT.is_set():
+        _TURN_WAKEUP_EVENT.clear()
+        return False
+    deadline = time.monotonic() + max(0.0, float(poll_seconds))
+    while not stop_event.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            return False
+        if _TURN_WAKEUP_EVENT.wait(min(remaining, _WAKEUP_SLICE_SECONDS)):
+            _TURN_WAKEUP_EVENT.clear()
+            return stop_event.is_set()
+    return True
 STALE_AFTER = timedelta(seconds=600)
 UNCLAIMED_AFTER = timedelta(seconds=45)
 SWEEP_EVERY_SECONDS = 15.0
@@ -468,7 +497,7 @@ def run_worker_loop(
                     continue
             except Exception:
                 _LOGGER.exception("worker tick failed")
-            if stop_event.wait(poll_seconds):
+            if _wait_for_poll_or_wakeup(stop_event, poll_seconds):
                 break
     finally:
         # SessionEnd first, with its own budget: it must fit the launcher's grace period even when turns are in flight.
@@ -485,6 +514,12 @@ def run_worker_loop(
                 worker.close()
             except Exception:
                 _LOGGER.debug("could not close chat worker cleanly", exc_info=True)
+        try:
+            from agentos.providers.claude_cli.warm_voice_pool import WARM_VOICE_CLI_POOL
+
+            WARM_VOICE_CLI_POOL.close_all()
+        except Exception:
+            _LOGGER.debug("could not close warm voice CLI pool", exc_info=True)
         try:
             from agentos.agentic.tools._shared import cleanup_session_background_processes
 

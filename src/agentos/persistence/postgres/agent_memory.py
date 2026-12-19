@@ -7,7 +7,7 @@ Reciprocal Rank Fusion, recency, project affinity, usage and confidence).
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 import logging
 from pathlib import Path
@@ -1391,6 +1391,7 @@ class PostgresAgentMemoryStore:
         *,
         limit: int = 18,
         conversation_id: str | None = None,
+        preloaded_layer1: Sequence[Mapping[str, object]] | None = None,
     ) -> list[dict[str, object]]:
         """Dual-Layer retrieval for Orin Friend.
 
@@ -1404,32 +1405,39 @@ class PostgresAgentMemoryStore:
         self._friend_turn_seq += 1
         now = datetime.now(UTC)
 
-        layer1_rows = [
-            row for row in self._all()
-            if str(row.get("status") or "active") == "active" and row["superseded_by"] is None
-        ]
         layer2_rows = [
             row for row in self._all_friend()
             if str(row.get("status") or "active") == "active" and row["superseded_by"] is None
         ]
 
         if not layer2_rows:
+            if preloaded_layer1 is not None:
+                return [dict(item) for item in list(preloaded_layer1)[:limit]]
             return self.relevant(task, limit=limit, conversation_id=conversation_id)
-        if not layer1_rows:
-            layer1_budget = 0
-            layer2_budget = min(8, limit)
-        elif limit >= 18:
-            layer1_budget = min(10, len(layer1_rows))
-            layer2_budget = min(8, limit - layer1_budget)
-        else:
-            layer2_budget = min(8, len(layer2_rows), max(1, (limit * 8) // 18 or 1))
-            layer1_budget = max(0, min(10, limit - layer2_budget))
 
-        layer1_selected = (
-            self.relevant(task, limit=layer1_budget, conversation_id=conversation_id)
-            if layer1_budget > 0
-            else []
-        )
+        if preloaded_layer1 is not None:
+            layer1_selected = [dict(item) for item in list(preloaded_layer1)[: min(10, limit)]]
+            layer2_budget = min(8, len(layer2_rows), max(1, limit - len(layer1_selected)))
+        else:
+            layer1_rows = [
+                row for row in self._all()
+                if str(row.get("status") or "active") == "active" and row["superseded_by"] is None
+            ]
+            if not layer1_rows:
+                layer1_budget = 0
+                layer2_budget = min(8, limit)
+            elif limit >= 18:
+                layer1_budget = min(10, len(layer1_rows))
+                layer2_budget = min(8, limit - layer1_budget)
+            else:
+                layer2_budget = min(8, len(layer2_rows), max(1, (limit * 8) // 18 or 1))
+                layer1_budget = max(0, min(10, limit - layer2_budget))
+
+            layer1_selected = (
+                self.relevant(task, limit=layer1_budget, conversation_id=conversation_id)
+                if layer1_budget > 0
+                else []
+            )
 
         wanted = _terms(task)
         joke_rows = [r for r in layer2_rows if r["kind"] == "inside_joke"]

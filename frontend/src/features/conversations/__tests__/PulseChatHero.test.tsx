@@ -135,7 +135,18 @@ describe('PulseChatHero & proactive anchor attribution', () => {
     const block = pulseChatCss.match(/\n\.pulse-chat-hero \{([^}]*)\}/)?.[1] ?? ''
     expect(block).toContain('position: sticky')
     expect(block).toMatch(/top: 0;/)
+    expect(block).toMatch(/width: 100%;/)
     expect(block).not.toMatch(/(^|\n)\s*opacity:/)
+    expect(block).not.toMatch(/scale\(/i)
+
+    const backdrop = pulseChatCss.match(/\n\.pulse-chat-hero::before \{([^}]*)\}/)?.[1] ?? ''
+    expect(backdrop).toContain('inset: 0;')
+    expect(backdrop).toMatch(/scaleY\(calc\(1 - var\(--pulse-hero-progress/)
+    expect(backdrop).not.toMatch(/\bscale\(|\bscaleX\(/i)
+
+    const inner = pulseChatCss.match(/\n\.pulse-chat-hero__inner \{([^}]*)\}/)?.[1] ?? ''
+    expect(inner).toMatch(/scale\(calc\(1 - var\(--pulse-hero-progress/)
+
     expect(pulseChatCss).toMatch(/\.pulse-chat-hero__status \{\s*opacity: calc\(1 - var\(--pulse-hero-progress/)
   })
 

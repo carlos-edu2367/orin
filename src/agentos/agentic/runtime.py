@@ -2292,12 +2292,27 @@ class AgenticTurnRuntime:
                 except TypeError:
                     schemas = self.toolset.schemas()
                 return self._apply_provider_tool_cap(turn, schemas)
-            schemas = self.toolset.schemas()
             if self._is_live_or_friend(turn):
+                from .effort import is_voice_call_turn
+                from .tool_deferral import VOICE_CALL_CORE_TOOLS
+
+                if is_voice_call_turn(turn) and allow_deferral and tool_search_enabled() and self.offered_tools is None:
+                    discovered = set(getattr(self.toolset, "discovered_tool_names", ()))
+                    active_mcp = set(getattr(self.toolset, "active_mcp_tool_names", ()))
+                    allowed = set(VOICE_CALL_CORE_TOOLS) | discovered | active_mcp | GOAL_TOOL_NAMES | ORIN_PC_TOOL_NAMES
+                    allowed -= self.withheld_tools
+                    try:
+                        schemas = self.toolset.schemas(allowed)
+                    except TypeError:
+                        schemas = self.toolset.schemas()
+                else:
+                    schemas = self.toolset.schemas()
                 schemas = [
                     s for s in schemas
                     if str((s.get("function") or {}).get("name") or "") not in {"write_contract", "report_verification"}
                 ]
+                return self._apply_provider_tool_cap(turn, schemas)
+            schemas = self.toolset.schemas()
             return self._apply_provider_tool_cap(turn, schemas)
         toolkits = self.contract.toolkits if self.contract is not None else None
         allowed = phases.tools_for(self.phases.current, toolkits)

@@ -68,6 +68,31 @@ GOAL_TOOL_NAMES: frozenset[str] = frozenset({"get_goal", "update_goal"})
 # have to route every session control call through ``call_mcp_tool``.
 FRIEND_EAGER_TOOL_NAMES: frozenset[str] = frozenset({"manage_session"})
 
+# Core tools published eagerly on live voice calls (``is_voice_call_turn``). Everything else in the full Pulse
+# toolset stays accessible on demand via ``search_mcp_tools`` / ``call_mcp_tool`` / ``ToolSearch``, avoiding ~10k
+# tokens of unused code/PDF/plugin/browser schemas on every spoken utterance.
+VOICE_CALL_CORE_TOOLS: frozenset[str] = frozenset({
+    "manage_session",
+    "web_search",
+    "fetch_url",
+    "remember",
+    "recall",
+    "search_conversations",
+    "read_project_conversation",
+    "list_projects",
+    "run_subagent",
+    "check_subagent",
+    "cron_create",
+    "cron_list",
+    "search_mcp_tools",
+    "call_mcp_tool",
+    "search_skills",
+    "use_skill",
+    "read_file",
+    "list_files",
+    "run_command",
+})
+
 FOLLOW_UP_TOOLS: Mapping[str, tuple[str, ...]] = {
     "run_command": ("read_process_output", "stop_process", "preview_open"),
     "powershell": ("read_process_output", "stop_process", "preview_open"),

@@ -460,6 +460,7 @@ def memories_for_friend_task(
     task: str,
     *,
     conversation_id: str | None = None,
+    preloaded_layer1: Sequence[Mapping[str, object]] | None = None,
 ) -> list[dict[str, object]]:
     """Dual-layer affective and relational memories for Orin Friend."""
     if memory_store is None:
@@ -467,13 +468,19 @@ def memories_for_friend_task(
     try:
         friend_ranker = getattr(memory_store, "relevant_for_friend", None)
         if callable(friend_ranker):
+            kwargs: dict[str, object] = {"limit": 18}
             if conversation_id is not None:
+                kwargs["conversation_id"] = conversation_id
+            if preloaded_layer1 is not None:
+                kwargs["preloaded_layer1"] = preloaded_layer1
+            try:
+                items = list(friend_ranker(task, **kwargs))
+            except TypeError:
+                kwargs.pop("preloaded_layer1", None)
                 try:
-                    items = list(friend_ranker(task, limit=18, conversation_id=conversation_id))
+                    items = list(friend_ranker(task, **kwargs))
                 except TypeError:
                     items = list(friend_ranker(task, limit=18))
-            else:
-                items = list(friend_ranker(task, limit=18))
             affective = [item for item in items if str(item.get("scope_type") or "") == "friend"]
             selected = affective if affective else items
             return [{**item, "source_kind": str(item.get("source_kind") or "inferred")} for item in selected]
@@ -8064,8 +8071,20 @@ class TurnSession:
     def _skill_catalog(self, task: str, toolset: AgentToolset) -> tuple[object, ...]:
         # W5+: rank model-invocable disk skills by relevance to the task within the prompt budget, then merge the
         # library's best matches without leaking disable-model-invocation skills.
+        from .effort import is_voice_call_turn
+
+        voice_call = is_voice_call_turn(self.turn)
         catalog = getattr(self, "_disk_skills", None)
-        disk = tuple(catalog.catalog_items(query=task)) if catalog is not None else ()
+        if catalog is not None:
+            if voice_call:
+                try:
+                    disk = tuple(catalog.catalog_items(budget=1_600, query=task, only_matching=True, max_items=4))
+                except TypeError:
+                    disk = tuple(catalog.catalog_items(query=task))[:4]
+            else:
+                disk = tuple(catalog.catalog_items(query=task))
+        else:
+            disk = ()
         blocked_disk_ids = (
             {item.name for item in catalog.skills.values() if not item.model_invocable}
             if catalog is not None
@@ -8077,7 +8096,8 @@ class TurnSession:
             from agentos.skills.retrieval import RetrievalQuery
 
             available = tuple(item.name for item in toolset.definitions() if item.kind != "skill")
-            library = self.skills.retrieve(RetrievalQuery(text=task, available_tools=available, limit=8)).items
+            lib_limit = 3 if voice_call else 8
+            library = self.skills.retrieve(RetrievalQuery(text=task, available_tools=available, limit=lib_limit)).items
         except Exception:
             # Skills enhance the turn but never become a single point of failure.
             library = ()
@@ -9391,13 +9411,18 @@ class TurnSession:
                 ledger = ()
         else:
             ledger = ()
+        from .effort import is_voice_call_turn
+
+        voice_call_turn = is_voice_call_turn(self.turn)
         try:
+            tree_depth = 1 if (voice_call_turn and not self.workspace_is_local) else 3
+            tree_limit = 15 if (voice_call_turn and not self.workspace_is_local) else 60
             entries = sorted(
-                self.workspace.list_entries(depth=3),
+                self.workspace.list_entries(depth=tree_depth),
                 key=lambda item: (str(item["path"]).count("/"), str(item["path"]).startswith("."), str(item["path"])),
             )
             lines = tuple(f"{item['kind'][:1]} {item['path']}" for item in entries)
-            tree = lines[:60]
+            tree = lines[:tree_limit]
             missing_manifests = tuple(
                 line for item, line in zip(entries, lines)
                 if item["kind"] == "file" and item["path"] in PROJECT_MANIFEST_HINTS and line not in tree
@@ -9527,7 +9552,12 @@ class TurnSession:
                     friend_mood = str(getattr(persona_state, "current_mood", "") or "")
                 except Exception:
                     logger.debug("friend persona could not be loaded for turn", exc_info=True)
-            friend_memories = memories_for_friend_task(self.memory, task, conversation_id=active_conv_id or None)
+            friend_memories = memories_for_friend_task(
+                self.memory,
+                task,
+                conversation_id=active_conv_id or None,
+                preloaded_layer1=memories,
+            )
         prompt, volatile_prompt = build_system_prompt(
             tool_names=prompt_tool_names,
             memories=memories,

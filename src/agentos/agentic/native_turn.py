@@ -79,6 +79,7 @@ from .tool_deferral import (
     FRIEND_EAGER_TOOL_NAMES,
     GOAL_TOOL_NAMES,
     ORIN_PC_TOOL_NAMES,
+    VOICE_CALL_CORE_TOOLS,
 )
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
@@ -1081,6 +1082,9 @@ class RuntimeToolExecutor(ToolExecutor):
             int_name = self._resolve_internal_name(pub_name)
             ro = self._is_read_only(pub_name, int_name)
             ps = ro or self._is_concurrency_safe(pub_name, int_name)
+            from .effort import is_voice_call_turn
+
+            eager_core = VOICE_CALL_CORE_TOOLS if is_voice_call_turn(self.turn) else ALWAYS_LOADED_CODE_TOOLS
             specs.append(
                 McpToolSpec(
                     name=pub_name,
@@ -1090,7 +1094,7 @@ class RuntimeToolExecutor(ToolExecutor):
                     parallel_safe=ps,
                     always_load=(
                         not self.tool_search_dispatcher
-                        or int_name in ALWAYS_LOADED_CODE_TOOLS
+                        or int_name in eager_core
                         or int_name in FRIEND_EAGER_TOOL_NAMES
                         or int_name in GOAL_TOOL_NAMES
                         or int_name in ORIN_PC_TOOL_NAMES
@@ -3477,11 +3481,39 @@ class NativeTurnRunner:
                     is_synthetic_cur=is_synthetic_cur,
                 )
 
+        self._last_cur_text = cur_text
+        self._last_reminder_body = reminder_body or ""
         self._last_first_message_tokens = (
             self._estimate_user_content_tokens(blocks)
             + len(self._prior_history_text) // 4
             + self.runtime._prompt_overhead_tokens()
         )
+        return blocks
+
+    def _build_warm_voice_user_content(
+        self,
+        *,
+        prev_memory_fingerprint: str = "",
+        current_memory_fingerprint: str = "",
+    ) -> list[dict[str, Any]]:
+        """Build minimal incremental user blocks for a warm persistent live-voice CLI handle."""
+        blocks: list[dict[str, Any]] = []
+        memory_user_ctx = str(getattr(self.runtime, "memory_user_context", "") or "").strip()
+        if memory_user_ctx and current_memory_fingerprint != prev_memory_fingerprint:
+            from .reminders import MAX_MEMORY_SECTION_CHARS
+
+            blocks.append(
+                {
+                    "type": "text",
+                    "text": system_reminder(memory_user_ctx, limit=MAX_MEMORY_SECTION_CHARS + 1024),
+                }
+            )
+        reminder_body = str(getattr(self, "_last_reminder_body", "") or "").strip()
+        if reminder_body:
+            blocks.append({"type": "text", "text": reminder_body})
+        cur_text = str(getattr(self, "_last_cur_text", "") or "")
+        rendered_cur = f"[User]\n{cur_text}" if (blocks and cur_text and not cur_text.startswith("[User]")) else cur_text
+        blocks.append({"type": "text", "text": rendered_cur})
         return blocks
 
     def _enforce_system_history_stdin_cap(
@@ -3921,6 +3953,42 @@ class NativeTurnRunner:
         resume_session_id: str | None = None
         initial_user_images_pending = bool(initial_user_image_paths)
 
+        from .effort import is_voice_call_turn
+        from agentos.providers.claude_cli.warm_voice_pool import (
+            WARM_VOICE_CLI_POOL,
+            WarmVoiceSessionKey,
+            fingerprint_text,
+            fingerprint_tool_names,
+        )
+
+        voice_call_turn = is_voice_call_turn(self.turn)
+        turn_conv_id = str(self.turn.get("conversation_id") or "").strip()
+        is_turn_subagent = bool(self.turn.get("is_subagent")) or bool(
+            getattr(self.runtime, "is_subagent", False)
+        )
+        if turn_conv_id and not voice_call_turn and not is_turn_subagent:
+            WARM_VOICE_CLI_POOL.invalidate_conversation(turn_conv_id)
+        warm_voice_eligible = (
+            voice_call_turn
+            and persistent_stdin
+            and bool(turn_conv_id)
+            and not is_turn_subagent
+            and not initial_user_images_pending
+            and getattr(self.provider, "sandbox_runner", None) is None
+        )
+        warm_tools_fp = fingerprint_tool_names(
+            sorted(getattr(executor, "_valid_public_names", ()) or ())
+        )
+        current_memory_fp = fingerprint_text(
+            str(getattr(self.runtime, "memory_user_context", "") or "")
+        )
+        warm_reused_turns = 0
+        warm_key: WarmVoiceSessionKey | None = None
+        workspace_root_key = ""
+        ws_obj = getattr(getattr(self.runtime, "toolset", None), "workspace", None)
+        if ws_obj is not None and getattr(ws_obj, "root", None) is not None:
+            workspace_root_key = str(ws_obj.root)
+
         while True:
             effort = self.runtime.effort
             self.runtime.counters.note_iteration()
@@ -4008,8 +4076,49 @@ class NativeTurnRunner:
 
             handle: NativeTurnHandle | Any | None = None
             next_process = False
+            reused_warm_handle = False
+            if warm_voice_eligible:
+                warm_key = WarmVoiceSessionKey(
+                    conversation_id=turn_conv_id,
+                    provider=str(self.turn.get("provider") or adapter_name or ""),
+                    model_id=str(req.model or ""),
+                    effort=str(req.effort or ""),
+                    permission_mode=str(req.permission_mode or ""),
+                    access_mode=str(req.access_mode or "full"),
+                    workspace_root=workspace_root_key,
+                    tools_fingerprint=warm_tools_fp,
+                )
+            else:
+                warm_key = None
             try:
-                handle = self.provider.start_native_turn(req)
+                if warm_key is not None and process_count == 1:
+                    checked = WARM_VOICE_CLI_POOL.checkout(
+                        warm_key,
+                        executor=executor,
+                        cancel_check=req.cancel_check,
+                        deadline_monotonic=req.deadline_monotonic,
+                        on_waiting_slot=_on_waiting_slot,
+                    )
+                    if checked is not None:
+                        warm_handle, next_reused, prev_mem_fp = checked
+                        warm_blocks = self._build_warm_voice_user_content(
+                            prev_memory_fingerprint=prev_mem_fp,
+                            current_memory_fingerprint=current_memory_fp,
+                        )
+                        try:
+                            warm_handle.send_user(warm_blocks)
+                        except Exception:  # noqa: BLE001 - fall back to fresh process seamlessly
+                            try:
+                                warm_handle.close()
+                            except Exception:  # noqa: BLE001
+                                pass
+                        else:
+                            handle = warm_handle
+                            warm_reused_turns = next_reused
+                            reused_warm_handle = True
+                if handle is None:
+                    handle = self.provider.start_native_turn(req)
+                    warm_reused_turns = 0
                 executor.handle = handle
 
                 while True:
@@ -4652,6 +4761,19 @@ class NativeTurnRunner:
                             message=caveat_summary,
                             caveats=caveats_payload,
                         )
+                    if (
+                        warm_key is not None
+                        and handle is not None
+                        and not closing_sent
+                        and not self.runtime.cancelled(self.turn)
+                    ):
+                        if WARM_VOICE_CLI_POOL.park(
+                            warm_key,
+                            handle,
+                            reused_turns=warm_reused_turns,
+                            last_memory_fingerprint=current_memory_fp,
+                        ):
+                            handle = None
                     self.runtime._life(self.turn, "completed")
                     _finish_store(self.runtime.store, self.turn, segments=sink.finalized_segments() or None)
                     self.runtime._settle_quality(self.turn, "completed")
@@ -4664,6 +4786,22 @@ class NativeTurnRunner:
                     )
 
             except NativeLoopUnavailable as exc:
+                if (
+                    reused_warm_handle
+                    and not self._stream_did_work(sink, executor)
+                    and not self.runtime.cancelled(self.turn)
+                ):
+                    self.runtime._effect_finished(
+                        self.turn,
+                        provider_effect_id,
+                        state="NOT_APPLIED",
+                        error_code="WARM_VOICE_HANDLE_STALE",
+                    )
+                    reused_warm_handle = False
+                    warm_reused_turns = 0
+                    sink.reset_for_new_message()
+                    next_process = True
+                    continue
                 stop_code = self._stop_code_after_stream_error(exc, executor)
                 if stop_code is not None and not self.runtime.cancelled(self.turn):
                     self.runtime._effect_finished(
@@ -4765,6 +4903,23 @@ class NativeTurnRunner:
                 return None
 
             except Exception as exc:
+                if (
+                    reused_warm_handle
+                    and not self._stream_did_work(sink, executor)
+                    and not self.runtime.cancelled(self.turn)
+                    and not isinstance(exc, CliSecurityAbort)
+                ):
+                    self.runtime._effect_finished(
+                        self.turn,
+                        provider_effect_id,
+                        state="NOT_APPLIED",
+                        error_code="WARM_VOICE_HANDLE_STALE",
+                    )
+                    reused_warm_handle = False
+                    warm_reused_turns = 0
+                    sink.reset_for_new_message()
+                    next_process = True
+                    continue
                 stop_code = self._stop_code_after_stream_error(exc, executor)
                 if self.runtime.cancelled(self.turn):
                     stop_code = None

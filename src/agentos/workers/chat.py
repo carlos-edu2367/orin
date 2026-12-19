@@ -209,6 +209,8 @@ class _RuntimeStore:
 
     def __init__(self, worker: "ChatWorker", turn: dict[str, object]) -> None:
         self._worker, self._store, self._turn = worker, worker.store, turn
+        self._cached_history_key: str | None = None
+        self._cached_history: list[dict[str, object]] | None = None
 
     # -- runtime contract ------------------------------------------------
 
@@ -218,11 +220,32 @@ class _RuntimeStore:
         return self._turn
 
     def history_for_turn(self, turn: dict[str, object]):
+        # Cache within a single turn so TurnSession.build_runtime() and AgenticTurnRuntime._run()
+        # do not repeat SQLite + rehydration queries twice for the same turn_id.
+        turn_key = str(turn.get("turn_id") or "")
+        if turn_key and self._cached_history is not None and self._cached_history_key == turn_key:
+            return [dict(item) for item in self._cached_history]
+
+        from agentos.agentic.effort import is_voice_call_turn
+        from agentos.agentic.voice_context import (
+            VOICE_REHYDRATION_BUDGET_TOKENS,
+            compact_voice_history,
+        )
+
+        voice_call = is_voice_call_turn(turn)
         # The trajectory of earlier turns is replayed into the history, bounded
         # by a fraction of this turn's context budget so a long conversation
         # cannot spend the whole window on what already happened.
         budget = int(self._worker._max_context_tokens_for(turn) * REHYDRATION_BUDGET_FRACTION)
-        return self._store.history_for_turn(turn, rehydration_budget_tokens=budget)
+        if voice_call:
+            budget = min(budget, VOICE_REHYDRATION_BUDGET_TOKENS)
+        history = list(self._store.history_for_turn(turn, rehydration_budget_tokens=budget))
+        if voice_call:
+            history = compact_voice_history(history)
+        if turn_key:
+            self._cached_history_key = turn_key
+            self._cached_history = [dict(item) for item in history]
+        return history
 
     def attachments_for_turn(self, turn: dict[str, object]):
         return self._store.attachments_for_turn(turn)

@@ -26,9 +26,11 @@ import os
 import re
 import shlex
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -201,16 +203,35 @@ class DiskSkillCatalog:
         items.sort(key=lambda item: (_ORIGINS.index(item.origin), item.name))
         return items[:max(1, limit)]
 
-    def catalog_items(self, budget: int = CATALOG_BUDGET_CHARS, *, query: str = "") -> list["CatalogItem"]:
+    def catalog_items(
+        self,
+        budget: int = CATALOG_BUDGET_CHARS,
+        *,
+        query: str = "",
+        only_matching: bool = False,
+        max_items: int | None = None,
+    ) -> list["CatalogItem"]:
         """Name + short description of every skill the model may invoke, within ``budget`` characters.
 
         When ``query`` is provided, skills that match the current task are ranked first so large
         installed libraries (e.g. from ``npx skills add``) surface task-relevant skills before
-        alphabetical entries hit the character budget.
+        alphabetical entries hit the character budget. When ``only_matching=True``, only skills
+        with a positive query score are returned (used by live voice calls to avoid injecting
+        dozens of unrelated domain skills on casual turns).
         """
         candidates = self.model_invocable()
         wanted = _terms(query)
-        if wanted:
+        if only_matching:
+            if not wanted:
+                return []
+            scored = [
+                (score, _ORIGINS.index(item.origin), item.name, item)
+                for item in candidates
+                if (score := _score_disk_skill(item, wanted, query)) > 0
+            ]
+            scored.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+            ordered = [entry[3] for entry in scored]
+        elif wanted:
             ordered = sorted(
                 candidates,
                 key=lambda item: (-_score_disk_skill(item, wanted, query), _ORIGINS.index(item.origin), item.name),
@@ -220,6 +241,8 @@ class DiskSkillCatalog:
         items: list[CatalogItem] = []
         used = 0
         for skill in ordered:
+            if max_items is not None and len(items) >= max_items:
+                break
             description = _one_line(skill.description)[:CATALOG_DESCRIPTION_CHARS]
             cost = len(skill.name) * 2 + len(description) + 8
             if used + cost > budget:
@@ -441,9 +464,61 @@ def _candidates(
         yield ":".join(part.lower() for part in relative.parts), path
 
 
+_DISK_SKILLS_CACHE_TTL_SECONDS = 30.0
+_DISK_SKILLS_CACHE_LOCK = threading.Lock()
+_DISK_SKILLS_CACHE: dict[
+    tuple[str, bool, bool],
+    tuple[float, tuple[tuple[str, int, int], ...], tuple[tuple[str, int, int], ...], DiskSkillCatalog],
+] = {}
+
+
+def clear_disk_skills_cache() -> None:
+    """Drop cached disk-skill catalogs (used by tests or after bulk skill installs)."""
+    with _DISK_SKILLS_CACHE_LOCK:
+        _DISK_SKILLS_CACHE.clear()
+
+
+def _stat_signature(path: Path) -> tuple[str, int, int]:
+    try:
+        st = path.stat()
+        return (os.path.normcase(str(path)), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (os.path.normcase(str(path)), -1, -1)
+
+
+def _roots_signature(roots: Sequence[tuple[str, str, Path]]) -> tuple[tuple[str, int, int], ...]:
+    return tuple(_stat_signature(folder) for _origin, _kind, folder in roots)
+
+
+def _catalog_files_signature(catalog: DiskSkillCatalog) -> tuple[tuple[str, int, int], ...]:
+    return tuple(_stat_signature(skill.path) for skill in catalog.skills.values())
+
+
 def load_disk_skills(*, workspace_root: Path | None, trusted: bool, personal: bool = True) -> DiskSkillCatalog:
-    catalog = DiskSkillCatalog()
     roots = skill_roots(workspace_root=workspace_root, trusted=trusted, personal=personal)
+    cache_key = (
+        os.path.normcase(str(workspace_root)) if workspace_root is not None else "",
+        bool(trusted),
+        bool(personal),
+    )
+    roots_sig = _roots_signature(roots)
+    now = time.monotonic()
+    with _DISK_SKILLS_CACHE_LOCK:
+        cached = _DISK_SKILLS_CACHE.get(cache_key)
+    if cached is not None:
+        cached_at, cached_roots_sig, cached_files_sig, cached_catalog = cached
+        if (
+            (now - cached_at) <= _DISK_SKILLS_CACHE_TTL_SECONDS
+            and cached_roots_sig == roots_sig
+            and _catalog_files_signature(cached_catalog) == cached_files_sig
+        ):
+            return DiskSkillCatalog(
+                skills=dict(cached_catalog.skills),
+                shadowed=list(cached_catalog.shadowed),
+                errors=list(cached_catalog.errors),
+            )
+
+    catalog = DiskSkillCatalog()
     # Allowed link targets per origin: symlinks/junctions (e.g. .claude/skills/x -> .agents/skills/x)
     # may only resolve inside another known skill root of the same trust tier.
     allowed_by_origin: dict[str, tuple[Path, ...]] = {
@@ -481,6 +556,20 @@ def load_disk_skills(*, workspace_root: Path | None, trusted: bool, personal: bo
             catalog.skills[skill.name] = skill
     for name, kept, ignored in catalog.shadowed:
         logger.info("skill %s at %s is shadowed by %s", name, ignored, kept)
+    files_sig = _catalog_files_signature(catalog)
+    with _DISK_SKILLS_CACHE_LOCK:
+        if len(_DISK_SKILLS_CACHE) >= 32 and cache_key not in _DISK_SKILLS_CACHE:
+            _DISK_SKILLS_CACHE.pop(next(iter(_DISK_SKILLS_CACHE)), None)
+        _DISK_SKILLS_CACHE[cache_key] = (
+            now,
+            roots_sig,
+            files_sig,
+            DiskSkillCatalog(
+                skills=dict(catalog.skills),
+                shadowed=list(catalog.shadowed),
+                errors=list(catalog.errors),
+            ),
+        )
     return catalog
 
 
