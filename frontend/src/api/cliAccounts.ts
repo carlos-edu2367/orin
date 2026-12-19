@@ -2,7 +2,13 @@ import type { ApiClient } from './client'
 import { invalidResponseError } from './errors'
 
 export type CliAccountKind = 'local_default' | 'local_isolated' | 'ssh_remote'
-export type CliAccountStatus = 'active' | 'cooldown' | 'exhausted' | 'auth_required' | 'unreachable'
+export type CliAccountStatus =
+  | 'active'
+  | 'cooldown'
+  | 'exhausted'
+  | 'auth_required'
+  | 'unreachable'
+  | 'error'
 export type CliRoutingMode = 'auto' | 'fixed'
 export type CliConversationMode = 'inherit' | 'auto' | 'fixed'
 
@@ -525,5 +531,6 @@ export function accountStatusLabel(status: CliAccountStatus): string {
   if (status === 'cooldown') return 'Em espera'
   if (status === 'exhausted') return 'Esgotada'
   if (status === 'auth_required') return 'Login pendente'
+  if (status === 'error') return 'Erro'
   return 'Inacessível'
 }

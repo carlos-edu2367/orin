@@ -606,7 +606,7 @@ def test_cli_accounts_rest_api_end_to_end(tmp_path: Path) -> None:
             "account_kind": "ssh_remote",
             "config": {
                 "ssh_host": "vps-main",
-                "ssh_user": "matheus",
+                "ssh_user": "ops",
                 "ssh_port": 2222,
                 "remote_home": "~/.orin-conta2",
                 "fallback_routes": [{"label": "Ponte VPS 2", "ssh_host": "vps-bridge"}],
@@ -1863,3 +1863,368 @@ def test_background_quota_refresh_only_runs_for_multi_account_scopes_and_guards_
     svc.shutdown()
     assert svc._quota_refresh_thread is None
     engine.dispose()
+
+
+def test_circuit_breaker_global_local_breaker_fails_over_to_healthy_remote_in_native_loop(
+    tmp_path: Path,
+) -> None:
+    """Global local binary breaker must exclude local accounts in native_loop so failover picks healthy remote."""
+    from agentos.cli_accounts.remote_ssh import SshRouteProbeResult
+    from agentos.providers.claude_cli.errors import NativeLoopUnavailable
+    from agentos.providers.claude_cli.provider import (
+        _is_circuit_open,
+        clear_circuit_breaker,
+        record_native_unavailable,
+    )
+
+    clear_circuit_breaker()
+    try:
+        engine = _make_engine()
+
+        def ok_ssh_probe(routes):
+            return SshRouteProbeResult(ok=True, route=routes[0], latency_ms=12)
+
+        svc = CliAccountService(engine, cipher=_make_cipher(), ssh_probe_fn=ok_ssh_probe)
+        acc_local = svc.create_account(
+            user_id="u-cb-global",
+            provider="google-antigravity",
+            label="PC Local",
+            account_kind="local_default",
+            email="local@example.com",
+        )
+        acc_remote = svc.create_account(
+            user_id="u-cb-global",
+            provider="google-antigravity",
+            label="VPS Saudável",
+            account_kind="ssh_remote",
+            config={"ssh_host": "vps-healthy.internal"},
+            email="remote@example.com",
+        )
+        svc.update_routing(
+            user_id="u-cb-global",
+            provider="google-antigravity",
+            scope="global",
+            mode="auto",
+            primary_account_id=acc_local.id,
+        )
+
+        class _StubAdapter(AntigravityCliAdapter):
+            def resolve_binary(self, env=None):
+                return ("/usr/local/bin/agy", (1, 6, 0))
+
+        now_val = 2000.0
+        captured_argv: list[list[str]] = []
+
+        def capture_popen(argv, **_kwargs):
+            captured_argv.append(list(argv))
+            raise RuntimeError("stop-after-spawn-inspection")
+
+        provider = ClaudeCliProvider(
+            binary="/usr/local/bin/agy",
+            model="gemini-4-neon-xhigh",
+            adapter=_StubAdapter(),
+            clock=lambda: now_val,
+            popen_factory=capture_popen,
+            cli_account_service=svc,
+            account_user_id="u-cb-global",
+            account_provider_id="google-antigravity",
+        )
+
+        # Open GLOBAL circuit breaker on the local binary (no scope_key).
+        record_native_unavailable("/usr/local/bin/agy", now=now_val, reason="local binary crash")
+        assert _is_circuit_open("/usr/local/bin/agy", now=now_val) is True
+        assert _is_circuit_open("ssh-remote:agy", now=now_val, scope_key=f"account:{acc_remote.id}") is False
+
+        # Native loop remains available because the remote account is healthy.
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-gl"}) is True
+
+        req = NativeTurnRequest(
+            system_prompt="test",
+            prior_history="",
+            user_content=[{"type": "text", "text": "ping"}],
+            executor=SimpleNamespace(
+                list_tools=lambda: [],
+                is_known_tool=lambda _n: False,
+                call_tool=lambda _r: None,
+            ),
+            model="gemini-4-neon-xhigh",
+            effort="xhigh",
+            max_turns=2,
+            cwd=tmp_path,
+            conversation_id="conv-gl",
+            user_id="u-cb-global",
+            workspace_root=tmp_path,
+            deadline_monotonic=1e12,
+            cancel_check=lambda: False,
+        )
+        with pytest.raises(NativeLoopUnavailable, match="stop-after-spawn-inspection"):
+            start_native_turn_for_provider(provider, req)
+
+        # Failover selected the healthy SSH remote route instead of re-selecting broken local binary.
+        assert len(captured_argv) == 1
+        assert captured_argv[0][0].lower().endswith("ssh") or "ssh" in captured_argv[0][0].lower()
+        assert any("vps-healthy.internal" in arg for arg in captured_argv[0])
+    finally:
+        clear_circuit_breaker()
+
+
+def test_circuit_breaker_all_remotes_open_allows_implicit_local_fallback_when_eligible() -> None:
+    """When only remote accounts exist and all are in the breaker, fallback_to_local+local login allows local fallback."""
+    from agentos.cli_accounts.models import CliAccountUnavailableError
+    from agentos.providers.claude_cli.errors import NativeLoopUnavailable
+    from agentos.providers.claude_cli.provider import (
+        clear_circuit_breaker,
+        record_native_unavailable,
+    )
+
+    clear_circuit_breaker()
+    try:
+        engine = _make_engine()
+        local_login_state = {"present": True}
+        svc = CliAccountService(
+            engine,
+            cipher=_make_cipher(),
+            local_login_check_fn=lambda: local_login_state["present"],
+        )
+        acc_remote = svc.create_account(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            label="VPS Única",
+            account_kind="ssh_remote",
+            config={"ssh_host": "vps-only.internal"},
+            email="remote@example.com",
+        )
+        svc.update_routing(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            scope="global",
+            mode="auto",
+            fallback_to_local=True,
+        )
+
+        class _StubAdapter(AntigravityCliAdapter):
+            def resolve_binary(self, env=None):
+                return ("/usr/local/bin/agy", (1, 6, 0))
+
+        now_val = 3000.0
+        provider = ClaudeCliProvider(
+            binary="/usr/local/bin/agy",
+            adapter=_StubAdapter(),
+            clock=lambda: now_val,
+            cli_account_service=svc,
+            account_user_id="u-cb-fb",
+            account_provider_id="google-antigravity",
+        )
+
+        # Open breaker for the only registered remote account.
+        provider.record_native_unavailable(
+            NativeLoopUnavailable(
+                "remote down",
+                status_code=503,
+                circuit_scope_key=f"account:{acc_remote.id}",
+                circuit_binary="ssh-remote:agy",
+            )
+        )
+
+        # 1. With fallback_to_local=True + local login present + local binary healthy -> fallback allowed!
+        assert (
+            svc.resolve_turn_execution(
+                user_id="u-cb-fb",
+                provider="google-antigravity",
+                conversation_id="conv-fb",
+                excluded_account_ids={acc_remote.id},
+            )
+            is None
+        )
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is True
+
+        # 2. Without local login -> both service and native_turn_available refuse fallback.
+        local_login_state["present"] = False
+        with pytest.raises(CliAccountUnavailableError, match="circuit breaker"):
+            svc.resolve_turn_execution(
+                user_id="u-cb-fb",
+                provider="google-antigravity",
+                conversation_id="conv-fb",
+                excluded_account_ids={acc_remote.id},
+            )
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is False
+
+        # 3. Restore local login, disable fallback_to_local -> refused.
+        local_login_state["present"] = True
+        svc.update_routing(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            scope="global",
+            fallback_to_local=False,
+        )
+        with pytest.raises(CliAccountUnavailableError, match="circuit breaker"):
+            svc.resolve_turn_execution(
+                user_id="u-cb-fb",
+                provider="google-antigravity",
+                conversation_id="conv-fb",
+                excluded_account_ids={acc_remote.id},
+            )
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is False
+
+        # 4. Re-enable fallback_to_local, but if a configured local_default is also blocked -> must NOT fall back.
+        svc.update_routing(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            scope="global",
+            fallback_to_local=True,
+        )
+        acc_local = svc.create_account(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            label="PC Local",
+            account_kind="local_default",
+            email="local@example.com",
+        )
+        provider.record_native_unavailable(
+            NativeLoopUnavailable(
+                "local default broken",
+                status_code=503,
+                circuit_scope_key=f"account:{acc_local.id}",
+                circuit_binary="/usr/local/bin/agy",
+            )
+        )
+        with pytest.raises(CliAccountUnavailableError, match="circuit breaker"):
+            svc.resolve_turn_execution(
+                user_id="u-cb-fb",
+                provider="google-antigravity",
+                conversation_id="conv-fb",
+                excluded_account_ids={acc_remote.id, acc_local.id},
+            )
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is False
+
+        # 5. Also verify global local breaker blocks implicit fallback when only remote exists.
+        svc.delete_account(
+            user_id="u-cb-fb",
+            provider="google-antigravity",
+            account_id=acc_local.id,
+        )
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is True
+        record_native_unavailable("/usr/local/bin/agy", now=now_val, reason="global local fail")
+        assert provider.native_turn_available({"conversation_mode": "code", "conversation_id": "conv-fb"}) is False
+    finally:
+        clear_circuit_breaker()
+
+
+def test_remote_ssh_staged_media_rewrites_windows_posix_and_relative_paths_in_escaped_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify staged media collects raw+resolved host_paths and rewrites escaped Windows/POSIX/relative paths in JSON."""
+    import base64
+    import os
+    import sys
+    from agentos.cli_accounts.remote_ssh import (
+        _REMOTE_TURN_RUNNER_SCRIPT,
+        collect_stageable_media_files,
+    )
+
+    media_sub = tmp_path / "media-sub"
+    media_sub.mkdir()
+    img_abs = media_sub / "shot.png"
+    img_abs.write_bytes(b"\x89PNG\r\n\x1a\nfake-png-bytes")
+    img_rel_file = media_sub / "rel_shot.png"
+    img_rel_file.write_bytes(b"\x89PNG\r\n\x1a\nfake-png-rel")
+
+    # 1. Verify collect_stageable_media_files stores both raw (POSIX / relative) and resolved host_paths.
+    monkeypatch.chdir(tmp_path)
+    posix_raw = img_abs.as_posix()
+    rel_raw = "media-sub/rel_shot.png"
+    staged = collect_stageable_media_files([posix_raw, rel_raw])
+    assert len(staged) == 2
+    assert staged[0]["host_path"] == posix_raw
+    assert posix_raw in staged[0]["host_paths"]
+    assert str(img_abs.resolve()) in staged[0]["host_paths"]
+    assert staged[1]["host_path"] == rel_raw
+    assert rel_raw in staged[1]["host_paths"]
+    assert str(img_rel_file.resolve()) in staged[1]["host_paths"]
+
+    # 2. Run the remote runner with a fake agy script capturing the forwarded stdin line.
+    fake_agy_py = tmp_path / "fake_agy_media.py"
+    fake_agy_py.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "line = sys.stdin.readline()",
+                "print(json.dumps({'stdin_line': line}), flush=True)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        fake_bin = tmp_path / "fake_agy_media.cmd"
+        fake_bin.write_text(f'@echo off\r\n"{sys.executable}" "{fake_agy_py}" %*\r\n', encoding="utf-8")
+    else:
+        fake_bin = tmp_path / "fake_agy_media.sh"
+        fake_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy_py}" "$@"\n', encoding="utf-8")
+        fake_bin.chmod(0o755)
+
+    # Also include a synthetic Windows POSIX-style host_path ("C:/work/shots/demo.png")
+    # to guarantee rewriting of JSON-escaped backslashes ("C:\\work\\shots\\demo.png") on any OS.
+    synthetic_win_posix = "C:/work/shots/demo.png"
+    synthetic_win_bs = "C:\\work\\shots\\demo.png"
+    setup_payload = {
+        "remote_home": str(tmp_path / "rhome"),
+        "remote_binary": str(fake_bin),
+        "model": "gemini-4-neon-xhigh",
+        "effort": "xhigh",
+        "system_prompt": "Inspect media.",
+        "mcp_url": "",
+        "mcp_token": "",
+        "server_name": "orin",
+        "timeout_seconds": 60,
+        "media_files": [
+            *staged,
+            {
+                "host_path": synthetic_win_posix,
+                "host_paths": [synthetic_win_posix],
+                "rel_name": "media_02.png",
+                "b64": base64.b64encode(b"\x89PNG\r\n\x1a\nwin").decode("ascii"),
+            },
+        ],
+    }
+    setup_line = json.dumps(setup_payload, ensure_ascii=False) + "\n"
+
+    rel_win_bs = "media-sub\\rel_shot.png"
+    user_payload = {
+        "event": "user",
+        "message": {
+            "content": [
+                {"type": "text", "text": f"win-json={synthetic_win_bs} posix={synthetic_win_posix}"},
+                {"type": "text", "text": f"rel-win={rel_win_bs} rel-posix={rel_raw}"},
+                {"type": "text", "text": f"abs-win={str(img_abs.resolve()).replace('/', chr(92))}"},
+            ]
+        },
+    }
+    user_line = json.dumps(user_payload, ensure_ascii=False) + "\n"
+    # Confirm JSON escaping produced double backslashes before runner sees stdin.
+    assert "C:\\\\work\\\\shots\\\\demo.png" in user_line
+    assert "media-sub\\\\rel_shot.png" in user_line
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _REMOTE_TURN_RUNNER_SCRIPT],
+        input=(setup_line + user_line).encode("utf-8"),
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    report = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
+    forwarded_line = report["stdin_line"]
+
+    # Forwarded line remains valid JSON and every Windows/POSIX/relative host path was rewritten.
+    forwarded_obj = json.loads(forwarded_line)
+    texts = [item["text"] for item in forwarded_obj["message"]["content"]]
+    assert "C:\\work\\shots\\demo.png" not in texts[0]
+    assert "C:/work/shots/demo.png" not in texts[0]
+    assert texts[0].count("media_02.png") == 2
+    assert "media-sub\\rel_shot.png" not in texts[1]
+    assert "media-sub/rel_shot.png" not in texts[1]
+    assert texts[1].count("media_01.png") == 2
+    assert "media_00.png" in texts[2]
+    assert str(img_abs.resolve()) not in texts[2]

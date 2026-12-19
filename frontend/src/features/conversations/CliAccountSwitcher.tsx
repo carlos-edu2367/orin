@@ -15,6 +15,7 @@ import {
   type CliAccountTestResponse,
   type CliConversationMode,
 } from '../../api/cliAccounts'
+import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import './CliAccountSwitcher.css'
 
 export type CliAccountSwitcherProps = {
@@ -50,7 +51,8 @@ function dotTone(account: CliAccount | undefined, effectiveMode: string): string
   if (
     account.status === 'unreachable' ||
     account.status === 'auth_required' ||
-    account.status === 'exhausted'
+    account.status === 'exhausted' ||
+    account.status === 'error'
   ) {
     return 'cli-account-switcher__dot cli-account-switcher__dot--danger'
   }
@@ -171,6 +173,7 @@ export function CliAccountSwitcher({
       }
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isKeyboardCaptureEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -188,7 +191,14 @@ export function CliAccountSwitcher({
   useEffect(() => {
     if (enabledAccounts.length < 2) return
     const onShortcut = (event: KeyboardEvent) => {
-      if (event.altKey && event.shiftKey && event.key.toLowerCase() === 'c') {
+      if (isKeyboardCaptureEvent(event)) return
+      if (
+        event.altKey &&
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        event.key.toLowerCase() === 'c'
+      ) {
         event.preventDefault()
         setOpen((prev) => !prev)
       }

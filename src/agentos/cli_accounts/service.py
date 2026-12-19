@@ -169,6 +169,9 @@ class CliAccountService:
     def store(self) -> Any:
         return self._store
 
+    def has_local_login(self) -> bool:
+        return bool(self._local_login_check_fn())
+
     def get_overview(
         self,
         *,
@@ -640,6 +643,10 @@ class CliAccountService:
         for idx, candidate in enumerate(decision.ordered_candidates):
             fallback_from = primary_choice.id if idx > 0 else None
             if candidate.id in excluded_set:
+                if candidate.is_remote:
+                    attempted_remote = True
+                elif candidate.account_kind == "local_default":
+                    attempted_local_default = True
                 failure_reasons.append(
                     f"{candidate.label}: modo nativo temporariamente pausado (circuit breaker)"
                 )

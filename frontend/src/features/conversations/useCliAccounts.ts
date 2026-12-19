@@ -52,9 +52,15 @@ export function useCliAccounts({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
-  const silentInFlightRef = useRef(false)
+  const silentAbortRef = useRef<AbortController | null>(null)
+
+  const cancelSilentReload = useCallback(() => {
+    silentAbortRef.current?.abort()
+    silentAbortRef.current = null
+  }, [])
 
   const reload = useCallback(async () => {
+    cancelSilentReload()
     if (!supported) {
       setOverview(null)
       setError(null)
@@ -85,25 +91,33 @@ export function useCliAccounts({
         setLoading(false)
       }
     }
-  }, [client, conversationId, model, normalizedProvider, supported])
+  }, [cancelSilentReload, client, conversationId, model, normalizedProvider, supported])
 
   const silentReload = useCallback(async () => {
-    if (!supported || silentInFlightRef.current) return
-    silentInFlightRef.current = true
+    if (!supported) return
+    if (silentAbortRef.current && !silentAbortRef.current.signal.aborted) return
+    const controller = new AbortController()
+    silentAbortRef.current = controller
     try {
       const next = await getCliAccountsOverview(client, normalizedProvider, {
         conversationId: conversationId ?? null,
         model: model ?? null,
+        signal: controller.signal,
       })
-      setOverview(next)
+      if (!controller.signal.aborted) {
+        setOverview(next)
+      }
     } catch {
       // Silent background poll must never flash errors or wipe existing account state.
     } finally {
-      silentInFlightRef.current = false
+      if (silentAbortRef.current === controller) {
+        silentAbortRef.current = null
+      }
     }
   }, [client, conversationId, model, normalizedProvider, supported])
 
   useEffect(() => {
+    cancelSilentReload()
     if (!supported) {
       abortRef.current?.abort()
       return
@@ -135,8 +149,9 @@ export function useCliAccounts({
       })
     return () => {
       controller.abort()
+      cancelSilentReload()
     }
-  }, [client, conversationId, model, normalizedProvider, supported, refreshSignal])
+  }, [cancelSilentReload, client, conversationId, model, normalizedProvider, supported, refreshSignal])
 
   const enabledCount = overview ? overview.accounts.filter((acc) => acc.enabled).length : 0
   const visible = supported && enabledCount >= 2
@@ -154,8 +169,9 @@ export function useCliAccounts({
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
+      cancelSilentReload()
     }
-  }, [silentReload, visible])
+  }, [cancelSilentReload, silentReload, visible])
 
   const selectMode = useCallback(
     async (options: {
@@ -164,6 +180,7 @@ export function useCliAccounts({
       accountId?: string | null
     }) => {
       if (!supported) return
+      cancelSilentReload()
       setBusy(true)
       setError(null)
       try {
@@ -180,12 +197,13 @@ export function useCliAccounts({
         setBusy(false)
       }
     },
-    [client, conversationId, normalizedProvider, supported],
+    [cancelSilentReload, client, conversationId, normalizedProvider, supported],
   )
 
   const setPrimary = useCallback(
     async (accountId: string) => {
       if (!supported || !accountId) return
+      cancelSilentReload()
       setBusy(true)
       setError(null)
       try {
@@ -201,12 +219,13 @@ export function useCliAccounts({
         setBusy(false)
       }
     },
-    [client, conversationId, normalizedProvider, supported],
+    [cancelSilentReload, client, conversationId, normalizedProvider, supported],
   )
 
   const testAccount = useCallback(
     async (accountId: string): Promise<CliAccountTestResponse | null> => {
       if (!supported || !accountId) return null
+      cancelSilentReload()
       setBusy(true)
       setError(null)
       try {
@@ -226,11 +245,12 @@ export function useCliAccounts({
         setBusy(false)
       }
     },
-    [client, normalizedProvider, supported],
+    [cancelSilentReload, client, normalizedProvider, supported],
   )
 
   const refreshQuotas = useCallback(async () => {
     if (!supported) return
+    cancelSilentReload()
     setBusy(true)
     setError(null)
     try {
@@ -243,7 +263,7 @@ export function useCliAccounts({
     } finally {
       setBusy(false)
     }
-  }, [client, conversationId, normalizedProvider, supported])
+  }, [cancelSilentReload, client, conversationId, normalizedProvider, supported])
 
   return {
     overview: supported ? overview : null,

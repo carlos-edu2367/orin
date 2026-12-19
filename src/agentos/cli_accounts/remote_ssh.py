@@ -173,13 +173,24 @@ def main():
             media_dir.mkdir(parents=True, exist_ok=True)
             for item in media_files:
                 host_path = str(item.get("host_path") or "")
+                raw_host_paths = item.get("host_paths")
+                host_paths = []
+                if isinstance(raw_host_paths, list):
+                    for candidate_hp in raw_host_paths:
+                        hp_str = str(candidate_hp or "")
+                        if hp_str and hp_str not in host_paths:
+                            host_paths.append(hp_str)
+                if host_path and host_path not in host_paths:
+                    host_paths.append(host_path)
                 rel_name = os.path.basename(str(item.get("rel_name") or "attachment.bin"))
                 raw_b64 = str(item.get("b64") or "")
-                if not host_path or not raw_b64:
+                if not host_paths or not raw_b64:
                     continue
                 dest = (media_dir / rel_name).resolve()
                 dest.write_bytes(base64.b64decode(raw_b64))
-                media_map[host_path] = dest.as_posix()
+                dest_posix = dest.as_posix()
+                for hp in host_paths:
+                    media_map[hp] = dest_posix
                 staged_paths.append(dest)
         has_media = bool(staged_paths)
 
@@ -358,11 +369,14 @@ def main():
                         break
                     if media_map:
                         text = line.decode("utf-8", errors="replace")
-                        for h_path, r_path in media_map.items():
-                            text = text.replace(h_path.replace("\\", "\\\\"), r_path)
-                            text = text.replace(h_path, r_path)
+                        for h_path, r_path in sorted(
+                            media_map.items(), key=lambda kv: len(kv[0]), reverse=True
+                        ):
+                            win_path = h_path.replace("/", "\\")
+                            text = text.replace(win_path.replace("\\", "\\\\"), r_path)
+                            text = text.replace(win_path, r_path)
                             text = text.replace(h_path.replace("\\", "/"), r_path)
-                            text = text.replace(h_path.replace("/", "\\"), r_path)
+                            text = text.replace(h_path, r_path)
                         line = text.encode("utf-8")
                     if proc.stdin is not None:
                         proc.stdin.write(line)
@@ -517,9 +531,9 @@ def collect_stageable_media_files(
     media_paths: Sequence[str | Path],
     *,
     max_total_bytes: int = DEFAULT_MAX_STAGE_MEDIA_BYTES,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Read approved media attachment files for temporary staging on an SSH remote host."""
-    staged: list[dict[str, str]] = []
+    staged: list[dict[str, Any]] = []
     seen: set[str] = set()
     total_bytes = 0
 
@@ -546,9 +560,15 @@ def collect_stageable_media_files(
         seen.add(key)
         total_bytes += len(raw_bytes)
         safe_name = f"media_{idx:02d}{path.suffix.lower()}"
+        raw_str = str(raw_path)
+        host_paths: list[str] = []
+        for candidate_path in (raw_str, key):
+            if candidate_path and candidate_path not in host_paths:
+                host_paths.append(candidate_path)
         staged.append(
             {
-                "host_path": str(raw_path),
+                "host_path": raw_str,
+                "host_paths": host_paths,
                 "rel_name": safe_name,
                 "b64": base64.b64encode(raw_bytes).decode("ascii"),
             }

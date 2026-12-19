@@ -670,9 +670,12 @@ class ClaudeCliProvider:
                             (decision.account,) if decision.account is not None else ()
                         )
                         if candidates:
+                            has_remote_candidate = False
+                            has_local_default_candidate = False
                             for cand in candidates:
                                 cand_scope = f"account:{cand.id}"
                                 if cand.is_remote:
+                                    has_remote_candidate = True
                                     if not _is_circuit_open(
                                         "ssh-remote:agy",
                                         now=now,
@@ -680,6 +683,8 @@ class ClaudeCliProvider:
                                     ):
                                         return False
                                 else:
+                                    if cand.account_kind == "local_default":
+                                        has_local_default_candidate = True
                                     if (
                                         local_binary
                                         and not _is_circuit_open(
@@ -690,6 +695,18 @@ class ClaudeCliProvider:
                                         and not _is_circuit_open(local_binary, now=now)
                                     ):
                                         return False
+                            if (
+                                prefs.fallback_to_local
+                                and has_remote_candidate
+                                and not has_local_default_candidate
+                                and local_binary
+                                and not _is_circuit_open(local_binary, now=now)
+                            ):
+                                local_login_fn = getattr(svc, "has_local_login", None) or getattr(
+                                    svc, "_local_login_check_fn", None
+                                )
+                                if callable(local_login_fn) and local_login_fn():
+                                    return False
                             return True
             except Exception:  # noqa: BLE001 - fall back to local binary check
                 pass

@@ -1872,7 +1872,10 @@ def start_native_turn_for_provider(
                         if acc.is_remote:
                             if _is_circuit_open("ssh-remote:agy", now=now_ts, scope_key=acc_scope):
                                 blocked_ids.add(acc.id)
-                        elif local_bin and _is_circuit_open(local_bin, now=now_ts, scope_key=acc_scope):
+                        elif local_bin and (
+                            _is_circuit_open(local_bin, now=now_ts, scope_key=acc_scope)
+                            or _is_circuit_open(local_bin, now=now_ts)
+                        ):
                             blocked_ids.add(acc.id)
             except Exception:  # noqa: BLE001 - best-effort breaker filter
                 blocked_ids = set()
