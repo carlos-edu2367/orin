@@ -60,15 +60,17 @@ def _build_app(tmp_path: Path, *, host_folders: bool, user_id: str = "user-a") -
 
 def test_web_search_settings_routes_encrypt_key_and_isolate_users(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AGENTOS_SEARCH_API_KEY", raising=False)
+    monkeypatch.delenv("AGENTOS_SEARXNG_URL", raising=False)
     client, engine = _build_app(tmp_path, host_folders=True)
     try:
         r0 = client.get("/v1/settings/web-search", headers={"x-test-user": "alice"})
         assert r0.status_code == 200
         body0 = r0.json()
-        assert body0["enabled"] is False
+        assert body0["provider"] == "native"
+        assert body0["enabled"] is True
         assert body0["has_stored_key"] is False
-        assert body0["effective_active"] is False
-        assert body0["available_providers"] == ["brave"]
+        assert body0["effective_active"] is True
+        assert body0["available_providers"] == ["brave", "native", "searxng"]
 
         r1 = client.put(
             "/v1/settings/web-search",

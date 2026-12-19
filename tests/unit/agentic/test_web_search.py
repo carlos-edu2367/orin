@@ -86,9 +86,11 @@ def test_malformed_json_becomes_no_results() -> None:
 def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
     import sqlalchemy as sa
     from agentos.agentic.web_search import (
+        NativeMetasearchClient,
         PostgresWebSearchSettingsStore,
         SEARCH_PROVIDERS,
         SearchClient,
+        SearxngSearchClient,
         create_search_client_for_user,
     )
     from agentos.persistence.postgres.schema import metadata, web_search_settings
@@ -99,11 +101,13 @@ def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
     cipher = ProviderSecretCipher("test-master-key-for-web-search")
     store = PostgresWebSearchSettingsStore(engine, cipher=cipher)
 
-    # Disabled by default when no key and no env (D-08)
-    assert create_search_client_for_user(engine, "u1", env={}, cipher=cipher) is None
-    assert "brave" in SEARCH_PROVIDERS
+    # Defaults to open-source NativeMetasearchClient out of the box (no paid API key required)
+    default_client = create_search_client_for_user(engine, "u1", env={}, cipher=cipher)
+    assert isinstance(default_client, NativeMetasearchClient)
+    assert isinstance(default_client, SearchClient)
+    assert {"native", "searxng", "brave"}.issubset(SEARCH_PROVIDERS.keys())
 
-    # Stored key is encrypted in DB, never plaintext
+    # Stored Brave key is encrypted in DB, never plaintext
     saved = store.save("u1", provider="brave", enabled=True, api_key="bsa-super-secret", env={})
     assert saved["enabled"] is True
     assert saved["has_stored_key"] is True
@@ -120,16 +124,174 @@ def test_search_client_protocol_and_user_vault_resolution(tmp_path) -> None:
     assert isinstance(client, BraveSearchClient)
     assert isinstance(client, SearchClient)
 
-    # Deleting key falls back to env when env is set, else returns None
+    # Deleting key on explicit Brave config falls back to env when env is set, else returns None
     store.delete_key("u1", env={})
     assert create_search_client_for_user(engine, "u1", env={}, cipher=cipher) is None
     fallback_client = create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher)
     assert isinstance(fallback_client, BraveSearchClient)
 
-    # Explicitly saving enabled=False without a stored key disables even env fallback
+    # Switching to SearXNG with stored local URL builds SearxngSearchClient
+    sx_status = store.save("u1", provider="searxng", enabled=True, api_key="http://127.0.0.1:8080", env={})
+    assert sx_status["effective_active"] is True
+    assert isinstance(create_search_client_for_user(engine, "u1", env={}, cipher=cipher), SearxngSearchClient)
+
+    # Switching back to native works without any key
+    nat_status = store.save("u1", provider="native", enabled=True, api_key=None, env={})
+    assert nat_status["effective_active"] is True
+    assert isinstance(create_search_client_for_user(engine, "u1", env={}, cipher=cipher), NativeMetasearchClient)
+
+    # Explicitly saving enabled=False disables even env fallback and native default
     disabled = store.save("u1", provider="brave", enabled=False, api_key=None, env={"AGENTOS_SEARCH_API_KEY": "env-key"})
     assert disabled["enabled"] is False
     assert disabled["effective_active"] is False
     assert create_search_client_for_user(engine, "u1", env={"AGENTOS_SEARCH_API_KEY": "env-key"}, cipher=cipher) is None
     engine.dispose()
+
+
+def test_native_metasearch_fuses_bing_and_ddg_deduplicates_and_filters_private_urls() -> None:
+    import base64
+    from agentos.agentic.metasearch import NativeMetasearchClient
+
+    encoded_bing_target = "a1" + base64.urlsafe_b64encode(b"https://fastapi.tiangolo.com/").decode("ascii").rstrip("=")
+    bing_xml = f"""<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>FastAPI Official Docs</title>
+        <link>https://www.bing.com/ck/a?u={encoded_bing_target}</link>
+        <description>Modern fast Python web framework.</description>
+      </item>
+      <item>
+        <title>Internal SSRF</title>
+        <link>http://127.0.0.1:9000/secret</link>
+        <description>must be dropped</description>
+      </item>
+      <item>
+        <title>Python Tutorial</title>
+        <link>https://docs.python.org/3/?utm_source=bing</link>
+        <description>Official Python documentation.</description>
+      </item>
+    </channel></rss>"""
+
+    ddg_html = """<html><body>
+      <div class="result">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.python.org%2F3%2F">Python 3 Docs</a>
+        <a class="result__snippet">Official Python 3 documentation &amp; guides.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://github.com/fastapi/fastapi">FastAPI GitHub</a>
+        <a class="result__snippet">FastAPI repository on GitHub.</a>
+      </div>
+    </body></html>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host or ""
+        if "bing.com" in host:
+            return httpx.Response(200, text=bing_xml)
+        if "duckduckgo.com" in host:
+            return httpx.Response(200, text=ddg_html)
+        return httpx.Response(200, json={"query": {"search": []}})
+
+    client = NativeMetasearchClient(httpx.Client(transport=httpx.MockTransport(handler)))
+    results = client.search("python fastapi", limit=5)
+
+    urls = [r.url for r in results]
+    # Private loopback URL filtered out
+    assert all("127.0.0.1" not in u for u in urls)
+    # docs.python.org/3/ appeared in BOTH Bing (?utm_source=bing) and DDG -> deduplicated & boosted by RRF!
+    assert sum("docs.python.org/3" in u for u in urls) == 1
+    assert any("fastapi.tiangolo.com" in u for u in urls)
+    assert any("github.com/fastapi/fastapi" in u for u in urls)
+    assert len(results) == 3
+
+
+def test_native_metasearch_survives_ddg_challenge_and_falls_back_to_wikipedia() -> None:
+    from agentos.agentic.metasearch import NativeMetasearchClient
+
+    wiki_json = {
+        "query": {
+            "search": [
+                {
+                    "title": "Inteligência artificial",
+                    "snippet": "A <span class=\"searchmatch\">inteligência artificial</span> é um campo da ciência da computação.",
+                }
+            ]
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host or ""
+        if "duckduckgo.com" in host:
+            return httpx.Response(202, text="challenge")
+        if "bing.com" in host:
+            return httpx.Response(503, text="unavailable")
+        if "wikipedia.org" in host:
+            assert "OrinSearch" in request.headers.get("user-agent", "")
+            return httpx.Response(200, json=wiki_json)
+        if "news.google.com" in host:
+            return httpx.Response(200, text="<rss><channel></channel></rss>")
+        return httpx.Response(404)
+
+    client = NativeMetasearchClient(httpx.Client(transport=httpx.MockTransport(handler)))
+    results = client.search("o que é inteligência artificial no brasil", limit=3)
+
+    assert len(results) == 1
+    assert results[0].url == "https://pt.wikipedia.org/wiki/Intelig%C3%AAncia_artificial"
+    assert "<span" not in results[0].snippet
+    assert "inteligência artificial" in results[0].snippet.lower()
+
+
+def test_searxng_search_client_allows_localhost_and_filters_private_result_urls() -> None:
+    from agentos.agentic.metasearch import SearxngSearchClient
+
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "Local leak", "url": "http://127.0.0.1:8080/admin", "content": "drop"},
+                    {"title": "Public hit", "url": "https://orin.example.org/docs", "content": "safe result"},
+                    {"title": "Dup hit", "url": "https://www.orin.example.org/docs/", "content": "duplicate"},
+                ]
+            },
+        )
+
+    client = SearxngSearchClient("http://127.0.0.1:8080", httpx.Client(transport=httpx.MockTransport(handler)))
+    results = client.search("orin docs", limit=5)
+
+    assert captured[0].url.path == "/search"
+    assert captured[0].url.params["format"] == "json"
+    assert results == [SearchResult("Public hit", "https://orin.example.org/docs", "safe result")]
+
+    with pytest.raises(AgentToolError):
+        SearxngSearchClient("http://user:pass@localhost:8080")
+
+
+def test_native_metasearch_works_via_agent_toolset_without_api_key(tmp_path) -> None:
+    from agentos.agentic.agent_tools import AgentToolset
+    from agentos.agentic.metasearch import NativeMetasearchClient
+    from agentos.agentic.workspace import ConversationWorkspace
+
+    bing_xml = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Docs Result</title>
+        <link>https://docs.python.org/3/library/asyncio.html</link>
+        <description>Asynchronous I/O in Python.</description>
+      </item>
+    </channel></rss>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "bing.com" in (request.url.host or ""):
+            return httpx.Response(200, text=bing_xml)
+        return httpx.Response(202, text="")
+
+    client = NativeMetasearchClient(httpx.Client(transport=httpx.MockTransport(handler)))
+    toolset = AgentToolset(ConversationWorkspace(tmp_path, "c-native-ws"), search_client=client)
+    outcome = toolset.invoke("WebSearch", {"query": "python asyncio", "allowed_domains": ["python.org"]})
+    assert outcome.status == "succeeded"
+    assert "docs.python.org/3/library/asyncio.html" in outcome.content
+    assert "Asynchronous I/O" in outcome.content
 

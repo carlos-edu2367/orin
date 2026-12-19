@@ -776,6 +776,30 @@ def test_split_realtime_tts_clauses_merges_short_cognates_and_avoids_micro_fragm
     assert all(len(c) >= 38 for c in clauses)
 
 
+def test_split_realtime_tts_clauses_never_cuts_mid_sentence() -> None:
+    from agentos.live_voice.session import split_realtime_tts_clauses
+
+    # Long single sentence (> 120 chars) with commas, colons, semicolons and abbreviations must stay intact
+    long_single = (
+        "Sr. Carlos, revisei o arquivo orchestrator.py na Av. Paulista: "
+        "o pipeline de áudio, as filas de reprodução; e o parser estão todos alinhados agora."
+    )
+    assert len(long_single) > 120
+    assert split_realtime_tts_clauses(long_single, max_chars=120) == [long_single]
+
+    # Two long sentences split strictly on terminal punctuation (. ! ?)
+    two_long = (
+        "Esta primeira frase longa explica toda a arquitetura de streaming sem cortar no meio, "
+        "mantendo a entonação natural até o ponto final. "
+        "E esta segunda frase também longa só começa depois do ponto final, preservando fluidez total!"
+    )
+    result = split_realtime_tts_clauses(two_long, max_chars=120)
+    assert len(result) == 2
+    assert result[0].endswith("ponto final.")
+    assert result[1].startswith("E esta segunda frase")
+    assert result[1].endswith("fluidez total!")
+
+
 def test_openrouter_default_model_and_voice_selection_prefers_multilingual_ptbr(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

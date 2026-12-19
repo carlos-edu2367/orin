@@ -208,17 +208,16 @@ class TestPTBRProsodicGuardsAndNormalizer:
         fin = parser.finish()
         chunks = res.chunks + fin.chunks
 
-        assert len(chunks) == 2, f"Expected 2 chunks, got {chunks}"
-        assert chunks[0].clean_text == "Sr. Carlos, o lote custa R$ 1.250,50 às 14h30 na Av. Paulista"
+        # Single complete sentence ending in '?' -> never split on internal commas or abbreviations
+        assert len(chunks) == 1, f"Expected 1 complete-sentence chunk, got {chunks}"
+        assert chunks[0].clean_text == "Sr. Carlos, o lote custa R$ 1.250,50 às 14h30 na Av. Paulista, tudo certo"
         assert "senhor Carlos" in chunks[0].tts_text
         assert "1250 reais e 50 centavos" in chunks[0].tts_text
         assert "14 horas e 30 minutos" in chunks[0].tts_text
         assert "avenida Paulista" in chunks[0].tts_text
-
-        assert chunks[1].clean_text == "tudo certo"
-        assert chunks[1].tts_text == "tudo certo?"
-        assert chunks[1].boundary_kind == BoundaryKind.QUESTION
-        assert chunks[1].is_last_in_block is True
+        assert chunks[0].tts_text.endswith("?")
+        assert chunks[0].boundary_kind == BoundaryKind.QUESTION
+        assert chunks[0].is_last_in_block is True
 
     def test_non_standalone_openers_agglutinate_first_chunk(self) -> None:
         parser = SpeakStreamParser()
@@ -229,18 +228,35 @@ class TestPTBRProsodicGuardsAndNormalizer:
         assert chunks[0].clean_text == "Mas, pensando bem, vamos fazer isso agora"
         assert chunks[0].tts_text == "Mas, pensando bem, vamos fazer isso agora."
 
-    def test_forbidden_chunk_endings_never_leave_dangling_proclitics(self) -> None:
+    def test_long_sentence_without_terminal_punctuation_never_splits_mid_sentence(self) -> None:
         chunker = PTBRProsodicChunker()
-        # Frase longa sem pontuação onde o corte por tamanho cairia numa preposição/conjunção se não protegido
+        # Single long sentence with commas/colons/semicolons and only one terminal '.' at the end
         long_clause = (
             "Estou analisando cuidadosamente todos os arquivos de "
-            "configuração do sistema porque precisamos garantir estabilidade total hoje."
+            "configuração do sistema, incluindo rotas; serviços: e testes, "
+            "porque precisamos garantir estabilidade total hoje."
         )
-        chunks = chunker.feed(long_clause) + chunker.flush()
-        assert len(chunks) >= 2
-        for c in chunks:
-            last_word = c.clean_text.rstrip(".,!?;:").split()[-1].lower()
-            assert last_word not in PTBRProsodicChunker.FORBIDDEN_CHUNK_ENDINGS
+        chunks_during = chunker.feed(long_clause)
+        assert chunks_during == []
+        chunks = chunks_during + chunker.flush()
+        assert len(chunks) == 1
+        assert chunks[0].boundary_kind == BoundaryKind.PERIOD
+        assert chunks[0].tts_text.endswith(".")
+
+    def test_splits_only_on_terminal_punctuation_and_guards_filenames(self) -> None:
+        chunker = PTBRProsodicChunker()
+        text = (
+            "Já revisei o arquivo orchestrator.py e o módulo session.py com cuidado. "
+            "Ficou tudo pronto agora mesmo! Quer que eu rode os testes?"
+        )
+        chunks = chunker.feed(text) + chunker.flush()
+        assert len(chunks) == 3
+        assert chunks[0].clean_text == "Já revisei o arquivo orchestrator.py e o módulo session.py com cuidado"
+        assert chunks[0].boundary_kind == BoundaryKind.PERIOD
+        assert chunks[1].clean_text == "Ficou tudo pronto agora mesmo"
+        assert chunks[1].boundary_kind == BoundaryKind.EXCLAMATION
+        assert chunks[2].clean_text == "Quer que eu rode os testes"
+        assert chunks[2].boundary_kind == BoundaryKind.QUESTION
 
     def test_multiple_punctuation_ellipsis_and_interrobang_preserved(self) -> None:
         parser = SpeakStreamParser()

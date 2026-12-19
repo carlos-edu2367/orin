@@ -85,4 +85,26 @@ describe('WebSearchSection', () => {
       expect(screen.getByTestId('web-search-key-status')).toHaveTextContent('Nenhuma chave configurada')
     })
   })
+
+  it('shows native open-source search active by default without requiring an API key', async () => {
+    const state = {
+      provider: 'native',
+      enabled: true,
+      has_stored_key: false,
+      has_env_fallback: false,
+      effective_active: true,
+      available_providers: ['brave', 'native', 'searxng'],
+    }
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(json(state)))
+    const client = new ApiClient({ fetchImpl, csrfToken: 'test-csrf', maxAttempts: 1 })
+    render(
+      <MemoryRouter>
+        <WebSearchSection client={client} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('web-search-effective-status')).toHaveTextContent('Ativa')
+    expect(screen.getByTestId('web-search-key-status')).toHaveTextContent('Sem chave necessária (motor nativo)')
+    expect(screen.queryByLabelText(/Nova chave de API/)).not.toBeInTheDocument()
+  })
 })

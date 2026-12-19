@@ -759,17 +759,15 @@ class PTBRProsodicChunker:
         candidate_clean: str,
         boundary_kind: BoundaryKind,
     ) -> bool:
+        if boundary_kind not in {
+            BoundaryKind.PERIOD,
+            BoundaryKind.EXCLAMATION,
+            BoundaryKind.QUESTION,
+            BoundaryKind.ELLIPSIS,
+        }:
+            return False
         words = self._extract_words(candidate_clean)
         is_gear_0 = self.fast_first_chunk and self._chunk_index == 0
-        if boundary_kind in {
-            BoundaryKind.COMMA,
-            BoundaryKind.SEMICOLON,
-            BoundaryKind.COLON,
-            BoundaryKind.EM_DASH,
-        }:
-            min_chars = self.GEAR_0_COMMA_MIN_CHARS if is_gear_0 else self.COMMA_MIN_CHARS
-            min_words = self.GEAR_0_COMMA_MIN_WORDS if is_gear_0 else self.COMMA_MIN_WORDS
-            return len(candidate_clean) >= min_chars and len(words) >= min_words
         min_chars = self.GEAR_0_STRONG_MIN_CHARS if is_gear_0 else self.STRONG_MIN_CHARS
         min_words = self.GEAR_0_STRONG_MIN_WORDS if is_gear_0 else self.STRONG_MIN_WORDS
         return len(candidate_clean) >= min_chars and len(words) >= min_words
@@ -883,22 +881,25 @@ class PTBRProsodicChunker:
 
             while i < buf_len:
                 ch = self._buffer[i]
-                if ch not in ",.!?;:…—":
+                # Quebra chunks para TTS SOMENTE em pontuações finais (. ! ? ... / …), nunca no meio da frase.
+                if ch not in ".!?…":
                     i += 1
                     continue
 
                 # Agrupa sequências de pontuação terminal (..., ?!, !!, etc.)
                 p_end = i + 1
-                if ch in ".!?…":
-                    while p_end < buf_len and self._buffer[p_end] in ".!?…":
-                        p_end += 1
+                while p_end < buf_len and self._buffer[p_end] in ".!?…":
+                    p_end += 1
                 punct_run = self._buffer[i:p_end]
 
-                # Guarda de número decimal / milhar / hora / versão (ex: 1.250,50, 14:30, v1.2)
-                if punct_run in {".", ",", ":"}:
+                # Guarda de número decimal / milhar / versão / domínio / nome de arquivo (ex: 1.250,50, v1.2, app.py)
+                if punct_run == ".":
                     prev_ch = self._buffer[i - 1] if i > 0 else ""
                     next_ch = self._buffer[p_end] if p_end < buf_len else ""
                     if prev_ch.isdigit() and (next_ch.isdigit() or (not flushing and p_end == buf_len)):
+                        i = p_end
+                        continue
+                    if prev_ch.isalnum() and next_ch.isalnum():
                         i = p_end
                         continue
 
@@ -950,27 +951,6 @@ class PTBRProsodicChunker:
                 break
 
             if split_found:
-                continue
-
-            # Se não achou pontuação de corte, verifica Soft Syntactic Split para frases longas
-            is_gear_0 = self.fast_first_chunk and self._chunk_index == 0
-            soft_limit = (
-                self.GEAR_0_SOFT_MAX_CHARS
-                if is_gear_0
-                else (
-                    self.GEAR_1_SOFT_MAX_CHARS
-                    if self._chunk_index == 0
-                    else self.GEAR_2_SOFT_MAX_CHARS
-                )
-            )
-            soft_word_limit = self.GEAR_0_SOFT_MAX_WORDS if is_gear_0 else None
-            soft_chunk = self._try_soft_syntactic_split(
-                soft_limit,
-                flushing=flushing,
-                soft_word_limit=soft_word_limit,
-            )
-            if soft_chunk is not None:
-                emitted.append(soft_chunk)
                 continue
 
             # No flush final, emite qualquer texto restante sem pontuação terminal

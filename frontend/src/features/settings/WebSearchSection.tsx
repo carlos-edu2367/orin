@@ -9,10 +9,13 @@ import {
 import { SettingsSection } from './SettingsSection'
 
 const PROVIDER_LABELS: Record<string, string> = {
+  native: 'Orin Nativo (Open Source — sem chave)',
+  searxng: 'SearXNG (Self-hosted)',
   brave: 'Brave Search',
 }
 
-function keyStatusText(status: WebSearchSettingsStatus): string {
+function keyStatusText(status: WebSearchSettingsStatus, selectedProvider: string): string {
+  if (selectedProvider === 'native') return 'Sem chave necessária (motor nativo)'
   if (status.has_stored_key) return 'Salva no cofre'
   if (status.has_env_fallback) return 'Usando variável de ambiente'
   return 'Nenhuma chave configurada'
@@ -27,8 +30,8 @@ export function WebSearchSection({
 }) {
   const [client] = useState(() => providedClient ?? createBrowserApiClient())
   const [status, setStatus] = useState<WebSearchSettingsStatus | null>(null)
-  const [provider, setProvider] = useState('brave')
-  const [enabled, setEnabled] = useState(false)
+  const [provider, setProvider] = useState('native')
+  const [enabled, setEnabled] = useState(true)
   const [apiKey, setApiKey] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -120,8 +123,8 @@ export function WebSearchSection({
       </div>
 
       <p className="browser-engine__lede">
-        Nenhum provedor de pesquisa externo é ligado por padrão. Ative explicitamente e forneça sua chave de API para
-        habilitar a ferramenta <code>web_search</code> nas conversas.
+        O Orin inclui pesquisa web nativa open source ativa por padrão (sem chave externa), além de suporte opcional a
+        instâncias próprias do SearXNG ou chave do Brave Search para a ferramenta <code>web_search</code>.
       </p>
 
       {errorMessage && <p role="alert">{errorMessage}</p>}
@@ -138,11 +141,13 @@ export function WebSearchSection({
                 onChange={(event) => setProvider(event.target.value)}
                 disabled={saving}
               >
-                {(status.available_providers.length ? status.available_providers : ['brave']).map((item) => (
-                  <option key={item} value={item}>
-                    {PROVIDER_LABELS[item] ?? item}
-                  </option>
-                ))}
+                {(status.available_providers.length ? status.available_providers : ['native', 'searxng', 'brave']).map(
+                  (item) => (
+                    <option key={item} value={item}>
+                      {PROVIDER_LABELS[item] ?? item}
+                    </option>
+                  ),
+                )}
               </select>
             </label>
 
@@ -154,25 +159,41 @@ export function WebSearchSection({
                 onChange={(event) => setEnabled(event.target.checked)}
                 disabled={saving}
               />
-              <span>Habilitar pesquisa web com chave do cofre</span>
+              <span>
+                {provider === 'native'
+                  ? 'Habilitar pesquisa web nativa'
+                  : 'Habilitar pesquisa web com chave do cofre'}
+              </span>
             </label>
 
             <div>
               <p data-testid="web-search-key-status">
-                Estado da chave: <strong>{keyStatusText(status)}</strong>
+                Estado da chave: <strong>{keyStatusText(status, provider)}</strong>
               </p>
-              <label htmlFor="web-search-api-key">
-                <span>Nova chave de API (nunca exibida após salva)</span>
-                <input
-                  id="web-search-api-key"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={status.has_stored_key ? 'Digite para substituir a chave atual' : 'BSA...'}
-                  value={apiKey}
-                  onChange={(event) => setApiKey(event.target.value)}
-                  disabled={saving}
-                />
-              </label>
+              {provider !== 'native' && (
+                <label htmlFor="web-search-api-key">
+                  <span>
+                    {provider === 'searxng'
+                      ? 'URL da instância SearXNG (ex.: http://localhost:8080)'
+                      : 'Nova chave de API (nunca exibida após salva)'}
+                  </span>
+                  <input
+                    id="web-search-api-key"
+                    type={provider === 'searxng' ? 'url' : 'password'}
+                    autoComplete="off"
+                    placeholder={
+                      provider === 'searxng'
+                        ? 'http://localhost:8080'
+                        : status.has_stored_key
+                          ? 'Digite para substituir a chave atual'
+                          : 'BSA...'
+                    }
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    disabled={saving}
+                  />
+                </label>
+              )}
             </div>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>

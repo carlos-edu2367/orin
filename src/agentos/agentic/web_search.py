@@ -19,6 +19,7 @@ from sqlalchemy.engine import Engine
 from agentos.persistence.postgres.schema import web_search_settings
 from agentos.persistence.provider_secrets import ProviderSecretCipher
 from .agent_tools import AgentToolError, _public_url
+from .metasearch import NativeMetasearchClient, SearxngSearchClient
 
 
 SEARCH_TIMEOUT_SECONDS = 15
@@ -27,8 +28,12 @@ MAX_TITLE_CHARS = 200
 MAX_SNIPPET_CHARS = 400
 API_KEY_VARIABLE = "AGENTOS_SEARCH_API_KEY"
 ENDPOINT_VARIABLE = "AGENTOS_SEARCH_ENDPOINT"
+SEARXNG_URL_VARIABLE = "AGENTOS_SEARXNG_URL"
 DEFAULT_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
-DEFAULT_PROVIDER = "brave"
+NATIVE_PROVIDER = "native"
+SEARXNG_PROVIDER = "searxng"
+BRAVE_PROVIDER = "brave"
+DEFAULT_PROVIDER = NATIVE_PROVIDER
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +113,20 @@ class BraveSearchClient:
             self._client.close()
 
 
+def _build_native_client(api_key: str = "", *, endpoint: str = "") -> NativeMetasearchClient:
+    searxng_url = (api_key or "").strip() or (endpoint if endpoint and endpoint != DEFAULT_ENDPOINT else "")
+    return NativeMetasearchClient(searxng_url=searxng_url or None)
+
+
+def _build_searxng_client(base_url: str, *, endpoint: str = "") -> SearxngSearchClient:
+    target = (base_url or "").strip() or (endpoint if endpoint and endpoint != DEFAULT_ENDPOINT else "")
+    return SearxngSearchClient(target)
+
+
 SEARCH_PROVIDERS: dict[str, Callable[..., SearchClient]] = {
-    "brave": BraveSearchClient,
+    NATIVE_PROVIDER: _build_native_client,
+    SEARXNG_PROVIDER: _build_searxng_client,
+    BRAVE_PROVIDER: BraveSearchClient,
 }
 
 
@@ -121,6 +138,11 @@ def _env_api_key(env: Mapping[str, str] | None = None) -> str:
 def _env_endpoint(env: Mapping[str, str] | None = None) -> str:
     source = os.environ if env is None else env
     return str(source.get(ENDPOINT_VARIABLE, "") or "").strip() or DEFAULT_ENDPOINT
+
+
+def _env_searxng_url(env: Mapping[str, str] | None = None) -> str:
+    source = os.environ if env is None else env
+    return str(source.get(SEARXNG_URL_VARIABLE, "") or "").strip()
 
 
 def _resolve_cipher(cipher: ProviderSecretCipher | None = None) -> ProviderSecretCipher:
@@ -148,22 +170,40 @@ class PostgresWebSearchSettingsStore:
 
     def get_status(self, user_id: str, *, env: Mapping[str, str] | None = None) -> dict[str, Any]:
         row = self._read_row(user_id)
-        has_env = bool(_env_api_key(env))
+        has_brave_env = bool(_env_api_key(env))
+        has_searxng_env = bool(_env_searxng_url(env))
         available = sorted(SEARCH_PROVIDERS.keys())
         if row is None:
+            if has_brave_env:
+                default_prov = BRAVE_PROVIDER
+                has_env = True
+            elif has_searxng_env:
+                default_prov = SEARXNG_PROVIDER
+                has_env = True
+            else:
+                default_prov = NATIVE_PROVIDER
+                has_env = False
             return {
-                "provider": DEFAULT_PROVIDER,
-                "enabled": False,
+                "provider": default_prov,
+                "enabled": True,
                 "has_stored_key": False,
                 "has_env_fallback": has_env,
-                "effective_active": has_env,
+                "effective_active": True,
                 "available_providers": available,
             }
-        provider = str(row.get("provider") or DEFAULT_PROVIDER)
+        provider = str(row.get("provider") or DEFAULT_PROVIDER).strip().lower()
         enabled = bool(row.get("enabled", False))
         has_stored = bool(row.get("api_key_ciphertext"))
-        # Effective activation: honor explicit enabled=False persisted by user over env fallback.
-        effective_active = enabled and (has_stored or has_env)
+        if provider == NATIVE_PROVIDER:
+            has_env = False
+            effective_active = enabled
+        elif provider == SEARXNG_PROVIDER:
+            has_env = has_searxng_env
+            effective_active = enabled and (has_stored or has_searxng_env)
+        else:
+            has_env = has_brave_env
+            # Effective activation: honor explicit enabled=False persisted by user over env fallback.
+            effective_active = enabled and (has_stored or has_brave_env)
         return {
             "provider": provider,
             "enabled": enabled,
@@ -237,29 +277,44 @@ class PostgresWebSearchSettingsStore:
         if row is not None:
             provider = str(row.get("provider") or DEFAULT_PROVIDER).strip().lower()
             enabled = bool(row.get("enabled", False))
+            if not enabled:
+                # User explicitly saved enabled=False; honor it even when env or native fallback is available.
+                return None
+            if provider == NATIVE_PROVIDER:
+                return NATIVE_PROVIDER, _env_searxng_url(env)
             ciphertext = row.get("api_key_ciphertext")
-            if enabled and ciphertext and provider in SEARCH_PROVIDERS:
+            if ciphertext and provider in SEARCH_PROVIDERS:
                 try:
                     secret = self._get_cipher().for_user(str(user_id)).decrypt(str(ciphertext))
                 except ValueError:
                     secret = ""
                 if secret.strip():
                     return provider, secret.strip()
-            if not enabled:
-                # User explicitly saved enabled=False; honor it even when AGENTOS_SEARCH_API_KEY is set.
-                return None
+            if provider == SEARXNG_PROVIDER:
+                sx_url = _env_searxng_url(env)
+                return (SEARXNG_PROVIDER, sx_url) if sx_url else None
+            env_key = _env_api_key(env)
+            if env_key:
+                return BRAVE_PROVIDER, env_key
+            return None
         env_key = _env_api_key(env)
         if env_key:
-            return DEFAULT_PROVIDER, env_key
+            return BRAVE_PROVIDER, env_key
+        sx_url = _env_searxng_url(env)
+        if sx_url:
+            return SEARXNG_PROVIDER, sx_url
         return None
 
 
-def search_client_from_environment(*, env: Mapping[str, str] | None = None) -> BraveSearchClient | None:
-    """Build a client only when a key is configured; otherwise the tool is not registered."""
+def search_client_from_environment(*, env: Mapping[str, str] | None = None) -> SearchClient | None:
+    """Build a client when an external search environment variable is configured."""
     key = _env_api_key(env)
-    if not key:
-        return None
-    return BraveSearchClient(key, endpoint=_env_endpoint(env))
+    if key:
+        return BraveSearchClient(key, endpoint=_env_endpoint(env))
+    sx_url = _env_searxng_url(env)
+    if sx_url:
+        return SearxngSearchClient(sx_url)
+    return None
 
 
 class _SharedPoolMeteredSearchClient:
@@ -297,13 +352,14 @@ class _SharedPoolMeteredSearchClient:
             closer()
 
 
-def _shared_pool_search_client(
+def _resolve_shared_pool_search(
     engine: Engine,
     user_id: str,
     *,
     env: Mapping[str, str] | None = None,
     cipher: ProviderSecretCipher | None = None,
-) -> SearchClient | None:
+) -> tuple[SearchClient | None, bool]:
+    """Return ``(client, budget_exhausted)`` for an Instance Shared Pool search key."""
     try:
         from agentos.shared_pool.budget import SharedPoolBudgetService
         from agentos.shared_pool.store import SharedPoolStore
@@ -313,24 +369,38 @@ def _shared_pool_search_client(
             "brave", require_enabled=True
         )
         if resolved is None:
-            return None
+            return None, False
         api_key, record = resolved
         if not api_key.strip():
-            return None
+            return None, False
         budget = SharedPoolBudgetService(engine, store=store)
         allowance = budget.check_allowance(str(user_id), provider=record.provider, raise_on_exceeded=False)
         if not allowance.allowed:
-            return None
+            return None, True
         endpoint = (record.base_url or "").strip() or _env_endpoint(env)
         inner = BraveSearchClient(api_key, endpoint=endpoint)
-        return _SharedPoolMeteredSearchClient(
-            inner,
-            budget_service=budget,
-            user_id=str(user_id),
-            provider=record.provider,
+        return (
+            _SharedPoolMeteredSearchClient(
+                inner,
+                budget_service=budget,
+                user_id=str(user_id),
+                provider=record.provider,
+            ),
+            False,
         )
     except Exception:
-        return None
+        return None, False
+
+
+def _shared_pool_search_client(
+    engine: Engine,
+    user_id: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    cipher: ProviderSecretCipher | None = None,
+) -> SearchClient | None:
+    client, _exhausted = _resolve_shared_pool_search(engine, user_id, env=env, cipher=cipher)
+    return client
 
 
 def create_search_client_for_user(
@@ -340,50 +410,74 @@ def create_search_client_for_user(
     env: Mapping[str, str] | None = None,
     cipher: ProviderSecretCipher | None = None,
 ) -> SearchClient | None:
-    """Build a web search client from the user's encrypted settings, env fallback, or Instance Shared Pool.
+    """Build a web search client from user settings, env config, Shared Pool, or native metasearch.
 
-    Never enables any third-party search provider without explicit opt-in, environment key, or active Shared Pool.
+    - Honors explicit ``enabled=False`` persisted by the user.
+    - Uses user-configured Brave/SearXNG/Native settings when saved.
+    - Falls back to ``AGENTOS_SEARCH_API_KEY`` / ``AGENTOS_SEARXNG_URL`` or active Instance Shared Pool.
+    - Defaults to Orin's built-in open-source ``NativeMetasearchClient`` (no external paid API key
+      required) unless the user opted out or exhausted a shared-pool fair-use cap.
     """
     creds: tuple[str, str] | None = None
+    has_user_row = False
     explicitly_disabled = False
     if engine is not None and user_id:
         try:
             store = PostgresWebSearchSettingsStore(engine, cipher=cipher)
             row = store._read_row(str(user_id))
-            if row is not None and not bool(row.get("enabled", False)):
-                explicitly_disabled = True
+            if row is not None:
+                has_user_row = True
+                if not bool(row.get("enabled", False)):
+                    explicitly_disabled = True
             creds = store.resolve_credentials(str(user_id), env=env)
         except sa.exc.SQLAlchemyError:
             creds = None
+    if explicitly_disabled:
+        return None
     if creds is None:
+        if has_user_row:
+            # User explicitly chose a keyed provider (e.g. brave/searxng) with no stored/env secret.
+            return None
         if engine is None or not user_id:
             env_key = _env_api_key(env)
             if env_key:
-                creds = (DEFAULT_PROVIDER, env_key)
-        elif not explicitly_disabled:
-            return _shared_pool_search_client(engine, str(user_id), env=env, cipher=cipher)
+                creds = (BRAVE_PROVIDER, env_key)
+            else:
+                sx_url = _env_searxng_url(env)
+                creds = (SEARXNG_PROVIDER, sx_url) if sx_url else (NATIVE_PROVIDER, "")
         else:
-            return None
-    if creds is None:
-        return None
-    provider, api_key = creds
+            pool_client, budget_exhausted = _resolve_shared_pool_search(
+                engine, str(user_id), env=env, cipher=cipher
+            )
+            if pool_client is not None:
+                return pool_client
+            if budget_exhausted:
+                return None
+            return NativeMetasearchClient(searxng_url=_env_searxng_url(env) or None)
+    provider, secret_or_url = creds
     factory = SEARCH_PROVIDERS.get(provider)
     if factory is None:
         return None
-    return factory(api_key, endpoint=_env_endpoint(env))
+    return factory(secret_or_url, endpoint=_env_endpoint(env))
 
 
 __all__ = [
     "API_KEY_VARIABLE",
+    "BRAVE_PROVIDER",
     "BraveSearchClient",
     "DEFAULT_ENDPOINT",
     "DEFAULT_PROVIDER",
     "ENDPOINT_VARIABLE",
     "MAX_SEARCH_RESULTS",
+    "NATIVE_PROVIDER",
+    "NativeMetasearchClient",
     "PostgresWebSearchSettingsStore",
+    "SEARXNG_PROVIDER",
+    "SEARXNG_URL_VARIABLE",
     "SEARCH_PROVIDERS",
     "SearchClient",
     "SearchResult",
+    "SearxngSearchClient",
     "create_search_client_for_user",
     "search_client_from_environment",
 ]

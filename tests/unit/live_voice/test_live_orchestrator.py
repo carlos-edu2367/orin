@@ -2632,3 +2632,220 @@ def test_p0_5_orchestrator_eou_effective_silence_new_speech_guard_and_pcm_clear(
         orch.close()
 
     asyncio.run(_run())
+
+
+def test_no_first_word_duplication_when_assistant_delta_precedes_speak_chunk_ready_across_batches() -> None:
+    """Regression: when assistant.delta arrives in poll batch 1 (triggering delta_parser)
+    and speak.chunk_ready arrives in poll batch 2 with the same opening words (or a merged
+    chunk containing them), the opening words must NEVER be dispatched twice to TTS.
+    """
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-no-dup-batches")
+        chat = _FakeChatApplication()
+        enqueued: list[str] = []
+        first_dispatched = asyncio.Event()
+
+        async def _send_json(_ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(_pcm: bytes, _sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, _epoch: int, _turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            first_dispatched.set()
+            return None
+
+        async def _on_clear(_barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-no-dup-batches",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            poll_interval_s=0.01,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Oi Orin")
+        assert turn_id is not None
+
+        # Batch 1: ONLY assistant.delta arrives (>= 24 chars with terminal punctuation + next words)
+        chat.push_event(
+            turn_id,
+            {"event_type": "assistant.delta", "payload": {"delta": "Opa, alô! Como posso te ajudar "}},
+        )
+        await asyncio.wait_for(first_dispatched.wait(), timeout=2.0)
+        assert enqueued == ["Opa, alô"]
+
+        # Batch 2: speak.chunk_ready arrives later with the SAME opening words + continuation
+        chat.push_event(
+            turn_id,
+            {
+                "event_type": "speak.chunk_ready",
+                "payload": {"clean_text": "Opa, alô! Como posso te ajudar hoje?"},
+            },
+        )
+        chat.push_event(
+            turn_id,
+            {
+                "event_type": "speak.chunk_ready",
+                "payload": {"clean_text": "Me conta o que você precisa."},
+            },
+        )
+        chat.push_event(turn_id, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+
+        joined = " ".join(enqueued).lower()
+        assert joined.count("opa, alô") == 1, f"Repeated opening words in: {enqueued}"
+        assert enqueued == [
+            "Opa, alô",
+            "Como posso te ajudar hoje?",
+            "Me conta o que você precisa.",
+        ]
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_speak_block_started_and_speak_delta_suppress_delta_parser_before_chunk_ready() -> None:
+    """When speak.block_started / speak.delta arrive alongside assistant.delta in batch 1
+    and speak.chunk_ready arrives only in batch 2, delta_parser must stand down so the
+    opening chunk is never spoken twice.
+    """
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-speak-signal")
+        chat = _FakeChatApplication()
+        enqueued: list[str] = []
+
+        async def _send_json(_ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(_pcm: bytes, _sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, _epoch: int, _turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            return None
+
+        async def _on_clear(_barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-speak-signal",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            poll_interval_s=0.01,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Tudo certo?")
+        assert turn_id is not None
+
+        # Batch 1: speak.block_started + assistant.delta (no speak.chunk_ready yet)
+        chat.push_event(turn_id, {"event_type": "speak.block_started", "payload": {"block_index": 0}})
+        chat.push_event(
+            turn_id,
+            {"event_type": "assistant.delta", "payload": {"delta": "Tudo ótimo por aqui! Vou verificar "}},
+        )
+        await asyncio.sleep(0.06)
+        assert enqueued == [], f"delta_parser must not fire after speak.block_started: {enqueued}"
+
+        # Batch 2: official speak.chunk_ready arrives
+        chat.push_event(
+            turn_id,
+            {
+                "event_type": "speak.chunk_ready",
+                "payload": {"clean_text": "Tudo ótimo por aqui! Vou verificar agora."},
+            },
+        )
+        chat.push_event(turn_id, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+
+        assert enqueued == ["Tudo ótimo por aqui! Vou verificar agora."]
+        orch.close()
+
+    asyncio.run(_run())
+
+
+def test_tool_started_preamble_not_duplicated_when_speak_chunk_ready_arrives_later() -> None:
+    """If assistant.delta + tool.started flush a preamble before speak.chunk_ready arrives,
+    the matching speak.chunk_ready arriving in a subsequent poll batch must be skipped.
+    """
+    async def _run() -> None:
+        session = LiveVoiceSession(conversation_id="conv-tool-no-dup")
+        chat = _FakeChatApplication()
+        enqueued: list[str] = []
+        preamble_sent = asyncio.Event()
+
+        async def _send_json(_ev: dict[str, Any]) -> None:
+            pass
+
+        async def _transcribe(_pcm: bytes, _sr: int, hint: str) -> str:
+            return hint
+
+        async def _enqueue(text: str, _epoch: int, _turn_id: str | None) -> asyncio.Task[Any] | None:
+            enqueued.append(text)
+            preamble_sent.set()
+            return None
+
+        async def _on_clear(_barge: Any) -> None:
+            pass
+
+        orch = LiveSessionOrchestrator(
+            session=session,
+            conversation_id="conv-tool-no-dup",
+            user_id="u1",
+            app_service=chat,
+            send_json=_send_json,
+            transcribe_fn=_transcribe,
+            enqueue_speak_fn=_enqueue,
+            cancel_tts_fn=lambda: None,
+            schedule_engine_cancel_fn=lambda _e, _ep: None,
+            on_barge_in_clear=_on_clear,
+            poll_interval_s=0.01,
+        )
+        await orch.apply_config({"orchestration": "server"})
+
+        turn_id = await orch.handle_user_utterance("Abre o log")
+        assert turn_id is not None
+
+        # Batch 1: preamble delta + tool.started (flushed via delta_parser)
+        chat.push_event(turn_id, {"event_type": "assistant.delta", "payload": {"delta": "Vou abrir o log agora."}})
+        chat.push_event(turn_id, {"event_type": "tool.started", "payload": {"tool_name": "Read"}})
+        await asyncio.wait_for(preamble_sent.wait(), timeout=2.0)
+        assert enqueued == ["Vou abrir o log agora"]
+
+        # Batch 2: runtime emits speak.chunk_ready for the exact same preamble, then final answer
+        chat.push_event(
+            turn_id,
+            {"event_type": "speak.chunk_ready", "payload": {"clean_text": "Vou abrir o log agora."}},
+        )
+        chat.push_event(
+            turn_id,
+            {"event_type": "speak.chunk_ready", "payload": {"clean_text": "Pronto, achei o erro."}},
+        )
+        chat.push_event(turn_id, {"event_type": "turn.completed", "payload": {}})
+        assert orch._observe_turn_task is not None
+        await asyncio.wait_for(orch._observe_turn_task, timeout=2.0)
+
+        assert enqueued == ["Vou abrir o log agora", "Pronto, achei o erro."]
+        orch.close()
+
+    asyncio.run(_run())

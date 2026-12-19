@@ -55,6 +55,13 @@ _SPEAK_CHUNK_EVENT_TYPES = frozenset(
         "assistant.speak_chunk",
     }
 )
+_SPEAK_SIGNAL_EVENT_TYPES = _SPEAK_CHUNK_EVENT_TYPES | frozenset(
+    {
+        "speak.block_started",
+        "speak.delta",
+        "speak.finished",
+    }
+)
 _DELTA_EVENT_TYPES = frozenset({"assistant.delta", "message.delta"})
 _WORK_STATUS_EVENT_TYPES = frozenset(
     {
@@ -136,6 +143,66 @@ def _normalize_side_text(text: str) -> str:
     norm = unicodedata.normalize("NFD", (text or "").lower())
     no_accents = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", no_accents)).strip()
+
+
+_INLINE_TAG_OR_WORD_RE = re.compile(r"<[^>]+>|[\wÀ-ÿ]+")
+_CONSUMED_PREFIX_TRAIL_CHARS = frozenset(".,!?;:…—- \t\n\r\"'”’)]")
+
+
+def _iter_non_tag_word_spans(text: str) -> list[tuple[int, int, str]]:
+    """Return `(start, end, normalized_word)` spans outside inline `<tag>` markers."""
+    spans: list[tuple[int, int, str]] = []
+    for match in _INLINE_TAG_OR_WORD_RE.finditer(text or ""):
+        token = match.group(0)
+        if token.startswith("<"):
+            continue
+        norm = _normalize_side_text(token)
+        if not norm:
+            continue
+        for sub in norm.split():
+            spans.append((match.start(), match.end(), sub))
+    return spans
+
+
+def _record_delta_dispatched_words(spoken_words: deque[str], text: str) -> None:
+    """Append normalized words already dispatched via `assistant.delta` fallback."""
+    for _start, _end, word in _iter_non_tag_word_spans(text):
+        spoken_words.append(word)
+
+
+def _strip_delta_spoken_prefix(clause: str, spoken_words: deque[str]) -> str:
+    """Strip any leading prefix from `clause` that was already dispatched via `assistant.delta`.
+
+    Prevents repeating the opening words when `delta_parser` fires in an earlier poll batch
+    before `speak.chunk_ready` arrives from the agent runtime.
+    """
+    if not clause or not spoken_words:
+        return clause
+    spans = _iter_non_tag_word_spans(clause)
+    if not spans:
+        return clause
+
+    match_count = 0
+    max_cmp = min(len(spans), len(spoken_words))
+    while match_count < max_cmp and spans[match_count][2] == spoken_words[match_count]:
+        match_count += 1
+
+    if match_count == 0:
+        # Unrelated later clause (e.g., new block or retraction): stop matching old delta words.
+        spoken_words.clear()
+        return clause
+
+    for _ in range(match_count):
+        spoken_words.popleft()
+
+    if match_count == len(spans):
+        return ""
+
+    cut_pos = spans[match_count - 1][1]
+    n = len(clause)
+    while cut_pos < n and clause[cut_pos] in _CONSUMED_PREFIX_TRAIL_CHARS:
+        cut_pos += 1
+    return clause[cut_pos:].strip()
 
 
 def classify_side_utterance(text: str) -> str:
@@ -409,6 +476,8 @@ class LiveSessionOrchestrator:
         self._cut_truncated_text: str = ""
         self._terminal_seen_turns: set[str] = set()
         self._seen_event_keys_by_turn: dict[str, set[str]] = {}
+        self._turns_with_speak_events: set[str] = set()
+        self._delta_dispatched_words_by_turn: dict[str, deque[str]] = {}
         self._side_window: deque[bool] = deque(maxlen=SIDE_SPEECH_WINDOW_FRAMES)
         self._progress_floor_seq: int = 0
         self._tts_task_texts: dict[asyncio.Task[Any], str] = {}
@@ -2328,7 +2397,8 @@ class LiveSessionOrchestrator:
             t0 = time.monotonic() if turn_started_monotonic is None else float(turn_started_monotonic)
             cursor: int | str = start_cursor
             seen_event_keys = self._seen_keys_for(turn_id)
-            received_speak_chunks = False
+            received_speak_chunks = str(turn_id) in self._turns_with_speak_events
+            delta_dispatched_words = self._delta_words_for(turn_id)
             dispatched_any = dispatched_before
             preserve_tags = self._should_preserve_libra_tags()
             delta_parser = SpeakStreamParser(
@@ -2409,7 +2479,7 @@ class LiveSessionOrchestrator:
                         if not isinstance(raw_ev, Mapping):
                             continue
                         ev_type_scan = str(raw_ev.get("event_type") or "").strip().lower()
-                        if ev_type_scan not in _SPEAK_CHUNK_EVENT_TYPES:
+                        if ev_type_scan not in _SPEAK_SIGNAL_EVENT_TYPES:
                             continue
                         ev_tid_scan = raw_ev.get("turn_id")
                         if turn_id and (ev_tid_scan is None or not str(ev_tid_scan).strip()):
@@ -2417,6 +2487,7 @@ class LiveSessionOrchestrator:
                         if ev_tid_scan is not None and str(ev_tid_scan) and str(ev_tid_scan) != str(turn_id):
                             continue
                         received_speak_chunks = True
+                        self._mark_turn_has_speak_events(turn_id)
                         break
 
                 for item_index, raw_ev in enumerate(batch_items):
@@ -2447,7 +2518,10 @@ class LiveSessionOrchestrator:
                         if turn_id and (ev_turn_id is None or not str(ev_turn_id).strip()):
                             continue
                         received_speak_chunks = True
+                        self._mark_turn_has_speak_events(turn_id)
                         clause = self._extract_speak_chunk_text(payload_map)
+                        if clause and delta_dispatched_words:
+                            clause = _strip_delta_spoken_prefix(clause, delta_dispatched_words)
                         if clause:
                             if t_llm_first_clause_ms is None:
                                 t_llm_first_clause_ms = (time.monotonic() - t0) * 1000.0
@@ -2457,6 +2531,12 @@ class LiveSessionOrchestrator:
                                 turn_id=turn_id,
                             ):
                                 dispatched_any = True
+
+                    elif event_type in _SPEAK_SIGNAL_EVENT_TYPES:
+                        if turn_id and (ev_turn_id is None or not str(ev_turn_id).strip()):
+                            continue
+                        received_speak_chunks = True
+                        self._mark_turn_has_speak_events(turn_id)
 
                     elif event_type in _DELTA_EVENT_TYPES:
                         # Stream assistant.delta incrementally via SpeakStreamParser when no speak.* arrived.
@@ -2480,6 +2560,7 @@ class LiveSessionOrchestrator:
                                             target_epoch=target_epoch,
                                             turn_id=turn_id,
                                         ):
+                                            _record_delta_dispatched_words(delta_dispatched_words, clause)
                                             dispatched_any = True
 
                     elif event_type in _WORK_STATUS_EVENT_TYPES:
@@ -2504,6 +2585,7 @@ class LiveSessionOrchestrator:
                                     target_epoch=target_epoch,
                                     turn_id=turn_id,
                                 ):
+                                    _record_delta_dispatched_words(delta_dispatched_words, clause)
                                     dispatched_any = True
                         label = str(
                             payload_map.get("label")
@@ -2582,7 +2664,8 @@ class LiveSessionOrchestrator:
                                     "path": "follow_up",
                                 }
                             )
-                            received_speak_chunks = False
+                            received_speak_chunks = str(turn_id) in self._turns_with_speak_events
+                            delta_dispatched_words = self._delta_words_for(turn_id)
                             delta_parser = SpeakStreamParser(
                                 live_voice_enabled=True,
                                 preserve_libra_tags=preserve_tags,
@@ -2784,6 +2867,23 @@ class LiveSessionOrchestrator:
                 self._seen_event_keys_by_turn.pop(next(iter(self._seen_event_keys_by_turn)))
             seen = self._seen_event_keys_by_turn[key] = set()
         return seen
+
+    def _delta_words_for(self, turn_id: str) -> deque[str]:
+        """Normalized words already dispatched via ``assistant.delta`` fallback for ``turn_id``."""
+        key = str(turn_id)
+        words = self._delta_dispatched_words_by_turn.get(key)
+        if words is None:
+            while len(self._delta_dispatched_words_by_turn) >= 8:
+                self._delta_dispatched_words_by_turn.pop(next(iter(self._delta_dispatched_words_by_turn)))
+            words = self._delta_dispatched_words_by_turn[key] = deque()
+        return words
+
+    def _mark_turn_has_speak_events(self, turn_id: str) -> None:
+        key = str(turn_id)
+        if key:
+            if len(self._turns_with_speak_events) >= 16 and key not in self._turns_with_speak_events:
+                self._turns_with_speak_events.clear()
+            self._turns_with_speak_events.add(key)
 
     async def _is_call_follow_up_turn(self, turn_id: str) -> bool:
         """Only a turn made from this call's queued speech (``live-q-`` key) is adopted and spoken.

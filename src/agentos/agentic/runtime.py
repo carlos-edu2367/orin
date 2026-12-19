@@ -1460,6 +1460,7 @@ class AgenticTurnRuntime:
                 SpeakStreamParser(
                     live_voice_enabled=live_fallback_enabled and not speak_state.pending_retraction,
                     preserve_libra_tags=live_fallback_enabled,
+                    fast_first_chunk=bool(turn.get("live_mode")),
                 )
                 if is_live_or_friend
                 else None

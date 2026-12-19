@@ -30,29 +30,35 @@ def test_gear0_opt_in_emits_short_first_clause_immediately_then_returns_to_gear1
     assert "Tudo bem" in all_chunks[1].clean_text
 
 
-def test_gear0_emits_on_first_comma_with_16_chars_and_3_words() -> None:
+def test_gear0_does_not_split_mid_sentence_on_comma() -> None:
     chunker = PTBRProsodicChunker(fast_first_chunk=True)
-    # "Opa, tô te ouvindo," -> 18 chars, 4 words (>= 16 chars, 3 words)
+    # Must NEVER split on comma even when > 16 chars / 3 words; waits for terminal punctuation (. ! ?)
     chunks = chunker.feed("Opa, tô te ouvindo, pode falar o que você precisa agora mesmo.")
-    assert len(chunks) >= 1
-    assert chunks[0].chunk_index == 0
-    assert chunks[0].clean_text == "Opa, tô te ouvindo"
-    assert chunks[0].boundary_kind == BoundaryKind.COMMA
+    assert chunks == []
+    flushed = chunker.flush()
+    assert len(flushed) == 1
+    assert flushed[0].clean_text == "Opa, tô te ouvindo, pode falar o que você precisa agora mesmo"
+    assert flushed[0].boundary_kind == BoundaryKind.PERIOD
 
 
-def test_gear0_soft_split_triggers_at_9_words_or_55_chars() -> None:
+def test_gear0_does_not_soft_split_mid_sentence_without_terminal_punctuation() -> None:
     chunker = PTBRProsodicChunker(fast_first_chunk=True)
     text = (
         "Eu estou aqui ouvindo cada detalhe da sua pergunta sobre arquitetura "
         "para responder de um jeito claro e direto "
     )
+    # No terminal punctuation (. ! ?) yet -> must NOT cut mid-sentence
     chunks = chunker.feed(text)
-    assert len(chunks) >= 1
-    c0 = chunks[0]
-    assert c0.chunk_index == 0
-    assert c0.boundary_kind == BoundaryKind.SOFT_SPLIT
-    assert len(c0.clean_text) <= 60
-    assert len(c0.clean_text.split()) <= 10
+    assert chunks == []
+    # Once terminal punctuation arrives and next sentence starts, emits the complete first sentence
+    chunks_after = chunker.feed("sem cortes. Agora sim segunda frase.")
+    assert len(chunks_after) == 1
+    assert chunks_after[0].boundary_kind == BoundaryKind.PERIOD
+    assert chunks_after[0].tts_text.endswith(".")
+    assert "claro e direto sem cortes." in chunks_after[0].tts_text
+    flushed = chunker.flush()
+    assert len(flushed) == 1
+    assert flushed[0].tts_text == "Agora sim segunda frase."
 
 
 def test_default_chunker_keeps_original_gear1_behavior_when_fast_first_chunk_is_false() -> None:

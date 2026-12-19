@@ -2427,6 +2427,7 @@ class _RunnerSink:
             SpeakStreamParser(
                 live_voice_enabled=self._live_fallback_enabled,
                 preserve_libra_tags=self._live_fallback_enabled,
+                fast_first_chunk=bool(runner.turn.get("live_mode")),
             )
             if self._is_live_or_friend
             else None
@@ -2653,7 +2654,9 @@ class _RunnerSink:
                     self.speak_state.pending_retraction = True
             self._speak_parser = SpeakStreamParser(
                 live_voice_enabled=self._live_fallback_enabled
-                and not self.speak_state.pending_retraction
+                and not self.speak_state.pending_retraction,
+                preserve_libra_tags=self._live_fallback_enabled,
+                fast_first_chunk=bool(self._runner.turn.get("live_mode")),
             )
         if self._executor.tool_rounds > self._last_tool_rounds:
             self._last_tool_rounds = self._executor.tool_rounds
@@ -2691,7 +2694,9 @@ class _RunnerSink:
             self.speak_state.iteration_had_speak = False
             self._speak_parser = SpeakStreamParser(
                 live_voice_enabled=self._live_fallback_enabled
-                and not self.speak_state.pending_retraction
+                and not self.speak_state.pending_retraction,
+                preserve_libra_tags=self._live_fallback_enabled,
+                fast_first_chunk=bool(self._runner.turn.get("live_mode")),
             )
 
     def flush_thinking_buffer(self) -> None:

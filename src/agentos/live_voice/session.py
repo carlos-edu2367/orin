@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from agentos.api.contracts import ApplicationNotFoundError, ApplicationValidationError
-from agentos.agentic.speak_stream import BoundaryKind, ProsodicChunk, SpeakStreamParser
+from agentos.agentic.speak_stream import BoundaryKind, PTBRProsodicChunker, ProsodicChunk, SpeakStreamParser
 from agentos.live_voice.credentials import (
     CLOUD_VOICE_PROVIDERS,
     record_cloud_voice_usage,
@@ -132,62 +132,68 @@ def _has_sufficient_wake_speech_energy(pcm_bytes: bytes, sample_rate: int = 1600
     return voiced_frames >= 6 and peak_rms >= 0.025
 
 
+def _split_terminal_sentences(text: str) -> list[str]:
+    """Split text ONLY on terminal sentence punctuation (`.`, `!`, `?`, `…`),
+    never mid-sentence on commas/colons/spaces, while guarding abbreviations
+    (`Sr.`, `Av.`, `etc.`), decimals (`1.250`), versions (`v1.2`), and filenames (`app.py`).
+    """
+    sentences: list[str] = []
+    n = len(text)
+    start = 0
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch not in ".!?…":
+            i += 1
+            continue
+        p_end = i + 1
+        while p_end < n and text[p_end] in ".!?…":
+            p_end += 1
+        punct_run = text[i:p_end]
+        if punct_run == ".":
+            prev_ch = text[i - 1] if i > 0 else ""
+            next_ch = text[p_end] if p_end < n else ""
+            if prev_ch.isalnum() and next_ch.isalnum():
+                i = p_end
+                continue
+            if PTBRProsodicChunker._is_abbreviation_at(text, p_end):
+                i = p_end
+                continue
+        # Only split when followed by whitespace separating the next sentence
+        if p_end < n and text[p_end].isspace():
+            piece = text[start:p_end].strip()
+            if piece:
+                sentences.append(piece)
+            j = p_end
+            while j < n and text[j].isspace():
+                j += 1
+            start = j
+            i = j
+            continue
+        i = p_end
+
+    tail = text[start:].strip()
+    if tail:
+        sentences.append(tail)
+    return sentences
+
+
 def split_realtime_tts_clauses(
     text: str,
     *,
     max_chars: int = 120,
     min_chunk_chars: int = 38,
 ) -> list[str]:
-    """Split text into sentence/clause chunks (`<= max_chars`) while merging short
-    micro-fragments (`< min_chunk_chars`) so short openings/cognates are never isolated.
+    """Split text ONLY at terminal sentence boundaries (`.`, `!`, `?`, `…`) while merging
+    short micro-fragments (`< min_chunk_chars`) into adjacent sentences so short openings/cognates
+    are never isolated and no sentence is ever cut in half.
     """
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
         return []
-    raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", cleaned) if s.strip()]
-    clauses: list[str] = []
-    for sentence in raw_sentences:
-        if len(sentence) <= max_chars:
-            clauses.append(sentence)
-            continue
-        parts = [p.strip() for p in re.split(r"(?<=[,;:—])\s+", sentence) if p.strip()]
-        current = ""
-        for part in parts:
-            if not current:
-                current = part
-            elif len(current) + 1 + len(part) <= max_chars or len(current) < min_chunk_chars:
-                current = f"{current} {part}"
-            else:
-                clauses.append(current)
-                current = part
-        if current:
-            clauses.append(current)
-
-    final_clauses: list[str] = []
-    for clause in clauses:
-        if len(clause) <= max_chars:
-            final_clauses.append(clause)
-            continue
-        words = clause.split(" ")
-        buf = ""
-        for w in words:
-            while len(w) > max_chars:
-                if buf:
-                    final_clauses.append(buf)
-                    buf = ""
-                final_clauses.append(w[:max_chars])
-                w = w[max_chars:]
-            if not w:
-                continue
-            if not buf:
-                buf = w
-            elif len(buf) + 1 + len(w) <= max_chars:
-                buf = f"{buf} {w}"
-            else:
-                final_clauses.append(buf)
-                buf = w
-        if buf:
-            final_clauses.append(buf)
+    final_clauses = _split_terminal_sentences(cleaned)
+    if not final_clauses:
+        return []
 
     if min_chunk_chars > 0 and len(final_clauses) > 1:
         merged: list[str] = []

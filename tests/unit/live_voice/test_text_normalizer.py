@@ -700,17 +700,17 @@ class TestRedTeamPhase1Regressions:
         assert "<short pause>" in combined_tts
         assert "Oi <laugh> tudo bem? <short pause> Vamos lá!" == combined_tts
 
-    def test_ptbr_chunker_soft_split_never_cuts_inside_libra_tag(self) -> None:
+    def test_ptbr_chunker_preserves_libra_tags_and_never_cuts_mid_sentence(self) -> None:
         chunker = PTBRProsodicChunker(preserve_libra_tags=True)
-        # Position `<short pause>` right across Gear 1 soft_limit (110 chars)
+        # Even across 110+ chars with `<short pause>` and `<long pause>`, never splits mid-sentence
         prefix = "Hoje estamos testando cuidadosamente o fluxo completo de síntese de voz local sem nenhuma pontuação no trecho"
         assert 104 <= len(prefix) <= 112
         text = (
             f"{prefix} <short pause> continuando imediatamente com bastante texto adicional "
-            "para forçar a divisão suave <long pause> e verificar que nenhuma tag foi quebrada ao meio"
+            "para verificar que nenhuma frase ou tag é quebrada ao meio <long pause> antes da pontuação final."
         )
         chunks = chunker.feed(text) + chunker.flush()
-        assert len(chunks) >= 2
+        assert len(chunks) == 1
         for chunk in chunks:
             assert chunk.tts_text.count("<") == chunk.tts_text.count(">")
             assert "<short" not in chunk.tts_text or "<short pause>" in chunk.tts_text
