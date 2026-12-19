@@ -67,6 +67,9 @@ import {
   clearUserScrollUpIntent,
   createScrollGuardState,
   evaluateScrollEvent,
+  hasActiveUserScrollUpIntent,
+  isSmoothScrollingToBottom,
+  markSmoothScrollToBottom,
   syncScrollGuardMetrics,
 } from './chatAutoScroll'
 import { attachmentNotice } from './attachmentNotice'
@@ -945,6 +948,20 @@ function ConversationPaneInner({
     [cancelledTurnIds, conversation?.turns],
   )
 
+  const activeTurnEvents = useMemo(() => {
+    const turnId = activeTurn?.turn_id
+    if (!turnId) return activity.events
+    const startedMs = activeTurn?.started_at ? Date.parse(activeTurn.started_at) : Number.NaN
+    return activity.events.filter((ev) => {
+      if (ev.turnId) return ev.turnId === turnId
+      if (Number.isFinite(startedMs) && ev.occurredAt) {
+        const evMs = Date.parse(ev.occurredAt)
+        if (Number.isFinite(evMs) && evMs < startedMs) return false
+      }
+      return true
+    })
+  }, [activeTurn, activity.events])
+
   // Turns a root (non-subagent) terminal event already ended; `anyTurn` when such an event names no turn. A plan or
   // permission event the turn moved past (exit_plan_mode then ask_user in the same native turn) does not end it.
   const rootTerminalTurns = useMemo(() => computeRootTerminalTurns(activity.events), [activity.events])
@@ -1487,6 +1504,13 @@ function ConversationPaneInner({
     }
     // The Cena shares this scroll container: live events must not drag it to the bottom.
     if (!pinnedRef.current || sceneOpen) return
+    const nowMs = performance.now()
+    if (
+      hasActiveUserScrollUpIntent(scrollGuardRef.current, nowMs) ||
+      isSmoothScrollingToBottom(scrollGuardRef.current, nowMs)
+    ) {
+      return
+    }
     const element = scrollRef.current
     if (!element) return
     // Run before paint. A passive effect leaves one frame with the previous
@@ -1528,6 +1552,13 @@ function ConversationPaneInner({
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => {
         if (!pinnedRef.current || sceneOpen) return
+        const nowMs = performance.now()
+        if (
+          hasActiveUserScrollUpIntent(scrollGuardRef.current, nowMs) ||
+          isSmoothScrollingToBottom(scrollGuardRef.current, nowMs)
+        ) {
+          return
+        }
         const el = scrollRef.current
         if (!el) return
         el.scrollTop = el.scrollHeight
@@ -1550,8 +1581,12 @@ function ConversationPaneInner({
     clearUserScrollUpIntent(scrollGuardRef.current)
     setAtBottom(true)
     setNewActivityCount(0)
-    if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: reduced ? 'auto' : 'smooth' })
-    else element.scrollTop = element.scrollHeight
+    if (typeof element.scrollTo === 'function' && !reduced) {
+      markSmoothScrollToBottom(scrollGuardRef.current, performance.now())
+      element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
+    } else {
+      element.scrollTop = element.scrollHeight
+    }
     syncScrollGuardMetrics(scrollGuardRef.current, element)
   }, [reduced])
 
@@ -3236,7 +3271,7 @@ function ConversationPaneInner({
                   <AgentPulse
                     mode={mode}
                     state={activity.events.at(-1)?.state ?? 'working'}
-                    detail={pulseDetailFromEvents(activity.events, activeTurn?.started_at)}
+                    detail={pulseDetailFromEvents(activeTurnEvents, activeTurn?.started_at)}
                     activeTurnId={activeTurn?.turn_id ?? null}
                   />
                 </motion.div>
@@ -3431,7 +3466,7 @@ function ConversationPaneInner({
             mode={mode}
             events={activity.events}
             connection={activity.connection}
-            detail={pulseDetailFromEvents(activity.events, activeTurn?.started_at)}
+            detail={pulseDetailFromEvents(activeTurnEvents, activeTurn?.started_at)}
             onOpenAgentMap={() => setAgentMapOpenSignal((value) => value + 1)}
           />
         )}

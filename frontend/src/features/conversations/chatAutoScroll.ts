@@ -2,13 +2,16 @@ export type ScrollGuardState = {
   lastScrollTop: number
   lastScrollHeight: number
   userUpUntilMs: number
-  draggingScrollbar: boolean
+  draggingScrollbarUntilMs: number
+  smoothScrollToBottomUntilMs: number
 }
 
 export const PIN_NEAR_BOTTOM_THRESHOLD_PX = 120
 export const UNPIN_MIN_DISTANCE_PX = 24
+export const USER_INTENT_UNPIN_MIN_DISTANCE_PX = 8
 export const USER_SCROLL_UP_WINDOW_MS = 650
 export const SCROLLBAR_DRAG_WINDOW_MS = 1500
+export const SMOOTH_SCROLL_TO_BOTTOM_WINDOW_MS = 900
 const SCROLLBAR_HIT_WIDTH_PX = 28
 
 export function createScrollGuardState(scrollTop = 0, scrollHeight = 0): ScrollGuardState {
@@ -16,7 +19,8 @@ export function createScrollGuardState(scrollTop = 0, scrollHeight = 0): ScrollG
     lastScrollTop: scrollTop,
     lastScrollHeight: scrollHeight,
     userUpUntilMs: 0,
-    draggingScrollbar: false,
+    draggingScrollbarUntilMs: 0,
+    smoothScrollToBottomUntilMs: 0,
   }
 }
 
@@ -30,7 +34,29 @@ export function syncScrollGuardMetrics(
 
 export function clearUserScrollUpIntent(guard: ScrollGuardState): void {
   guard.userUpUntilMs = 0
-  guard.draggingScrollbar = false
+  guard.draggingScrollbarUntilMs = 0
+}
+
+export function hasActiveUserScrollUpIntent(
+  guard: ScrollGuardState,
+  nowMs: number = performance.now(),
+): boolean {
+  return nowMs < guard.userUpUntilMs || nowMs < guard.draggingScrollbarUntilMs
+}
+
+export function markSmoothScrollToBottom(
+  guard: ScrollGuardState,
+  nowMs: number = performance.now(),
+): void {
+  clearUserScrollUpIntent(guard)
+  guard.smoothScrollToBottomUntilMs = nowMs + SMOOTH_SCROLL_TO_BOTTOM_WINDOW_MS
+}
+
+export function isSmoothScrollingToBottom(
+  guard: ScrollGuardState,
+  nowMs: number = performance.now(),
+): boolean {
+  return nowMs < guard.smoothScrollToBottomUntilMs
 }
 
 export type ScrollEvaluationResult = {
@@ -58,18 +84,37 @@ export function evaluateScrollEvent(
   const prevHeight = guard.lastScrollHeight
   const movingUp = metrics.scrollTop < prevTop - 2
   const heightChanged = Math.abs(metrics.scrollHeight - prevHeight) > 1
-  const userUpIntent = guard.draggingScrollbar || nowMs < guard.userUpUntilMs
+  const draggingScrollbar = nowMs < guard.draggingScrollbarUntilMs
+  if (draggingScrollbar) {
+    // Renew the scrollbar drag window while scroll events keep arriving,
+    // so long drags never expire mid-drag, yet a swallowed pointerup still expires safely.
+    guard.draggingScrollbarUntilMs = nowMs + SCROLLBAR_DRAG_WINDOW_MS
+  }
+  const userUpIntent = draggingScrollbar || nowMs < guard.userUpUntilMs
+  const smoothScrollingToBottom = nowMs < guard.smoothScrollToBottomUntilMs
 
   guard.lastScrollTop = metrics.scrollTop
   guard.lastScrollHeight = metrics.scrollHeight
 
+  if (smoothScrollingToBottom) {
+    if (userUpIntent && movingUp) {
+      guard.smoothScrollToBottomUntilMs = 0
+      return { nextPinned: false, shouldReanchorToBottom: false }
+    }
+    if (nearBottom) {
+      guard.smoothScrollToBottomUntilMs = 0
+    }
+    return { nextPinned: true, shouldReanchorToBottom: false }
+  }
+
   if (currentlyPinned) {
-    // Unpin if the user explicitly scrolled up, or if scrollTop moved up on a
+    // Unpin if the user explicitly scrolled up (with a smaller threshold so incremental
+    // trackpad/scrollbar scrolling unpins promptly), or if scrollTop moved up on a
     // stable-height viewport (e.g. keyboard/accessibility/synthetic scroll), or
     // if an unmeasured container was explicitly positioned mid-scroll.
     const unmeasuredExplicitMidScroll = prevHeight === 0 && metrics.scrollTop > 0 && !nearBottom
     const shouldUnpin =
-      (userUpIntent && movingUp && distFromBottom > UNPIN_MIN_DISTANCE_PX) ||
+      (userUpIntent && movingUp && distFromBottom > USER_INTENT_UNPIN_MIN_DISTANCE_PX) ||
       (!heightChanged && movingUp && distFromBottom > UNPIN_MIN_DISTANCE_PX) ||
       unmeasuredExplicitMidScroll
 
@@ -77,6 +122,9 @@ export function evaluateScrollEvent(
       return { nextPinned: false, shouldReanchorToBottom: false }
     }
     if (!nearBottom) {
+      if (userUpIntent) {
+        return { nextPinned: true, shouldReanchorToBottom: false }
+      }
       return { nextPinned: true, shouldReanchorToBottom: true }
     }
     return { nextPinned: true, shouldReanchorToBottom: false }
@@ -108,15 +156,18 @@ export function attachUserScrollIntentListeners(
 ): () => void {
   syncScrollGuardMetrics(guard, scrollEl)
   guard.userUpUntilMs = 0
-  guard.draggingScrollbar = false
+  guard.draggingScrollbarUntilMs = 0
+  guard.smoothScrollToBottomUntilMs = 0
 
   let lastTouchY: number | null = null
 
   const onWheel = (event: WheelEvent) => {
     if (event.deltaY < 0) {
+      guard.smoothScrollToBottomUntilMs = 0
       guard.userUpUntilMs = nowProvider() + USER_SCROLL_UP_WINDOW_MS
     } else if (event.deltaY > 0) {
       guard.userUpUntilMs = 0
+      guard.draggingScrollbarUntilMs = 0
     }
   }
 
@@ -128,9 +179,11 @@ export function attachUserScrollIntentListeners(
     const y = event.touches?.[0]?.clientY
     if (typeof y === 'number' && typeof lastTouchY === 'number') {
       if (y > lastTouchY + 4) {
+        guard.smoothScrollToBottomUntilMs = 0
         guard.userUpUntilMs = nowProvider() + USER_SCROLL_UP_WINDOW_MS
       } else if (y < lastTouchY - 4) {
         guard.userUpUntilMs = 0
+        guard.draggingScrollbarUntilMs = 0
       }
     }
     if (typeof y === 'number') {
@@ -142,18 +195,25 @@ export function attachUserScrollIntentListeners(
     const rect = scrollEl.getBoundingClientRect()
     const nearScrollbar = rect.width > 0 && event.clientX >= rect.right - SCROLLBAR_HIT_WIDTH_PX
     if (event.button === 1 || nearScrollbar) {
-      guard.draggingScrollbar = true
-      guard.userUpUntilMs = nowProvider() + SCROLLBAR_DRAG_WINDOW_MS
+      const now = nowProvider()
+      guard.smoothScrollToBottomUntilMs = 0
+      guard.draggingScrollbarUntilMs = now + SCROLLBAR_DRAG_WINDOW_MS
+      guard.userUpUntilMs = now + SCROLLBAR_DRAG_WINDOW_MS
     }
   }
 
-  const onPointerUp = () => {
-    guard.draggingScrollbar = false
+  const clearScrollbarDrag = () => {
+    guard.draggingScrollbarUntilMs = 0
+  }
+
+  const onWindowBlur = () => {
+    guard.draggingScrollbarUntilMs = 0
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (isEditableElement(document.activeElement)) return
     if (event.key === 'PageUp' || event.key === 'Home' || event.key === 'ArrowUp') {
+      guard.smoothScrollToBottomUntilMs = 0
       guard.userUpUntilMs = nowProvider() + USER_SCROLL_UP_WINDOW_MS
     }
   }
@@ -162,8 +222,9 @@ export function attachUserScrollIntentListeners(
   scrollEl.addEventListener('touchstart', onTouchStart, { passive: true })
   scrollEl.addEventListener('touchmove', onTouchMove, { passive: true })
   scrollEl.addEventListener('pointerdown', onPointerDown, { passive: true })
-  window.addEventListener('pointerup', onPointerUp, { passive: true })
-  window.addEventListener('pointercancel', onPointerUp, { passive: true })
+  window.addEventListener('pointerup', clearScrollbarDrag, { passive: true })
+  window.addEventListener('pointercancel', clearScrollbarDrag, { passive: true })
+  window.addEventListener('blur', onWindowBlur, { passive: true })
   window.addEventListener('keydown', onKeyDown, { passive: true })
 
   return () => {
@@ -171,8 +232,9 @@ export function attachUserScrollIntentListeners(
     scrollEl.removeEventListener('touchstart', onTouchStart)
     scrollEl.removeEventListener('touchmove', onTouchMove)
     scrollEl.removeEventListener('pointerdown', onPointerDown)
-    window.removeEventListener('pointerup', onPointerUp)
-    window.removeEventListener('pointercancel', onPointerUp)
+    window.removeEventListener('pointerup', clearScrollbarDrag)
+    window.removeEventListener('pointercancel', clearScrollbarDrag)
+    window.removeEventListener('blur', onWindowBlur)
     window.removeEventListener('keydown', onKeyDown)
   }
 }

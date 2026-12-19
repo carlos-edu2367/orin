@@ -24,7 +24,7 @@
     "arbitrary-text-px": 4
   },
   "src/features/conversations/TurnTimeline.tsx": {
-    "raw-tailwind-palette": 23,
+    "raw-tailwind-palette": 17,
     "arbitrary-text-px": 23
   },
   "src/features/conversations/WorkspaceFileCard.tsx": {

@@ -177,6 +177,7 @@ function isCodeToolEvent(
     return false
   }
   if (event.kind === 'artifact' || event.toolKind === 'browser' || isWaitingModelEvent(event)) return false
+  if (event.type === 'process.exited') return true
   const toolName = resolveEventToolName(event)
   if (
     event.type === 'code_mode.file_edited' ||
@@ -619,12 +620,12 @@ function SubagentTaskContainer({
   const status = failed ? 'failed' : running ? 'running' : 'completed'
   const statusLabel = failed ? 'Falhou' : running ? 'Em execução' : 'Concluído'
   const statusBadgeClass = failed
-    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+    ? 'bg-[var(--orin-warn-bg)] text-[var(--orin-warn)] border-[var(--orin-warn-border)]'
     : running
       ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
       : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
   const dotClass = failed
-    ? 'text-rose-400'
+    ? 'text-[var(--orin-warn)]'
     : running
       ? 'text-amber-400 animate-pulse'
       : 'text-emerald-400'
@@ -676,7 +677,7 @@ function SubagentTaskContainer({
           )}
           {failedCount > 0 && (
             <span
-              className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300"
+              className="rounded bg-[var(--orin-warn-bg)] px-1.5 py-0.5 text-[10px] text-[var(--orin-warn)]"
               data-testid="subagent-task-failures"
             >
               {failedCount} {failedCount === 1 ? 'falha' : 'falhas'}
@@ -809,7 +810,6 @@ export const TurnTimeline = memo(function TurnTimeline({
   browserHumanHandoffEnabled = false,
   showInlineAgentMessages = false,
 }: TurnTimelineProps) {
-  const liveRunningSubagents = useRunningSubagents(conversationId, !turnCompleted)
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
   const [rewound, setRewound] = useState(false)
@@ -906,27 +906,6 @@ export const TurnTimeline = memo(function TurnTimeline({
     })
   }, [items, events, turnCompleted])
 
-  const lastSubagentGroupKeyByAgentId = useMemo(() => {
-    const map = new Map<string, string>()
-    if (turnCompleted) return map
-    for (const item of resolvedItems) {
-      if (item.kind !== 'activity' || !item.group.agentId) continue
-      const firstEv = item.group.events[0]
-      const key = firstEv?.originEventId ?? firstEv?.eventId ?? item.group.id
-      map.set(item.group.agentId, key)
-    }
-    return map
-  }, [resolvedItems, turnCompleted])
-
-  const isGroupLiveSubagentRunning = (group: ActivityGroup): boolean => {
-    if (turnCompleted || group.failed) return false
-    if (group.events.some((ev) => resolveVisualStatus(ev) === 'running')) return true
-    if (!group.agentId || !liveRunningSubagents.has(group.agentId)) return false
-    const firstEv = group.events[0]
-    const key = firstEv?.originEventId ?? firstEv?.eventId ?? group.id
-    return lastSubagentGroupKeyByAgentId.get(group.agentId) === key
-  }
-
   const primaryAgentId = useMemo(() => {
     // The main agent is the root of the delegation tree: some event names it
     // as parent and no event gives it a parent. A subagent event that arrives
@@ -964,6 +943,50 @@ export const TurnTimeline = memo(function TurnTimeline({
     }
     return null
   }, [resolvedItems])
+
+  const hasSubagentGroups = useMemo(
+    () =>
+      resolvedItems.some(
+        (item) =>
+          item.kind === 'activity' &&
+          item.group.kind === 'tool' &&
+          !item.group.id.startsWith('code-mode:') &&
+          (item.group.events.some((ev) => Boolean(ev.parentAgentId)) ||
+            Boolean(primaryAgentId && item.group.agentId && item.group.agentId !== primaryAgentId)),
+      ),
+    [primaryAgentId, resolvedItems],
+  )
+
+  const liveRunningSubagents = useRunningSubagents(conversationId, hasSubagentGroups)
+
+  const lastSubagentGroupKeyByAgentId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of resolvedItems) {
+      if (item.kind !== 'activity' || !item.group.agentId) continue
+      const firstEv = item.group.events[0]
+      if (!firstEv) continue
+      const isSubGroup =
+        item.group.kind === 'tool' &&
+        !item.group.id.startsWith('code-mode:') &&
+        (item.group.events.some((ev) => Boolean(ev.parentAgentId)) ||
+          Boolean(primaryAgentId && item.group.agentId && item.group.agentId !== primaryAgentId))
+      if (!isSubGroup) continue
+      const key = firstEv.originEventId ?? firstEv.eventId ?? item.group.id
+      map.set(item.group.agentId, key)
+    }
+    return map
+  }, [primaryAgentId, resolvedItems])
+
+  const isGroupLiveSubagentRunning = (group: ActivityGroup): boolean => {
+    if (group.failed) return false
+    if (!turnCompleted && group.events.some((ev) => resolveVisualStatus(ev) === 'running')) {
+      return true
+    }
+    if (!group.agentId || !liveRunningSubagents.has(group.agentId)) return false
+    const firstEv = group.events[0]
+    const key = firstEv?.originEventId ?? firstEv?.eventId ?? group.id
+    return lastSubagentGroupKeyByAgentId.get(group.agentId) === key
+  }
 
   const modifiedTurnId = turnModifiedTurnId(resolvedItems)
   const canShowRewind = Boolean(modifiedTurnId && (onOpenRewindTurn || onRewindTurn || (client && conversationId)))
@@ -1094,6 +1117,45 @@ export const TurnTimeline = memo(function TurnTimeline({
 
     while (index < toolEvents.length) {
       const current = normalizeCodeToolEvent(toolEvents[index], turnCompleted)
+
+      if (current.type === 'process.exited') {
+        const procRun: ConversationActivityEvent[] = [current]
+        let lookahead = index + 1
+        while (lookahead < toolEvents.length) {
+          const candidate = normalizeCodeToolEvent(toolEvents[lookahead], turnCompleted)
+          if (candidate.type === 'process.exited') {
+            procRun.push(candidate)
+            lookahead += 1
+          } else {
+            break
+          }
+        }
+        flushNormalBatch()
+        if (procRun.length > 2) {
+          nodes.push(
+            <RepeatedToolFailureGroup
+              key={`proc-group:${procRun[0].originEventId ?? procRun[0].eventId}`}
+              events={procRun}
+              toolLabel="Processo"
+              onOpenFile={openFileHandler}
+            />,
+          )
+        } else {
+          for (const procEv of procRun) {
+            nodes.push(
+              <CodeToolCallBlock
+                key={procEv.originEventId ?? procEv.eventId}
+                event={procEv}
+                onOpenFile={openFileHandler}
+                defaultDiffOpen={hasLegacyCodeModeStarted}
+              />,
+            )
+          }
+        }
+        index = lookahead
+        continue
+      }
+
       const currentStatus = resolveVisualStatus(current)
       const currentSig = formatToolSignature(current)
 
@@ -1773,9 +1835,7 @@ export const TurnTimeline = memo(function TurnTimeline({
               subagentWave.map((entry) => entry.group.agentId || entry.id),
             ).size
             if (waveAgentCount >= 2) {
-              const anyRunning =
-                !turnCompleted &&
-                subagentWave.some((entry) => isGroupLiveSubagentRunning(entry.group))
+              const anyRunning = subagentWave.some((entry) => isGroupLiveSubagentRunning(entry.group))
               timelineNodes.push(
                 <ParallelSubagentsGroup
                   key={`parallel-subagents:${subagentWave[0].id}`}
@@ -1855,6 +1915,35 @@ export const TurnTimeline = memo(function TurnTimeline({
             idx += 1
             continue
           }
+          const isStandaloneProcessExitedGroup = (group: ActivityGroup): boolean =>
+            group.events.length > 0 &&
+            group.events.every((ev) => ev.type === 'process.exited') &&
+            !isSubagentActivityGroup(group)
+
+          if (isStandaloneProcessExitedGroup(item.group)) {
+            const procEvents: ConversationActivityEvent[] = [...item.group.events]
+            let lookahead = idx + 1
+            while (lookahead < resolvedItems.length) {
+              const candidate = resolvedItems[lookahead]
+              if (candidate.kind === 'activity' && isStandaloneProcessExitedGroup(candidate.group)) {
+                procEvents.push(...candidate.group.events)
+                lookahead += 1
+              } else {
+                break
+              }
+            }
+            const renderedProcNodes = renderCodeToolSequence(procEvents)
+            if (renderedProcNodes.length > 0) {
+              timelineNodes.push(
+                <div key={item.id} className="turn-timeline__activity">
+                  {renderedProcNodes}
+                </div>,
+              )
+            }
+            idx = lookahead
+            continue
+          }
+
           const rendered = renderTimelineGroup(item.group)
           if (rendered !== null) {
             timelineNodes.push(

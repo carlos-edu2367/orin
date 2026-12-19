@@ -1,5 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { parseConversationActivityEvent } from '../../../api/conversations'
+import comfortUiCss from '../../../styles/comfortUi.css?raw'
+import { ActivityStream } from '../ActivityStream'
 import type { ConversationActivityEvent } from '../activityTypes'
 import { CodeToolCallBlock } from '../CodeToolCallBlock'
 import { TurnTimeline } from '../TurnTimeline'
@@ -200,31 +203,37 @@ describe('PR3 Chat UX — Subagent live status, collapsed cards, calm tool error
     expect(screen.queryByTestId('code-tool-terminal-output')).not.toBeInTheDocument()
   })
 
-  it('renders late process.exited as a discrete single neutral collapsed line and expands detail on click', () => {
-    const procExited: ConversationActivityEvent = {
-      eventId: 'ev-proc-255',
-      cursor: '20',
-      turnId: 'turn-1',
-      type: 'process.exited',
-      kind: 'lifecycle',
-      state: 'failed',
-      status: 'failed',
-      agentId: MAIN,
-      exitCode: 255,
-      summary: 'Processo 8812 (ssh tunnel) terminou com erro (exit 255)',
-      outputTail: 'Connection closed by remote host',
-      payload: {
-        pid: 8812,
-        description: 'ssh tunnel',
-        exit_code: 255,
-        output_tail: 'Connection closed by remote host',
+  it('renders real backend process.exited (lifecycle, no toolName) as a discrete neutral line in TurnTimeline and exposes data-event-type in ActivityStream', () => {
+    const procExited = parseConversationActivityEvent(
+      {
+        event_id: 'ev-proc-255',
+        event_type: 'process.exited',
+        sequence: 20,
+        turn_id: 'turn-1',
+        agent_id: MAIN,
+        summary: 'Processo 8812 (ssh tunnel) terminou com erro (exit 255)',
+        payload: {
+          pid: 8812,
+          description: 'ssh tunnel',
+          exit_code: 255,
+          log_path: '.orin/logs/proc-8812.log',
+          output_tail: 'Connection closed by remote host',
+          status: 'failed',
+          failed: true,
+        },
       },
-    }
+      'ev-proc-255',
+    )
 
-    render(<CodeToolCallBlock event={procExited} />)
+    expect(procExited.kind).toBe('lifecycle')
+    expect(procExited.toolName).toBeUndefined()
+
+    const { unmount } = render(<TurnTimeline events={[procExited]} mode="code" />)
 
     const block = screen.getByTestId('code-tool-call-block')
     expect(block).toHaveAttribute('data-event-type', 'process.exited')
+    expect(block.textContent).toContain('Processo')
+    expect(block.textContent).toContain('8812 · ssh tunnel')
     expect(screen.getByTestId('code-tool-status-badge')).toHaveTextContent('encerrado · exit 255')
     expect(screen.getByTestId('code-tool-status-badge').className).not.toContain('rose')
     expect(screen.getByTestId('code-tool-details-toggle')).toHaveTextContent('Detalhes ▾')
@@ -234,22 +243,47 @@ describe('PR3 Chat UX — Subagent live status, collapsed cards, calm tool error
     const detail = screen.getByTestId('code-tool-error-detail')
     expect(detail).toHaveTextContent('Connection closed by remote host')
     expect(detail.className).not.toContain('rose')
+    unmount()
+
+    // Direct ActivityStream usage also tags ActivityCard with data-event-type="process.exited"
+    const { container } = render(<ActivityStream events={[procExited]} conversationId="conv-ux" />)
+    const card = container.querySelector('.activity-card')
+    expect(card).toHaveAttribute('data-event-type', 'process.exited')
+
+    // comfortUi.css excludes process.exited from red turn failures and calms tool failures in standard mode too
+    expect(comfortUiCss).toContain(
+      '.activity-card:not(.activity-card--tool):not([data-event-type="process.exited"])[data-state="failed"]',
+    )
+    expect(comfortUiCss).toContain('.activity-card[data-event-type="process.exited"]')
+    expect(comfortUiCss).toContain(
+      '.activity-card--tool[data-state="failed"]:not([data-event-type="process.exited"])',
+    )
+    expect(comfortUiCss).toContain('.activity-card--tool .activity-card__failure')
   })
 
-  it('groups repeated process.exited events calmly with neutral process tone', () => {
-    const events: ConversationActivityEvent[] = [1, 2, 3].map((idx) => ({
-      eventId: `proc-${idx}`,
-      cursor: String(idx),
-      turnId: 'turn-1',
-      type: 'process.exited',
-      kind: 'tool',
-      state: 'failed',
-      status: 'failed',
-      agentId: MAIN,
-      toolName: 'Processo',
-      exitCode: 255,
-      summary: `Processo ${1000 + idx} encerrado (exit 255)`,
-    }))
+  it('consolidates repeated real backend process.exited events (lifecycle, distinct PIDs) into a calm neutral group', () => {
+    const events: ConversationActivityEvent[] = [1, 2, 3].map((idx) =>
+      parseConversationActivityEvent(
+        {
+          event_id: `proc-${idx}`,
+          event_type: 'process.exited',
+          sequence: idx,
+          turn_id: 'turn-1',
+          agent_id: MAIN,
+          summary: `Processo ${1000 + idx} encerrado (exit 255)`,
+          payload: {
+            pid: 1000 + idx,
+            description: `worker-${idx}`,
+            exit_code: 255,
+            status: 'failed',
+            failed: true,
+          },
+        },
+        `proc-${idx}`,
+      ),
+    )
+
+    expect(events.every((ev) => ev.kind === 'lifecycle' && ev.toolName === undefined)).toBe(true)
 
     render(<TurnTimeline events={events} mode="code" />)
 
@@ -257,5 +291,126 @@ describe('PR3 Chat UX — Subagent live status, collapsed cards, calm tool error
     expect(group).toHaveAttribute('data-tone', 'process')
     expect(group).toHaveTextContent('3 processos em segundo plano encerrados')
     expect(group).toHaveTextContent('Detalhes ▾')
+
+    fireEvent.click(screen.getByTestId('code-tool-failure-group-toggle'))
+    expect(within(group).getAllByTestId('code-tool-call-block')).toHaveLength(3)
+  })
+
+  it('reflects live background/resumed subagents in TurnTimeline even after turnCompleted is true', () => {
+    const events: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-sub1-tool',
+        cursor: '1',
+        turnId: 'turn-1',
+        type: 'tool.finished',
+        kind: 'tool',
+        state: 'completed',
+        agentId: SUB_1,
+        parentAgentId: MAIN,
+        agentName: 'executor-a',
+        toolName: 'edit_file',
+        path: 'src/a.ts',
+        summary: 'Editou src/a.ts',
+      },
+      {
+        eventId: 'ev-sub1-reply',
+        cursor: '2',
+        turnId: 'turn-1',
+        type: 'agent.message_received',
+        kind: 'agent',
+        state: 'completed',
+        agentId: SUB_1,
+        parentAgentId: MAIN,
+        label: 'executor-a',
+        summary: 'Recebeu a resposta de executor-a',
+      },
+      {
+        eventId: 'ev-sub2-tool',
+        cursor: '3',
+        turnId: 'turn-1',
+        type: 'tool.finished',
+        kind: 'tool',
+        state: 'completed',
+        agentId: SUB_2,
+        parentAgentId: MAIN,
+        agentName: 'executor-b',
+        toolName: 'edit_file',
+        path: 'src/b.ts',
+        summary: 'Editou src/b.ts',
+      },
+    ]
+
+    render(
+      <TurnTimeline
+        events={events}
+        conversationId="conv-ux"
+        mode="code"
+        turnCompleted={true}
+      />,
+    )
+
+    const parallelGroup = screen.getByTestId('parallel-subagents-group')
+    const subCards = within(parallelGroup).getAllByTestId('subagent-task-group')
+    expect(subCards[0]).toHaveAttribute('data-status', 'completed')
+    expect(parallelGroup).toHaveTextContent('Concluídos')
+
+    act(() => {
+      setRunningSubagentIds('conv-ux', [SUB_1])
+    })
+
+    expect(subCards[0]).toHaveAttribute('data-status', 'running')
+    expect(within(subCards[0]).getByTestId('subagent-task-status')).toHaveTextContent('Em execução')
+    expect(parallelGroup).toHaveTextContent('Em execução')
+
+    act(() => {
+      setRunningSubagentIds('conv-ux', [])
+    })
+    expect(subCards[0]).toHaveAttribute('data-status', 'completed')
+    expect(parallelGroup).toHaveTextContent('Concluídos')
+  })
+
+  it('uses calm --orin-warn tokens (no rose classes) for failed SubagentTaskContainer badges and failure counts', () => {
+    const events: ConversationActivityEvent[] = [
+      {
+        eventId: 'ev-sub-fail-tool',
+        cursor: '1',
+        turnId: 'turn-1',
+        type: 'tool.failed',
+        kind: 'tool',
+        state: 'failed',
+        status: 'failed',
+        agentId: SUB_1,
+        parentAgentId: MAIN,
+        agentName: 'executor-a',
+        toolName: 'run_command',
+        command: 'npm test',
+        exitCode: 1,
+        summary: 'Falha no comando',
+      },
+      {
+        eventId: 'ev-sub-del-fail',
+        cursor: '2',
+        turnId: 'turn-1',
+        type: 'delegation.failed',
+        kind: 'agent',
+        state: 'failed',
+        agentId: SUB_1,
+        parentAgentId: MAIN,
+        label: 'executor-a',
+        summary: 'executor-a não concluiu',
+      },
+    ]
+
+    render(<TurnTimeline events={events} conversationId="conv-ux" mode="code" turnCompleted />)
+
+    const card = screen.getByTestId('subagent-task-group')
+    expect(card).toHaveAttribute('data-status', 'failed')
+    const statusBadge = within(card).getByTestId('subagent-task-status')
+    const failurePill = within(card).getByTestId('subagent-task-failures')
+    expect(statusBadge.className).toContain('--orin-warn')
+    expect(statusBadge.className).not.toContain('rose')
+    expect(failurePill.className).toContain('--orin-warn')
+    expect(failurePill.className).not.toContain('rose')
+    expect(card.innerHTML).not.toContain('rose-')
   })
 })

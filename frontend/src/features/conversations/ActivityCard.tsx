@@ -139,6 +139,7 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
       data-state={group.state}
       data-kind={group.kind}
       data-tool-group={toolGroup}
+      data-event-type={latestEvent?.type}
       data-running={running ? 'true' : 'false'}
       // No layout animation: a stream of dozens of rows would re-measure and
       // tween every sibling on each new event, which both costs frames and lets

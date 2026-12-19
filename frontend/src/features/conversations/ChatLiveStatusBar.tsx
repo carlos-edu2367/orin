@@ -127,35 +127,69 @@ export function ChatLiveStatusBar({
   const storeRunningSubagents = useRunningSubagents(conversationId, runningSubagentCount === undefined)
   const subCount = runningSubagentCount ?? storeRunningSubagents.size
 
-  const [nowMs, setNowMs] = useState(() => Date.now())
   const currentTurnId = activeTurn?.turn_id ?? null
-  const isActiveRun = running || stopping
-  const [fallbackStart, setFallbackStart] = useState<{
+  const isActiveClock = running || stopping || subCount > 0
+  const [runSession, setRunSession] = useState<{
     active: boolean
     turnId: string | null
-    startedAtMs: number
+    seq: number
   }>(() => ({
-    active: isActiveRun,
+    active: isActiveClock,
     turnId: currentTurnId,
-    startedAtMs: Date.now(),
+    seq: isActiveClock ? 1 : 0,
   }))
   if (
-    isActiveRun !== fallbackStart.active ||
-    (isActiveRun && currentTurnId !== fallbackStart.turnId)
+    isActiveClock !== runSession.active ||
+    (isActiveClock && currentTurnId !== runSession.turnId)
   ) {
-    setFallbackStart({
-      active: isActiveRun,
+    setRunSession({
+      active: isActiveClock,
       turnId: currentTurnId,
-      startedAtMs: nowMs,
+      seq: isActiveClock ? runSession.seq + 1 : runSession.seq,
     })
   }
-  const fallbackStartMs = fallbackStart.active ? fallbackStart.startedAtMs : null
+  const activeSessionKey = runSession.active
+    ? `${runSession.seq}:${runSession.turnId ?? ''}`
+    : null
+
+  const [clock, setClock] = useState<{
+    sessionKey: string | null
+    startedAtMs: number
+    nowMs: number
+  }>(() => {
+    const now = Date.now()
+    return {
+      sessionKey: activeSessionKey,
+      startedAtMs: now,
+      nowMs: now,
+    }
+  })
 
   useEffect(() => {
-    if (!running && !stopping && subCount <= 0) return
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [running, stopping, subCount])
+    if (!activeSessionKey) return
+    const enteredAtMs = Date.now()
+    let cancelled = false
+    const syncNow = () => {
+      if (cancelled) return
+      const now = Date.now()
+      setClock((prev) =>
+        prev.sessionKey === activeSessionKey
+          ? { ...prev, nowMs: now }
+          : { sessionKey: activeSessionKey, startedAtMs: enteredAtMs, nowMs: now },
+      )
+    }
+    const immediate = window.setTimeout(syncNow, 0)
+    const timer = window.setInterval(syncNow, 1000)
+    return () => {
+      cancelled = true
+      window.clearTimeout(immediate)
+      window.clearInterval(timer)
+    }
+  }, [activeSessionKey])
+
+  const isClockSynced = activeSessionKey !== null && clock.sessionKey === activeSessionKey
+  const nowMs = clock.nowMs
+  const fallbackStartMs = isClockSynced ? clock.startedAtMs : null
 
   const derived = useMemo(() => {
     if (!conversation) return null
@@ -195,7 +229,9 @@ export function ChatLiveStatusBar({
 
       let lastEvMs = Number.NaN
       for (let idx = events.length - 1; idx >= 0; idx -= 1) {
-        const occurredAt = events[idx]?.occurredAt
+        const ev = events[idx]
+        if (activeTurn?.turn_id && ev?.turnId && ev.turnId !== activeTurn.turn_id) continue
+        const occurredAt = ev?.occurredAt
         if (occurredAt) {
           const parsed = Date.parse(occurredAt)
           if (Number.isFinite(parsed)) {
@@ -204,7 +240,10 @@ export function ChatLiveStatusBar({
           }
         }
       }
-      const silentSec = Number.isFinite(lastEvMs) ? Math.max(0, Math.floor((nowMs - lastEvMs) / 1000)) : 0
+      const silentSec =
+        isClockSynced && Number.isFinite(lastEvMs)
+          ? Math.max(0, Math.floor((nowMs - lastEvMs) / 1000))
+          : 0
 
       if (detail && detail.trim()) {
         subtitle = detail.trim()
@@ -286,7 +325,7 @@ export function ChatLiveStatusBar({
     }
 
     return { tone, title, subtitle, elapsedText }
-  }, [activeTurn, conversation, detail, events, fallbackStartMs, mode, nowMs, pendingApprovalCount, running, stopping, subCount, waitingUser])
+  }, [activeTurn, conversation, detail, events, fallbackStartMs, isClockSynced, mode, nowMs, pendingApprovalCount, running, stopping, subCount, waitingUser])
 
   if (!derived) return null
 

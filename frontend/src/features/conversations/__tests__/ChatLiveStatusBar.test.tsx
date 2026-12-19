@@ -1,9 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient } from '../../../api/client'
 import type { Conversation } from '../../../api/conversations'
+import { I18nProvider } from '../../../i18n'
 import type { ConversationActivityEvent } from '../activityTypes'
 import { ChatLiveStatusBar, formatLiveDuration } from '../ChatLiveStatusBar'
 import liveStatusCss from '../ChatLiveStatusBar.css?raw'
+import { ConversationPane } from '../ConversationPane'
 import { clearRunningSubagents, setRunningSubagentIds } from '../liveSubagentsStore'
 
 function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
@@ -264,5 +268,176 @@ describe('ChatLiveStatusBar', () => {
     expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'running')
     expect(screen.getByTestId('chat-live-status-title')).toHaveTextContent('Subagentes trabalhando')
     expect(screen.getByTestId('chat-live-status-subagents')).toHaveTextContent('1 subagente')
+  })
+
+  it('starts fallback clock at 0s/1s after being idle for several minutes instead of jumping by idle duration', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-19T10:00:00Z'))
+
+    const { rerender } = render(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'completed' })}
+        activeTurn={null}
+        running={false}
+        stopping={false}
+        mode="idle"
+        events={[]}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-bar')).toHaveAttribute('data-status-tone', 'idle')
+
+    // Conversation sits idle for 5 full minutes
+    act(() => {
+      vi.advanceTimersByTime(5 * 60 * 1000)
+    })
+
+    // New turn starts running before activeTurn.started_at arrives
+    rerender(
+      <ChatLiveStatusBar
+        conversationId="conv-status-1"
+        conversation={makeConversation({ state: 'running' })}
+        activeTurn={null}
+        running={true}
+        stopping={false}
+        mode="thinking"
+        events={[]}
+      />,
+    )
+
+    expect(screen.getByTestId('chat-live-status-clock')).toHaveTextContent('0s')
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+
+    expect(screen.getByTestId('chat-live-status-clock')).toHaveTextContent('1s')
+  })
+
+  it('filters ConversationPane pulseDetailFromEvents to activeTurn.turn_id so stale details from a previous turn never leak', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : String(input)
+      if (url.includes('/events?')) {
+        const body = new ReadableStream<Uint8Array>({ start() {} })
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream' } })
+      }
+      if (url.includes('/v1/conversations/conv-stale')) {
+        if (url.endsWith('/agent-runs')) {
+          return new Response(JSON.stringify({ conversation_id: 'conv-stale', runs: [] }), {
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (url.endsWith('/queue')) {
+          return new Response(JSON.stringify({ items: [] }), {
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        if (url.endsWith('/permissions')) {
+          return new Response(JSON.stringify({ grants: [] }), {
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(
+          JSON.stringify({
+            conversation_id: 'conv-stale',
+            title: 'Filtro de turno ativo',
+            mode: 'code',
+            state: 'running',
+            provider: 'openai',
+            model_id: 'gpt-test',
+            project_id: null,
+            messages: [
+              {
+                message_id: 'm-1',
+                turn_id: 'turn-1',
+                role: 'assistant',
+                content: 'Turno anterior concluído.',
+                status: 'completed',
+                retryable: false,
+              },
+              {
+                message_id: 'm-2',
+                turn_id: 'turn-2',
+                role: 'assistant',
+                content: '',
+                status: 'streaming',
+                retryable: false,
+              },
+            ],
+            activities: [
+              {
+                event_id: 'ev-old-stalled',
+                event_type: 'agent.stalled',
+                sequence: 1,
+                turn_id: 'turn-1',
+                agent_id: 'agent:conv-stale:sub-old',
+                agent_name: 'SubagenteAntigo',
+                summary: 'SubagenteAntigo travado',
+                occurred_at: '2026-12-19T10:00:10Z',
+                payload: { stalled: true, agent_id: 'agent:conv-stale:sub-old' },
+              },
+              {
+                event_id: 'ev-new-start',
+                event_type: 'turn.started',
+                sequence: 2,
+                turn_id: 'turn-2',
+                agent_id: 'agent:conv-stale:main',
+                summary: 'Iniciado',
+                occurred_at: '2026-12-19T10:05:00Z',
+                payload: {},
+              },
+            ],
+            turns: [
+              {
+                turn_id: 'turn-1',
+                state: 'completed',
+                created_at: '2026-12-19T10:00:00Z',
+                started_at: '2026-12-19T10:00:00Z',
+                finished_at: '2026-12-19T10:01:00Z',
+                scheduled_by_schedule_id: null,
+                code_mode: 'code',
+              },
+              {
+                turn_id: 'turn-2',
+                state: 'running',
+                created_at: '2026-12-19T10:05:00Z',
+                started_at: '2026-12-19T10:05:00Z',
+                finished_at: null,
+                scheduled_by_schedule_id: null,
+                code_mode: 'code',
+              },
+            ],
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (url.endsWith('/v1/conversations')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/v1/projects/sidebar')) {
+        return new Response(JSON.stringify({ items: [] }), {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:49200', fetchImpl })
+
+    render(
+      <I18nProvider initialLocale="pt-BR">
+        <MemoryRouter>
+          <ConversationPane conversationId="conv-stale" client={client} variant="page" />
+        </MemoryRouter>
+      </I18nProvider>,
+    )
+
+    await screen.findByText('Turno anterior concluído.')
+    const detailEl = screen.getByTestId('chat-live-status-detail')
+    expect(detailEl.textContent).not.toContain('SubagenteAntigo travado')
   })
 })

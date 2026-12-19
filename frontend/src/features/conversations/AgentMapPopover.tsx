@@ -266,73 +266,123 @@ export function AgentMapPopover({
     : ''
 
   const anchorRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const activeConversationRef = useRef(conversationId)
+  const runsInFlightRef = useRef(false)
+  const overviewInFlightRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    activeConversationRef.current = conversationId
+    runsInFlightRef.current = false
+    overviewInFlightRef.current = false
+  }, [conversationId])
 
   const hasRunningRuns = useMemo(
     () => runs.some((run) => !isMainAgentId(run.agent_id) && isStateRunning(run.state)),
     [runs],
   )
 
+  const loadSnapshot = useCallback(
+    (includeOverview: boolean) => {
+      if (!conversationId) return
+      const targetConversationId = conversationId
+      const shouldFetchOverview = includeOverview && !overviewInFlightRef.current
+      const shouldFetchRuns = !runsInFlightRef.current
+      if (!shouldFetchOverview && !shouldFetchRuns) return
+
+      if (shouldFetchOverview) {
+        overviewInFlightRef.current = true
+        getConversationOverview(client, targetConversationId)
+          .then((ov) => {
+            if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
+            setOverview(ov)
+          })
+          .catch(() => {
+            // Silent fallback when polling or loading overview.
+          })
+          .finally(() => {
+            if (activeConversationRef.current === targetConversationId) {
+              overviewInFlightRef.current = false
+            }
+          })
+      }
+
+      if (shouldFetchRuns) {
+        runsInFlightRef.current = true
+        listAgentRuns(client, targetConversationId)
+          .then((runsRes) => {
+            if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
+            setRuns(runsRes.runs)
+            publishRunningSubagents(targetConversationId, runsRes.runs)
+          })
+          .catch(() => {
+            // Silent fallback when polling in the background.
+          })
+          .finally(() => {
+            if (activeConversationRef.current === targetConversationId) {
+              runsInFlightRef.current = false
+            }
+          })
+      }
+    },
+    [client, conversationId],
+  )
+
   const refreshData = useCallback(async () => {
     if (!conversationId) return
+    const targetConversationId = conversationId
     setLoading(true)
+    runsInFlightRef.current = true
+    overviewInFlightRef.current = true
     try {
       const [ovRes, runsRes] = await Promise.allSettled([
-        getConversationOverview(client, conversationId),
-        listAgentRuns(client, conversationId),
+        getConversationOverview(client, targetConversationId),
+        listAgentRuns(client, targetConversationId),
       ])
+      if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
       if (ovRes.status === 'fulfilled') {
         setOverview(ovRes.value)
       }
       if (runsRes.status === 'fulfilled') {
         setRuns(runsRes.value.runs)
-        publishRunningSubagents(conversationId, runsRes.value.runs)
+        publishRunningSubagents(targetConversationId, runsRes.value.runs)
       }
     } finally {
-      setLoading(false)
+      if (activeConversationRef.current === targetConversationId) {
+        runsInFlightRef.current = false
+        overviewInFlightRef.current = false
+        if (mountedRef.current) setLoading(false)
+      }
     }
   }, [client, conversationId])
 
+  // Initial / transition load: closed popover fetches only lightweight /agent-runs (never /overview);
+  // does NOT re-trigger just because hasRunningRuns flipped after a fetch.
   useEffect(() => {
     if (!conversationId) return
-    let cancelled = false
-    const load = (includeOverview: boolean) => {
-      if (includeOverview) {
-        Promise.allSettled([
-          getConversationOverview(client, conversationId),
-          listAgentRuns(client, conversationId),
-        ]).then(([ovRes, runsRes]) => {
-          if (cancelled) return
-          if (ovRes.status === 'fulfilled') setOverview(ovRes.value)
-          if (runsRes.status === 'fulfilled') {
-            setRuns(runsRes.value.runs)
-            publishRunningSubagents(conversationId, runsRes.value.runs)
-          }
-        })
-      } else {
-        listAgentRuns(client, conversationId)
-          .then((runsRes) => {
-            if (cancelled) return
-            setRuns(runsRes.runs)
-            publishRunningSubagents(conversationId, runsRes.runs)
-          })
-          .catch(() => {
-            // Silent fallback when polling in the background.
-          })
-      }
-    }
-    load(true)
+    loadSnapshot(open)
+  }, [conversationId, loadSnapshot, open, running])
+
+  // Lightweight polling while open, turn running, or background subagents remain active.
+  useEffect(() => {
+    if (!conversationId) return
     const shouldPoll = open || running || hasRunningRuns
-    const timer = shouldPoll
-      ? window.setInterval(() => {
-          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-          load(open)
-        }, open ? 2500 : 3500)
-      : null
+    if (!shouldPoll) return
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      loadSnapshot(open)
+    }, open ? 2500 : 3500)
     return () => {
-      cancelled = true
-      if (timer !== null) window.clearInterval(timer)
+      window.clearInterval(timer)
     }
-  }, [client, conversationId, hasRunningRuns, open, running])
+  }, [conversationId, hasRunningRuns, loadSnapshot, open, running])
 
   // Load full inbound prompt history when inspecting a subagent
   useEffect(() => {

@@ -502,13 +502,20 @@ describe('AgentMapPopover & Composer integration', () => {
       />,
     )
 
-    // Even while closed, AgentMapPopover loads runs, updates trigger badge and publishes to liveSubagentsStore
+    // Even while closed, AgentMapPopover loads only lightweight /agent-runs (never /overview),
+    // updates trigger badge, publishes to liveSubagentsStore, and does NOT re-fetch just because hasRunningRuns flipped.
     await waitFor(() => {
       expect(getRunningSubagents('conv_pr3').has('agent:conv_pr3:sub-1')).toBe(true)
       expect(getRunningSubagents('conv_pr3').has('agent:conv_pr3:main')).toBe(false)
       expect(screen.getByTestId('agent-map-trigger')).toHaveClass('has-running')
       expect(screen.getByTestId('agent-map-trigger')).toHaveTextContent('1')
     })
+
+    const urlsBeforeOpen = fetchImpl.mock.calls.map(([input]) =>
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+    )
+    expect(urlsBeforeOpen.filter((u) => u.endsWith('/overview'))).toHaveLength(0)
+    expect(urlsBeforeOpen.filter((u) => u.endsWith('/agent-runs'))).toHaveLength(1)
 
     // Declarative open via openSignal (used by ChatLiveStatusBar chip)
     rerender(
@@ -548,5 +555,91 @@ describe('AgentMapPopover & Composer integration', () => {
     const replyBody = screen.getByTestId('agent-map-result-body').textContent ?? ''
     expect(replyBody).toContain('Relatório final: barra implementada e 100% testada.')
     expect(replyBody).not.toContain('Segunda instrução de ajuste')
+  })
+
+  it('guards closed polling with inFlight so slow /agent-runs responses never stack overlapping requests', async () => {
+    vi.useFakeTimers()
+    try {
+      let runsCalls = 0
+      let overviewCalls = 0
+      const deferred: { resolve: ((value: Response) => void) | null } = { resolve: null }
+
+      const fetchImpl = vi.fn<typeof fetch>((input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.endsWith('/overview')) {
+          overviewCalls += 1
+          return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
+        }
+        if (url.endsWith('/agent-runs')) {
+          runsCalls += 1
+          if (runsCalls === 1) {
+            return new Promise<Response>((resolve) => {
+              deferred.resolve = resolve
+            })
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                conversation_id: 'conv_slow',
+                runs: [
+                  {
+                    agent_id: 'agent:conv_slow:sub-1',
+                    parent_agent_id: 'agent:conv_slow:main',
+                    subagent_type: 'general',
+                    state: 'running',
+                    task_digest: 'Ainda executando',
+                    tool_calls: 2,
+                  },
+                ],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+          )
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
+      })
+
+      const client = new ApiClient({ baseUrl: 'http://127.0.0.1:49200', fetchImpl })
+      render(<AgentMapPopover client={client} conversationId="conv_slow" running={true} />)
+
+      expect(runsCalls).toBe(1)
+      expect(overviewCalls).toBe(0)
+
+      // Advance across 3 polling ticks while the 1st request is still pending -> no stacking
+      await vi.advanceTimersByTimeAsync(10_500)
+      expect(runsCalls).toBe(1)
+      expect(overviewCalls).toBe(0)
+
+      // Complete the 1st request with a running subagent -> still does NOT trigger an immediate duplicate fetch
+      deferred.resolve?.(
+        new Response(
+          JSON.stringify({
+            conversation_id: 'conv_slow',
+            runs: [
+              {
+                agent_id: 'agent:conv_slow:sub-1',
+                parent_agent_id: 'agent:conv_slow:main',
+                subagent_type: 'general',
+                state: 'running',
+                task_digest: 'Executando',
+                tool_calls: 1,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(runsCalls).toBe(1)
+      expect(overviewCalls).toBe(0)
+
+      // After the next 3.5s interval tick, polling resumes cleanly
+      await vi.advanceTimersByTimeAsync(3_500)
+      expect(runsCalls).toBe(2)
+      expect(overviewCalls).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

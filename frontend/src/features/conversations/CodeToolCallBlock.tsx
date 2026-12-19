@@ -534,6 +534,28 @@ export function formatToolSignature(
   const isFailed = visualStatus === 'failed'
   const cleanLabel = isReusedReadText(event.label) ? '' : event.label
 
+  if (event.type === 'process.exited') {
+    const pid =
+      event.pid ??
+      (typeof event.payload?.pid === 'number' && Number.isInteger(event.payload.pid)
+        ? event.payload.pid
+        : undefined)
+    const desc = (
+      bashDescription ||
+      cleanLabel ||
+      (typeof event.payload?.description === 'string' ? event.payload.description : '') ||
+      (typeof event.payload?.label === 'string' ? event.payload.label : '') ||
+      bashCommand ||
+      (typeof event.payload?.command === 'string' ? event.payload.command : '') ||
+      ''
+    ).trim()
+    const arg =
+      pid !== undefined && desc
+        ? `${pid} · ${desc}`
+        : desc || (pid !== undefined ? String(pid) : filePath || 'segundo plano')
+    return { verb: 'Processo', arg }
+  }
+
   switch (toolName) {
     case 'read_file': {
       const cleanSummary = isReusedReadText(event.summary)

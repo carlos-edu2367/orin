@@ -8,6 +8,10 @@ import {
   attachUserScrollIntentListeners,
   createScrollGuardState,
   evaluateScrollEvent,
+  hasActiveUserScrollUpIntent,
+  isSmoothScrollingToBottom,
+  markSmoothScrollToBottom,
+  SCROLLBAR_DRAG_WINDOW_MS,
 } from '../chatAutoScroll'
 
 function makeConversationFetch() {
@@ -232,5 +236,123 @@ describe('chatAutoScroll guard & ConversationPane integration', () => {
     currentScrollTop = 900
     fireEvent.scroll(scrollEl)
     expect(currentScrollTop).toBe(900)
+  })
+
+  it('unpins promptly on incremental trackpad wheel-up and blocks forced re-anchor while user intent is active', () => {
+    const el = document.createElement('div')
+    Object.defineProperties(el, {
+      scrollTop: { configurable: true, writable: true, value: 600 },
+      scrollHeight: { configurable: true, writable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    })
+    const guard = createScrollGuardState(600, 1000)
+    let now = 2000
+    const detach = attachUserScrollIntentListeners(el, guard, () => now)
+
+    try {
+      // Gentle trackpad upward gesture (12px move -> < 24px default threshold, > 8px intent threshold)
+      fireEvent.wheel(el, { deltaY: -12 })
+      expect(hasActiveUserScrollUpIntent(guard, now + 10)).toBe(true)
+
+      const incrementalUp = evaluateScrollEvent(
+        guard,
+        true,
+        { scrollTop: 588, scrollHeight: 1000, clientHeight: 400 },
+        now + 16,
+      )
+      expect(incrementalUp.nextPinned).toBe(false)
+      expect(incrementalUp.shouldReanchorToBottom).toBe(false)
+    } finally {
+      detach()
+    }
+  })
+
+  it('renews scrollbar drag window while scrolling, expires if pointerup is swallowed, and clears on window blur', () => {
+    const el = document.createElement('div')
+    Object.defineProperties(el, {
+      scrollTop: { configurable: true, writable: true, value: 600 },
+      scrollHeight: { configurable: true, writable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 400 },
+    })
+    el.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 400,
+        width: 400,
+        height: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const guard = createScrollGuardState(600, 1000)
+    let now = 5000
+    const detach = attachUserScrollIntentListeners(el, guard, () => now)
+
+    try {
+      // Pointer down on the right scrollbar track
+      fireEvent.pointerDown(el, { clientX: 394, button: 0 })
+      expect(hasActiveUserScrollUpIntent(guard, now + 100)).toBe(true)
+
+      // Continuous slow drag renews the window on each scroll event
+      now += 1000
+      evaluateScrollEvent(guard, true, { scrollTop: 540, scrollHeight: 1000, clientHeight: 400 }, now)
+      expect(hasActiveUserScrollUpIntent(guard, now + 1000)).toBe(true)
+
+      // If Chromium/Windows swallows pointerup after release, intent expires naturally instead of sticking forever
+      now += SCROLLBAR_DRAG_WINDOW_MS + 50
+      expect(hasActiveUserScrollUpIntent(guard, now)).toBe(false)
+
+      // Window blur also clears an active scrollbar drag immediately
+      fireEvent.pointerDown(el, { clientX: 395, button: 0 })
+      expect(hasActiveUserScrollUpIntent(guard, now + 10)).toBe(true)
+      fireEvent(window, new Event('blur'))
+      expect(guard.draggingScrollbarUntilMs).toBe(0)
+    } finally {
+      detach()
+    }
+  })
+
+  it('does not cut off smooth scrollToLatest animation on intermediate frames and still lets user wheel-up cancel it', () => {
+    const guard = createScrollGuardState(200, 2000)
+    const startMs = 10_000
+    markSmoothScrollToBottom(guard, startMs)
+    expect(isSmoothScrollingToBottom(guard, startMs + 100)).toBe(true)
+
+    // 1st smooth frame moves from 200 -> 450 (still far from bottom): must NOT force immediate reanchor
+    const midFrame = evaluateScrollEvent(
+      guard,
+      true,
+      { scrollTop: 450, scrollHeight: 2000, clientHeight: 400 },
+      startMs + 50,
+    )
+    expect(midFrame.nextPinned).toBe(true)
+    expect(midFrame.shouldReanchorToBottom).toBe(false)
+
+    // Arriving near bottom completes the smooth scroll cleanly
+    const finalFrame = evaluateScrollEvent(
+      guard,
+      true,
+      { scrollTop: 1580, scrollHeight: 2000, clientHeight: 400 },
+      startMs + 250,
+    )
+    expect(finalFrame.nextPinned).toBe(true)
+    expect(isSmoothScrollingToBottom(guard, startMs + 260)).toBe(false)
+
+    // Starting another smooth scroll and rolling upward mid-flight unpins immediately
+    markSmoothScrollToBottom(guard, startMs + 500)
+    guard.lastScrollTop = 500
+    guard.userUpUntilMs = startMs + 1000
+    const interrupted = evaluateScrollEvent(
+      guard,
+      true,
+      { scrollTop: 440, scrollHeight: 2000, clientHeight: 400 },
+      startMs + 540,
+    )
+    expect(interrupted.nextPinned).toBe(false)
+    expect(interrupted.shouldReanchorToBottom).toBe(false)
+    expect(isSmoothScrollingToBottom(guard, startMs + 550)).toBe(false)
   })
 })
