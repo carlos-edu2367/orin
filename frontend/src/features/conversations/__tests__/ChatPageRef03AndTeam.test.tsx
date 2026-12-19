@@ -422,7 +422,9 @@ describe('ChatPage ref-03 and SceneView integration', () => {
 
     renderChat()
 
-    expect(await screen.findByText('Aguardando Antigravity (7 min)')).toBeInTheDocument()
+    const matches = await screen.findAllByText('Aguardando Antigravity (7 min)')
+    expect(matches.length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByTestId('chat-live-status-detail')).toHaveTextContent('Aguardando Antigravity (7 min)')
   })
 
   it('shows the Chat/Cena view switch in Code mode as well', async () => {

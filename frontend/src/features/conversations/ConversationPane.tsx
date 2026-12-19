@@ -61,6 +61,14 @@ import { WorkspaceNavigation } from '../projects/WorkspaceNavigation'
 import { PreferencesModal } from '../settings/PreferencesModal'
 import { ActivityStream } from './ActivityStream'
 import { AgentPulse, modeFromEvents, pulseDetailFromEvents } from './AgentPulse'
+import { ChatLiveStatusBar } from './ChatLiveStatusBar'
+import {
+  attachUserScrollIntentListeners,
+  clearUserScrollUpIntent,
+  createScrollGuardState,
+  evaluateScrollEvent,
+  syncScrollGuardMetrics,
+} from './chatAutoScroll'
 import { attachmentNotice } from './attachmentNotice'
 import { pendingMessageId } from './pendingMessageId'
 import {
@@ -313,6 +321,7 @@ function ConversationPaneInner({
   const [infoPanel, setInfoPanel] = useState<InfoPanel | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
   const [modelPickerSignal, setModelPickerSignal] = useState(0)
+  const [agentMapOpenSignal, setAgentMapOpenSignal] = useState(0)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const btw = useBtwSession(client, conversationId)
   // W7 Batch D: the message queue, and the rewind picker with the file history it shows.
@@ -349,6 +358,7 @@ function ConversationPaneInner({
   const scrollRef = useRef<HTMLDivElement>(null)
   const threadRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
+  const scrollGuardRef = useRef(createScrollGuardState())
   // Chat offset when the Cena opened, restored when the reader comes back.
   const chatScrollRestoreRef = useRef<{ conversationId: string; top: number } | null>(null)
   const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number; activityId?: number | null } | null>(null)
@@ -1485,6 +1495,7 @@ function ConversationPaneInner({
     // are intentionally immediate; smooth scrolling is reserved for the
     // explicit "Ir para o fim" action below.
     element.scrollTop = element.scrollHeight
+    syncScrollGuardMetrics(scrollGuardRef.current, element)
   }, [visibleMessages, activity.events, activity.cursor, showAgentPulse, sceneOpen])
 
   useLayoutEffect(() => {
@@ -1499,6 +1510,7 @@ function ConversationPaneInner({
     chatScrollRestoreRef.current = null
     if (!element || !saved || saved.conversationId !== conversationId) return
     element.scrollTop = pinnedRef.current ? element.scrollHeight : saved.top
+    syncScrollGuardMetrics(scrollGuardRef.current, element)
   }, [sceneOpen, conversationId])
 
   useLayoutEffect(() => {
@@ -1508,17 +1520,26 @@ function ConversationPaneInner({
   }, [chats])
 
   useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return
+    const scrollEl = scrollRef.current
     const threadEl = threadRef.current
-    if (!threadEl) return
-    const observer = new ResizeObserver(() => {
-      if (!pinnedRef.current) return
-      const scrollEl = scrollRef.current
-      if (!scrollEl) return
-      scrollEl.scrollTop = scrollEl.scrollHeight
-    })
-    observer.observe(threadEl)
-    return () => observer.disconnect()
+    if (!scrollEl) return
+    const detachIntentListeners = attachUserScrollIntentListeners(scrollEl, scrollGuardRef.current)
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (!pinnedRef.current || sceneOpen) return
+        const el = scrollRef.current
+        if (!el) return
+        el.scrollTop = el.scrollHeight
+        syncScrollGuardMetrics(scrollGuardRef.current, el)
+      })
+      if (threadEl) observer.observe(threadEl)
+      observer.observe(scrollEl)
+    }
+    return () => {
+      detachIntentListeners()
+      observer?.disconnect()
+    }
     // The thread unmounts while the Cena is open, so watch the new one when the chat comes back.
   }, [conversationId, sceneOpen])
 
@@ -1526,10 +1547,12 @@ function ConversationPaneInner({
     const element = scrollRef.current
     if (!element) return
     pinnedRef.current = true
+    clearUserScrollUpIntent(scrollGuardRef.current)
     setAtBottom(true)
     setNewActivityCount(0)
     if (typeof element.scrollTo === 'function') element.scrollTo({ top: element.scrollHeight, behavior: reduced ? 'auto' : 'smooth' })
     else element.scrollTop = element.scrollHeight
+    syncScrollGuardMetrics(scrollGuardRef.current, element)
   }, [reduced])
 
   const {
@@ -2673,12 +2696,26 @@ function ConversationPaneInner({
         <div className="chat__scroll" ref={scrollRef} onScroll={(event) => {
           if (sceneOpen) return
           const element = event.currentTarget
-          const nextAtBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 120
-          pinnedRef.current = nextAtBottom
-          setAtBottom((current) => current === nextAtBottom ? current : nextAtBottom)
-          if (nextAtBottom) setNewActivityCount(0)
+          const { nextPinned, shouldReanchorToBottom } = evaluateScrollEvent(
+            scrollGuardRef.current,
+            pinnedRef.current,
+            {
+              scrollTop: element.scrollTop,
+              scrollHeight: element.scrollHeight,
+              clientHeight: element.clientHeight,
+            },
+            performance.now(),
+          )
+          if (shouldReanchorToBottom) {
+            element.scrollTop = element.scrollHeight
+            syncScrollGuardMetrics(scrollGuardRef.current, element)
+            return
+          }
+          pinnedRef.current = nextPinned
+          setAtBottom((current) => current === nextPinned ? current : nextPinned)
+          if (nextPinned) setNewActivityCount(0)
           const isScrollable = element.scrollHeight > element.clientHeight + 40
-          if (isScrollable && !nextAtBottom && element.scrollTop < 220) {
+          if (isScrollable && !nextPinned && element.scrollTop < 220) {
             if ((hiddenMessageCount > 0 || hasOlderMessages) && !loadingOlderMessagesRef.current) {
               void loadOlderMessages(hiddenMessageCount)
             } else if (
@@ -3382,6 +3419,22 @@ function ConversationPaneInner({
             })
           }}
         />
+        {conversation && !liveVoiceOpen && (
+          <ChatLiveStatusBar
+            conversationId={conversationId}
+            conversation={conversation}
+            activeTurn={activeTurn}
+            running={running}
+            stopping={stopping}
+            waitingUser={openQuestionTurnIds.size > 0 || liveTurnAwaitingAnswer}
+            pendingApprovalCount={pendingToolPermissions.length}
+            mode={mode}
+            events={activity.events}
+            connection={activity.connection}
+            detail={pulseDetailFromEvents(activity.events, activeTurn?.started_at)}
+            onOpenAgentMap={() => setAgentMapOpenSignal((value) => value + 1)}
+          />
+        )}
         <Composer
           client={client}
           value={message}
@@ -3463,6 +3516,7 @@ function ConversationPaneInner({
                   running,
                   todos: todosHidden ? [] : activity.todos,
                   liveEvents: activity.events,
+                  openSignal: agentMapOpenSignal,
                 }
           }
           cliAccountControl={
