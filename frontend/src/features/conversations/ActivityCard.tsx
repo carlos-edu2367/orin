@@ -22,6 +22,8 @@ type ActivityCardProps = {
   agentMessages?: AgentMessagesState
   onAgentMessageSent?: (item: { controlId: string; agentId: string; message: string }) => void
   agentProgress?: AgentProgressData | null
+  /** Inline subagent message boxes are hidden by default to keep chat clean (history lives in AgentMapPopover). */
+  showInlineAgentMessages?: boolean
 }
 
 const GLYPHS: Record<string, string> = {
@@ -43,7 +45,7 @@ const GLYPHS: Record<string, string> = {
  * technical record: every underlying event, its status and its identifiers. The
  * chat never shows the second form unless it is asked for.
  */
-export function ActivityCard({ group, conversationId, onPreview, client, onResumeTurn, agentMessages, onAgentMessageSent, agentProgress }: ActivityCardProps) {
+export function ActivityCard({ group, conversationId, onPreview, client, onResumeTurn, agentMessages, onAgentMessageSent, agentProgress, showInlineAgentMessages = false }: ActivityCardProps) {
   const [open, setOpen] = useState(false)
   const [resumeState, setResumeState] = useState<'idle' | 'working' | 'resumed' | 'failed'>('idle')
   const panelId = useId()
@@ -111,7 +113,10 @@ export function ActivityCard({ group, conversationId, onPreview, client, onResum
   )
   const subagentLiveMessages = isSubagentGroup ? agentMessages?.[group.agentId] : undefined
   const showSubagentMessageBox = Boolean(
-    isSubagentGroup && conversationId && (running || (subagentLiveMessages && subagentLiveMessages.length > 0)),
+    showInlineAgentMessages &&
+      isSubagentGroup &&
+      conversationId &&
+      (running || (subagentLiveMessages && subagentLiveMessages.length > 0)),
   )
   const isFriendInjected = Boolean(latestEvent && isFriendQueuedInputEvent(latestEvent))
   const accessModeRaw = group.events

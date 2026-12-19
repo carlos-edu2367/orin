@@ -6,6 +6,7 @@ import { ThemeProvider, useTheme } from '../../../app/ThemeContext'
 import { AgentMapPopover } from '../AgentMapPopover'
 import { Composer } from '../Composer'
 import type { TodoItem } from '../activityTypes'
+import { clearRunningSubagents, getRunningSubagents } from '../liveSubagentsStore'
 
 function makeAgentMapFetch() {
   const calls: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = []
@@ -226,6 +227,7 @@ const SAMPLE_TODOS: TodoItem[] = [
 describe('AgentMapPopover & Composer integration', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    clearRunningSubagents()
   })
 
   it('renders tree view with Main + subagents, supports detail inspection, stop/send actions, and Escape back-navigation', async () => {
@@ -352,5 +354,199 @@ describe('AgentMapPopover & Composer integration', () => {
     // Opting back into floating TodoBar via preference restores it immediately
     await user.click(screen.getByRole('button', { name: 'show-floating-todo' }))
     expect(screen.getByTestId('todo-bar')).toBeInTheDocument()
+  })
+
+  it('polls while closed, filters :main agents out of subagents count, hides raw SHA-256 digests, and separates full Prompt history from real Resposta', async () => {
+    const user = userEvent.setup()
+    const rawSha256 = 'a'.repeat(64)
+    const fetchImpl = vi.fn<typeof fetch>((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/overview')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              conversation_id: 'conv_pr3',
+              title: 'Auditoria PR3',
+              state: 'running',
+              provider: 'google-antigravity',
+              model_id: 'gemini-4-neon-xhigh',
+              token_usage: { input_tokens: 1000, output_tokens: 400, total_tokens: 1400, usage_reported: true },
+              agents: [
+                {
+                  agent_id: 'agent:conv_pr3:main',
+                  name: 'Orin',
+                  role: 'Agente principal',
+                  parent_agent_id: null,
+                  provider: 'google-antigravity',
+                  model_id: 'gemini-4-neon-xhigh',
+                  state: 'running',
+                  token_usage: { input_tokens: 800, output_tokens: 300, total_tokens: 1100, usage_reported: true },
+                },
+                {
+                  agent_id: 'agent:conv_pr3:sub-1',
+                  name: 'Executor-PR3',
+                  role: 'general',
+                  parent_agent_id: 'agent:conv_pr3:main',
+                  provider: 'google-antigravity',
+                  model_id: 'gemini-4-neon-xhigh',
+                  state: 'running',
+                  token_usage: { input_tokens: 200, output_tokens: 100, total_tokens: 300, usage_reported: true },
+                },
+              ],
+              tools: [],
+              messages: [
+                {
+                  event_id: 'ev-in-1',
+                  from_agent_id: 'agent:conv_pr3:main',
+                  to_agent_id: 'agent:conv_pr3:sub-1',
+                  preview: 'Implementar barra de status viva acima do composer',
+                  occurred_at: '2026-12-19T10:00:00Z',
+                },
+                {
+                  event_id: 'ev-out-1',
+                  from_agent_id: 'agent:conv_pr3:sub-1',
+                  to_agent_id: 'agent:conv_pr3:main',
+                  preview: 'Relatório final: barra implementada e 100% testada.',
+                  occurred_at: '2026-12-19T10:02:00Z',
+                },
+              ],
+              errors: [],
+              turns: [],
+              activity_count: 8,
+              duration_seconds: 120,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (url.endsWith('/agent-runs')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              conversation_id: 'conv_pr3',
+              runs: [
+                {
+                  agent_id: 'agent:conv_pr3:main',
+                  parent_agent_id: null,
+                  subagent_type: 'main',
+                  state: 'running',
+                  task_digest: rawSha256,
+                  tool_calls: 2,
+                  input_tokens: 800,
+                  output_tokens: 300,
+                },
+                {
+                  agent_id: 'agent:conv_pr3:sub-1',
+                  parent_agent_id: 'agent:conv_pr3:main',
+                  subagent_type: 'general',
+                  state: 'running',
+                  task_digest: rawSha256,
+                  current_tool: 'edit_file',
+                  tool_calls: 4,
+                  elapsed_seconds: 35,
+                  input_tokens: 200,
+                  output_tokens: 100,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (url.includes('/agents/agent%3Aconv_pr3%3Asub-1/messages')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              conversation_id: 'conv_pr3',
+              agent_id: 'agent:conv_pr3:sub-1',
+              messages: [
+                {
+                  control_id: 'c1',
+                  agent_id: 'agent:conv_pr3:sub-1',
+                  sender_kind: 'parent',
+                  sender_agent_id: 'agent:conv_pr3:main',
+                  message: 'Primeira instrução de implementação',
+                  preview: 'Primeira instrução de implementação',
+                  state: 'delivered',
+                  created_at: '2026-12-19T10:00:00Z',
+                  delivered_at: '2026-12-19T10:00:01Z',
+                },
+                {
+                  control_id: 'c2',
+                  agent_id: 'agent:conv_pr3:sub-1',
+                  sender_kind: 'user',
+                  sender_agent_id: null,
+                  message: 'Segunda instrução de ajuste',
+                  preview: 'Segunda instrução de ajuste',
+                  state: 'delivered',
+                  created_at: '2026-12-19T10:01:00Z',
+                  delivered_at: '2026-12-19T10:01:01Z',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
+    })
+    const client = new ApiClient({ baseUrl: 'http://127.0.0.1:49200', fetchImpl })
+
+    const { rerender } = render(
+      <AgentMapPopover
+        client={client}
+        conversationId="conv_pr3"
+        conversationTitle="Auditoria PR3"
+        running={true}
+        openSignal={0}
+      />,
+    )
+
+    // Even while closed, AgentMapPopover loads runs, updates trigger badge and publishes to liveSubagentsStore
+    await waitFor(() => {
+      expect(getRunningSubagents('conv_pr3').has('agent:conv_pr3:sub-1')).toBe(true)
+      expect(getRunningSubagents('conv_pr3').has('agent:conv_pr3:main')).toBe(false)
+      expect(screen.getByTestId('agent-map-trigger')).toHaveClass('has-running')
+      expect(screen.getByTestId('agent-map-trigger')).toHaveTextContent('1')
+    })
+
+    // Declarative open via openSignal (used by ChatLiveStatusBar chip)
+    rerender(
+      <AgentMapPopover
+        client={client}
+        conversationId="conv_pr3"
+        conversationTitle="Auditoria PR3"
+        running={true}
+        openSignal={1}
+      />,
+    )
+
+    expect(await screen.findByTestId('agent-map-popover')).toBeInTheDocument()
+    // Main (:main) did NOT leak into subagents list; counts stay 1 / 1
+    expect(screen.queryByTestId('agent-map-node-agent:conv_pr3:main')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Ativos \(1\)/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Todos \(1\)/ })).toBeInTheDocument()
+
+    // Raw SHA-256 digest is never shown; readable preview appears instead
+    const subNode = screen.getByTestId('agent-map-node-agent:conv_pr3:sub-1')
+    expect(subNode.textContent).not.toContain(rawSha256)
+    expect(subNode.textContent).toContain('Implementar barra de status viva acima do composer')
+
+    // Inspect detail: Prompt tab consolidates full inbound history (newest first)
+    await user.click(subNode)
+    await waitFor(() => {
+      const promptBody = screen.getByTestId('agent-map-prompt-body').textContent ?? ''
+      expect(promptBody).toContain('Segunda instrução de ajuste')
+      expect(promptBody).toContain('Primeira instrução de implementação')
+      expect(promptBody.indexOf('Segunda instrução de ajuste')).toBeLessThan(
+        promptBody.indexOf('Primeira instrução de implementação'),
+      )
+    })
+
+    // Resposta tab shows the real reply from the subagent (never echoing the 2nd inbound prompt)
+    await user.click(screen.getByTestId('agent-map-detail-result'))
+    const replyBody = screen.getByTestId('agent-map-result-body').textContent ?? ''
+    expect(replyBody).toContain('Relatório final: barra implementada e 100% testada.')
+    expect(replyBody).not.toContain('Segunda instrução de ajuste')
   })
 })

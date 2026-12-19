@@ -218,19 +218,59 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="running"]
   color: var(--orin-warn);
 }
 
-/* Failed state */
-html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"],
+/* Recoverable individual tool failures use calm amber instead of alarming red;
+   red (--orin-danger) is reserved for actual turn/connection failures. */
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"]:not([data-event-type="process.exited"]),
 html[data-chat-contrast="enhanced"] .activity-card--tool[data-state="failed"] {
+  border-color: var(--orin-warn-border);
+  border-left-color: var(--orin-warn);
+  background: linear-gradient(90deg, var(--orin-warn-bg) 0%, var(--orin-surface-0) 32%);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"]:not([data-event-type="process.exited"]) .code-tool-call-block__header {
+  background: var(--orin-warn-bg);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"]:not([data-event-type="process.exited"]) .code-tool-call-block__header strong {
+  color: var(--orin-warn);
+}
+
+/* Late background process.exited notifications render as a subtle neutral row */
+.code-tool-call-block[data-event-type="process.exited"] {
+  opacity: 0.82;
+}
+
+.code-tool-call-block[data-event-type="process.exited"]:hover {
+  opacity: 1;
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="process.exited"] {
+  background: var(--orin-surface-translucent);
+  border: 1px solid var(--orin-border-subtle);
+  border-left: 2px solid var(--orin-border-strong);
+  box-shadow: none;
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="process.exited"]:hover {
+  border-color: var(--orin-border);
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="process.exited"] .code-tool-call-block__header {
+  padding: 4px 10px;
+  font-size: var(--orin-font-code, 12px);
+  background: transparent;
+}
+
+html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="process.exited"] .code-tool-call-block__header strong {
+  color: var(--orin-text-secondary);
+  font-weight: var(--orin-font-weight-medium, 500);
+}
+
+/* Real turn/connection failures (non-tool activity cards) stay distinctly red */
+.activity-card:not(.activity-card--tool)[data-state="failed"] {
   border-color: var(--orin-danger-border);
-  border-left-color: var(--orin-danger);
-}
-
-html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"] .code-tool-call-block__header {
-  background: var(--orin-danger-bg);
-}
-
-html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"] .code-tool-call-block__header strong {
-  color: var(--orin-danger);
+  border-left: 3px solid var(--orin-danger);
+  background: linear-gradient(90deg, var(--orin-danger-bg) 0%, var(--orin-surface-1) 36%);
 }
 
 /* Intermediate working text (between tool calls) vs. clean final reply */
@@ -274,8 +314,8 @@ html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="completed"
 }
 
 html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="failed"] {
-  border-color: var(--orin-danger-border);
-  border-left-color: var(--orin-danger);
+  border-color: var(--orin-warn-border);
+  border-left-color: var(--orin-warn);
 }
 
 html[data-chat-contrast="enhanced"] .parallel-subagents-group {

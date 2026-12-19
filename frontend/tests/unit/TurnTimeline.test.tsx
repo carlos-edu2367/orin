@@ -266,7 +266,8 @@ describe('TurnTimeline', () => {
     render(<TurnTimeline events={events} mode="code" />)
 
     const group = screen.getByTestId('code-tool-failure-group')
-    expect(group).toHaveTextContent('4 falhas de Write recolhidas')
+    expect(group).toHaveAttribute('data-tone', 'calm')
+    expect(group).toHaveTextContent('4 tentativas de Write recolhidas')
     expect(screen.queryAllByTestId('code-tool-call-block')).toHaveLength(0)
 
     fireEvent.click(screen.getByTestId('code-tool-failure-group-toggle'))

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ConversationActivityEvent } from '../activityTypes'
 import { summarizeActivities } from '../activitySummary'
@@ -94,6 +94,9 @@ describe('TurnTimeline parallel subagents immediate spawn & wave preservation', 
       expect(card.getAttribute('data-status')).toBe('running')
       expect(card.textContent).toContain('0 ações')
       expect(card.textContent).toContain('Em execução')
+      const toggle = within(card).getByTestId('subagent-task-toggle')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      fireEvent.click(toggle)
       expect(card.textContent).toContain('Iniciando subagente…')
     }
   })
@@ -163,6 +166,7 @@ describe('TurnTimeline parallel subagents immediate spawn & wave preservation', 
     expect(cards[2].getAttribute('data-agent-id')).toBe('agent:sub-3')
     expect(cards[2].getAttribute('data-status')).toBe('running')
     expect(cards[2].textContent).toContain('0 ações')
+    fireEvent.click(within(cards[2]).getByTestId('subagent-task-toggle'))
     expect(cards[2].textContent).toContain('Iniciando subagente…')
 
     // Also verify summarizeActivities path (when events prop is used directly)
@@ -364,6 +368,9 @@ describe('TurnTimeline parallel subagents immediate spawn & wave preservation', 
     for (const card of cards) {
       expect(card.getAttribute('data-status')).toBe('running')
       expect(card.textContent).toContain('0 ações')
+      const toggle = within(card).getByTestId('subagent-task-toggle')
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      fireEvent.click(toggle)
       expect(card.textContent).toContain('Iniciando subagente…')
     }
 
