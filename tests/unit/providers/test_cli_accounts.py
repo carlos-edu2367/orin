@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -361,10 +362,11 @@ def test_remote_ssh_route_failover_and_media_staging(tmp_path: Path) -> None:
         stage_media=True,
         remote_mcp_port=44111,
     )
-    # Secrets must NEVER appear in argv.
+    # Secrets must NEVER appear in argv, and compressed runner argv stays well under Windows CreateProcess limits.
     joined_argv = " ".join(launch.argv)
     assert "bearer-ephemeral-xyz" not in joined_argv
     assert "Super secret system instructions" not in joined_argv
+    assert len(joined_argv) < 16_000
     assert "127.0.0.1:44111:127.0.0.1:49200" in launch.argv
     assert launch.staged_media_count == 1
 
@@ -2228,3 +2230,299 @@ def test_remote_ssh_staged_media_rewrites_windows_posix_and_relative_paths_in_es
     assert texts[1].count("media_01.png") == 2
     assert "media_00.png" in texts[2]
     assert str(img_abs.resolve()) not in texts[2]
+
+
+def test_choose_remote_mcp_port_avoids_recent_collisions_and_excluded() -> None:
+    """Verify choose_remote_mcp_port avoids collisions across bursts and respects excluded ports."""
+    from agentos.cli_accounts.remote_ssh import choose_remote_mcp_port
+
+    excluded = {38_000, 40_000, 45_000}
+    seen: list[int] = []
+    for _ in range(128):
+        p = choose_remote_mcp_port(exclude=excluded)
+        assert 38_000 <= p <= 58_000
+        assert p not in excluded
+        seen.append(p)
+    assert len(set(seen)) == len(seen)
+
+
+def test_remote_ssh_runner_survives_stdin_eof_and_cleans_tmp_dir(tmp_path: Path) -> None:
+    """Closing stdin after initial prompt (persistent_stdin=False) must NOT trip the orphan watchdog."""
+    import sys
+    from agentos.cli_accounts.remote_ssh import _REMOTE_TURN_RUNNER_SCRIPT
+
+    marker = tmp_path / "workdir_marker.txt"
+    fake_agy_py = tmp_path / "fake_agy_eof.py"
+    fake_agy_py.write_text(
+        "\n".join(
+            [
+                "import json, os, sys, time",
+                "from pathlib import Path",
+                f"Path({str(marker)!r}).write_text(os.getcwd(), encoding='utf-8')",
+                "line = sys.stdin.readline()",
+                "time.sleep(0.35)",
+                "print(json.dumps({'ok': True, 'got': line.strip()}), flush=True)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        fake_bin = tmp_path / "fake_agy_eof.cmd"
+        fake_bin.write_text(f'@echo off\r\n"{sys.executable}" "{fake_agy_py}" %*\r\n', encoding="utf-8")
+    else:
+        fake_bin = tmp_path / "fake_agy_eof.sh"
+        fake_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy_py}" "$@"\n', encoding="utf-8")
+        fake_bin.chmod(0o755)
+
+    setup_payload = {
+        "remote_home": str(tmp_path / "rhome"),
+        "remote_binary": str(fake_bin),
+        "model": "gemini-4-neon-xhigh",
+        "effort": "xhigh",
+        "system_prompt": "Test stdin EOF.",
+        "mcp_url": "",
+        "mcp_token": "",
+        "server_name": "orin",
+        "timeout_seconds": 30,
+        "media_files": [],
+        "watchdog_interval_seconds": 0.05,
+        "kill_grace_seconds": 0.15,
+    }
+    setup_line = json.dumps(setup_payload) + "\n"
+    user_line = json.dumps({"event": "user", "text": "hello-after-eof"}) + "\n"
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _REMOTE_TURN_RUNNER_SCRIPT],
+        input=(setup_line + user_line).encode("utf-8"),
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    out_obj = json.loads(proc.stdout.decode("utf-8").strip().splitlines()[-1])
+    assert out_obj["ok"] is True
+    assert "hello-after-eof" in out_obj["got"]
+    tmp_turn_dir = Path(marker.read_text(encoding="utf-8").strip())
+    assert not tmp_turn_dir.exists()
+
+
+def test_remote_ssh_runner_cleans_up_on_broken_stdout_pipe(tmp_path: Path) -> None:
+    """When the SSH client closes stdout abruptly, the runner must kill the child and delete tmp_dir."""
+    import sys
+    import time
+    from agentos.cli_accounts.remote_ssh import _REMOTE_TURN_RUNNER_SCRIPT
+
+    state_file = tmp_path / "broken_pipe_state.json"
+    fake_agy_py = tmp_path / "fake_agy_stream.py"
+    fake_agy_py.write_text(
+        "\n".join(
+            [
+                "import json, os, signal, sys, time",
+                "from pathlib import Path",
+                "try:",
+                "    signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+                "except Exception:",
+                "    pass",
+                f"Path({str(state_file)!r}).write_text(json.dumps({{'cwd': os.getcwd(), 'pid': os.getpid()}}), encoding='utf-8')",
+                "for idx in range(200):",
+                "    try:",
+                "        print(json.dumps({'tick': idx, 'pad': 'x' * 512}), flush=True)",
+                "    except BrokenPipeError:",
+                "        pass",
+                "    time.sleep(0.05)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        fake_bin = tmp_path / "fake_agy_stream.cmd"
+        fake_bin.write_text(f'@echo off\r\n"{sys.executable}" "{fake_agy_py}" %*\r\n', encoding="utf-8")
+    else:
+        fake_bin = tmp_path / "fake_agy_stream.sh"
+        fake_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy_py}" "$@"\n', encoding="utf-8")
+        fake_bin.chmod(0o755)
+
+    setup_payload = {
+        "remote_home": str(tmp_path / "rhome"),
+        "remote_binary": str(fake_bin),
+        "model": "gemini-4-neon-xhigh",
+        "effort": "xhigh",
+        "system_prompt": "Test broken pipe.",
+        "mcp_url": "",
+        "mcp_token": "",
+        "server_name": "orin",
+        "timeout_seconds": 30,
+        "media_files": [],
+        "watchdog_interval_seconds": 0.05,
+        "kill_grace_seconds": 0.15,
+    }
+    runner = subprocess.Popen(
+        [sys.executable, "-c", _REMOTE_TURN_RUNNER_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert runner.stdin is not None and runner.stdout is not None
+        runner.stdin.write((json.dumps(setup_payload) + "\n").encode("utf-8"))
+        runner.stdin.flush()
+        first_line = runner.stdout.readline()
+        assert first_line
+        assert state_file.is_file()
+        info = json.loads(state_file.read_text(encoding="utf-8"))
+        # Simulate SSH client dying and closing the read end of stdout.
+        runner.stdout.close()
+        rc = runner.wait(timeout=10)
+        assert rc is not None
+        # Wait briefly for OS cleanup and verify tmp_dir was removed.
+        deadline = time.monotonic() + 2.0
+        while Path(info["cwd"]).exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not Path(info["cwd"]).exists()
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(timeout=5)
+        for stream in (runner.stdin, runner.stdout, runner.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group SIGTERM->SIGKILL and orphan tests")
+def test_remote_ssh_runner_sigterm_escalates_to_sigkill_and_cleans_orphans(tmp_path: Path) -> None:
+    """Verify SIGTERM escalates to SIGKILL across the child process group and parent death reaps stubborn children."""
+    import signal
+    import sys
+    import time
+    from agentos.cli_accounts.remote_ssh import _REMOTE_TURN_RUNNER_SCRIPT
+
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    state_file = tmp_path / "stubborn_state.json"
+    fake_agy_py = tmp_path / "fake_agy_stubborn.py"
+    fake_agy_py.write_text(
+        "\n".join(
+            [
+                "import json, os, signal, subprocess, sys, time",
+                "from pathlib import Path",
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+                "grandchild = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])",
+                f"Path({str(state_file)!r}).write_text(json.dumps({{'cwd': os.getcwd(), 'child_pid': os.getpid(), 'grandchild_pid': grandchild.pid}}), encoding='utf-8')",
+                "print(json.dumps({'ready': True}), flush=True)",
+                "time.sleep(60)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fake_bin = tmp_path / "fake_agy_stubborn.sh"
+    fake_bin.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake_agy_py}" "$@"\n', encoding="utf-8")
+    fake_bin.chmod(0o755)
+
+    setup_payload = {
+        "remote_home": str(tmp_path / "rhome"),
+        "remote_binary": str(fake_bin),
+        "model": "gemini-4-neon-xhigh",
+        "effort": "xhigh",
+        "system_prompt": "Test SIGKILL escalation.",
+        "mcp_url": "",
+        "mcp_token": "",
+        "server_name": "orin",
+        "timeout_seconds": 30,
+        "media_files": [],
+        "watchdog_interval_seconds": 0.05,
+        "kill_grace_seconds": 0.15,
+    }
+
+    # Case A: Runner receives SIGTERM while child and grandchild both ignore SIGTERM.
+    runner = subprocess.Popen(
+        [sys.executable, "-c", _REMOTE_TURN_RUNNER_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    info: dict[str, Any] = {}
+    try:
+        assert runner.stdin is not None and runner.stdout is not None
+        runner.stdin.write((json.dumps(setup_payload) + "\n").encode("utf-8"))
+        runner.stdin.flush()
+        ready = runner.stdout.readline()
+        assert b"ready" in ready
+        info = json.loads(state_file.read_text(encoding="utf-8"))
+        runner.send_signal(signal.SIGTERM)
+        runner.wait(timeout=8)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and (
+            _pid_alive(info["child_pid"])
+            or _pid_alive(info["grandchild_pid"])
+            or Path(info["cwd"]).exists()
+        ):
+            time.sleep(0.05)
+        assert not _pid_alive(info["child_pid"])
+        assert not _pid_alive(info["grandchild_pid"])
+        assert not Path(info["cwd"]).exists()
+    finally:
+        for pid_key in ("child_pid", "grandchild_pid"):
+            pid_val = info.get(pid_key)
+            if isinstance(pid_val, int) and _pid_alive(pid_val):
+                try:
+                    os.kill(pid_val, signal.SIGKILL)
+                except OSError:
+                    pass
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(timeout=5)
+
+    # Case B: Parent process exits abruptly without signaling the runner (simulating sshd drop).
+    state_file.unlink(missing_ok=True)
+    runner_pid_file = tmp_path / "orphan_runner_pid.txt"
+    launcher_code = "\n".join(
+        [
+            "import json, os, subprocess, sys, time",
+            "from pathlib import Path",
+            f"script = {repr(_REMOTE_TURN_RUNNER_SCRIPT)}",
+            f"setup = {repr(json.dumps(setup_payload) + chr(10))}",
+            "p = subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)",
+            "p.stdin.write(setup.encode('utf-8'))",
+            "p.stdin.flush()",
+            "p.stdout.readline()",
+            f"Path({str(runner_pid_file)!r}).write_text(str(p.pid), encoding='utf-8')",
+            "os._exit(0)",
+        ]
+    )
+    launcher = subprocess.run([sys.executable, "-c", launcher_code], timeout=15, check=False)
+    assert launcher.returncode == 0
+    orphan_runner_pid = int(runner_pid_file.read_text(encoding="utf-8").strip())
+    info_b = json.loads(state_file.read_text(encoding="utf-8"))
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and (
+            _pid_alive(orphan_runner_pid)
+            or _pid_alive(info_b["child_pid"])
+            or _pid_alive(info_b["grandchild_pid"])
+            or Path(info_b["cwd"]).exists()
+        ):
+            time.sleep(0.05)
+        assert not _pid_alive(orphan_runner_pid)
+        assert not _pid_alive(info_b["child_pid"])
+        assert not _pid_alive(info_b["grandchild_pid"])
+        assert not Path(info_b["cwd"]).exists()
+    finally:
+        for pid_val in (orphan_runner_pid, info_b.get("child_pid"), info_b.get("grandchild_pid")):
+            if isinstance(pid_val, int) and _pid_alive(pid_val):
+                try:
+                    os.kill(pid_val, signal.SIGKILL)
+                except OSError:
+                    pass

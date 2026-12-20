@@ -8,15 +8,19 @@ initial setup line and never appear in remote ``argv`` or ``ps`` output.
 from __future__ import annotations
 
 import base64
+from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import random
 import subprocess
+import threading
 import time
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
+import zlib
 
 from agentos.providers.antigravity_cli.media_gate import ALLOWED_MEDIA_EXTENSIONS
 
@@ -67,7 +71,7 @@ def normalize_remote_model_and_effort(
 #      server_name, timeout_seconds, media_files: [{host_path, rel_name, b64}]}
 #   Subsequent lines on stdin: verbatim agy stream-json lines (media paths rewritten).
 _REMOTE_TURN_RUNNER_SCRIPT = r"""
-import base64, ctypes, json, os, shutil, signal, subprocess, sys, tempfile, threading
+import base64, ctypes, json, os, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 _VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
@@ -131,20 +135,103 @@ def _clamp_model_effort(model, effort):
                 break
     return clean_model, clean_effort
 
-def _set_pdeathsig_term():
+def _clamped_float(val, default, lo, hi):
+    try:
+        parsed = float(val)
+        if parsed != parsed:
+            return default
+        return max(lo, min(hi, parsed))
+    except (TypeError, ValueError):
+        return default
+
+def _read_proc_stat(pid):
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lp = raw.find("(")
+    rp = raw.rfind(")")
+    if lp == -1 or rp == -1 or rp <= lp:
+        return None
+    comm = raw[lp + 1 : rp]
+    fields = raw[rp + 2 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None
+    return comm, ppid, fields[19]
+
+def _pid_matches(pid, expected_starttime):
+    info = _read_proc_stat(pid)
+    return info is not None and info[2] == expected_starttime
+
+def _find_sshd_session_ancestor(start_pid):
+    pid = start_pid
+    seen = set()
+    for _ in range(8):
+        if pid <= 1 or pid in seen:
+            return None
+        seen.add(pid)
+        info = _read_proc_stat(pid)
+        if info is None:
+            return None
+        comm, ppid, starttime = info
+        if comm.startswith("sshd") and ppid > 1:
+            return pid, starttime
+        pid = ppid
+    return None
+
+def _set_pdeathsig(sig_num, expected_ppid=None):
+    if not sys.platform.startswith("linux"):
+        return True
     try:
         libc = ctypes.CDLL("libc.so.6")
         PR_SET_PDEATHSIG = 1
-        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        libc.prctl(PR_SET_PDEATHSIG, int(sig_num))
     except Exception:
         pass
+    if expected_ppid is not None and os.getppid() != expected_ppid:
+        return False
+    return True
+
+def _make_child_preexec(runner_pid):
+    def _preexec():
+        if not _set_pdeathsig(signal.SIGKILL, expected_ppid=runner_pid):
+            os._exit(1)
+    return _preexec
 
 def main():
+    orig_ppid = os.getppid()
+    if not _set_pdeathsig(signal.SIGTERM, expected_ppid=orig_ppid):
+        return 143
+    orig_ppid_info = _read_proc_stat(orig_ppid) if sys.platform.startswith("linux") else None
+    orig_ppid_start = orig_ppid_info[2] if orig_ppid_info is not None else None
+    orig_gppid = orig_ppid_info[1] if orig_ppid_info is not None else None
+    sshd_anc = _find_sshd_session_ancestor(orig_ppid) if sys.platform.startswith("linux") else None
+
+    stop_evt = threading.Event()
+    done_evt = threading.Event()
+
+    def _on_signal(signum, _frame):
+        stop_evt.set()
+
+    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_signal)
+            except Exception:
+                pass
+
     first_line = sys.stdin.buffer.readline()
     if not first_line:
         sys.stderr.write("orin-ssh-runner: missing setup line\n")
         return 2
     cfg = json.loads(first_line.decode("utf-8"))
+    kill_grace_s = _clamped_float(cfg.get("kill_grace_seconds"), 3.0, 0.05, 30.0)
+    watchdog_interval_s = _clamped_float(cfg.get("watchdog_interval_seconds"), 1.0, 0.05, 5.0)
     remote_home = os.path.expanduser(str(cfg.get("remote_home") or "~/.orin-cli-accounts/antigravity"))
     remote_binary = os.path.expanduser(str(cfg.get("remote_binary") or "agy"))
     os.makedirs(remote_home, exist_ok=True)
@@ -155,6 +242,8 @@ def main():
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="orin-agy-turn-"))
     try:
+        if stop_evt.is_set():
+            return 143
         try:
             os.chmod(tmp_dir, 0o700)
         except OSError:
@@ -335,6 +424,7 @@ def main():
         ):
             env.pop(k, None)
 
+        use_pgid = os.name == "posix"
         popen_kwargs = {
             "cwd": str(resolved_tmp),
             "env": env,
@@ -342,24 +432,86 @@ def main():
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
         }
+        if use_pgid:
+            popen_kwargs["start_new_session"] = True
         if sys.platform.startswith("linux"):
-            popen_kwargs["preexec_fn"] = _set_pdeathsig_term
+            popen_kwargs["preexec_fn"] = _make_child_preexec(os.getpid())
+
+        if stop_evt.is_set():
+            return 143
 
         proc = subprocess.Popen(argv, **popen_kwargs)
+        term_lock = threading.Lock()
 
-        def _forward_signal(signum, _frame):
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-
-        for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
-            sig = getattr(signal, sig_name, None)
-            if sig is not None:
+        def _terminate_child():
+            with term_lock:
+                if proc.poll() is not None:
+                    return
                 try:
-                    signal.signal(sig, _forward_signal)
+                    if use_pgid:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    elif os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5,
+                            check=False,
+                        )
+                        proc.terminate()
+                    else:
+                        proc.terminate()
                 except Exception:
-                    pass
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                deadline = time.monotonic() + kill_grace_s
+                step = min(0.1, max(0.02, kill_grace_s / 5.0))
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        return
+                    time.sleep(step)
+                if proc.poll() is None:
+                    try:
+                        if use_pgid:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                    except OSError:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+
+        def _is_orphaned():
+            cur_ppid = os.getppid()
+            if cur_ppid != orig_ppid:
+                return True
+            if sys.platform.startswith("linux"):
+                if orig_ppid_start is not None and not _pid_matches(orig_ppid, orig_ppid_start):
+                    return True
+                if sshd_anc is not None:
+                    if not _pid_matches(sshd_anc[0], sshd_anc[1]):
+                        return True
+                elif orig_ppid > 1 and orig_gppid is not None:
+                    pinfo = _read_proc_stat(orig_ppid)
+                    if pinfo is None or pinfo[1] != orig_gppid:
+                        return True
+            return False
+
+        def _orphan_watchdog():
+            while not done_evt.is_set():
+                if proc.poll() is not None:
+                    return
+                if stop_evt.is_set() or _is_orphaned():
+                    _terminate_child()
+                    return
+                stop_evt.wait(timeout=watchdog_interval_s)
 
         def _pump_stdin():
             try:
@@ -396,23 +548,40 @@ def main():
                     chunk = src.readline()
                     if not chunk:
                         break
-                    dst.write(chunk)
-                    dst.flush()
+                    try:
+                        dst.write(chunk)
+                        dst.flush()
+                    except (BrokenPipeError, OSError):
+                        stop_evt.set()
+                        break
             except Exception:
                 pass
 
+        t_wd = threading.Thread(target=_orphan_watchdog, daemon=True)
         t_in = threading.Thread(target=_pump_stdin, daemon=True)
         t_out = threading.Thread(target=_pump_stream, args=(proc.stdout, sys.stdout.buffer), daemon=True)
         t_err = threading.Thread(target=_pump_stream, args=(proc.stderr, sys.stderr.buffer), daemon=True)
+        t_wd.start()
         t_in.start()
         t_out.start()
         t_err.start()
-        rc = proc.wait()
-        t_out.join(timeout=5)
-        t_err.join(timeout=5)
+        try:
+            rc = proc.wait()
+        finally:
+            done_evt.set()
+            stop_evt.set()
+            if proc.poll() is None:
+                _terminate_child()
+            t_wd.join(timeout=2)
+            t_out.join(timeout=5)
+            t_err.join(timeout=5)
         return int(rc)
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        for _ in range(5):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            if not tmp_dir.exists():
+                break
+            time.sleep(0.05)
 
 if __name__ == "__main__":
     raise SystemExit(main())
@@ -576,9 +745,29 @@ def collect_stageable_media_files(
     return staged
 
 
-def choose_remote_mcp_port() -> int:
-    """Pick an unprivileged loopback port for the SSH reverse MCP tunnel."""
-    return random.SystemRandom().randint(38_000, 58_000)
+_REMOTE_MCP_PORT_LOCK = threading.Lock()
+_RECENT_REMOTE_MCP_PORTS: deque[int] = deque(maxlen=256)
+
+
+def choose_remote_mcp_port(*, exclude: Collection[int] = ()) -> int:
+    """Pick an unprivileged loopback port for the SSH reverse MCP tunnel without recent collisions."""
+    rng = random.SystemRandom()
+    excluded = set(exclude)
+    with _REMOTE_MCP_PORT_LOCK:
+        recent = set(_RECENT_REMOTE_MCP_PORTS)
+        for _ in range(64):
+            cand = rng.randint(38_000, 58_000)
+            if cand not in recent and cand not in excluded:
+                _RECENT_REMOTE_MCP_PORTS.append(cand)
+                return cand
+        for _ in range(64):
+            cand = rng.randint(38_000, 58_000)
+            if cand not in excluded:
+                _RECENT_REMOTE_MCP_PORTS.append(cand)
+                return cand
+        cand = rng.randint(38_000, 58_000)
+        _RECENT_REMOTE_MCP_PORTS.append(cand)
+        return cand
 
 
 def build_remote_turn_launch(
@@ -643,9 +832,12 @@ def build_remote_turn_launch(
     }
     setup_line = json.dumps(setup_payload, ensure_ascii=False) + "\n"
 
-    runner_b64 = base64.b64encode(_REMOTE_TURN_RUNNER_SCRIPT.encode("utf-8")).decode("ascii")
+    runner_b64 = base64.b64encode(
+        zlib.compress(_REMOTE_TURN_RUNNER_SCRIPT.encode("utf-8"), level=9)
+    ).decode("ascii")
     remote_cmd = (
-        f"python3 -u -c \"import base64;exec(base64.b64decode('{runner_b64}').decode('utf-8'))\""
+        "python3 -u -c "
+        f"\"import base64,zlib;exec(zlib.decompress(base64.b64decode('{runner_b64}')).decode('utf-8'))\""
     )
     argv = tuple([*build_ssh_base_argv(route, reverse_forwards=reverse_forwards), remote_cmd])
 
