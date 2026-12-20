@@ -159,6 +159,33 @@
   color: var(--signal);
 }
 
+.quota-card__account-pill {
+  flex: 0 1 auto;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface, var(--ink));
+}
+
+.quota-card__account-pill.is-remote {
+  color: var(--ok, #22c55e);
+  border-color: color-mix(in srgb, var(--ok, #22c55e) 42%, var(--line));
+  background: color-mix(in srgb, var(--ok, #22c55e) 12%, transparent);
+}
+
+.quota-card__account-pill.is-local {
+  color: var(--signal);
+  border-color: color-mix(in srgb, var(--signal) 42%, var(--line));
+  background: color-mix(in srgb, var(--signal) 12%, transparent);
+}
+
 .quota-card__badge {
   flex: 0 0 auto;
   padding: 2px 7px;

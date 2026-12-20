@@ -19,6 +19,7 @@ import {
   type QuotaWindow,
 } from '../../api/quota'
 import { QuotaRing, quotaToneFor } from '../../components/QuotaRing'
+import { shortCliAccountLabel } from './activeCliAccountQuota'
 import { useQuotaNow } from './useQuotaNow'
 import './QuotaPopover.css'
 
@@ -83,6 +84,17 @@ export function SubscriptionQuotaCards({
             <header className="quota-card__head">
               <div className="quota-card__title-group">
                 <h4 className="quota-card__title">{subscriptionDisplayName(sub.provider)}</h4>
+                {sub.account_label && (
+                  <span
+                    className={`quota-card__account-pill${
+                      sub.account_kind === 'ssh_remote' ? ' is-remote' : ' is-local'
+                    }`}
+                    data-testid={`quota-card-account-${sub.provider}`}
+                    title={sub.account_label}
+                  >
+                    {shortCliAccountLabel(sub.account_label)}
+                  </span>
+                )}
                 {isCurrent && <span className="quota-card__active">Atual</span>}
               </div>
               <span className={`quota-card__badge quota-card__badge--${tone}`}>
@@ -166,6 +178,8 @@ export type QuotaPopoverProps = {
   compact?: boolean
   /** Called when the panel opens and when "Atualizar" is clicked (asks the CLIs for the real usage). */
   onRefresh?: () => void
+  /** Optional multi-account refresh callback invoked alongside `onRefresh` on explicit click. */
+  onRefreshCliQuotas?: () => void | Promise<void>
   nowMs?: number
 }
 
@@ -177,6 +191,7 @@ export function QuotaPopover({
   disabled = false,
   compact = false,
   onRefresh,
+  onRefreshCliQuotas,
   nowMs,
 }: QuotaPopoverProps) {
   const [open, setOpen] = useState(false)
@@ -297,12 +312,15 @@ export function QuotaPopover({
               </p>
             </div>
             <div className="quota-popover__actions">
-              {onRefresh && (
+              {(onRefresh || onRefreshCliQuotas) && (
                 <button
                   type="button"
                   className="button button--quiet quota-popover__refresh"
                   disabled={loading}
-                  onClick={onRefresh}
+                  onClick={() => {
+                    onRefresh?.()
+                    void onRefreshCliQuotas?.()
+                  }}
                 >
                   {loading ? 'Atualizando…' : 'Atualizar'}
                 </button>

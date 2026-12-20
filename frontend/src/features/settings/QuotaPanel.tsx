@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../../api/client'
+import {
+  getCliAccountsOverview,
+  refreshCliAccountQuotas,
+  type CliAccountsOverview,
+} from '../../api/cliAccounts'
 import type { OrchestrationSettingItem } from '../../api/orchestrationSettings'
 import { getQuota, QUOTA_PROBE_FOLLOW_UP_MS, type ProviderQuota } from '../../api/quota'
+import {
+  mergeSubscriptionsWithCliAccount,
+  resolveActiveCliAccount,
+} from '../conversations/activeCliAccountQuota'
 import { SubscriptionQuotaCards } from '../conversations/QuotaPopover'
 import { useQuotaNow } from '../conversations/useQuotaNow'
 import { OrchestrationSettingsForm } from './OrchestrationSettingsForm'
@@ -36,9 +45,25 @@ export function QuotaPanel({
   nowMs,
 }: QuotaPanelProps) {
   const [subscriptions, setSubscriptions] = useState<ProviderQuota[]>(initialSubscriptions ?? [])
+  const [agyAccountsOverview, setAgyAccountsOverview] = useState<CliAccountsOverview | null>(null)
   const [loadingQuota, setLoadingQuota] = useState(Boolean(client && !initialSubscriptions))
   const { nowMs: clockMs } = useQuotaNow(nowMs)
   const followUpTimer = useRef<number | null>(null)
+
+  const loadAgyOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!client) return
+      try {
+        const overview = await getCliAccountsOverview(client, 'google-antigravity', { signal })
+        if (!signal?.aborted) {
+          setAgyAccountsOverview(overview)
+        }
+      } catch {
+        // Optional multi-account endpoint; ignore cleanly when unavailable or unmocked.
+      }
+    },
+    [client],
+  )
 
   const loadQuota = useCallback(
     async (refresh = false, signal?: AbortSignal) => {
@@ -73,6 +98,15 @@ export function QuotaPanel({
       .finally(() => {
         if (!controller.signal.aborted) setLoadingQuota(false)
       })
+    getCliAccountsOverview(client, 'google-antigravity', { signal: controller.signal })
+      .then((overview) => {
+        if (!controller.signal.aborted) {
+          setAgyAccountsOverview(overview)
+        }
+      })
+      .catch(() => {
+        // Optional multi-account endpoint; ignore cleanly when unavailable or unmocked.
+      })
     return () => controller.abort()
   }, [client])
 
@@ -86,12 +120,25 @@ export function QuotaPanel({
   // The refresh answers at once with what is stored; the CLI probes finish a few seconds later.
   const refreshQuota = useCallback(() => {
     void loadQuota(true)
+    if (client && resolveActiveCliAccount(agyAccountsOverview)) {
+      void refreshCliAccountQuotas(client, 'google-antigravity')
+        .then((next) => setAgyAccountsOverview(next))
+        .catch(() => {
+          // Best-effort refresh of multi-account quotas.
+        })
+    }
     if (followUpTimer.current !== null) window.clearTimeout(followUpTimer.current)
     followUpTimer.current = window.setTimeout(() => {
       followUpTimer.current = null
       void loadQuota(false)
+      void loadAgyOverview()
     }, QUOTA_PROBE_FOLLOW_UP_MS)
-  }, [loadQuota])
+  }, [agyAccountsOverview, client, loadAgyOverview, loadQuota])
+
+  const mergedSubscriptions = useMemo(
+    () => mergeSubscriptionsWithCliAccount(subscriptions, agyAccountsOverview),
+    [agyAccountsOverview, subscriptions],
+  )
 
   const orderedItems = useMemo(() => {
     const byPath = new Map(items.map((item) => [item.path, item]))
@@ -132,7 +179,7 @@ export function QuotaPanel({
           )}
         </div>
         <SubscriptionQuotaCards
-          subscriptions={subscriptions}
+          subscriptions={mergedSubscriptions}
           nowMs={clockMs}
           layout="settings"
         />
