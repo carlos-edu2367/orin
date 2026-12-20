@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ApiClient } from '../../api/client'
+import {
+  getCliAccountsOverview,
+  refreshCliAccountQuotas,
+  type CliAccountsOverview,
+} from '../../api/cliAccounts'
 import { getOrchestrationSettings } from '../../api/orchestrationSettings'
 import {
   getQuota,
@@ -8,6 +13,7 @@ import {
   streamQuotaUpdates,
   type ProviderQuota,
 } from '../../api/quota'
+import { mergeSubscriptionsWithCliAccount, resolveActiveCliAccount } from './activeCliAccountQuota'
 
 export type UseSubscriptionQuotaArgs = {
   client?: ApiClient | null
@@ -35,10 +41,26 @@ export function useSubscriptionQuota({
 }: UseSubscriptionQuotaArgs): UseSubscriptionQuotaResult {
   const [displayEnabled, setDisplayEnabled] = useState(true)
   const [subscriptions, setSubscriptions] = useState<ProviderQuota[]>([])
+  const [agyAccountsOverview, setAgyAccountsOverview] = useState<CliAccountsOverview | null>(null)
   const [loading, setLoading] = useState(false)
   const [probing, setProbing] = useState(false)
   const followUpTimer = useRef<number | null>(null)
   const normalizedProvider = normalizeSubscriptionProvider(provider)
+
+  const loadAgyOverview = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!client) return
+      try {
+        const overview = await getCliAccountsOverview(client, 'google-antigravity', { signal })
+        if (!signal?.aborted) {
+          setAgyAccountsOverview(overview)
+        }
+      } catch {
+        // Optional multi-account endpoint; ignore cleanly when unavailable or unmocked.
+      }
+    },
+    [client],
+  )
 
   const loadQuota = useCallback(
     async (refresh = false, signal?: AbortSignal) => {
@@ -92,6 +114,15 @@ export function useSubscriptionQuota({
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
       })
+    getCliAccountsOverview(client, 'google-antigravity', { signal: controller.signal })
+      .then((overview) => {
+        if (!controller.signal.aborted) {
+          setAgyAccountsOverview(overview)
+        }
+      })
+      .catch(() => {
+        // Optional multi-account endpoint; ignore cleanly when unavailable or unmocked.
+      })
     return () => controller.abort()
   }, [client, displayEnabled, normalizedProvider])
 
@@ -107,6 +138,7 @@ export function useSubscriptionQuota({
           () => {
             if (!controller.signal.aborted) {
               void loadQuota(false, controller.signal)
+              void loadAgyOverview(controller.signal)
             }
           },
           controller.signal,
@@ -125,7 +157,7 @@ export function useSubscriptionQuota({
       controller.abort()
       if (retryTimer !== null) window.clearTimeout(retryTimer)
     }
-  }, [client, displayEnabled, loadQuota, normalizedProvider, subscribeStream])
+  }, [client, displayEnabled, loadAgyOverview, loadQuota, normalizedProvider, subscribeStream])
 
   useEffect(
     () => () => {
@@ -140,17 +172,34 @@ export function useSubscriptionQuota({
    */
   const refresh = useCallback(() => {
     void loadQuota(true)
+    if (
+      client &&
+      normalizedProvider !== 'google-antigravity' &&
+      resolveActiveCliAccount(agyAccountsOverview)
+    ) {
+      void refreshCliAccountQuotas(client, 'google-antigravity')
+        .then((next) => setAgyAccountsOverview(next))
+        .catch(() => {
+          // Best-effort refresh of multi-account quotas.
+        })
+    }
     setProbing(true)
     if (followUpTimer.current !== null) window.clearTimeout(followUpTimer.current)
     followUpTimer.current = window.setTimeout(() => {
       followUpTimer.current = null
       setProbing(false)
       void loadQuota(false)
+      void loadAgyOverview()
     }, QUOTA_PROBE_FOLLOW_UP_MS)
-  }, [loadQuota])
+  }, [agyAccountsOverview, client, loadAgyOverview, loadQuota, normalizedProvider])
+
+  const mergedSubscriptions = useMemo(
+    () => mergeSubscriptionsWithCliAccount(subscriptions, agyAccountsOverview),
+    [agyAccountsOverview, subscriptions],
+  )
 
   return {
-    subscriptions,
+    subscriptions: mergedSubscriptions,
     displayEnabled,
     loading: loading || probing,
     refresh,

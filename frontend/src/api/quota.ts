@@ -49,6 +49,9 @@ export type ProviderQuota = {
   age_seconds: number | null
   source: string | null
   orin_usage: OrinUsageSummary
+  /** Optional active CLI account metadata when 2+ CLI accounts are configured. */
+  account_label?: string | null
+  account_kind?: string | null
 }
 
 export type QuotaReport = {

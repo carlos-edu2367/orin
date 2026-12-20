@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { ApiClient } from '../../api/client'
 import type { CodePermissionMode } from '../../api/codeMode'
 import type { PluginCommand } from '../../api/plugins'
@@ -21,6 +21,7 @@ import { applyFileMention, detectFileMention, FileMentionPicker, matchingAgents,
 import { LevelMeter } from './live/LevelMeter'
 import { useVoiceDictation, type DictationCommitMeta } from './live/useVoiceDictation'
 import { QuotaPopover, type QuotaPopoverProps } from './QuotaPopover'
+import { mergeSubscriptionsWithCliAccount } from './activeCliAccountQuota'
 import { SteeringQueueBanner } from './SteeringQueueBanner'
 import { TodoBar } from './TodoBar'
 import {
@@ -785,6 +786,24 @@ export function Composer({
 
   const sendDisabled = Boolean(disabled || !canSend || (!value.trim() && attachments.length === 0))
 
+  const cliAccountOverview = cliAccountControl?.overview
+  const cliAccountBusy = Boolean(cliAccountControl?.busy)
+  const cliAccountRefreshQuotas = cliAccountControl?.onRefreshQuotas
+
+  const mergedQuotaControl = useMemo<QuotaPopoverProps | undefined>(() => {
+    if (!quotaControl) return undefined
+    if (!cliAccountOverview) return quotaControl
+    return {
+      ...quotaControl,
+      subscriptions: mergeSubscriptionsWithCliAccount(
+        quotaControl.subscriptions,
+        cliAccountOverview,
+      ),
+      loading: quotaControl.loading || cliAccountBusy,
+      onRefreshCliQuotas: cliAccountRefreshQuotas,
+    }
+  }, [quotaControl, cliAccountOverview, cliAccountBusy, cliAccountRefreshQuotas])
+
   return (
     <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}${pulseFriendly ? ' composer--pulse-friendly' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
       {showFloatingTodoBar && todos && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
@@ -1138,10 +1157,10 @@ export function Composer({
                 disabled={disabled || cliAccountControl.disabled}
               />
             )}
-            {quotaControl && (
+            {mergedQuotaControl && (
               <QuotaPopover
-                {...quotaControl}
-                disabled={disabled || quotaControl.disabled}
+                {...mergedQuotaControl}
+                disabled={disabled || mergedQuotaControl.disabled}
               />
             )}
           </div>

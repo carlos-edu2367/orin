@@ -2,7 +2,13 @@ import type { ApiClient } from './client'
 import { invalidResponseError } from './errors'
 
 export type CliAccountKind = 'local_default' | 'local_isolated' | 'ssh_remote'
-export type CliAccountStatus = 'active' | 'cooldown' | 'exhausted' | 'auth_required' | 'unreachable'
+export type CliAccountStatus =
+  | 'active'
+  | 'cooldown'
+  | 'exhausted'
+  | 'auth_required'
+  | 'unreachable'
+  | 'error'
 export type CliRoutingMode = 'auto' | 'fixed'
 export type CliConversationMode = 'inherit' | 'auto' | 'fixed'
 
@@ -94,11 +100,23 @@ export type CliAccountDecision = {
   candidate_ids: string[]
 }
 
+export type CliRecentBinding = {
+  conversation_id: string
+  title: string | null
+  account_id: string | null
+  account_label: string | null
+  account_kind: CliAccountKind | null
+  mode: CliConversationMode
+  route: string | null
+  updated_at: string | null
+}
+
 export type CliAccountsOverview = {
   provider: string
   accounts: CliAccount[]
   routing: CliRoutingPreferences
   conversation_binding: CliConversationBinding | null
+  recent_bindings?: CliRecentBinding[]
   decision: CliAccountDecision
 }
 
@@ -239,9 +257,26 @@ function parseAccount(value: unknown): CliAccount {
   }
 }
 
+function parseRecentBinding(value: unknown): CliRecentBinding | null {
+  const row = asRecord(value)
+  const conversationId = typeof row.conversation_id === 'string' ? row.conversation_id.trim() : ''
+  if (!conversationId) return null
+  return {
+    conversation_id: conversationId,
+    title: asNullableString(row.title),
+    account_id: asNullableString(row.account_id),
+    account_label: asNullableString(row.account_label),
+    account_kind: asNullableString(row.account_kind) as CliAccountKind | null,
+    mode: (typeof row.mode === 'string' ? row.mode : 'inherit') as CliConversationMode,
+    route: asNullableString(row.route),
+    updated_at: asNullableString(row.updated_at),
+  }
+}
+
 function parseOverview(value: unknown): CliAccountsOverview {
   const data = asRecord(value)
   const rawAccounts = Array.isArray(data.accounts) ? data.accounts : []
+  const rawRecent = Array.isArray(data.recent_bindings) ? data.recent_bindings : []
   const routingRaw = asRecord(data.routing)
   const decisionRaw = asRecord(data.decision)
   const bindingRaw =
@@ -274,6 +309,9 @@ function parseOverview(value: unknown): CliAccountsOverview {
           updated_at: asNullableString(bindingRaw.updated_at),
         }
       : null,
+    recent_bindings: rawRecent
+      .map(parseRecentBinding)
+      .filter((item): item is CliRecentBinding => item !== null),
     decision: {
       account_id: asNullableString(decisionRaw.account_id),
       account_label: asNullableString(decisionRaw.account_label),
@@ -299,12 +337,12 @@ export function getCliAccountsOverview(
   provider: string,
   options?: { conversationId?: string | null; model?: string | null; signal?: AbortSignal },
 ): Promise<CliAccountsOverview> {
-  const params = new URLSearchParams()
-  if (options?.conversationId) params.set('conversation_id', options.conversationId)
-  if (options?.model) params.set('model', options.model)
-  const qs = params.toString()
+  const query: Record<string, string> = {}
+  if (options?.conversationId) query.conversation_id = options.conversationId
+  if (options?.model) query.model = options.model
   return client.request({
-    path: `${accountsBasePath(provider)}${qs ? `?${qs}` : ''}`,
+    path: accountsBasePath(provider),
+    ...(Object.keys(query).length > 0 ? { query } : {}),
     signal: options?.signal,
     parse: parseOverview,
   })
@@ -348,9 +386,9 @@ export function deleteCliAccount(
   options?: { purgeProfileDir?: boolean },
   intent = client.createMutationIntent(),
 ): Promise<void> {
-  const qs = options?.purgeProfileDir ? '?purge_profile_dir=true' : ''
   return client.request({
-    path: `${accountsBasePath(provider)}/${encodeURIComponent(accountId)}${qs}`,
+    path: `${accountsBasePath(provider)}/${encodeURIComponent(accountId)}`,
+    ...(options?.purgeProfileDir ? { query: { purge_profile_dir: true } } : {}),
     method: 'DELETE',
     intent,
     parse: () => undefined,
@@ -453,13 +491,22 @@ export function refreshCliAccountQuotas(
   options?: { conversationId?: string | null },
   intent = client.createMutationIntent(),
 ): Promise<CliAccountsOverview> {
-  const qs = options?.conversationId ? `?conversation_id=${encodeURIComponent(options.conversationId)}` : ''
   return client.request({
-    path: `${accountsBasePath(provider)}/refresh-quotas${qs}`,
+    path: `${accountsBasePath(provider)}/refresh-quotas`,
+    ...(options?.conversationId ? { query: { conversation_id: options.conversationId } } : {}),
     method: 'POST',
     intent,
     parse: parseOverview,
   })
+}
+
+export function getQuotaGroup(
+  account: CliAccount,
+  group: string,
+): CliAccountQuotaGroup | null {
+  const groups = account.last_quota?.groups
+  if (!groups) return null
+  return groups[group] ?? null
 }
 
 export function getPrimaryQuotaGroup(
@@ -484,5 +531,6 @@ export function accountStatusLabel(status: CliAccountStatus): string {
   if (status === 'cooldown') return 'Em espera'
   if (status === 'exhausted') return 'Esgotada'
   if (status === 'auth_required') return 'Login pendente'
+  if (status === 'error') return 'Erro'
   return 'Inacessível'
 }

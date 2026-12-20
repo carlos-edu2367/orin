@@ -45,9 +45,10 @@ export function buildQuotaTooltip(
 ): string {
   const effectiveProvider = normalizeSubscriptionProvider(quota?.provider ?? provider)
   const name = subscriptionDisplayName(effectiveProvider ?? quota?.provider ?? provider ?? 'Assinatura')
+  const accountLabel = quota?.account_label?.trim() || null
   const percent = highestKnownPercent(quota)
   const rejected = isQuotaRejected(quota)
-  const lines: string[] = [name]
+  const lines: string[] = [accountLabel ? `${name} · ${accountLabel}` : name]
 
   if (quota && quota.windows.length > 0) {
     for (const win of sortQuotaWindows(quota.windows)) {
@@ -104,12 +105,14 @@ export function QuotaRing({
 
   const tooltip = buildQuotaTooltip(quota, effectiveProvider ?? provider, nowMs)
   const name = subscriptionDisplayName(effectiveProvider ?? quota?.provider ?? provider ?? 'Assinatura')
+  const accountLabel = quota?.account_label?.trim() || null
+  const displayName = accountLabel ? `${name} (${accountLabel})` : name
   const ariaLabel =
     percent !== null
-      ? `Cota ${name}: ${Math.round(percent)}%`
+      ? `Cota ${displayName}: ${Math.round(percent)}%`
       : rejected
-        ? `Cota ${name}: esgotada`
-        : `Cota ${name}: indisponível`
+        ? `Cota ${displayName}: esgotada`
+        : `Cota ${displayName}: indisponível`
 
   return (
     <button

@@ -814,6 +814,8 @@ class NativeTurnHandle:
         mcp_bridge: Any | None = None,
         on_account_outcome: Callable[..., None] | None = None,
         executor_wrapper: _SlotReleasingExecutor | None = None,
+        circuit_scope_key: str | None = None,
+        circuit_binary: str | None = None,
     ) -> None:
         self._executor_wrapper = executor_wrapper
         self._process_cwd = process_cwd
@@ -824,6 +826,8 @@ class NativeTurnHandle:
         self._mcp_bridge = mcp_bridge
         self._on_account_outcome = on_account_outcome
         self._account_outcome_reported = False
+        self._circuit_scope_key: str | None = circuit_scope_key
+        self._circuit_binary: str | None = circuit_binary
         self._adapter: CliAgentAdapter = (
             adapter if adapter is not None else ClaudeCliAdapter()
         )
@@ -1194,6 +1198,8 @@ class NativeTurnHandle:
                         f"Claude CLI MCP server '{self._server_name}' status is '{mcp_status}' (expected 'connected').",
                         status_code=503,
                         exhausted=False,
+                        circuit_scope_key=self._circuit_scope_key,
+                        circuit_binary=self._circuit_binary,
                     )
                 sink.on_init(init)
             return None
@@ -1212,6 +1218,8 @@ class NativeTurnHandle:
                     end_reason="stream_error",
                     output_tail=tail,
                     exit_code=self._exit_code,
+                    circuit_scope_key=self._circuit_scope_key,
+                    circuit_binary=self._circuit_binary,
                 )
             raise ProviderTransportError(
                 err_msg,
@@ -1267,6 +1275,8 @@ class NativeTurnHandle:
                 end_reason="stream_error",
                 output_tail=tail,
                 exit_code=self._exit_code,
+                circuit_scope_key=self._circuit_scope_key,
+                circuit_binary=self._circuit_binary,
             )
 
         if ev.message_id and hasattr(sink, "on_message_id"):
@@ -1647,6 +1657,8 @@ class NativeTurnHandle:
                 end_reason="stdout_eof",
                 output_tail=tail,
                 exit_code=self._exit_code,
+                circuit_scope_key=self._circuit_scope_key,
+                circuit_binary=self._circuit_binary,
             )
         raise ProviderTransportError(
             f"Claude CLI exited without result packet (code={self._exit_code}): {stderr_tail}",
@@ -1845,12 +1857,42 @@ def start_native_turn_for_provider(
         from agentos.cli_accounts.models import CliAccountUnavailableError
 
         try:
-            resolved_cli_account = cli_account_service.resolve_turn_execution(
-                user_id=str(effective_user_id),
-                provider=str(cli_account_provider),
-                conversation_id=request.conversation_id or None,
-                model=request.model or provider.model or None,
-            )
+            blocked_ids: set[str] = set()
+            try:
+                from agentos.providers.claude_cli.provider import _is_circuit_open
+
+                store = getattr(cli_account_service, "store", None)
+                if store is not None and store.has_tables():
+                    now_ts = provider._clock()
+                    local_bin = provider._resolve_binary()
+                    for acc in store.list_accounts(str(effective_user_id), str(cli_account_provider)):
+                        if not acc.enabled:
+                            continue
+                        acc_scope = f"account:{acc.id}"
+                        if acc.is_remote:
+                            if _is_circuit_open("ssh-remote:agy", now=now_ts, scope_key=acc_scope):
+                                blocked_ids.add(acc.id)
+                        elif local_bin and (
+                            _is_circuit_open(local_bin, now=now_ts, scope_key=acc_scope)
+                            or _is_circuit_open(local_bin, now=now_ts)
+                        ):
+                            blocked_ids.add(acc.id)
+            except Exception:  # noqa: BLE001 - best-effort breaker filter
+                blocked_ids = set()
+
+            resolve_kwargs: dict[str, Any] = {
+                "user_id": str(effective_user_id),
+                "provider": str(cli_account_provider),
+                "conversation_id": request.conversation_id or None,
+                "model": request.model or provider.model or None,
+            }
+            if blocked_ids:
+                resolve_kwargs["excluded_account_ids"] = blocked_ids
+            try:
+                resolved_cli_account = cli_account_service.resolve_turn_execution(**resolve_kwargs)
+            except TypeError:
+                resolve_kwargs.pop("excluded_account_ids", None)
+                resolved_cli_account = cli_account_service.resolve_turn_execution(**resolve_kwargs)
         except CliAccountUnavailableError as exc:
             raise ProviderTransportError(
                 str(exc),
@@ -1921,6 +1963,12 @@ def start_native_turn_for_provider(
     resolved_binary = (
         "ssh-remote:agy" if is_ssh_remote_account else provider._resolve_binary()
     )
+    circuit_scope_key: str | None = (
+        f"account:{resolved_cli_account.account.id}"
+        if resolved_cli_account is not None
+        else None
+    )
+    circuit_binary: str | None = resolved_binary if resolved_cli_account is not None else None
     if not resolved_binary:
         raise NativeLoopUnavailable(
             "Claude Code CLI executable ('claude') was not found on this machine.",
@@ -2430,6 +2478,12 @@ def start_native_turn_for_provider(
                 media_paths=stage_candidates,
                 stage_media=bool(resolved_cli_account.stage_media_to_remote),
             )
+            if (
+                bg_server is not None
+                and remote_launch.remote_mcp_port is not None
+                and hasattr(bg_server.handle, "allow_loopback_port")
+            ):
+                bg_server.handle.allow_loopback_port(remote_launch.remote_mcp_port)
             popen_cmd = list(remote_launch.argv)
             remote_setup_line = remote_launch.setup_line
             # Preserve host SSH_AUTH_SOCK / USERPROFILE / HOME for the local `ssh` binary only;
@@ -2664,6 +2718,8 @@ def start_native_turn_for_provider(
             mcp_bridge=mcp_bridge,
             on_account_outcome=account_outcome_cb,
             executor_wrapper=wrapped_executor,
+            circuit_scope_key=circuit_scope_key,
+            circuit_binary=circuit_binary,
         )
         wrapped_executor.handle = handle
         return handle
@@ -2713,10 +2769,18 @@ def start_native_turn_for_provider(
         ticket.release()
         # A security abort is never "native unavailable": that would fall back to the text path with the
         # same credentials.
-        if isinstance(exc, (NativeLoopUnavailable, CliSecurityAbort)):
+        if isinstance(exc, NativeLoopUnavailable):
+            if exc.circuit_scope_key is None and circuit_scope_key is not None:
+                exc.circuit_scope_key = circuit_scope_key
+            if exc.circuit_binary is None and circuit_binary is not None:
+                exc.circuit_binary = circuit_binary
+            raise
+        if isinstance(exc, CliSecurityAbort):
             raise
         raise NativeLoopUnavailable(
             f"Failed to start native Claude CLI turn: {exc}",
             status_code=503,
             exhausted=False,
+            circuit_scope_key=circuit_scope_key,
+            circuit_binary=circuit_binary,
         ) from exc

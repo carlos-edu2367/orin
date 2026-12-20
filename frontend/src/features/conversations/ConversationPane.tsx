@@ -3474,6 +3474,8 @@ function ConversationPaneInner({
                   busy: cliAccounts.busy,
                   error: cliAccounts.error,
                   onSelectMode: cliAccounts.selectMode,
+                  onSetPrimary: cliAccounts.setPrimary,
+                  onTestAccount: cliAccounts.testAccount,
                   onRefreshQuotas: cliAccounts.refreshQuotas,
                   onOpenSettings: () =>
                     navigate('/settings/ai-models#providers', {

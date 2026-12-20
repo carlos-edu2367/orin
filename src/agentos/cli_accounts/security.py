@@ -399,9 +399,11 @@ def build_ssh_base_argv(
         "-o",
         f"ConnectTimeout={timeout}",
         "-o",
-        "ServerAliveInterval=15",
+        "ServerAliveInterval=30",
         "-o",
         "ServerAliveCountMax=3",
+        "-o",
+        "TCPKeepAlive=yes",
     ]
     if port is not None:
         argv.extend(["-p", str(port)])

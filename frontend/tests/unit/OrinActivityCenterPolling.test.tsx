@@ -876,4 +876,40 @@ describe('OrinActivityCenter & WorkspaceNavigation HTTP/1.1 socket discipline', 
     // Switching tabs must not trigger another global activity refresh burst
     expect(listCalls).toBe(1)
   })
+
+  it('closes popover on Escape with preventDefault and stopPropagation so active turns are not cancelled', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : (input as Request).url ?? String(input)
+      if (url.endsWith('/v1/conversations')) return jsonResponse({ items: [] })
+      if (url.endsWith('/v1/projects/sidebar')) return jsonResponse({ items: [] })
+      return jsonResponse({})
+    })
+    const client = new ApiClient({ baseUrl: 'http://localhost:8000', fetchImpl, maxAttempts: 1 })
+    const windowEscapeListener = vi.fn()
+    window.addEventListener('keydown', windowEscapeListener)
+
+    try {
+      render(
+        <MemoryRouter>
+          <OrinActivityCenter client={client} />
+        </MemoryRouter>,
+      )
+
+      const trigger = await screen.findByTestId('orin-activity-center-trigger')
+      fireEvent.click(trigger)
+      expect(await screen.findByTestId('orin-activity-center-popover')).toBeInTheDocument()
+
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      const notCancelled = document.dispatchEvent(escEvent)
+      expect(notCancelled).toBe(false)
+      expect(escEvent.defaultPrevented).toBe(true)
+      expect(windowEscapeListener).not.toHaveBeenCalled()
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('orin-activity-center-popover')).not.toBeInTheDocument()
+      })
+    } finally {
+      window.removeEventListener('keydown', windowEscapeListener)
+    }
+  })
 })

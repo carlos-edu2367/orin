@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, inspect as sa_inspect, insert, select, update
+from sqlalchemy import and_, delete, func, inspect as sa_inspect, insert, select, update
 from sqlalchemy.engine import Engine
 
 from agentos.api.contracts import ApplicationNotFoundError
@@ -45,6 +45,7 @@ from .schema import (
     cli_account_routing_prefs,
     cli_conversation_account_bindings,
     cli_provider_accounts,
+    conversations,
 )
 
 
@@ -926,6 +927,154 @@ class PostgresCliProviderAccountStore:
                     )
                     .values(**values)
                 )
+
+    def list_recent_bindings(
+        self,
+        user_id: str,
+        provider: str,
+        *,
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """List recent conversation account bindings strictly scoped to `(user_id, provider)`."""
+        clean_user = str(user_id or "").strip()
+        if not clean_user:
+            return []
+        norm_provider = normalize_cli_account_provider(provider)
+        capped_limit = max(1, min(20, int(limit)))
+
+        with self._engine.connect() as conn:
+            inspector = sa_inspect(conn)
+            if not inspector.has_table("cli_conversation_account_bindings"):
+                return []
+
+            accounts_by_id: dict[str, tuple[str, str]] = {}
+            if inspector.has_table("cli_provider_accounts"):
+                acc_rows = (
+                    conn.execute(
+                        select(
+                            cli_provider_accounts.c.id,
+                            cli_provider_accounts.c.label,
+                            cli_provider_accounts.c.account_kind,
+                        ).where(
+                            cli_provider_accounts.c.user_id == clean_user,
+                            cli_provider_accounts.c.provider == norm_provider,
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                for acc_row in acc_rows:
+                    accounts_by_id[str(acc_row["id"])] = (
+                        str(acc_row["label"]),
+                        str(acc_row["account_kind"]),
+                    )
+
+            has_conversations = inspector.has_table("conversations")
+            if has_conversations:
+                stmt = (
+                    select(
+                        cli_conversation_account_bindings.c.conversation_id,
+                        cli_conversation_account_bindings.c.mode,
+                        cli_conversation_account_bindings.c.fixed_account_id,
+                        cli_conversation_account_bindings.c.sticky_account_id,
+                        cli_conversation_account_bindings.c.last_used_account_id,
+                        cli_conversation_account_bindings.c.last_route,
+                        cli_conversation_account_bindings.c.updated_at,
+                        conversations.c.title.label("conversation_title"),
+                    )
+                    .select_from(
+                        cli_conversation_account_bindings.outerjoin(
+                            conversations,
+                            and_(
+                                conversations.c.conversation_id
+                                == cli_conversation_account_bindings.c.conversation_id,
+                                conversations.c.user_id == clean_user,
+                            ),
+                        )
+                    )
+                    .where(
+                        cli_conversation_account_bindings.c.user_id == clean_user,
+                        cli_conversation_account_bindings.c.provider == norm_provider,
+                    )
+                    .order_by(cli_conversation_account_bindings.c.updated_at.desc())
+                    .limit(capped_limit)
+                )
+            else:
+                stmt = (
+                    select(
+                        cli_conversation_account_bindings.c.conversation_id,
+                        cli_conversation_account_bindings.c.mode,
+                        cli_conversation_account_bindings.c.fixed_account_id,
+                        cli_conversation_account_bindings.c.sticky_account_id,
+                        cli_conversation_account_bindings.c.last_used_account_id,
+                        cli_conversation_account_bindings.c.last_route,
+                        cli_conversation_account_bindings.c.updated_at,
+                    )
+                    .where(
+                        cli_conversation_account_bindings.c.user_id == clean_user,
+                        cli_conversation_account_bindings.c.provider == norm_provider,
+                    )
+                    .order_by(cli_conversation_account_bindings.c.updated_at.desc())
+                    .limit(capped_limit)
+                )
+
+            rows = conn.execute(stmt).mappings().all()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            account_id = (
+                str(row["last_used_account_id"])
+                if row["last_used_account_id"]
+                else (
+                    str(row["fixed_account_id"])
+                    if row["fixed_account_id"]
+                    else (str(row["sticky_account_id"]) if row["sticky_account_id"] else None)
+                )
+            )
+            acc_meta = accounts_by_id.get(account_id) if account_id else None
+            raw_title = row.get("conversation_title") if has_conversations else None
+            title = str(raw_title).strip() if raw_title else None
+            updated = _as_aware(row["updated_at"])
+            items.append(
+                {
+                    "conversation_id": str(row["conversation_id"]),
+                    "title": title or None,
+                    "account_id": account_id,
+                    "account_label": acc_meta[0] if acc_meta is not None else None,
+                    "account_kind": acc_meta[1] if acc_meta is not None else None,
+                    "mode": str(row["mode"]),
+                    "route": str(row["last_route"]) if row["last_route"] else None,
+                    "updated_at": updated.isoformat() if updated is not None else None,
+                }
+            )
+        return items
+
+    def list_multi_account_scopes(
+        self,
+        *,
+        min_enabled_accounts: int = 2,
+    ) -> list[tuple[str, str]]:
+        """Return `(user_id, provider)` scopes having at least `min_enabled_accounts` enabled accounts."""
+        threshold = max(1, int(min_enabled_accounts))
+        with self._engine.connect() as conn:
+            if not sa_inspect(conn).has_table("cli_provider_accounts"):
+                return []
+            rows = (
+                conn.execute(
+                    select(
+                        cli_provider_accounts.c.user_id,
+                        cli_provider_accounts.c.provider,
+                    )
+                    .where(cli_provider_accounts.c.enabled.is_(True))
+                    .group_by(
+                        cli_provider_accounts.c.user_id,
+                        cli_provider_accounts.c.provider,
+                    )
+                    .having(func.count(cli_provider_accounts.c.id) >= threshold)
+                )
+                .all()
+            )
+        return [(str(uid), str(prov)) for uid, prov in rows]
 
 
 __all__ = [

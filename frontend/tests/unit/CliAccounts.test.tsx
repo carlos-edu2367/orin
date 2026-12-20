@@ -1,9 +1,17 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '../../src/api/client'
-import type { CliAccount, CliAccountsOverview } from '../../src/api/cliAccounts'
+import { ApiClient } from '../../src/api/client'
+import {
+  accountStatusLabel,
+  deleteCliAccount,
+  getCliAccountsOverview,
+  refreshCliAccountQuotas,
+  type CliAccount,
+  type CliAccountsOverview,
+} from '../../src/api/cliAccounts'
 import { CliAccountSwitcher } from '../../src/features/conversations/CliAccountSwitcher'
+import { useCliAccounts } from '../../src/features/conversations/useCliAccounts'
 import { CliAccountsPanel } from '../../src/features/providers/CliAccountsPanel'
 
 function makeAccount(overrides: Partial<CliAccount> = {}): CliAccount {
@@ -188,6 +196,377 @@ describe('CliAccountSwitcher', () => {
 
     await user.click(screen.getByRole('button', { name: 'Atualizar' }))
     expect(onRefreshQuotas).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows Portuguese summary, Claude/GPT quota, primary selector, route test, recent bindings, and prevents Escape leak', async () => {
+    const user = userEvent.setup()
+    const onSelectMode = vi.fn().mockResolvedValue(undefined)
+    const onSetPrimary = vi.fn().mockResolvedValue(undefined)
+    const onTestAccount = vi.fn().mockResolvedValue({
+      result: {
+        ok: true,
+        authenticated: true,
+        email: 'secondary@example.com',
+        status: 'active',
+        error: null,
+      },
+      account: makeAccount({
+        id: 'cliacc_vps',
+        label: 'Conta 2 (VPS)',
+        account_kind: 'ssh_remote',
+        last_health: {
+          ok: true,
+          route: 'primary',
+          route_label: 'VPS principal',
+          ssh_host: 'vps-main',
+          latency_ms: 19,
+          error: null,
+          checked_at: '2026-12-18T12:05:00Z',
+        },
+      }),
+    })
+
+    const richOverview = makeOverview({
+      accounts: [
+        makeAccount({
+          id: 'cliacc_vps',
+          label: 'Conta 2 (VPS)',
+          account_kind: 'ssh_remote',
+          position: 0,
+          email: 'secondary@example.com',
+          last_quota: {
+            observed_at: '2026-12-18T12:00:00Z',
+            groups: {
+              gemini: {
+                name: 'Gemini Models',
+                weekly_used_pct: 12,
+                weekly_remaining_pct: 88,
+                weekly_reset_at: null,
+                five_hour_used_pct: 5,
+                five_hour_remaining_pct: 95,
+                five_hour_reset_at: null,
+              },
+              claude_gpt: {
+                name: 'Claude / GPT',
+                weekly_used_pct: 18,
+                weekly_remaining_pct: 82,
+                weekly_reset_at: null,
+                five_hour_used_pct: 10,
+                five_hour_remaining_pct: 90,
+                five_hour_reset_at: null,
+              },
+            },
+          },
+        }),
+        makeAccount(),
+      ],
+      decision: {
+        account_id: 'cliacc_vps',
+        account_label: 'Conta 2 (VPS)',
+        account_kind: 'ssh_remote',
+        effective_mode: 'auto',
+        scope: 'global',
+        quota_group: 'gemini',
+        reason: 'auto sticky conversation cache (Conta 2 (VPS))',
+        switched_by_quota: false,
+        candidate_ids: ['cliacc_vps', 'cliacc_local'],
+      },
+      recent_bindings: [
+        {
+          conversation_id: 'conv_recent_1',
+          title: 'Deploy produção',
+          account_id: 'cliacc_vps',
+          account_label: 'Conta 2 (VPS)',
+          account_kind: 'ssh_remote',
+          mode: 'inherit',
+          route: 'ssh:primary',
+          updated_at: '2026-12-18T12:30:00Z',
+        },
+      ],
+    })
+
+    const leakedEscape = vi.fn()
+    window.addEventListener('keydown', leakedEscape)
+
+    try {
+      render(
+        <CliAccountSwitcher
+          overview={richOverview}
+          conversationId="chat_99"
+          onSelectMode={onSelectMode}
+          onSetPrimary={onSetPrimary}
+          onTestAccount={onTestAccount}
+        />,
+      )
+
+      await user.click(screen.getByTestId('cli-account-switcher-trigger'))
+      const panel = screen.getByTestId('cli-account-switcher-panel')
+      expect(panel).toBeInTheDocument()
+
+      // Portuguese summary replaces raw technical English string.
+      const summary = screen.getByTestId('cli-account-switcher-summary')
+      expect(summary).toHaveTextContent('Próximo turno nesta aba: Conta 2 (VPS)')
+      expect(summary).toHaveTextContent('preservar o cache')
+      expect(panel).not.toHaveTextContent('auto sticky conversation cache')
+
+      // Claude/GPT subquota is displayed when available.
+      expect(screen.getByTestId('cli-account-subquota-cliacc_vps')).toHaveTextContent('82% livre')
+
+      // Change primary account in Auto mode.
+      await user.click(screen.getByTestId('cli-account-primary-cliacc_local'))
+      expect(onSetPrimary).toHaveBeenCalledWith('cliacc_local')
+
+      // Test routes displays latency feedback.
+      await user.click(screen.getByTestId('cli-account-test-routes-btn'))
+      expect(onTestAccount).toHaveBeenCalledWith('cliacc_vps')
+      expect(await screen.findByTestId('cli-account-route-test-results')).toHaveTextContent('19 ms')
+
+      // Expand collapsible recent bindings.
+      await user.click(screen.getByTestId('cli-account-recent-bindings-toggle'))
+      const recentList = screen.getByTestId('cli-account-recent-bindings-list')
+      expect(recentList).toHaveTextContent('Deploy produção')
+      expect(recentList).toHaveTextContent('SSH direta')
+
+      // Pressing Escape closes the popover and stops propagation so it cannot cancel an active turn.
+      const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      const dispatched = panel.dispatchEvent(escEvent)
+      expect(dispatched).toBe(false)
+      expect(escEvent.defaultPrevented).toBe(true)
+      expect(leakedEscape).not.toHaveBeenCalled()
+      await waitFor(() => {
+        expect(screen.queryByTestId('cli-account-switcher-panel')).not.toBeInTheDocument()
+      })
+    } finally {
+      window.removeEventListener('keydown', leakedEscape)
+    }
+  })
+
+  it('maps error status to danger dot and label, and guards Alt+Shift+C shortcut against Ctrl/Meta and keyboard capture surfaces', async () => {
+    expect(accountStatusLabel('error')).toBe('Erro')
+
+    const base = makeOverview()
+    const errorOverview = makeOverview({
+      accounts: [
+        { ...base.accounts[0], status: 'error', last_error: 'Erro de proxy' },
+        base.accounts[1],
+      ],
+    })
+
+    const { container } = render(
+      <div>
+        <div data-orin-pc-keyboard-capture="true">
+          <input data-testid="captured-input" />
+        </div>
+        <CliAccountSwitcher
+          overview={errorOverview}
+          conversationId="conv_err"
+          onSelectMode={vi.fn()}
+        />
+      </div>,
+    )
+
+    const trigger = screen.getByTestId('cli-account-switcher-trigger')
+    expect(trigger.querySelector('.cli-account-switcher__dot--danger')).not.toBeNull()
+
+    // Ctrl+Alt+Shift+C and Meta+Alt+Shift+C must NOT toggle the switcher.
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'C', altKey: true, shiftKey: true, ctrlKey: true, bubbles: true }),
+      )
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'C', altKey: true, shiftKey: true, metaKey: true, bubbles: true }),
+      )
+    })
+    expect(screen.queryByTestId('cli-account-switcher-panel')).not.toBeInTheDocument()
+
+    // Alt+Shift+C inside a keyboard-capture surface (e.g. embedded remote desktop) must NOT open.
+    const capturedInput = screen.getByTestId('captured-input')
+    capturedInput.focus()
+    act(() => {
+      capturedInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'C', altKey: true, shiftKey: true, bubbles: true }),
+      )
+    })
+    expect(screen.queryByTestId('cli-account-switcher-panel')).not.toBeInTheDocument()
+    capturedInput.blur()
+    expect(container.querySelector('[data-testid="cli-account-switcher-panel"]')).toBeNull()
+
+    // Plain Alt+Shift+C outside keyboard capture opens the switcher cleanly.
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'C', altKey: true, shiftKey: true, bubbles: true }),
+      )
+    })
+    expect(await screen.findByTestId('cli-account-switcher-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('cli-account-switcher-panel')).toHaveTextContent('Erro')
+  })
+})
+
+describe('useCliAccounts silentReload AbortController', () => {
+  it('aborts an in-flight silentReload on conversation switch so stale responses never overwrite the new tab', async () => {
+    const conv1Overview = makeOverview({
+      decision: {
+        ...makeOverview().decision,
+        account_id: 'cliacc_vps',
+        account_label: 'Conta 2 (VPS)',
+      },
+      conversation_binding: {
+        conversation_id: 'conv-1',
+        mode: 'auto',
+        fixed_account_id: null,
+        sticky_account_id: 'cliacc_vps',
+        last_used_account_id: 'cliacc_vps',
+        last_route: 'ssh:primary',
+        updated_at: '2026-12-18T12:00:00Z',
+      },
+    })
+    const conv2Overview = makeOverview({
+      decision: {
+        ...makeOverview().decision,
+        account_id: 'cliacc_local',
+        account_label: 'Conta 1 (PC)',
+        account_kind: 'local_default',
+      },
+      conversation_binding: {
+        conversation_id: 'conv-2',
+        mode: 'fixed',
+        fixed_account_id: 'cliacc_local',
+        sticky_account_id: null,
+        last_used_account_id: 'cliacc_local',
+        last_route: 'local',
+        updated_at: '2026-12-18T12:01:00Z',
+      },
+    })
+
+    let resolveSilentConv1: ((value: CliAccountsOverview) => void) | null = null
+    let silentConv1Signal: AbortSignal | undefined
+    let conv1CallCount = 0
+
+    const client = {
+      request: vi.fn(
+        (req: {
+          path: string
+          query?: Record<string, string>
+          signal?: AbortSignal
+          parse?: (v: unknown) => unknown
+        }) => {
+          const cid = req.query?.conversation_id
+          if (cid === 'conv-1') {
+            conv1CallCount += 1
+            if (conv1CallCount === 1) {
+              return Promise.resolve(req.parse ? req.parse(conv1Overview) : conv1Overview)
+            }
+            silentConv1Signal = req.signal
+            return new Promise((resolve) => {
+              resolveSilentConv1 = (raw) => resolve(req.parse ? req.parse(raw) : raw)
+            })
+          }
+          if (cid === 'conv-2') {
+            return Promise.resolve(req.parse ? req.parse(conv2Overview) : conv2Overview)
+          }
+          throw new Error(`Unexpected conversation_id: ${String(cid)}`)
+        },
+      ),
+      createMutationIntent: vi.fn(() => ({ idempotencyKey: 'k-silent' })),
+    } as unknown as ApiClient
+
+    function Harness({ conversationId }: { conversationId: string }) {
+      const state = useCliAccounts({
+        client,
+        provider: 'google-antigravity',
+        conversationId,
+      })
+      return (
+        <div data-testid="hook-state">
+          {state.overview
+            ? `${state.overview.conversation_binding?.conversation_id ?? 'none'}:${state.overview.decision.account_id}`
+            : 'empty'}
+        </div>
+      )
+    }
+
+    const { rerender } = render(<Harness conversationId="conv-1" />)
+    await waitFor(() => {
+      expect(screen.getByTestId('hook-state')).toHaveTextContent('conv-1:cliacc_vps')
+    })
+
+    // Trigger background silentReload via window focus; keep its request in flight.
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await waitFor(() => {
+      expect(resolveSilentConv1).not.toBeNull()
+    })
+    expect(silentConv1Signal).toBeDefined()
+    expect(silentConv1Signal?.aborted).toBe(false)
+
+    // Switch active tab to conv-2 while conv-1 silentReload is still in flight.
+    rerender(<Harness conversationId="conv-2" />)
+    await waitFor(() => {
+      expect(screen.getByTestId('hook-state')).toHaveTextContent('conv-2:cliacc_local')
+    })
+    expect(silentConv1Signal?.aborted).toBe(true)
+
+    // Late resolution of conv-1's silentReload must be ignored and must NOT overwrite conv-2 state.
+    await act(async () => {
+      resolveSilentConv1?.(conv1Overview)
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('hook-state')).toHaveTextContent('conv-2:cliacc_local')
+  })
+})
+
+describe('cliAccounts API client query handling', () => {
+  it('passes query parameters separately from path so ApiClient.safeUrl accepts them', async () => {
+    const requestedUrls: string[] = []
+    const fetchImpl: typeof fetch = vi.fn(async (input) => {
+      requestedUrls.push(String(input))
+      return new Response(JSON.stringify(makeOverview()), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    const realClient = new ApiClient({
+      baseUrl: 'http://127.0.0.1:8000',
+      fetchImpl,
+      maxAttempts: 1,
+    })
+
+    const overview = await getCliAccountsOverview(realClient, 'google-antigravity', {
+      conversationId: 'conv_abc',
+      model: 'gemini-4-neon-xhigh',
+    })
+    expect(overview.provider).toBe('google-antigravity')
+    expect(requestedUrls[0]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts?conversation_id=conv_abc&model=gemini-4-neon-xhigh',
+    )
+
+    await refreshCliAccountQuotas(realClient, 'google-antigravity', { conversationId: 'conv_abc' })
+    expect(requestedUrls[1]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts/refresh-quotas?conversation_id=conv_abc',
+    )
+
+    await deleteCliAccount(realClient, 'google-antigravity', 'cliacc_local', { purgeProfileDir: true })
+    expect(requestedUrls[2]).toBe(
+      'http://127.0.0.1:8000/v1/providers/google-antigravity/accounts/cliacc_local?purge_profile_dir=true',
+    )
+
+    // Also ensure request options never embed '?' inside `path`.
+    const spyRequest = vi.fn(async (req: { path: string; query?: Record<string, unknown>; parse?: (v: unknown) => unknown }) => {
+      expect(req.path).not.toContain('?')
+      return req.parse ? req.parse(makeOverview()) : undefined
+    })
+    const spyClient = {
+      request: spyRequest,
+      createMutationIntent: vi.fn(() => ({ idempotencyKey: 'k1' })),
+    } as unknown as ApiClient
+    await getCliAccountsOverview(spyClient, 'google-antigravity', { conversationId: 'c1', model: 'm1' })
+    expect(spyRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/v1/providers/google-antigravity/accounts',
+        query: { conversation_id: 'c1', model: 'm1' },
+      }),
+    )
   })
 })
 

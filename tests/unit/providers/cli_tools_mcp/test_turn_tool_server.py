@@ -473,3 +473,101 @@ def test_cancelled_notification_signals_the_running_call() -> None:
         assert len(done) == 1
     finally:
         bg.close()
+
+
+def test_allow_loopback_port_fixes_ssh_tunnel_421_without_weakening_host_security() -> None:
+    """Explicitly registering an SSH reverse-tunnel loopback port prevents HTTP 421 while rejecting others."""
+    fake = _FakeExecutor()
+    bg = BackgroundTurnToolServer.start(TurnToolServer(fake))
+    try:
+        url = bg.handle.url
+        headers = _auth_headers(bg.handle.token)
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+
+        # Unregistered loopback port is rejected with 421.
+        r_before = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "127.0.0.1:44111"},
+            timeout=2.0,
+        )
+        assert r_before.status_code == 421
+
+        # Invalid ports are rejected.
+        for bad_port in (0, -1, 65536, True):
+            with pytest.raises(ValueError):
+                bg.handle.allow_loopback_port(bad_port)  # type: ignore[arg-type]
+
+        # Registering the reverse-tunnel port allows both 127.0.0.1:<port> and localhost:<port>.
+        bg.handle.allow_loopback_port(44111)
+        r_ip = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "127.0.0.1:44111"},
+            timeout=2.0,
+        )
+        assert r_ip.status_code == 200
+        assert "tools" in r_ip.json()["result"]
+
+        r_lh = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "localhost:44111"},
+            timeout=2.0,
+        )
+        assert r_lh.status_code == 200
+
+        # Security boundaries remain intact:
+        # 1) Another unregistered loopback port still returns 421.
+        r_other_port = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "127.0.0.1:44112"},
+            timeout=2.0,
+        )
+        assert r_other_port.status_code == 421
+
+        # 2) Foreign host with same port still returns 421 (DNS rebinding guard).
+        r_foreign_host = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "evil.example.com:44111"},
+            timeout=2.0,
+        )
+        assert r_foreign_host.status_code == 421
+
+        # 3) Foreign origin still returns 403.
+        r_foreign_origin = httpx.post(
+            url,
+            json=payload,
+            headers={**headers, "Host": "127.0.0.1:44111", "Origin": "https://evil.example.com"},
+            timeout=2.0,
+        )
+        assert r_foreign_origin.status_code == 403
+
+        # 4) Wrong Bearer token still returns 401.
+        r_bad_auth = httpx.post(
+            url,
+            json=payload,
+            headers={"Authorization": "Bearer wrong-token", "Host": "127.0.0.1:44111"},
+            timeout=2.0,
+        )
+        assert r_bad_auth.status_code == 401
+    finally:
+        bg.close()
+
+    # Also verify extra_allowed_loopback_ports at startup.
+    bg2 = BackgroundTurnToolServer.start(
+        TurnToolServer(fake),
+        extra_allowed_loopback_ports=(44115,),
+    )
+    try:
+        r_pre = httpx.post(
+            bg2.handle.url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={**_auth_headers(bg2.handle.token), "Host": "127.0.0.1:44115"},
+            timeout=2.0,
+        )
+        assert r_pre.status_code == 200
+    finally:
+        bg2.close()

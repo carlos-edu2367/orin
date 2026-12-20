@@ -8,15 +8,19 @@ initial setup line and never appear in remote ``argv`` or ``ps`` output.
 from __future__ import annotations
 
 import base64
+from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import random
 import subprocess
+import threading
 import time
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
+import zlib
 
 from agentos.providers.antigravity_cli.media_gate import ALLOWED_MEDIA_EXTENSIONS
 
@@ -27,6 +31,39 @@ from .models import (
 )
 from .security import build_ssh_base_argv, validate_remote_path
 
+_VALID_REMOTE_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+_FIXED_EFFORT_SUFFIXES: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
+def normalize_remote_model_and_effort(
+    model: str | None,
+    effort: str | None,
+) -> tuple[str, str]:
+    """Normalize Antigravity model slug and clamp conflicting `--effort` flags.
+
+    When a model slug embeds a fixed effort suffix (e.g. ``gemini-4-neon-xhigh``),
+    ``agy 1.6+`` rejects a conflicting ``--effort`` argument; in that case the
+    effort flag is omitted rather than failing the turn.
+    """
+    clean_model = str(model or "").strip()
+    if clean_model.startswith("google-antigravity/"):
+        clean_model = clean_model[len("google-antigravity/") :].strip()
+
+    clean_effort = str(effort or "").strip().lower()
+    if clean_effort not in _VALID_REMOTE_EFFORTS:
+        clean_effort = ""
+
+    if clean_model and clean_effort:
+        lower_model = clean_model.lower()
+        for suffix in _FIXED_EFFORT_SUFFIXES:
+            if lower_model.endswith(f"-{suffix}"):
+                if clean_effort != suffix:
+                    clean_effort = ""
+                break
+
+    return clean_model, clean_effort
+
+
 # Compact, self-contained Python 3 runner executed on the remote SSH host.
 # Protocol:
 #   Line 1 on stdin: JSON setup object (never placed in argv/ps):
@@ -34,15 +71,167 @@ from .security import build_ssh_base_argv, validate_remote_path
 #      server_name, timeout_seconds, media_files: [{host_path, rel_name, b64}]}
 #   Subsequent lines on stdin: verbatim agy stream-json lines (media paths rewritten).
 _REMOTE_TURN_RUNNER_SCRIPT = r"""
-import base64, json, os, shutil, signal, subprocess, sys, tempfile, threading
+import base64, ctypes, json, os, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
+_VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+_FIXED_SUFFIXES = ("low", "medium", "high", "xhigh", "max")
+_HISTORY_MARKERS = (
+    "<Earlier turns of this conversation>",
+    "# Earlier turns of this conversation\n",
+    "<orin_conversation_history>",
+    "<orin_conversation_history_>",
+    "# Full current user request\n",
+    "<orin_user_request>",
+)
+_TOOL_DISCOVERY_NOTE = (
+    "# Orin tool discovery\n"
+    "Only a small core of Orin tools is loaded eagerly. For any other tool, call "
+    "Orin's MCP search tool (`mcp_orin_ToolSearch` / `mcp_orin_search_mcp_tools`) with its name or task keywords. "
+    "Then invoke results with Orin's MCP call tool (`mcp_orin_CallMcpTool` / `mcp_orin_call_mcp_tool`, passing "
+    'server="orin", tool=<returned name>, arguments={...} for native results, or the returned server slug for '
+    "external MCP results). NEVER call the CLI's own unprefixed `call_mcp_tool` (which takes ServerName/ToolName): "
+    "it is disabled and will stop the process. This also works when a tool is missing from your declarations; "
+    "do not switch to an unrelated MCP for workspace operations."
+)
+
+def _write_0600(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+def _inject_before_history(body, note, marker_phrase):
+    if not note:
+        return body
+    split_pos = len(body)
+    for marker in _HISTORY_MARKERS:
+        idx = body.find(marker)
+        if idx != -1 and idx < split_pos:
+            split_pos = idx
+    base = body[:split_pos]
+    if marker_phrase in base:
+        return body
+    tail = body[split_pos:]
+    if not tail:
+        return f"{base.rstrip()}\n\n{note}\n"
+    return f"{base.rstrip()}\n\n{note}\n\n{tail}"
+
+def _clamp_model_effort(model, effort):
+    clean_model = str(model or "").strip()
+    if clean_model.startswith("google-antigravity/"):
+        clean_model = clean_model[len("google-antigravity/"):].strip()
+    clean_effort = str(effort or "").strip().lower()
+    if clean_effort not in _VALID_EFFORTS:
+        clean_effort = ""
+    if clean_model and clean_effort:
+        low = clean_model.lower()
+        for suf in _FIXED_SUFFIXES:
+            if low.endswith(f"-{suf}"):
+                if clean_effort != suf:
+                    clean_effort = ""
+                break
+    return clean_model, clean_effort
+
+def _clamped_float(val, default, lo, hi):
+    try:
+        parsed = float(val)
+        if parsed != parsed:
+            return default
+        return max(lo, min(hi, parsed))
+    except (TypeError, ValueError):
+        return default
+
+def _read_proc_stat(pid):
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lp = raw.find("(")
+    rp = raw.rfind(")")
+    if lp == -1 or rp == -1 or rp <= lp:
+        return None
+    comm = raw[lp + 1 : rp]
+    fields = raw[rp + 2 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None
+    return comm, ppid, fields[19]
+
+def _pid_matches(pid, expected_starttime):
+    info = _read_proc_stat(pid)
+    return info is not None and info[2] == expected_starttime
+
+def _find_sshd_session_ancestor(start_pid):
+    pid = start_pid
+    seen = set()
+    for _ in range(8):
+        if pid <= 1 or pid in seen:
+            return None
+        seen.add(pid)
+        info = _read_proc_stat(pid)
+        if info is None:
+            return None
+        comm, ppid, starttime = info
+        if comm.startswith("sshd") and ppid > 1:
+            return pid, starttime
+        pid = ppid
+    return None
+
+def _set_pdeathsig(sig_num, expected_ppid=None):
+    if not sys.platform.startswith("linux"):
+        return True
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, int(sig_num))
+    except Exception:
+        pass
+    if expected_ppid is not None and os.getppid() != expected_ppid:
+        return False
+    return True
+
+def _make_child_preexec(runner_pid):
+    def _preexec():
+        if not _set_pdeathsig(signal.SIGKILL, expected_ppid=runner_pid):
+            os._exit(1)
+    return _preexec
+
 def main():
+    orig_ppid = os.getppid()
+    if not _set_pdeathsig(signal.SIGTERM, expected_ppid=orig_ppid):
+        return 143
+    orig_ppid_info = _read_proc_stat(orig_ppid) if sys.platform.startswith("linux") else None
+    orig_ppid_start = orig_ppid_info[2] if orig_ppid_info is not None else None
+    orig_gppid = orig_ppid_info[1] if orig_ppid_info is not None else None
+    sshd_anc = _find_sshd_session_ancestor(orig_ppid) if sys.platform.startswith("linux") else None
+
+    stop_evt = threading.Event()
+    done_evt = threading.Event()
+
+    def _on_signal(signum, _frame):
+        stop_evt.set()
+
+    for sig_name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_signal)
+            except Exception:
+                pass
+
     first_line = sys.stdin.buffer.readline()
     if not first_line:
         sys.stderr.write("orin-ssh-runner: missing setup line\n")
         return 2
     cfg = json.loads(first_line.decode("utf-8"))
+    kill_grace_s = _clamped_float(cfg.get("kill_grace_seconds"), 3.0, 0.05, 30.0)
+    watchdog_interval_s = _clamped_float(cfg.get("watchdog_interval_seconds"), 1.0, 0.05, 5.0)
     remote_home = os.path.expanduser(str(cfg.get("remote_home") or "~/.orin-cli-accounts/antigravity"))
     remote_binary = os.path.expanduser(str(cfg.get("remote_binary") or "agy"))
     os.makedirs(remote_home, exist_ok=True)
@@ -53,84 +242,145 @@ def main():
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="orin-agy-turn-"))
     try:
-        os.chmod(tmp_dir, 0o700)
+        if stop_evt.is_set():
+            return 143
+        try:
+            os.chmod(tmp_dir, 0o700)
+        except OSError:
+            pass
+        resolved_tmp = tmp_dir.resolve()
+        (tmp_dir / ".git").mkdir(exist_ok=True)
         agents_dir = tmp_dir / ".agents"
-        agents_dir.mkdir(parents=True, exist_ok=True)
-
-        system_prompt = str(cfg.get("system_prompt") or "")
-        agent_md = (
-            "---\n"
-            "name: orin\n"
-            "description: Orin native agent turn\n"
-            "---\n\n"
-            + system_prompt
-        )
-        (agents_dir / "orin.md").write_text(agent_md, encoding="utf-8")
+        agents_subdir = agents_dir / "agents"
+        agents_subdir.mkdir(parents=True, exist_ok=True)
 
         media_map = {}
+        staged_paths = []
+        media_dir = tmp_dir / "media"
         media_files = cfg.get("media_files") or []
         if media_files:
-            media_dir = tmp_dir / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
             for item in media_files:
                 host_path = str(item.get("host_path") or "")
+                raw_host_paths = item.get("host_paths")
+                host_paths = []
+                if isinstance(raw_host_paths, list):
+                    for candidate_hp in raw_host_paths:
+                        hp_str = str(candidate_hp or "")
+                        if hp_str and hp_str not in host_paths:
+                            host_paths.append(hp_str)
+                if host_path and host_path not in host_paths:
+                    host_paths.append(host_path)
                 rel_name = os.path.basename(str(item.get("rel_name") or "attachment.bin"))
                 raw_b64 = str(item.get("b64") or "")
-                if not host_path or not raw_b64:
+                if not host_paths or not raw_b64:
                     continue
-                dest = media_dir / rel_name
+                dest = (media_dir / rel_name).resolve()
                 dest.write_bytes(base64.b64decode(raw_b64))
-                media_map[host_path] = str(dest)
+                dest_posix = dest.as_posix()
+                for hp in host_paths:
+                    media_map[hp] = dest_posix
+                staged_paths.append(dest)
+        has_media = bool(staged_paths)
 
-        server_name = str(cfg.get("server_name") or "orin")
-        mcp_url = str(cfg.get("mcp_url") or "")
-        mcp_token = str(cfg.get("mcp_token") or "")
+        server_name = str(cfg.get("server_name") or "orin").strip() or "orin"
+        mcp_url = str(cfg.get("mcp_url") or "").strip()
+        mcp_token = str(cfg.get("mcp_token") or "").strip()
         timeout_s = max(10, int(cfg.get("timeout_seconds") or 300))
 
-        deny_rules = [
-            "command(*)",
-            "write_file(*)",
-            "edit_file(*)",
-            "multi_edit(*)",
-            "notebook_edit(*)",
-            "list_dir(*)",
-            "find_by_name(*)",
-            "grep_search(*)",
-            "search_web(*)",
-            "read_url_content(*)",
-            "browser_subagent(*)",
+        system_prompt = str(cfg.get("system_prompt") or "").strip() or "You are a helpful assistant."
+        instructions_body = _inject_before_history(
+            system_prompt,
+            _TOOL_DISCOVERY_NOTE,
+            "Orin tool discovery",
+        )
+        if has_media:
+            media_list = ", ".join(p.as_posix() for p in staged_paths)
+            remote_media_note = (
+                "# Attached media files\n"
+                f"Attached media for this turn is staged locally at: {media_list}. "
+                "To inspect an attached image, audio, or video file, call your native `read_file` tool "
+                "with its exact absolute path from the user message."
+            )
+            instructions_body = _inject_before_history(
+                instructions_body,
+                remote_media_note,
+                "# Attached media files",
+            )
+
+        front_lines = [
+            "---",
+            "name: orin",
+            "description: Orin isolated CLI agent",
+            "mainAgent: true",
+            "excludeDefaultComponents: true",
+            "inheritMcp: false",
         ]
+        if has_media:
+            front_lines.append("tools: [read_file]")
+        if mcp_url:
+            front_lines.append("mcpServers:")
+            front_lines.append(f"  - name: {server_name}")
+            front_lines.append(f"    url: {json.dumps(mcp_url, ensure_ascii=True)}")
+            if mcp_token:
+                front_lines.append("    headers:")
+                front_lines.append(f"      Authorization: {json.dumps(f'Bearer {mcp_token}', ensure_ascii=True)}")
+            front_lines.append(f"    timeoutSeconds: {timeout_s}")
+        front_lines.append("---")
+        agent_md = "\n".join(front_lines) + "\n\n# Instructions\n\n" + instructions_body + "\n"
+        _write_0600(agents_subdir / "orin.md", agent_md)
+
+        if mcp_url:
+            mcp_entry = {"url": mcp_url, "timeoutSeconds": timeout_s}
+            if mcp_token:
+                mcp_entry["headers"] = {"Authorization": f"Bearer {mcp_token}"}
+            _write_0600(
+                agents_dir / "mcp_config.json",
+                json.dumps({"mcpServers": {server_name: mcp_entry}}, ensure_ascii=True, indent=2) + "\n",
+            )
+
         allow_rules = []
         if mcp_url:
-            allow_rules.append(f"mcp:{server_name}:*")
-        if media_map:
-            for remote_media in media_map.values():
-                allow_rules.append(f"read_file({remote_media})")
+            allow_rules.append(f"mcp({server_name}/*)")
+        if has_media:
+            for mdir in (media_dir, media_dir.resolve()):
+                mrule = f"read_file({mdir.as_posix()})"
+                if mrule not in allow_rules:
+                    allow_rules.append(mrule)
+            for staged in staged_paths:
+                srule = f"read_file({staged.as_posix()})"
+                if srule not in allow_rules:
+                    allow_rules.append(srule)
+            deny_rules = [
+                "command(*)",
+                "write_file(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ]
         else:
-            deny_rules.append("read_file(*)")
+            deny_rules = [
+                "command(*)",
+                "read_file(*)",
+                "write_file(*)",
+                "read_url(*)",
+                "execute_url(*)",
+            ]
 
         settings_obj = {
+            "trustedWorkspaces": [str(resolved_tmp)],
+            "allowNonWorkspaceAccess": False,
+            "enableTerminalSandbox": True,
+            "disableSlashCommands": True,
             "permissions": {
                 "allow": allow_rules,
                 "deny": deny_rules,
             },
         }
-        if mcp_url:
-            srv = {
-                "httpUrl": mcp_url,
-                "url": mcp_url,
-                "timeoutSeconds": timeout_s,
-            }
-            if mcp_token:
-                srv["headers"] = {"Authorization": f"Bearer {mcp_token}"}
-            settings_obj["mcpServers"] = {server_name: srv}
-
         settings_path = agents_dir / "orin_settings.json"
-        settings_path.write_text(json.dumps(settings_obj, ensure_ascii=False), encoding="utf-8")
-        try:
-            os.chmod(settings_path, 0o600)
-        except OSError:
-            pass
+        _write_0600(
+            settings_path,
+            json.dumps(settings_obj, ensure_ascii=True, indent=2) + "\n",
+        )
 
         resolved_bin = shutil.which(remote_binary) or remote_binary
         if not os.path.isfile(resolved_bin):
@@ -143,6 +393,7 @@ def main():
                     resolved_bin = cand
                     break
 
+        model, effort = _clamp_model_effort(cfg.get("model"), cfg.get("effort"))
         argv = [
             resolved_bin,
             "--input-format", "stream-json",
@@ -151,10 +402,8 @@ def main():
             "--agent", "orin",
             "--settings", str(settings_path),
         ]
-        model = str(cfg.get("model") or "").strip()
         if model:
             argv.extend(["--model", model])
-        effort = str(cfg.get("effort") or "").strip()
         if effort:
             argv.extend(["--effort", effort])
 
@@ -175,26 +424,94 @@ def main():
         ):
             env.pop(k, None)
 
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(tmp_dir),
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        use_pgid = os.name == "posix"
+        popen_kwargs = {
+            "cwd": str(resolved_tmp),
+            "env": env,
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if use_pgid:
+            popen_kwargs["start_new_session"] = True
+        if sys.platform.startswith("linux"):
+            popen_kwargs["preexec_fn"] = _make_child_preexec(os.getpid())
 
-        def _forward_signal(signum, _frame):
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        if stop_evt.is_set():
+            return 143
 
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            try:
-                signal.signal(sig, _forward_signal)
-            except Exception:
-                pass
+        proc = subprocess.Popen(argv, **popen_kwargs)
+        term_lock = threading.Lock()
+
+        def _terminate_child():
+            with term_lock:
+                if proc.poll() is not None:
+                    return
+                try:
+                    if use_pgid:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    elif os.name == "nt":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5,
+                            check=False,
+                        )
+                        proc.terminate()
+                    else:
+                        proc.terminate()
+                except Exception:
+                    try:
+                        proc.terminate()
+                    except OSError:
+                        pass
+                deadline = time.monotonic() + kill_grace_s
+                step = min(0.1, max(0.02, kill_grace_s / 5.0))
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        return
+                    time.sleep(step)
+                if proc.poll() is None:
+                    try:
+                        if use_pgid:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                    except OSError:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                    try:
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+
+        def _is_orphaned():
+            cur_ppid = os.getppid()
+            if cur_ppid != orig_ppid:
+                return True
+            if sys.platform.startswith("linux"):
+                if orig_ppid_start is not None and not _pid_matches(orig_ppid, orig_ppid_start):
+                    return True
+                if sshd_anc is not None:
+                    if not _pid_matches(sshd_anc[0], sshd_anc[1]):
+                        return True
+                elif orig_ppid > 1 and orig_gppid is not None:
+                    pinfo = _read_proc_stat(orig_ppid)
+                    if pinfo is None or pinfo[1] != orig_gppid:
+                        return True
+            return False
+
+        def _orphan_watchdog():
+            while not done_evt.is_set():
+                if proc.poll() is not None:
+                    return
+                if stop_evt.is_set() or _is_orphaned():
+                    _terminate_child()
+                    return
+                stop_evt.wait(timeout=watchdog_interval_s)
 
         def _pump_stdin():
             try:
@@ -204,10 +521,14 @@ def main():
                         break
                     if media_map:
                         text = line.decode("utf-8", errors="replace")
-                        for h_path, r_path in media_map.items():
-                            text = text.replace(h_path, r_path)
+                        for h_path, r_path in sorted(
+                            media_map.items(), key=lambda kv: len(kv[0]), reverse=True
+                        ):
+                            win_path = h_path.replace("/", "\\")
+                            text = text.replace(win_path.replace("\\", "\\\\"), r_path)
+                            text = text.replace(win_path, r_path)
                             text = text.replace(h_path.replace("\\", "/"), r_path)
-                            text = text.replace(h_path.replace("/", "\\"), r_path)
+                            text = text.replace(h_path, r_path)
                         line = text.encode("utf-8")
                     if proc.stdin is not None:
                         proc.stdin.write(line)
@@ -227,23 +548,40 @@ def main():
                     chunk = src.readline()
                     if not chunk:
                         break
-                    dst.write(chunk)
-                    dst.flush()
+                    try:
+                        dst.write(chunk)
+                        dst.flush()
+                    except (BrokenPipeError, OSError):
+                        stop_evt.set()
+                        break
             except Exception:
                 pass
 
+        t_wd = threading.Thread(target=_orphan_watchdog, daemon=True)
         t_in = threading.Thread(target=_pump_stdin, daemon=True)
         t_out = threading.Thread(target=_pump_stream, args=(proc.stdout, sys.stdout.buffer), daemon=True)
         t_err = threading.Thread(target=_pump_stream, args=(proc.stderr, sys.stderr.buffer), daemon=True)
+        t_wd.start()
         t_in.start()
         t_out.start()
         t_err.start()
-        rc = proc.wait()
-        t_out.join(timeout=5)
-        t_err.join(timeout=5)
+        try:
+            rc = proc.wait()
+        finally:
+            done_evt.set()
+            stop_evt.set()
+            if proc.poll() is None:
+                _terminate_child()
+            t_wd.join(timeout=2)
+            t_out.join(timeout=5)
+            t_err.join(timeout=5)
         return int(rc)
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        for _ in range(5):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            if not tmp_dir.exists():
+                break
+            time.sleep(0.05)
 
 if __name__ == "__main__":
     raise SystemExit(main())
@@ -362,9 +700,9 @@ def collect_stageable_media_files(
     media_paths: Sequence[str | Path],
     *,
     max_total_bytes: int = DEFAULT_MAX_STAGE_MEDIA_BYTES,
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     """Read approved media attachment files for temporary staging on an SSH remote host."""
-    staged: list[dict[str, str]] = []
+    staged: list[dict[str, Any]] = []
     seen: set[str] = set()
     total_bytes = 0
 
@@ -391,9 +729,15 @@ def collect_stageable_media_files(
         seen.add(key)
         total_bytes += len(raw_bytes)
         safe_name = f"media_{idx:02d}{path.suffix.lower()}"
+        raw_str = str(raw_path)
+        host_paths: list[str] = []
+        for candidate_path in (raw_str, key):
+            if candidate_path and candidate_path not in host_paths:
+                host_paths.append(candidate_path)
         staged.append(
             {
-                "host_path": str(raw_path),
+                "host_path": raw_str,
+                "host_paths": host_paths,
                 "rel_name": safe_name,
                 "b64": base64.b64encode(raw_bytes).decode("ascii"),
             }
@@ -401,9 +745,29 @@ def collect_stageable_media_files(
     return staged
 
 
-def choose_remote_mcp_port() -> int:
-    """Pick an unprivileged loopback port for the SSH reverse MCP tunnel."""
-    return random.SystemRandom().randint(38_000, 58_000)
+_REMOTE_MCP_PORT_LOCK = threading.Lock()
+_RECENT_REMOTE_MCP_PORTS: deque[int] = deque(maxlen=256)
+
+
+def choose_remote_mcp_port(*, exclude: Collection[int] = ()) -> int:
+    """Pick an unprivileged loopback port for the SSH reverse MCP tunnel without recent collisions."""
+    rng = random.SystemRandom()
+    excluded = set(exclude)
+    with _REMOTE_MCP_PORT_LOCK:
+        recent = set(_RECENT_REMOTE_MCP_PORTS)
+        for _ in range(64):
+            cand = rng.randint(38_000, 58_000)
+            if cand not in recent and cand not in excluded:
+                _RECENT_REMOTE_MCP_PORTS.append(cand)
+                return cand
+        for _ in range(64):
+            cand = rng.randint(38_000, 58_000)
+            if cand not in excluded:
+                _RECENT_REMOTE_MCP_PORTS.append(cand)
+                return cand
+        cand = rng.randint(38_000, 58_000)
+        _RECENT_REMOTE_MCP_PORTS.append(cand)
+        return cand
 
 
 def build_remote_turn_launch(
@@ -453,11 +817,12 @@ def build_remote_turn_launch(
         else []
     )
 
+    clean_model, clean_effort = normalize_remote_model_and_effort(model, effort)
     setup_payload: dict[str, Any] = {
         "remote_home": remote_home,
         "remote_binary": remote_binary,
-        "model": model or "",
-        "effort": effort or "",
+        "model": clean_model,
+        "effort": clean_effort,
         "system_prompt": system_prompt,
         "mcp_url": effective_remote_mcp_url,
         "mcp_token": mcp_token or "",
@@ -467,9 +832,12 @@ def build_remote_turn_launch(
     }
     setup_line = json.dumps(setup_payload, ensure_ascii=False) + "\n"
 
-    runner_b64 = base64.b64encode(_REMOTE_TURN_RUNNER_SCRIPT.encode("utf-8")).decode("ascii")
+    runner_b64 = base64.b64encode(
+        zlib.compress(_REMOTE_TURN_RUNNER_SCRIPT.encode("utf-8"), level=9)
+    ).decode("ascii")
     remote_cmd = (
-        f"python3 -u -c \"import base64;exec(base64.b64decode('{runner_b64}').decode('utf-8'))\""
+        "python3 -u -c "
+        f"\"import base64,zlib;exec(zlib.decompress(base64.b64decode('{runner_b64}')).decode('utf-8'))\""
     )
     argv = tuple([*build_ssh_base_argv(route, reverse_forwards=reverse_forwards), remote_cmd])
 
