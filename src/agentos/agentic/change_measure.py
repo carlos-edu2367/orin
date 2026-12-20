@@ -245,10 +245,24 @@ def _diff_snapshot_file(
         if not callable(turn_dir_fn):
             return None
         turn_directory = Path(turn_dir_fn(turn_id)).resolve()
-        backup_rel = str(meta.get("backup_rel_path") or f"files/{rel_path}")
+        raw_backup_rel = meta.get("backup_rel_path")
+        if isinstance(raw_backup_rel, str) and raw_backup_rel.strip():
+            backup_rel = raw_backup_rel.strip().replace("\\", "/")
+        else:
+            backup_rel = f"files/{rel_path}".replace("\\", "/")
+        if (
+            backup_rel.startswith("/")
+            or Path(backup_rel).is_absolute()
+            or bool(Path(backup_rel).drive)
+            or (len(backup_rel) >= 2 and backup_rel[1] == ":" and backup_rel[0].isalpha())
+        ):
+            return None
+        files_dir = (turn_directory / "files").resolve()
         backup_file = (turn_directory / backup_rel).resolve()
+        if backup_file == files_dir:
+            return None
         try:
-            backup_file.relative_to(turn_directory)
+            backup_file.relative_to(files_dir)
         except ValueError:
             return None
         if not backup_file.exists() or not backup_file.is_file():

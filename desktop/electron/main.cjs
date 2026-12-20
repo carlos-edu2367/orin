@@ -23,6 +23,7 @@ const {
   updateReleaseFromStatus,
 } = require('./update_helpers.cjs')
 const { createVoiceOwnerTracker } = require('./voice_owners.cjs')
+const { configureWindowsGpuSwitches } = require('./gpu_flags.cjs')
 const { buildOrinPcWindowOptions, createOrinPcWindowController } = require('./orin_pc_window.cjs')
 const {
   LIVE_VOICE_ACCELERATOR,
@@ -133,6 +134,11 @@ if (!hasSingleInstanceLock) {
   app.quit()
 }
 
+try {
+  configureWindowsGpuSwitches(app.commandLine)
+} catch {
+  // Ignore in test environments where commandLine may not be stubbed.
+}
 try {
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 } catch {
