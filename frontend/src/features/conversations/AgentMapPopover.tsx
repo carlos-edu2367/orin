@@ -8,10 +8,17 @@ import {
   sendConversationAgentMessage,
   stopConversationAgent,
   type AgentRunItem,
+  type ConversationAgentMessage,
   type ConversationOverview,
 } from '../../api/conversations'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import type { ContextUsage, ConversationActivityEvent, TodoItem } from './activityTypes'
+import {
+  isAgentStateRunning,
+  isMainAgentId,
+  publishRunningSubagents,
+  RUNNING_AGENT_STATES,
+} from './liveSubagentsStore'
 import './AgentMapPopover.css'
 
 export type AgentMapControlProps = {
@@ -24,6 +31,8 @@ export type AgentMapControlProps = {
   running?: boolean
   todos?: readonly TodoItem[]
   liveEvents?: readonly ConversationActivityEvent[]
+  /** Increment to open the popover declaratively (e.g. from ChatLiveStatusBar). */
+  openSignal?: number
 }
 
 type AgentMapTab = 'agents' | 'tasks'
@@ -51,26 +60,80 @@ type UnifiedSubagentNode = {
   depth: number
 }
 
-const RUNNING_STATES = new Set([
-  'running',
-  'working',
-  'thinking',
-  'streaming',
-  'starting',
-  'queued',
-  'waiting_tool',
-  'waiting_user',
-  'waiting_agent',
-  'retrying',
-])
+const HEX_HASH_RE = /^(?:sha256:)?[0-9a-f]{32,64}$/i
+const GENERIC_REPLY_SUMMARY_RE = /^recebeu a resposta de\b/i
+
+function cleanReadableDescription(value: string | null | undefined): string {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (!trimmed || HEX_HASH_RE.test(trimmed)) return ''
+  return trimmed
+}
+
+function formatMessageClock(iso: string | null | undefined): string {
+  if (!iso) return ''
+  try {
+    const dt = new Date(iso)
+    if (Number.isNaN(dt.getTime())) return ''
+    return ` · ${dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+  } catch {
+    return ''
+  }
+}
+
+function formatAgentPromptHistory(messages: readonly ConversationAgentMessage[]): string {
+  const ordered = [...messages].reverse()
+  if (ordered.length === 0) return ''
+  if (ordered.length === 1) {
+    return (ordered[0].message || ordered[0].preview || '').trim()
+  }
+  return ordered
+    .map((msg, idx) => {
+      const who = msg.sender_kind === 'user' ? 'Você' : 'Orin'
+      const clock = formatMessageClock(msg.delivered_at || msg.created_at)
+      const body = (msg.message || msg.preview || '').trim()
+      const ordinal = ordered.length - idx
+      return `[${ordinal}/${ordered.length} · ${who}${clock}]\n${body}`
+    })
+    .join('\n\n---\n\n')
+}
+
+function extractLiveReplyForAgent(
+  liveEvents: readonly ConversationActivityEvent[],
+  agentId: string,
+): string {
+  for (let idx = liveEvents.length - 1; idx >= 0; idx -= 1) {
+    const ev = liveEvents[idx]
+    if (ev.agentId !== agentId) continue
+    const isReplyCandidate =
+      ev.type === 'agent.message_received' ||
+      ev.type === 'subagent.completed' ||
+      ev.kind === 'message'
+    if (!isReplyCandidate) continue
+    const payload = ev.payload ?? {}
+    const candidates = [
+      typeof payload.report === 'string' ? payload.report : '',
+      typeof payload.response === 'string' ? payload.response : '',
+      typeof payload.result === 'string' ? payload.result : '',
+      typeof payload.message === 'string' ? payload.message : '',
+      typeof payload.preview === 'string' ? payload.preview : '',
+      typeof ev.content === 'string' ? ev.content : '',
+      typeof ev.summary === 'string' && !GENERIC_REPLY_SUMMARY_RE.test(ev.summary.trim()) ? ev.summary : '',
+    ]
+    for (const candidate of candidates) {
+      const clean = cleanReadableDescription(candidate)
+      if (clean) return clean
+    }
+  }
+  return ''
+}
 
 function isStateRunning(state: string | null | undefined): boolean {
-  return RUNNING_STATES.has(String(state ?? '').trim().toLowerCase())
+  return isAgentStateRunning(state)
 }
 
 function statusCategory(state: string | null | undefined): 'running' | 'completed' | 'failed' | 'idle' {
   const s = String(state ?? '').trim().toLowerCase()
-  if (RUNNING_STATES.has(s)) return 'running'
+  if (RUNNING_AGENT_STATES.has(s)) return 'running'
   if (s === 'completed' || s === 'completed_with_caveats' || s === 'succeeded' || s === 'done' || s === 'finished') {
     return 'completed'
   }
@@ -162,6 +225,7 @@ export function AgentMapPopover({
   running = false,
   todos = [],
   liveEvents = [],
+  openSignal = 0,
 }: AgentMapControlProps) {
   const [open, setOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<AgentMapTab>('agents')
@@ -172,11 +236,11 @@ export function AgentMapPopover({
   const [detailSubTab, setDetailSubTab] = useState<DetailSubTab>('prompt')
   const [overview, setOverview] = useState<ConversationOverview | null>(null)
   const [runs, setRuns] = useState<AgentRunItem[]>([])
-  const [agentMessagesState, setAgentMessagesState] = useState<{ agentId: string | null; prompt: string; reply: string }>({
+  const [agentMessagesState, setAgentMessagesState] = useState<{ agentId: string | null; prompt: string }>({
     agentId: null,
     prompt: '',
-    reply: '',
   })
+  const [messagesReloadTick, setMessagesReloadTick] = useState(0)
   const [loading, setLoading] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null)
@@ -190,56 +254,137 @@ export function AgentMapPopover({
     setOverview(null)
     setRuns([])
   }
-  const agentMessagesText = agentMessagesState.agentId === selectedAgentId
-    ? { prompt: agentMessagesState.prompt, reply: agentMessagesState.reply }
-    : { prompt: '', reply: '' }
+  const [prevOpenSignal, setPrevOpenSignal] = useState(openSignal)
+  if (openSignal !== prevOpenSignal) {
+    setPrevOpenSignal(openSignal)
+    if (openSignal > 0) {
+      setOpen(true)
+    }
+  }
+  const agentPromptText = agentMessagesState.agentId === selectedAgentId
+    ? agentMessagesState.prompt
+    : ''
 
   const anchorRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
+  const activeConversationRef = useRef(conversationId)
+  const runsInFlightRef = useRef(false)
+  const overviewInFlightRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    activeConversationRef.current = conversationId
+    runsInFlightRef.current = false
+    overviewInFlightRef.current = false
+  }, [conversationId])
+
+  const hasRunningRuns = useMemo(
+    () => runs.some((run) => !isMainAgentId(run.agent_id) && isStateRunning(run.state)),
+    [runs],
+  )
+
+  const loadSnapshot = useCallback(
+    (includeOverview: boolean) => {
+      if (!conversationId) return
+      const targetConversationId = conversationId
+      const shouldFetchOverview = includeOverview && !overviewInFlightRef.current
+      const shouldFetchRuns = !runsInFlightRef.current
+      if (!shouldFetchOverview && !shouldFetchRuns) return
+
+      if (shouldFetchOverview) {
+        overviewInFlightRef.current = true
+        getConversationOverview(client, targetConversationId)
+          .then((ov) => {
+            if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
+            setOverview(ov)
+          })
+          .catch(() => {
+            // Silent fallback when polling or loading overview.
+          })
+          .finally(() => {
+            if (activeConversationRef.current === targetConversationId) {
+              overviewInFlightRef.current = false
+            }
+          })
+      }
+
+      if (shouldFetchRuns) {
+        runsInFlightRef.current = true
+        listAgentRuns(client, targetConversationId)
+          .then((runsRes) => {
+            if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
+            setRuns(runsRes.runs)
+            publishRunningSubagents(targetConversationId, runsRes.runs)
+          })
+          .catch(() => {
+            // Silent fallback when polling in the background.
+          })
+          .finally(() => {
+            if (activeConversationRef.current === targetConversationId) {
+              runsInFlightRef.current = false
+            }
+          })
+      }
+    },
+    [client, conversationId],
+  )
 
   const refreshData = useCallback(async () => {
     if (!conversationId) return
+    const targetConversationId = conversationId
     setLoading(true)
+    runsInFlightRef.current = true
+    overviewInFlightRef.current = true
     try {
       const [ovRes, runsRes] = await Promise.allSettled([
-        getConversationOverview(client, conversationId),
-        listAgentRuns(client, conversationId),
+        getConversationOverview(client, targetConversationId),
+        listAgentRuns(client, targetConversationId),
       ])
+      if (!mountedRef.current || activeConversationRef.current !== targetConversationId) return
       if (ovRes.status === 'fulfilled') {
         setOverview(ovRes.value)
       }
       if (runsRes.status === 'fulfilled') {
         setRuns(runsRes.value.runs)
+        publishRunningSubagents(targetConversationId, runsRes.value.runs)
       }
     } finally {
-      setLoading(false)
+      if (activeConversationRef.current === targetConversationId) {
+        runsInFlightRef.current = false
+        overviewInFlightRef.current = false
+        if (mountedRef.current) setLoading(false)
+      }
     }
   }, [client, conversationId])
 
+  // Initial / transition load: closed popover fetches only lightweight /agent-runs (never /overview);
+  // does NOT re-trigger just because hasRunningRuns flipped after a fetch.
   useEffect(() => {
-    if (!open || !conversationId) return
-    let cancelled = false
-    const load = () => {
-      Promise.allSettled([
-        getConversationOverview(client, conversationId),
-        listAgentRuns(client, conversationId),
-      ]).then(([ovRes, runsRes]) => {
-        if (cancelled) return
-        if (ovRes.status === 'fulfilled') setOverview(ovRes.value)
-        if (runsRes.status === 'fulfilled') setRuns(runsRes.value.runs)
-      })
-    }
-    load()
+    if (!conversationId) return
+    loadSnapshot(open)
+  }, [conversationId, loadSnapshot, open, running])
+
+  // Lightweight polling while open, turn running, or background subagents remain active.
+  useEffect(() => {
+    if (!conversationId) return
+    const shouldPoll = open || running || hasRunningRuns
+    if (!shouldPoll) return
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      load()
-    }, 2500)
+      loadSnapshot(open)
+    }, open ? 2500 : 3500)
     return () => {
-      cancelled = true
       window.clearInterval(timer)
     }
-  }, [client, conversationId, open])
+  }, [conversationId, hasRunningRuns, loadSnapshot, open, running])
 
-  // Load targeted agent messages when inspecting a subagent
+  // Load full inbound prompt history when inspecting a subagent
   useEffect(() => {
     if (!open || !selectedAgentId || selectedAgentId === '__main__') {
       return
@@ -249,21 +394,18 @@ export function AgentMapPopover({
       .then((res) => {
         if (cancelled) return
         const msgs = res.messages ?? []
-        const firstInbound = msgs.find((m) => m.agent_id === selectedAgentId)
-        const latestMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null
         setAgentMessagesState({
           agentId: selectedAgentId,
-          prompt: firstInbound?.message || firstInbound?.preview || '',
-          reply: latestMsg && latestMsg !== firstInbound ? (latestMsg.message || latestMsg.preview || '') : '',
+          prompt: formatAgentPromptHistory(msgs),
         })
       })
       .catch(() => {
-        if (!cancelled) setAgentMessagesState({ agentId: selectedAgentId, prompt: '', reply: '' })
+        if (!cancelled) setAgentMessagesState({ agentId: selectedAgentId, prompt: '' })
       })
     return () => {
       cancelled = true
     }
-  }, [client, conversationId, open, selectedAgentId])
+  }, [client, conversationId, messagesReloadTick, open, selectedAgentId])
 
   // Keyboard shortcuts: Alt+Shift+A toggles popover; Escape navigates back or closes
   useEffect(() => {
@@ -303,27 +445,50 @@ export function AgentMapPopover({
   const subagents = useMemo<UnifiedSubagentNode[]>(() => {
     const byId = new Map<string, UnifiedSubagentNode>()
     const overviewAgents = overview?.agents ?? []
+    const latestInboundPreview = new Map<string, string>()
+    for (const msg of overview?.messages ?? []) {
+      if (!msg?.to_agent_id) continue
+      const cleanPreview = cleanReadableDescription(msg.preview)
+      if (cleanPreview) latestInboundPreview.set(msg.to_agent_id, cleanPreview)
+    }
+
     const mainAgentIds = new Set<string>(
       overviewAgents
-        .filter((a) => !a.parent_agent_id && (a.role === 'main' || a.role === 'primary' || a.agent_id === 'main'))
+        .filter(
+          (a) =>
+            isMainAgentId(a.agent_id) ||
+            (!a.parent_agent_id &&
+              (a.role === 'main' ||
+                a.role === 'primary' ||
+                /agente principal|main agent/i.test(a.role || ''))),
+        )
         .map((a) => a.agent_id),
     )
 
     for (const agent of overviewAgents) {
-      if (mainAgentIds.has(agent.agent_id)) continue
+      if (mainAgentIds.has(agent.agent_id) || isMainAgentId(agent.agent_id)) continue
       const toolCount = (overview?.tools ?? [])
         .filter((t) => t.agent_id === agent.agent_id)
         .reduce((sum, t) => sum + (t.count || 0), 0)
+      const roleDesc =
+        agent.role && agent.role !== 'general' && agent.role !== 'subagent'
+          ? cleanReadableDescription(agent.role)
+          : ''
       byId.set(agent.agent_id, {
         agentId: agent.agent_id,
         name: agent.name || agent.agent_id,
-        subagentType: agent.role || 'subagent',
-        parentAgentId: agent.parent_agent_id && !mainAgentIds.has(agent.parent_agent_id) ? agent.parent_agent_id : null,
+        subagentType: agent.role && agent.role.length <= 24 ? agent.role : 'subagent',
+        parentAgentId:
+          agent.parent_agent_id &&
+          !mainAgentIds.has(agent.parent_agent_id) &&
+          !isMainAgentId(agent.parent_agent_id)
+            ? agent.parent_agent_id
+            : null,
         provider: agent.provider || null,
         modelId: agent.model_id || null,
         state: agent.state || 'idle',
         isRunning: isStateRunning(agent.state),
-        taskDigest: '',
+        taskDigest: latestInboundPreview.get(agent.agent_id) || roleDesc,
         currentTool: null,
         toolCalls: toolCount,
         elapsedSeconds: null,
@@ -336,9 +501,19 @@ export function AgentMapPopover({
     }
 
     for (const run of runs) {
-      if (mainAgentIds.has(run.agent_id)) continue
+      if (mainAgentIds.has(run.agent_id) || isMainAgentId(run.agent_id)) continue
       const existing = byId.get(run.agent_id)
-      const normalizedParent = run.parent_agent_id && !mainAgentIds.has(run.parent_agent_id) ? run.parent_agent_id : null
+      const normalizedParent =
+        run.parent_agent_id &&
+        !mainAgentIds.has(run.parent_agent_id) &&
+        !isMainAgentId(run.parent_agent_id)
+          ? run.parent_agent_id
+          : null
+      const readableDigest =
+        cleanReadableDescription(run.task_digest) ||
+        latestInboundPreview.get(run.agent_id) ||
+        cleanReadableDescription(existing?.taskDigest) ||
+        ''
       byId.set(run.agent_id, {
         agentId: run.agent_id,
         name: existing?.name || run.subagent_type || run.agent_id,
@@ -348,7 +523,7 @@ export function AgentMapPopover({
         modelId: run.model_id ?? existing?.modelId ?? null,
         state: run.state || existing?.state || 'idle',
         isRunning: isStateRunning(run.state || existing?.state),
-        taskDigest: run.task_digest || existing?.taskDigest || '',
+        taskDigest: readableDigest,
         currentTool: run.current_tool ?? existing?.currentTool ?? null,
         toolCalls: Math.max(run.tool_calls || 0, existing?.toolCalls || 0),
         elapsedSeconds: run.elapsed_seconds ?? existing?.elapsedSeconds ?? null,
@@ -363,23 +538,28 @@ export function AgentMapPopover({
     // Supplement from liveEvents if subagents exist before overview/runs resolve
     for (const ev of liveEvents) {
       const aid = ev.agentId
-      if (!aid || mainAgentIds.has(aid) || aid === 'main') continue
+      if (!aid || mainAgentIds.has(aid) || isMainAgentId(aid)) continue
       if (!ev.parentAgentId && !byId.has(aid)) continue
       const existing = byId.get(aid)
       const nextState = ev.state || existing?.state || 'idle'
       byId.set(aid, {
         agentId: aid,
-        name: ev.agentName || existing?.name || aid,
+        name: existing?.name || ev.agentName || aid,
         subagentType: existing?.subagentType || 'subagent',
         parentAgentId:
-          ev.parentAgentId && !mainAgentIds.has(ev.parentAgentId) && ev.parentAgentId !== 'main'
+          ev.parentAgentId &&
+          !mainAgentIds.has(ev.parentAgentId) &&
+          !isMainAgentId(ev.parentAgentId)
             ? ev.parentAgentId
             : (existing?.parentAgentId ?? null),
         provider: existing?.provider ?? null,
         modelId: existing?.modelId ?? null,
         state: existing?.state || nextState,
         isRunning: existing ? existing.isRunning : isStateRunning(nextState),
-        taskDigest: existing?.taskDigest || ev.summary || '',
+        taskDigest:
+          cleanReadableDescription(existing?.taskDigest) ||
+          cleanReadableDescription(ev.summary) ||
+          '',
         currentTool: existing?.currentTool ?? (isStateRunning(nextState) ? (ev.toolName ?? null) : null),
         toolCalls: existing?.toolCalls ?? 0,
         elapsedSeconds: existing?.elapsedSeconds ?? null,
@@ -472,23 +652,33 @@ export function AgentMapPopover({
     if (selectedAgentId === '__main__') {
       return conversationTitle || overview?.title || 'Sessão principal do Orin'
     }
-    if (agentMessagesText.prompt) return agentMessagesText.prompt
-    const ovMsg = (overview?.messages ?? []).find((m) => m.to_agent_id === selectedAgentId)
-    if (ovMsg?.preview) return ovMsg.preview
-    return selectedNode?.taskDigest || 'Prompt de delegação indisponível.'
-  }, [agentMessagesText.prompt, conversationTitle, overview?.messages, overview?.title, selectedAgentId, selectedNode?.taskDigest])
+    if (agentPromptText) return agentPromptText
+    const inboundMessages = (overview?.messages ?? []).filter(
+      (m) => m.to_agent_id === selectedAgentId && cleanReadableDescription(m.preview),
+    )
+    if (inboundMessages.length > 0) {
+      return inboundMessages[inboundMessages.length - 1].preview
+    }
+    return cleanReadableDescription(selectedNode?.taskDigest) || 'Prompt de delegação indisponível.'
+  }, [agentPromptText, conversationTitle, overview?.messages, overview?.title, selectedAgentId, selectedNode?.taskDigest])
 
   const selectedReplyText = useMemo(() => {
     if (selectedAgentId === '__main__') {
       return `Total de atividades: ${overview?.activity_count ?? liveEvents.length}`
     }
-    if (agentMessagesText.reply) return agentMessagesText.reply
-    const ovReplies = (overview?.messages ?? []).filter((m) => m.from_agent_id === selectedAgentId)
-    if (ovReplies.length > 0) return ovReplies[ovReplies.length - 1].preview
+    const ovReplies = (overview?.messages ?? []).filter(
+      (m) => m.from_agent_id === selectedAgentId && cleanReadableDescription(m.preview),
+    )
+    const latestOvReply = ovReplies.length > 0 ? cleanReadableDescription(ovReplies[ovReplies.length - 1].preview) : ''
+    const liveReply = selectedAgentId ? extractLiveReplyForAgent(liveEvents, selectedAgentId) : ''
+    if (liveReply && (!latestOvReply || liveReply.length > latestOvReply.length)) {
+      return liveReply
+    }
+    if (latestOvReply) return latestOvReply
     return selectedNode?.isRunning
       ? 'Subagente ainda em execução — a resposta aparecerá aqui ao concluir.'
       : 'Nenhuma resposta final registrada.'
-  }, [agentMessagesText.reply, liveEvents.length, overview?.activity_count, overview?.messages, selectedAgentId, selectedNode?.isRunning])
+  }, [liveEvents, overview?.activity_count, overview?.messages, selectedAgentId, selectedNode?.isRunning])
 
   const copyText = useCallback(async (text: string, tag: string) => {
     try {
@@ -540,6 +730,7 @@ export function AgentMapPopover({
       await sendConversationAgentMessage(client, conversationId, selectedAgentId, clean)
       setMessageInput('')
       setFeedback({ text: 'Instrução entregue ao subagente.' })
+      setMessagesReloadTick((tick) => tick + 1)
       void refreshData()
     } catch {
       setFeedback({ text: 'Não foi possível enviar mensagem ao subagente.', isError: true })

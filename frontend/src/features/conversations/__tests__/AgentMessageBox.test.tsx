@@ -208,7 +208,7 @@ describe('AgentMessageBox (WS-B9a)', () => {
     expect(screen.queryByText(/Entregue/i)).toBeNull()
   })
 
-  it('renders AgentMessageBox inside a running subagent ActivityCard', async () => {
+  it('hides AgentMessageBox inline inside ActivityCard by default and supports opt-in via showInlineAgentMessages', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({ conversation_id: 'conv-card', agent_id: 'sub-9', messages: [] }),
     )
@@ -227,21 +227,35 @@ describe('AgentMessageBox (WS-B9a)', () => {
       summary: 'Executando testes',
     }
 
-    render(
+    const group = {
+      id: 'tool:sub-9:turn-1',
+      kind: 'tool' as const,
+      state: 'waiting_tool' as const,
+      label: 'Executando testes',
+      count: 1,
+      events: [event],
+      agentId: 'sub-9',
+      agentName: 'Explorador',
+      failed: false,
+    }
+
+    const { rerender } = render(
       <ActivityCard
-        group={{
-          id: 'tool:sub-9:turn-1',
-          kind: 'tool',
-          state: 'waiting_tool',
-          label: 'Executando testes',
-          count: 1,
-          events: [event],
-          agentId: 'sub-9',
-          agentName: 'Explorador',
-          failed: false,
-        }}
+        group={group}
         conversationId="conv-card"
         client={client}
+      />,
+    )
+
+    // Hidden inline by default (subagent messaging lives in AgentMapPopover)
+    expect(screen.queryByRole('button', { name: /Mandar mensagem/i })).toBeNull()
+
+    rerender(
+      <ActivityCard
+        group={group}
+        conversationId="conv-card"
+        client={client}
+        showInlineAgentMessages={true}
       />,
     )
 

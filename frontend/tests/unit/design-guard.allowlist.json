@@ -12,8 +12,8 @@
     "raw-tailwind-palette": 2
   },
   "src/features/conversations/CodeToolCallBlock.tsx": {
-    "raw-tailwind-palette": 20,
-    "arbitrary-text-px": 19
+    "raw-tailwind-palette": 9,
+    "arbitrary-text-px": 11
   },
   "src/features/conversations/PlanApprovalCard.tsx": {
     "raw-tailwind-palette": 5,
@@ -24,7 +24,7 @@
     "arbitrary-text-px": 4
   },
   "src/features/conversations/TurnTimeline.tsx": {
-    "raw-tailwind-palette": 26,
+    "raw-tailwind-palette": 17,
     "arbitrary-text-px": 23
   },
   "src/features/conversations/WorkspaceFileCard.tsx": {

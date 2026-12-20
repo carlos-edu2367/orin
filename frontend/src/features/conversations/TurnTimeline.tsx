@@ -36,6 +36,7 @@ import { AgentMessageBox } from './AgentMessageBox'
 import { AgentProgressRow } from './AgentProgressRow'
 import type { AgentMessagesState } from './agentMessages'
 import type { AgentProgressMap } from './agentTree'
+import { useRunningSubagents } from './liveSubagentsStore'
 import {
   extractFriendDeliveryFromEvent,
   FriendDeliveryCard,
@@ -105,6 +106,8 @@ export type TurnTimelineProps = {
   onRetryMcpTool?: (payload: { turnId: string; serverId: string; displayName: string }) => void | Promise<void>
   onOpenBrowserTab?: () => void
   browserHumanHandoffEnabled?: boolean
+  /** Inline subagent message boxes are hidden by default (history lives in AgentMapPopover). */
+  showInlineAgentMessages?: boolean
 }
 
 const CODE_TOOL_NAMES = new Set([
@@ -174,6 +177,7 @@ function isCodeToolEvent(
     return false
   }
   if (event.kind === 'artifact' || event.toolKind === 'browser' || isWaitingModelEvent(event)) return false
+  if (event.type === 'process.exited') return true
   const toolName = resolveEventToolName(event)
   if (
     event.type === 'code_mode.file_edited' ||
@@ -372,11 +376,17 @@ function RepeatedToolFailureGroup({
   const first = events[0]
   const firstSig = formatToolSignature(first)
   const errorPreview = first.errorCode || first.summary || ''
+  const allProcessExited = events.every((ev) => ev.type === 'process.exited')
 
   return (
     <div
-      className="code-tool-failure-group my-1.5 rounded-lg border border-[color:var(--danger)]/30 bg-[color:var(--danger)]/10 px-3 py-2 text-xs text-[var(--text-primary)]"
+      className={`code-tool-failure-group my-1 rounded-lg border px-3 py-1.5 text-xs text-[var(--text-primary)] ${
+        allProcessExited
+          ? 'code-tool-failure-group--proc border-[var(--orin-border)] bg-[var(--orin-surface-translucent)]'
+          : 'code-tool-failure-group--calm border-[var(--orin-warn-border)] bg-[var(--orin-warn-bg)]'
+      }`}
       data-testid="code-tool-failure-group"
+      data-tone={allProcessExited ? 'process' : 'calm'}
     >
       <button
         type="button"
@@ -386,29 +396,44 @@ function RepeatedToolFailureGroup({
         className="flex w-full items-center justify-between gap-2 text-left"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 font-mono">
-          <span className="inline-block w-3.5 shrink-0 text-center text-[var(--danger)]" aria-hidden="true">
-            ✕
+          <span
+            className={`inline-block w-3.5 shrink-0 text-center ${
+              allProcessExited ? 'text-[var(--text-muted)]' : 'text-[var(--orin-warn)]'
+            }`}
+            aria-hidden="true"
+          >
+            ◦
           </span>
-          <span className="font-semibold text-[var(--danger)]">
-            {events.length} falhas de {toolLabel} recolhidas
+          <span
+            className={`font-medium ${
+              allProcessExited ? 'text-[var(--text-secondary)]' : 'text-[var(--orin-warn)]'
+            }`}
+          >
+            {allProcessExited
+              ? `${events.length} processos em segundo plano encerrados`
+              : `${events.length} tentativas de ${toolLabel} recolhidas`}
           </span>
           {firstSig.arg && (
             <span className="truncate text-xs text-[var(--text-muted)]">
               ({firstSig.arg})
             </span>
           )}
-          {errorPreview && (
-            <span className="truncate text-xs text-[var(--danger)] opacity-80">
+          {!allProcessExited && errorPreview && (
+            <span className="truncate text-xs text-[var(--orin-warn)] opacity-80">
               · {errorPreview}
             </span>
           )}
         </div>
-        <span className="shrink-0 rounded px-1.5 py-0.5 font-mono text-xs text-[var(--danger)] hover:bg-[color:var(--danger)]/15">
-          {expanded ? 'Recolher ▴' : 'Expandir ▾'}
+        <span
+          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs ${
+            allProcessExited ? 'text-[var(--text-muted)]' : 'text-[var(--orin-warn)]'
+          }`}
+        >
+          {expanded ? 'Recolher ▴' : 'Detalhes ▾'}
         </span>
       </button>
       {expanded && (
-        <div className="mt-2 space-y-1 border-t border-[color:var(--danger)]/20 pt-2">
+        <div className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2">
           {events.map((event) => (
             <CodeToolCallBlock
               key={event.originEventId ?? event.eventId}
@@ -505,10 +530,10 @@ function CodeToolBatch({
   )
 
   const dotClass = runningEvent
-    ? 'text-amber-400 animate-pulse'
+    ? 'text-[var(--orin-warn)] animate-pulse'
     : hasFailed
-      ? 'text-rose-400'
-      : 'text-emerald-400'
+      ? 'text-[var(--orin-warn)]'
+      : 'text-[var(--orin-success)]'
 
   return (
     <div
@@ -585,7 +610,7 @@ function SubagentTaskContainer({
   attachmentCount?: number
   children: ReactNode
 }) {
-  const [expanded, setExpanded] = useState(running)
+  const [expanded, setExpanded] = useState(false)
   const accessModeLabel =
     accessMode === 'prompt_only'
       ? 'Somente pergunta'
@@ -595,12 +620,12 @@ function SubagentTaskContainer({
   const status = failed ? 'failed' : running ? 'running' : 'completed'
   const statusLabel = failed ? 'Falhou' : running ? 'Em execução' : 'Concluído'
   const statusBadgeClass = failed
-    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+    ? 'bg-[var(--orin-warn-bg)] text-[var(--orin-warn)] border-[var(--orin-warn-border)]'
     : running
       ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
       : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
   const dotClass = failed
-    ? 'text-rose-400'
+    ? 'text-[var(--orin-warn)]'
     : running
       ? 'text-amber-400 animate-pulse'
       : 'text-emerald-400'
@@ -652,7 +677,7 @@ function SubagentTaskContainer({
           )}
           {failedCount > 0 && (
             <span
-              className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300"
+              className="rounded bg-[var(--orin-warn-bg)] px-1.5 py-0.5 text-[10px] text-[var(--orin-warn)]"
               data-testid="subagent-task-failures"
             >
               {failedCount} {failedCount === 1 ? 'falha' : 'falhas'}
@@ -783,6 +808,7 @@ export const TurnTimeline = memo(function TurnTimeline({
   onRetryMcpTool,
   onOpenBrowserTab,
   browserHumanHandoffEnabled = false,
+  showInlineAgentMessages = false,
 }: TurnTimelineProps) {
   const [confirmingRewind, setConfirmingRewind] = useState(false)
   const [rewinding, setRewinding] = useState(false)
@@ -918,6 +944,50 @@ export const TurnTimeline = memo(function TurnTimeline({
     return null
   }, [resolvedItems])
 
+  const hasSubagentGroups = useMemo(
+    () =>
+      resolvedItems.some(
+        (item) =>
+          item.kind === 'activity' &&
+          item.group.kind === 'tool' &&
+          !item.group.id.startsWith('code-mode:') &&
+          (item.group.events.some((ev) => Boolean(ev.parentAgentId)) ||
+            Boolean(primaryAgentId && item.group.agentId && item.group.agentId !== primaryAgentId)),
+      ),
+    [primaryAgentId, resolvedItems],
+  )
+
+  const liveRunningSubagents = useRunningSubagents(conversationId, hasSubagentGroups)
+
+  const lastSubagentGroupKeyByAgentId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of resolvedItems) {
+      if (item.kind !== 'activity' || !item.group.agentId) continue
+      const firstEv = item.group.events[0]
+      if (!firstEv) continue
+      const isSubGroup =
+        item.group.kind === 'tool' &&
+        !item.group.id.startsWith('code-mode:') &&
+        (item.group.events.some((ev) => Boolean(ev.parentAgentId)) ||
+          Boolean(primaryAgentId && item.group.agentId && item.group.agentId !== primaryAgentId))
+      if (!isSubGroup) continue
+      const key = firstEv.originEventId ?? firstEv.eventId ?? item.group.id
+      map.set(item.group.agentId, key)
+    }
+    return map
+  }, [primaryAgentId, resolvedItems])
+
+  const isGroupLiveSubagentRunning = (group: ActivityGroup): boolean => {
+    if (group.failed) return false
+    if (!turnCompleted && group.events.some((ev) => resolveVisualStatus(ev) === 'running')) {
+      return true
+    }
+    if (!group.agentId || !liveRunningSubagents.has(group.agentId)) return false
+    const firstEv = group.events[0]
+    const key = firstEv?.originEventId ?? firstEv?.eventId ?? group.id
+    return lastSubagentGroupKeyByAgentId.get(group.agentId) === key
+  }
+
   const modifiedTurnId = turnModifiedTurnId(resolvedItems)
   const canShowRewind = Boolean(modifiedTurnId && (onOpenRewindTurn || onRewindTurn || (client && conversationId)))
 
@@ -1047,6 +1117,45 @@ export const TurnTimeline = memo(function TurnTimeline({
 
     while (index < toolEvents.length) {
       const current = normalizeCodeToolEvent(toolEvents[index], turnCompleted)
+
+      if (current.type === 'process.exited') {
+        const procRun: ConversationActivityEvent[] = [current]
+        let lookahead = index + 1
+        while (lookahead < toolEvents.length) {
+          const candidate = normalizeCodeToolEvent(toolEvents[lookahead], turnCompleted)
+          if (candidate.type === 'process.exited') {
+            procRun.push(candidate)
+            lookahead += 1
+          } else {
+            break
+          }
+        }
+        flushNormalBatch()
+        if (procRun.length > 2) {
+          nodes.push(
+            <RepeatedToolFailureGroup
+              key={`proc-group:${procRun[0].originEventId ?? procRun[0].eventId}`}
+              events={procRun}
+              toolLabel="Processo"
+              onOpenFile={openFileHandler}
+            />,
+          )
+        } else {
+          for (const procEv of procRun) {
+            nodes.push(
+              <CodeToolCallBlock
+                key={procEv.originEventId ?? procEv.eventId}
+                event={procEv}
+                onOpenFile={openFileHandler}
+                defaultDiffOpen={hasLegacyCodeModeStarted}
+              />,
+            )
+          }
+        }
+        index = lookahead
+        continue
+      }
+
       const currentStatus = resolveVisualStatus(current)
       const currentSig = formatToolSignature(current)
 
@@ -1121,10 +1230,7 @@ export const TurnTimeline = memo(function TurnTimeline({
     const failedToolCount = realToolEvents.filter(
       (ev) => ev.state === 'failed' || ev.status === 'failed' || ev.type === 'tool.failed',
     ).length
-    const isSubagentRunning =
-      !turnCompleted &&
-      !group.failed &&
-      group.events.some((ev) => resolveVisualStatus(ev) === 'running')
+    const isSubagentRunning = isGroupLiveSubagentRunning(group)
     const relatedEvents = [
       ...group.events,
       ...(events ?? []).filter(
@@ -1164,18 +1270,21 @@ export const TurnTimeline = memo(function TurnTimeline({
             compact
           />
         )}
-        {conversationId && group.agentId && (isSubagentRunning || (agentMessages?.[group.agentId]?.length ?? 0) > 0) && (
-          <AgentMessageBox
-            conversationId={conversationId}
-            agentId={group.agentId}
-            agentName={subagentLabel}
-            running={isSubagentRunning}
-            client={client}
-            liveMessages={agentMessages?.[group.agentId]}
-            onMessageSent={onAgentMessageSent}
-            compact
-          />
-        )}
+        {showInlineAgentMessages &&
+          conversationId &&
+          group.agentId &&
+          (isSubagentRunning || (agentMessages?.[group.agentId]?.length ?? 0) > 0) && (
+            <AgentMessageBox
+              conversationId={conversationId}
+              agentId={group.agentId}
+              agentName={subagentLabel}
+              running={isSubagentRunning}
+              client={client}
+              liveMessages={agentMessages?.[group.agentId]}
+              onMessageSent={onAgentMessageSent}
+              compact
+            />
+          )}
       </SubagentTaskContainer>
     )
   }
@@ -1726,13 +1835,7 @@ export const TurnTimeline = memo(function TurnTimeline({
               subagentWave.map((entry) => entry.group.agentId || entry.id),
             ).size
             if (waveAgentCount >= 2) {
-              const anyRunning =
-                !turnCompleted &&
-                subagentWave.some(
-                  (entry) =>
-                    !entry.group.failed &&
-                    entry.group.events.some((ev) => resolveVisualStatus(ev) === 'running'),
-                )
+              const anyRunning = subagentWave.some((entry) => isGroupLiveSubagentRunning(entry.group))
               timelineNodes.push(
                 <ParallelSubagentsGroup
                   key={`parallel-subagents:${subagentWave[0].id}`}
@@ -1812,6 +1915,35 @@ export const TurnTimeline = memo(function TurnTimeline({
             idx += 1
             continue
           }
+          const isStandaloneProcessExitedGroup = (group: ActivityGroup): boolean =>
+            group.events.length > 0 &&
+            group.events.every((ev) => ev.type === 'process.exited') &&
+            !isSubagentActivityGroup(group)
+
+          if (isStandaloneProcessExitedGroup(item.group)) {
+            const procEvents: ConversationActivityEvent[] = [...item.group.events]
+            let lookahead = idx + 1
+            while (lookahead < resolvedItems.length) {
+              const candidate = resolvedItems[lookahead]
+              if (candidate.kind === 'activity' && isStandaloneProcessExitedGroup(candidate.group)) {
+                procEvents.push(...candidate.group.events)
+                lookahead += 1
+              } else {
+                break
+              }
+            }
+            const renderedProcNodes = renderCodeToolSequence(procEvents)
+            if (renderedProcNodes.length > 0) {
+              timelineNodes.push(
+                <div key={item.id} className="turn-timeline__activity">
+                  {renderedProcNodes}
+                </div>,
+              )
+            }
+            idx = lookahead
+            continue
+          }
+
           const rendered = renderTimelineGroup(item.group)
           if (rendered !== null) {
             timelineNodes.push(

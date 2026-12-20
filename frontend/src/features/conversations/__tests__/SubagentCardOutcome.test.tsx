@@ -103,10 +103,14 @@ describe('subagent card status comes from how the subagent ended', () => {
     expect(card.getAttribute('data-status')).toBe('completed')
     expect(screen.getByTestId('subagent-task-status').textContent).toBe('Concluído')
 
-    // The refused action is still shown, as a failure, inside the card.
+    // The refused action is still shown, collapsed calmly behind "Detalhes ▾", inside the card.
     fireEvent.click(screen.getByTestId('subagent-task-toggle'))
-    for (const button of within(card).getAllByRole('button')) {
-      if (button.getAttribute('aria-expanded') === 'false') fireEvent.click(button)
+    for (let pass = 0; pass < 3; pass += 1) {
+      const collapsed = within(card)
+        .getAllByRole('button')
+        .filter((button) => button.getAttribute('aria-expanded') === 'false')
+      if (collapsed.length === 0) break
+      for (const button of collapsed) fireEvent.click(button)
     }
     expect(card.textContent).toContain('command is too long')
   })

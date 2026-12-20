@@ -77,8 +77,9 @@ export function CodeToolCallBlock({
   defaultDiffOpen = true,
   defaultExpanded,
 }: CodeToolCallBlockProps) {
+  const isProcessExited = event.type === 'process.exited'
   // A background job that outlived its turn reports its exit without a tool call behind it.
-  const toolName = event.toolName ?? (event.type === 'process.exited' ? 'Processo' : 'tool')
+  const toolName = event.toolName ?? (isProcessExited ? 'Processo' : 'tool')
   const isShellTool = toolName === 'run_command' || toolName === 'bash' || toolName === 'powershell'
   const rawFilePath = event.filePath ?? event.path ?? event.diff?.path ?? ''
   const filePath = rawFilePath || (toolName === 'read_file' ? extractFilePathFromSummary(event.summary) : '')
@@ -97,6 +98,7 @@ export function CodeToolCallBlock({
   const [diffOpen, setDiffOpen] = useState(defaultExpanded ?? defaultDiffOpen)
   const [diffExpanded, setDiffExpanded] = useState(Boolean(defaultExpanded))
   const [terminalExpanded, setTerminalExpanded] = useState(Boolean(defaultExpanded))
+  const [detailsOpen, setDetailsOpen] = useState(Boolean(defaultExpanded))
 
   const visualStatus = resolveVisualStatus(event)
   const toolGroup = classifyToolAnimationGroup(toolName, event.toolKind, event.type)
@@ -105,13 +107,14 @@ export function CodeToolCallBlock({
     event.status === 'cancelled' ||
     event.errorCode === 'TURN_CANCELLED'
 
-  const statusDotClass =
-    visualStatus === 'completed'
-      ? 'text-emerald-400'
+  const statusDotClass = isProcessExited
+    ? 'text-[var(--text-muted)]'
+    : visualStatus === 'completed'
+      ? 'text-[var(--orin-success)]'
       : visualStatus === 'running'
-        ? 'text-amber-400 animate-pulse'
+        ? 'text-[var(--orin-warn)] animate-pulse'
         : visualStatus === 'failed'
-          ? 'text-rose-400'
+          ? 'text-[var(--orin-warn)]'
           : 'text-[var(--text-muted)]'
 
   const addedLines = event.addedLines ?? event.diff?.added_lines
@@ -215,6 +218,29 @@ export function CodeToolCallBlock({
     return sliced
   })()
 
+  const processOutputTail = isProcessExited
+    ? sanitizeTerminalText(event.outputTail) ||
+      sanitizeTerminalText(
+        typeof event.payload?.output_tail === 'string' ? event.payload.output_tail : '',
+      )
+    : ''
+
+  const hasCollapsibleDetails = isProcessExited
+    ? Boolean(errorDetailText || processOutputTail)
+    : visualStatus === 'failed' &&
+      !hasDiffHunks &&
+      (Boolean(isShellTool && (showCommandSubheader || visibleTerminalLines.length > 0)) ||
+        Boolean(errorDetailText))
+
+  const headerClickable = hasDiffHunks || hasCollapsibleDetails
+  const toggleHeader = () => {
+    if (hasDiffHunks) {
+      setDiffOpen((prev) => !prev)
+    } else if (hasCollapsibleDetails) {
+      setDetailsOpen((prev) => !prev)
+    }
+  }
+
   return (
     <div
       className="code-tool-call-block my-0.5 text-[var(--orin-text-secondary)] overflow-hidden"
@@ -222,29 +248,30 @@ export function CodeToolCallBlock({
       data-tool-name={toolName}
       data-tool-group={toolGroup}
       data-status={visualStatus}
+      data-event-type={event.type}
     >
       <div
         className={`code-tool-call-block__header flex flex-wrap items-center justify-between gap-2 px-2 py-1 text-[13px] ${
-          hasDiffHunks ? 'cursor-pointer select-none' : ''
+          headerClickable ? 'cursor-pointer select-none' : ''
         }`}
-        onClick={hasDiffHunks ? () => setDiffOpen((prev) => !prev) : undefined}
-        role={hasDiffHunks ? 'button' : undefined}
-        tabIndex={hasDiffHunks ? 0 : undefined}
-        aria-expanded={hasDiffHunks ? diffOpen : undefined}
+        onClick={headerClickable ? toggleHeader : undefined}
+        role={headerClickable ? 'button' : undefined}
+        tabIndex={headerClickable ? 0 : undefined}
+        aria-expanded={hasDiffHunks ? diffOpen : hasCollapsibleDetails ? detailsOpen : undefined}
         onKeyDown={
-          hasDiffHunks
+          headerClickable
             ? (e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault()
-                  setDiffOpen((prev) => !prev)
+                  toggleHeader()
                 }
               }
             : undefined
         }
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span className={`code-tool-call-block__status-dot text-[11px] leading-none ${statusDotClass}`} aria-hidden="true">
-            ●
+          <span className={`code-tool-call-block__status-dot text-xs leading-none ${statusDotClass}`} aria-hidden="true">
+            {isProcessExited ? '◦' : '●'}
           </span>
           <span className="truncate">
             <strong className="font-semibold text-[var(--text-primary)]">{verb}</strong>
@@ -303,17 +330,24 @@ export function CodeToolCallBlock({
             </span>
           )}
 
-          {visualStatus === 'failed' ? (
+          {isProcessExited ? (
+            <span
+              className="rounded bg-[var(--orin-surface-translucent)] px-1.5 py-0.5 text-xs text-[var(--text-muted)]"
+              data-testid="code-tool-status-badge"
+            >
+              {typeof exitCode === 'number' && exitCode !== 0 ? `encerrado · exit ${exitCode}` : 'encerrado'}
+            </span>
+          ) : visualStatus === 'failed' ? (
             <>
               <span
-                className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[11px] text-rose-300"
+                className="rounded bg-[var(--orin-warn-bg)] px-1.5 py-0.5 text-xs text-[var(--orin-warn)]"
                 data-testid="code-tool-status-badge"
               >
-                {typeof exitCode === 'number' && exitCode !== 0 ? `exit ${exitCode}` : 'falhou'}
+                {typeof exitCode === 'number' && exitCode !== 0 ? `exit ${exitCode}` : 'aviso'}
               </span>
               {event.errorCode && (
                 <span
-                  className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[11px] text-rose-300"
+                  className="rounded bg-[var(--orin-warn-bg)] px-1.5 py-0.5 font-mono text-xs text-[var(--orin-warn)]"
                   data-testid="code-tool-error-code"
                 >
                   {event.errorCode}
@@ -322,7 +356,7 @@ export function CodeToolCallBlock({
             </>
           ) : isCancelled ? (
             <span
-              className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[11px] text-[var(--text-muted)]"
+              className="rounded bg-[var(--orin-surface-translucent)] px-1.5 py-0.5 text-xs text-[var(--text-muted)]"
               data-testid="code-tool-status-badge"
             >
               cancelado
@@ -332,7 +366,7 @@ export function CodeToolCallBlock({
             exitCode !== undefined &&
             exitCode !== null && (
               <span
-                className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300"
+                className="rounded bg-[var(--orin-success-bg)] px-1.5 py-0.5 text-xs text-[var(--orin-success)]"
                 data-testid="code-tool-status-badge"
               >
                 exit {exitCode}
@@ -341,10 +375,19 @@ export function CodeToolCallBlock({
           )}
         </div>
 
-        {hasDiffHunks && (
-          <span className="text-[11px] text-[var(--text-muted)]" aria-hidden="true">
+        {hasDiffHunks ? (
+          <span className="text-xs text-[var(--text-muted)]" aria-hidden="true">
             {diffOpen ? '▾' : '▸'}
           </span>
+        ) : (
+          hasCollapsibleDetails && (
+            <span
+              className="shrink-0 rounded px-1.5 py-0.5 font-mono text-xs text-[var(--text-muted)]"
+              data-testid="code-tool-details-toggle"
+            >
+              {detailsOpen ? 'Recolher ▴' : 'Detalhes ▾'}
+            </span>
+          )
         )}
       </div>
 
@@ -417,9 +460,10 @@ export function CodeToolCallBlock({
       )}
 
       {isShellTool &&
-        (showCommandSubheader || visibleTerminalLines.length > 0) && (
+        (showCommandSubheader || visibleTerminalLines.length > 0) &&
+        (!hasCollapsibleDetails || detailsOpen) && (
           <div
-            className="border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-[12px] leading-5"
+            className="border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 font-mono text-xs leading-5"
             data-testid="code-tool-terminal-output"
           >
             {showCommandSubheader && (
@@ -444,12 +488,25 @@ export function CodeToolCallBlock({
           </div>
         )}
 
-      {errorDetailText && (
+      {(isProcessExited
+        ? detailsOpen && Boolean(errorDetailText || processOutputTail)
+        : Boolean(errorDetailText) && (!hasCollapsibleDetails || detailsOpen)) && (
         <div
-          className="border-t border-[var(--border-subtle)] bg-rose-500/10 px-3 py-2 font-mono text-[12px] leading-5 text-rose-200 whitespace-pre-wrap break-words"
+          className={`border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words ${
+            isProcessExited
+              ? 'bg-[var(--orin-surface-translucent)] text-[var(--text-secondary)]'
+              : 'bg-[var(--orin-warn-bg)] text-[var(--orin-warn)]'
+          }`}
           data-testid="code-tool-error-detail"
         >
-          {errorDetailText}
+          {errorDetailText && (!processOutputTail || !processOutputTail.includes(errorDetailText)) && (
+            <div>{errorDetailText}</div>
+          )}
+          {processOutputTail && (
+            <pre className="m-0 mt-1 overflow-x-auto whitespace-pre-wrap break-words text-xs opacity-85">
+              {processOutputTail}
+            </pre>
+          )}
         </div>
       )}
     </div>
@@ -476,6 +533,28 @@ export function formatToolSignature(
   const visualStatus = context?.visualStatus ?? resolveVisualStatus(event)
   const isFailed = visualStatus === 'failed'
   const cleanLabel = isReusedReadText(event.label) ? '' : event.label
+
+  if (event.type === 'process.exited') {
+    const pid =
+      event.pid ??
+      (typeof event.payload?.pid === 'number' && Number.isInteger(event.payload.pid)
+        ? event.payload.pid
+        : undefined)
+    const desc = (
+      bashDescription ||
+      cleanLabel ||
+      (typeof event.payload?.description === 'string' ? event.payload.description : '') ||
+      (typeof event.payload?.label === 'string' ? event.payload.label : '') ||
+      bashCommand ||
+      (typeof event.payload?.command === 'string' ? event.payload.command : '') ||
+      ''
+    ).trim()
+    const arg =
+      pid !== undefined && desc
+        ? `${pid} · ${desc}`
+        : desc || (pid !== undefined ? String(pid) : filePath || 'segundo plano')
+    return { verb: 'Processo', arg }
+  }
 
   switch (toolName) {
     case 'read_file': {

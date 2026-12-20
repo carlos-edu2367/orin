@@ -1,0 +1,215 @@
+/* ==========================================================================
+   ChatLiveStatusBar — Persistent single-line execution status bar above Composer
+   100% token-driven via var(--orin-*) across dark, carbon, midnight, forest,
+   and light themes.
+   ========================================================================== */
+
+@keyframes chat-live-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgb(var(--orin-warn-rgb) / 0.55);
+  }
+  50% {
+    opacity: 0.48;
+    transform: scale(0.84);
+    box-shadow: 0 0 0 5px rgb(var(--orin-warn-rgb) / 0);
+  }
+}
+
+.chat-live-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 12px;
+  margin-bottom: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--orin-border);
+  background: var(--orin-surface-2);
+  color: var(--orin-text-secondary);
+  font-size: var(--orin-font-code, 12px);
+  line-height: 1.25;
+  box-sizing: border-box;
+}
+
+.chat-live-status.is-running {
+  border-color: var(--orin-warn-border);
+  background: linear-gradient(
+    90deg,
+    var(--orin-warn-bg) 0%,
+    var(--orin-surface-2) 38%
+  );
+}
+
+.chat-live-status.is-stopping {
+  border-color: var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+}
+
+.chat-live-status.is-waiting {
+  border-color: var(--orin-accent-border);
+  background: linear-gradient(
+    90deg,
+    var(--orin-accent-bg) 0%,
+    var(--orin-surface-2) 42%
+  );
+}
+
+.chat-live-status.is-error {
+  border-color: var(--orin-danger-border);
+  background: linear-gradient(
+    90deg,
+    var(--orin-danger-bg) 0%,
+    var(--orin-surface-2) 45%
+  );
+  color: var(--orin-danger);
+}
+
+.chat-live-status.is-idle {
+  border-color: var(--orin-border-subtle);
+  background: var(--orin-surface-1);
+}
+
+.chat-live-status.is-cancelled {
+  border-color: var(--orin-border);
+  background: var(--orin-surface-1);
+}
+
+.chat-live-status__left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chat-live-status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: var(--orin-success);
+}
+
+/* Keep the live activity indicator pulsing subtly even when reduce-motion is enabled,
+   so users can immediately tell at a glance that a turn is still actively running. */
+.chat-live-status.is-running .chat-live-status__dot,
+html[data-reduce-motion="true"] .chat-live-status.is-running .chat-live-status__dot,
+body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
+  background: var(--orin-warn);
+  animation: chat-live-dot-pulse 1.5s ease-in-out infinite !important;
+  animation-duration: 1.5s !important;
+  animation-iteration-count: infinite !important;
+}
+
+.chat-live-status.is-stopping .chat-live-status__dot {
+  background: var(--orin-warn);
+}
+
+.chat-live-status.is-waiting .chat-live-status__dot {
+  background: var(--orin-accent);
+  box-shadow: 0 0 0 3px var(--orin-accent-bg);
+}
+
+.chat-live-status.is-error .chat-live-status__dot {
+  background: var(--orin-danger);
+  box-shadow: 0 0 0 3px var(--orin-danger-bg);
+}
+
+.chat-live-status.is-cancelled .chat-live-status__dot {
+  background: var(--orin-text-muted);
+}
+
+.chat-live-status__title {
+  font-weight: var(--orin-font-weight-semibold, 600);
+  color: var(--orin-text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-live-status.is-running .chat-live-status__title,
+.chat-live-status.is-stopping .chat-live-status__title {
+  color: var(--orin-warn);
+}
+
+.chat-live-status.is-waiting .chat-live-status__title {
+  color: var(--orin-accent);
+}
+
+.chat-live-status.is-error .chat-live-status__title {
+  color: var(--orin-danger);
+}
+
+.chat-live-status.is-idle .chat-live-status__title {
+  color: var(--orin-success);
+}
+
+.chat-live-status__sep {
+  color: var(--orin-text-muted);
+  flex-shrink: 0;
+}
+
+.chat-live-status__detail {
+  color: var(--orin-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chat-live-status.is-error .chat-live-status__detail {
+  color: var(--orin-danger);
+}
+
+.chat-live-status__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.chat-live-status__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--orin-font-caption, 11px);
+  font-weight: var(--orin-font-weight-semibold, 600);
+  border: 1px solid var(--orin-warn-border);
+  background: var(--orin-warn-bg);
+  color: var(--orin-warn);
+  white-space: nowrap;
+}
+
+.chat-live-status__chip.is-subagents {
+  cursor: pointer;
+}
+
+.chat-live-status__chip.is-subagents:hover {
+  border-color: var(--orin-warn);
+  background: var(--orin-surface-hover);
+}
+
+.chat-live-status__chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--orin-warn);
+}
+
+.chat-live-status__clock {
+  font-family: var(--orin-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--orin-font-caption, 11px);
+  font-weight: var(--orin-font-weight-semibold, 600);
+  color: var(--orin-text-primary);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--orin-surface-translucent);
+  border: 1px solid var(--orin-border-subtle);
+}

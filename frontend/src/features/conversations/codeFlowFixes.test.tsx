@@ -210,10 +210,16 @@ describe('Code Flow Bug Fixes (Frontend)', () => {
     }
 
     const { unmount } = render(<CodeToolCallBlock event={failedCancelBash} />)
-    expect(screen.getByTestId('code-tool-status-badge')).toHaveTextContent('falhou')
+    expect(screen.getByTestId('code-tool-status-badge')).toHaveTextContent('aviso')
     expect(screen.queryByText('exit 0')).not.toBeInTheDocument()
-    expect(screen.getByText('Prompt detectado: aguarde entrada do usuário')).toBeInTheDocument()
     expect(screen.getByTestId('code-tool-error-code')).toHaveTextContent('COMMAND_CANCELLED_INTERACTIVE')
+    // Failed command output and error detail stay collapsed behind "Detalhes ▾" until expanded
+    expect(screen.getByTestId('code-tool-details-toggle')).toHaveTextContent('Detalhes')
+    expect(screen.queryByTestId('code-tool-error-detail')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('code-tool-details-toggle'))
+    expect(screen.getByText('Prompt detectado: aguarde entrada do usuário')).toBeInTheDocument()
+    expect(screen.queryByText('[REDACTED]')).not.toBeInTheDocument()
     expect(screen.getByTestId('code-tool-error-detail')).toHaveTextContent(
       'run_command falhou ao iniciar prompt interativo',
     )
