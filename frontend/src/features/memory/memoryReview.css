@@ -20,10 +20,10 @@
 }
 
 .memory-review__tab {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
-  background: transparent;
-  color: inherit;
-  border-radius: 999px;
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, var(--border-subtle, rgba(255, 255, 255, 0.14)));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, inherit);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-pill));
   padding: 6px 14px;
   font-size: 0.875rem;
   font-weight: 500;
@@ -34,6 +34,14 @@
 }
 
 .memory-review__tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--surface-active, rgba(255, 255, 255, 0.12));
   border-color: var(--accent, #7c8cff);
   font-weight: 600;
@@ -45,9 +53,9 @@
   justify-content: center;
   min-width: 18px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-pill));
   font-size: 0.75rem;
-  background: var(--surface-elevated, rgba(255, 255, 255, 0.12));
+  background: var(--orin-part-badge-bg, var(--surface-elevated, rgba(255, 255, 255, 0.12)));
 }
 
 .memory-review__agent-filter {
@@ -58,8 +66,8 @@
 }
 
 .memory-review__agent-filter select {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  border-radius: var(--orin-r-8);
   padding: 5px 10px;
   background: var(--surface-elevated, rgba(255, 255, 255, 0.04));
   color: inherit;
@@ -73,10 +81,10 @@
 }
 
 .memory-review__card {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--border-subtle, rgba(255, 255, 255, 0.12)));
+  border-radius: var(--orin-part-card-radius, var(--orin-r-10));
   padding: 14px 16px;
-  background: var(--surface-elevated, rgba(255, 255, 255, 0.03));
+  background: var(--orin-part-card-bg, var(--surface-elevated, rgba(255, 255, 255, 0.03)));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -101,8 +109,8 @@
   font-size: 0.75rem;
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.16));
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--border-subtle, rgba(255, 255, 255, 0.16));
   background: var(--surface-elevated, rgba(255, 255, 255, 0.05));
 }
 
@@ -134,10 +142,10 @@
 }
 
 .memory-review__btn {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.18));
-  background: transparent;
-  color: inherit;
-  border-radius: 8px;
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--border-subtle, rgba(255, 255, 255, 0.18)));
+  background: var(--orin-part-button-bg, transparent);
+  color: var(--orin-part-button-color, inherit);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-8));
   padding: 6px 12px;
   font-size: 0.84rem;
   font-weight: 500;
@@ -145,9 +153,9 @@
 }
 
 .memory-review__btn--primary {
-  background: var(--accent, #5b6ee1);
-  border-color: var(--accent, #5b6ee1);
-  color: #ffffff;
+  background: var(--orin-part-button-primary-bg, var(--accent, #5b6ee1));
+  border-color: var(--orin-part-button-primary-border-color, var(--accent, #5b6ee1));
+  color: var(--orin-part-button-primary-color, var(--orin-pure-white));
 }
 
 .memory-review__btn--danger {
@@ -160,8 +168,8 @@
 }
 
 .memory-conflict-card {
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  border-radius: 12px;
+  border: var(--orin-border-w) solid var(--orin-status-warn-border-strong);
+  border-radius: var(--orin-r-12);
   padding: 16px;
   background: var(--surface-elevated, rgba(255, 255, 255, 0.03));
   display: flex;
@@ -190,8 +198,8 @@
 }
 
 .memory-conflict-card__pane {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: var(--orin-r-8);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -223,9 +231,9 @@
 .memory-history-drawer {
   width: min(460px, 100vw);
   height: 100%;
-  background: var(--surface-panel, #161822);
-  color: inherit;
-  border-left: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.14));
+  background: var(--orin-part-modal-bg, var(--surface-panel, #161822));
+  color: var(--orin-part-modal-color, inherit);
+  border-left: var(--orin-part-modal-border-width, var(--orin-border-w)) var(--orin-part-modal-border-style, solid) var(--orin-part-modal-border-color, var(--border-subtle, rgba(255, 255, 255, 0.14)));
   padding: 20px;
   overflow-y: auto;
   display: flex;
@@ -250,8 +258,8 @@
 }
 
 .memory-history-drawer__event {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: var(--orin-r-8);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -273,8 +281,8 @@
 }
 
 .memory-settings-panel {
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.12));
-  border-radius: 12px;
+  border: var(--orin-border-w) solid var(--border-subtle, rgba(255, 255, 255, 0.12));
+  border-radius: var(--orin-r-12);
   padding: 16px;
   margin-top: 20px;
   display: flex;
@@ -296,8 +304,8 @@
 }
 
 .memory-settings-panel__notice {
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--orin-status-warn-border-strong);
+  border-radius: var(--orin-r-8);
   padding: 10px 12px;
   font-size: 0.83rem;
   line-height: 1.45;

@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:visual": "playwright test --config=playwright.visual.config.ts",
+    "test:themes": "node scripts/theme-parts-css.mjs --check && node tests/equivalence/parts-respond.mjs && node tests/equivalence/protected-hostile.mjs",
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings=0"
   },

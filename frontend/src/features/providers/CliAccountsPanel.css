@@ -4,8 +4,8 @@
   gap: 14px;
   margin-top: 18px;
   padding: 16px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
-  border-radius: 14px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-14);
   background: var(--orin-surface-1, var(--surface));
 }
 
@@ -40,8 +40,8 @@
 
 .cli-accounts-panel__empty {
   padding: 14px;
-  border: 1px dashed var(--orin-border-subtle, var(--line));
-  border-radius: 10px;
+  border: var(--orin-border-w) dashed var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-10);
   font-size: 12.5px;
   color: var(--orin-text-secondary, var(--muted));
 }
@@ -57,9 +57,9 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
-  border-radius: 12px;
-  background: var(--orin-surface-2, var(--surface));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-border-subtle, var(--line)));
+  border-radius: var(--orin-part-card-radius, var(--orin-r-12));
+  background: var(--orin-part-card-bg, var(--orin-surface-2, var(--surface)));
 }
 
 .cli-accounts-panel__card.is-disabled {
@@ -89,10 +89,10 @@
 
 .cli-accounts-panel__pill {
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   font-size: 11px;
   font-weight: 600;
-  border: 1px solid var(--orin-border-subtle, var(--line));
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
   color: var(--orin-text-secondary, var(--muted));
 }
 
@@ -144,8 +144,8 @@
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-  border: 1px solid var(--orin-border-strong, var(--line-strong));
-  border-radius: 12px;
+  border: var(--orin-border-w) solid var(--orin-border-strong, var(--line-strong));
+  border-radius: var(--orin-r-12);
   background: var(--orin-surface-2, var(--surface));
 }
 
@@ -174,8 +174,8 @@
 .cli-accounts-panel__field select {
   height: 34px;
   padding: 0 10px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-8);
   background: var(--orin-surface-1, var(--surface));
   color: var(--orin-text-primary, var(--text));
   font-size: 12.5px;
@@ -199,15 +199,15 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid var(--accent);
-  border-radius: 10px;
+  border: var(--orin-border-w) solid var(--accent);
+  border-radius: var(--orin-r-10);
   background: var(--orin-surface-1, var(--surface));
 }
 
 .cli-accounts-panel__login-url {
   padding: 8px;
-  border: 1px solid var(--orin-border-subtle, var(--line));
-  border-radius: 8px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
+  border-radius: var(--orin-r-8);
   font-family: var(--font-mono, monospace);
   font-size: 11px;
   word-break: break-all;
@@ -220,7 +220,7 @@
   flex-direction: column;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid var(--orin-border-subtle, var(--line));
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
 }
 
 .cli-accounts-panel__routing h4 {

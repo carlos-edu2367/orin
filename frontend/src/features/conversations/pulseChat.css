@@ -53,23 +53,23 @@
   align-self: flex-end;
   max-width: min(80%, 520px);
   padding: 13px 18px;
-  border-radius: 22px;
-  border-bottom-right-radius: 8px;
-  border: 1px solid var(--orin-accent-border);
-  background: var(--orin-accent-bg);
-  color: var(--orin-text-primary);
-  box-shadow: var(--orin-glass-shadow-sm);
+  border-radius: var(--orin-part-bubble-user-radius, 22px);
+  border-bottom-right-radius: var(--orin-r-8);
+  border: var(--orin-part-bubble-user-border-width, var(--orin-border-w)) var(--orin-part-bubble-user-border-style, solid) var(--orin-part-bubble-user-border-color, var(--orin-accent-border));
+  background: var(--orin-part-bubble-user-bg, var(--orin-accent-bg));
+  color: var(--orin-part-bubble-user-color, var(--orin-text-primary));
+  box-shadow: var(--orin-part-bubble-user-shadow, var(--orin-glass-shadow-sm));
 }
 
 .chat--pulse-friendly .bubble--assistant {
   align-self: flex-start;
   max-width: min(92%, 640px);
   padding: 6px 4px;
-  border-radius: 0;
-  border: 0;
-  background: transparent;
-  color: var(--orin-text-primary);
-  box-shadow: none;
+  border-radius: var(--orin-part-bubble-assistant-radius, 0);
+  border: var(--orin-part-bubble-assistant-border-width, 0px) var(--orin-part-bubble-assistant-border-style, none) var(--orin-part-bubble-assistant-border-color, currentColor);
+  background: var(--orin-part-bubble-assistant-bg, transparent);
+  color: var(--orin-part-bubble-assistant-color, var(--orin-text-primary));
+  box-shadow: var(--orin-part-bubble-assistant-shadow, none);
 }
 
 .chat--pulse-friendly .bubble--assistant .chat__assistant-mascot {
@@ -94,11 +94,11 @@
    ========================================================================== */
 
 .composer--pulse-friendly .composer__surface {
-  border-radius: 28px;
+  border-radius: var(--orin-part-composer-radius, 28px);
   padding: 4px 8px;
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-elevated);
-  box-shadow: var(--orin-glass-shadow-sm);
+  border: var(--orin-part-composer-border-width, var(--orin-border-w)) var(--orin-part-composer-border-style, solid) var(--orin-part-composer-border-color, var(--orin-glass-border));
+  background: var(--orin-part-composer-bg, var(--orin-glass-fill-elevated));
+  box-shadow: var(--orin-part-composer-shadow, var(--orin-glass-shadow-sm));
   backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
 }
@@ -122,12 +122,15 @@
 .composer--pulse-friendly .composer__attach {
   width: 32px;
   height: 32px;
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-radius-pill));
+}
+
+.composer--pulse-friendly .composer__action--stop {
   border-radius: var(--orin-radius-pill);
 }
 
-.composer--pulse-friendly .composer__action--send,
-.composer--pulse-friendly .composer__action--stop {
-  border-radius: var(--orin-radius-pill);
+.composer--pulse-friendly .composer__action--send {
+  border-radius: var(--orin-part-button-primary-radius, var(--orin-radius-pill));
 }
 
 /* ==========================================================================
@@ -137,8 +140,8 @@
 .chat-header-center-pill--pulse {
   padding: 3px 10px;
   gap: 8px;
-  background: var(--orin-glass-fill-pill);
-  border-color: var(--orin-glass-border);
+  background: var(--orin-part-chip-bg, var(--orin-glass-fill-pill));
+  border-color: var(--orin-part-chip-border-color, var(--orin-glass-border));
 }
 
 .chat-header-center-pill--empty {
@@ -176,7 +179,7 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  color: var(--orin-text-secondary);
+  color: var(--orin-part-chip-color, var(--orin-text-secondary));
   cursor: pointer;
   flex-shrink: 0;
   transition:
@@ -185,8 +188,21 @@
     background-color 160ms var(--orin-spring-snappy);
 }
 
-.chat-header-pulse-settings-btn:hover,
+.chat-header-pulse-settings-btn:hover {
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-accent-border));
+  color: var(--orin-part-chip-color-hover, var(--orin-text-primary));
+  background: var(--orin-part-chip-bg-hover, var(--orin-accent-bg));
+}
+
 .chat-header-pulse-settings-btn.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-bg-hover: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-color-hover: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-border-color-hover: initial;
+  --orin-part-chip-shadow: initial;
   border-color: var(--orin-accent-border);
   color: var(--orin-text-primary);
   background: var(--orin-accent-bg);
@@ -225,11 +241,11 @@
   width: 100%;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid var(--orin-glass-border);
-  background: var(--orin-glass-fill-subtle);
+  border-radius: var(--orin-part-card-radius, var(--orin-r-14));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-glass-border));
+  background: var(--orin-part-card-bg, var(--orin-glass-fill-subtle));
   text-decoration: none;
-  color: var(--orin-text-primary);
+  color: var(--orin-part-card-color, var(--orin-text-primary));
   min-width: 0;
   transition:
     border-color 160ms ease,
@@ -238,8 +254,8 @@
 }
 
 .pulse-link-preview-card:hover {
-  border-color: var(--orin-accent-border);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-card-border-color-hover, var(--orin-accent-border));
+  background: var(--orin-part-card-bg-hover, var(--orin-surface-hover));
   transform: translateY(-1px);
 }
 
@@ -317,7 +333,7 @@
   min-height: 34px;
   padding: 6px 14px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
+  border: var(--orin-border-w) solid var(--orin-glass-border);
   background: var(--orin-glass-fill-pill);
   color: var(--orin-text-primary);
   font-size: 0.82rem;
@@ -382,7 +398,7 @@
   gap: 6px;
   padding: 4px 12px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
   color: var(--orin-text-secondary);
   font-size: 0.78rem;
@@ -396,7 +412,7 @@
 
 .pulse-proactive-actions__exec-status {
   padding-left: 6px;
-  border-left: 1px solid var(--orin-border-subtle);
+  border-left: var(--orin-border-w) solid var(--orin-border-subtle);
   color: var(--orin-text-muted);
   font-size: 0.74rem;
 }
@@ -432,7 +448,7 @@
   gap: 4px;
   padding: 3px 9px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid transparent;
+  border: var(--orin-border-w) solid transparent;
   background: transparent;
   color: var(--orin-text-muted);
   font-size: 0.72rem;
@@ -570,7 +586,6 @@
   justify-content: center;
 }
 
-.pulse-chat-hero__name-btn,
 .pulse-chat-hero__name-static {
   display: inline-flex;
   align-items: center;
@@ -578,9 +593,24 @@
   gap: 5px;
   padding: 3px 11px 3px 12px;
   border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   background: var(--orin-glass-fill-subtle);
   color: var(--orin-text-primary);
+  font-size: 0.84rem;
+  font-weight: var(--orin-font-weight-semibold);
+  line-height: 1.35;
+}
+
+.pulse-chat-hero__name-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 3px 11px 3px 12px;
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-border-subtle));
+  background: var(--orin-part-chip-bg, var(--orin-glass-fill-subtle));
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   font-size: 0.84rem;
   font-weight: var(--orin-font-weight-semibold);
   line-height: 1.35;
@@ -595,8 +625,8 @@
 }
 
 .pulse-chat-hero__name-btn:hover {
-  border-color: var(--orin-accent-border);
-  background: var(--orin-surface-hover);
+  border-color: var(--orin-part-chip-border-color-hover, var(--orin-accent-border));
+  background: var(--orin-part-chip-bg-hover, var(--orin-surface-hover));
 }
 
 .pulse-chat-hero__name-btn:focus-visible {

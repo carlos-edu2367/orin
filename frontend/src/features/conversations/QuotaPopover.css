@@ -20,10 +20,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px;
-  border: 1px solid var(--orin-border-strong, var(--line-strong));
-  border-radius: 14px;
-  background: var(--orin-surface-2, var(--surface));
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  border: var(--orin-part-popover-border-width, var(--orin-border-w)) var(--orin-part-popover-border-style, solid) var(--orin-part-popover-border-color, var(--orin-border-strong, var(--line-strong)));
+  border-radius: var(--orin-part-popover-radius, var(--orin-r-14));
+  background: var(--orin-part-popover-bg, var(--orin-surface-2, var(--surface)));
+  box-shadow: var(--orin-part-popover-shadow, 0 24px 60px rgba(0, 0, 0, 0.35));
   backdrop-filter: blur(18px);
 }
 
@@ -41,7 +41,7 @@
   gap: 12px;
   padding-bottom: 10px;
   margin-bottom: 10px;
-  border-bottom: 1px solid var(--orin-border-subtle, var(--line));
+  border-bottom: var(--orin-border-w) solid var(--orin-border-subtle, var(--line));
 }
 
 .quota-popover__heading {
@@ -82,18 +82,18 @@
   justify-content: center;
   width: 24px;
   height: 24px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--line));
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-6));
+  background: var(--orin-part-icon-button-bg, transparent);
+  color: var(--orin-part-icon-button-color, var(--muted));
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
 
 .quota-popover__close:hover {
-  color: var(--text);
-  border-color: var(--line-strong, var(--line));
+  color: var(--orin-part-icon-button-color-hover, var(--text));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--line-strong, var(--line)));
 }
 
 /* One block per subscription, stacked. The settings layout may use a wide grid. */
@@ -115,12 +115,20 @@
   align-content: start;
   min-width: 0;
   padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--ink);
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--line));
+  border-radius: var(--orin-part-card-radius, var(--orin-r-10));
+  background: var(--orin-part-card-bg, var(--ink));
 }
 
 .quota-card.is-current {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--signal-dim, var(--line-strong));
 }
 
@@ -152,7 +160,7 @@
 .quota-card__active {
   flex: 0 0 auto;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   font-size: 10px;
   font-weight: 600;
   background: var(--orin-accent-bg, rgba(166, 108, 255, 0.16));
@@ -166,8 +174,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--line);
   font-size: 10px;
   font-weight: 600;
   color: var(--text);
@@ -189,11 +197,11 @@
 .quota-card__badge {
   flex: 0 0 auto;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-pill));
   font-size: 10.5px;
   font-weight: 500;
-  border: 1px solid var(--line);
-  color: var(--muted);
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--line));
+  color: var(--orin-part-badge-color, var(--muted));
   white-space: nowrap;
 }
 
@@ -263,7 +271,7 @@
   flex: 1 1 auto;
   min-width: 48px;
   height: 5px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   overflow: hidden;
   background: var(--line);
 }
@@ -317,7 +325,7 @@
 }
 
 .quota-card__orin-usage {
-  border-top: 1px solid var(--line);
+  border-top: var(--orin-border-w) solid var(--line);
   padding-top: 6px;
   font-size: 11px;
 }

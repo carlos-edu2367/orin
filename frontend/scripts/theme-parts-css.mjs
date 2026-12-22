@@ -1,0 +1,116 @@
+/**
+ * Gera `src/styles/themeParts.css` a partir de `parts.json`: a leitura de reserva de cada peça.
+ *
+ * A maioria dos componentes lê `--orin-part-<peça>-<ajuste>` na própria regra. Quando o componente não declara a
+ * propriedade (um botão sem sombra, um cartão que herda a cor), ninguém a leria e o tema não faria nada. Este arquivo
+ * cobre esses casos com especificidade mínima e o valor inicial como reserva: qualquer regra do componente vence, e sem
+ * tema o resultado é o mesmo de antes.
+ *
+ * A moldura é diferente: `border: ...` zera `border-image`, então a regra dela precisa vencer o componente. Por isso só
+ * existe com um tema ativo (`html[data-custom-theme]`).
+ *
+ * Uso (cwd = frontend): node scripts/theme-parts-css.mjs [--check]
+ */
+import console from 'node:console'
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const CONTRACT_PATH = path.join(ROOT, 'src/features/themes/contract/parts.json')
+export const OUTPUT_PATH = path.join(ROOT, 'src/styles/themeParts.css')
+
+/**
+ * Peças sem nenhuma borda no componente. Não vale para todas: num cabeçalho que só tem `border-bottom`, a reserva
+ * desenharia os outros três lados quando o tema definisse a borda.
+ */
+export const BORDERLESS_SELECTORS = [
+  '.activity-card',
+  '.activity-card--tool',
+  '.agent-exchange',
+  '.btw-card--expanded',
+  '.chat-header-workbench-btn__badge',
+  '.chat__workspace-drawer',
+  '.hub-page__tab-badge',
+  '.memory-learned',
+  '.memory-review__badge',
+  '.orin-pc-context-toggle',
+  '.primary-button',
+  '.workspace-file-preview__close',
+  '.workspace-navigation__mobile-trigger',
+]
+
+/** Parte de dentro de uma peça: recebe fundo e cor, mas raio, sombra e moldura já são do bloco que a contém. */
+export const INNER_SELECTORS = ['.markdown-code-block__header']
+
+/** Cor de borda que o preflight do Tailwind dá a todo elemento; mantê-la preserva o valor computado sem tema. */
+const PREFLIGHT_BORDER_COLOR = '#e5e7eb'
+/** O preflight declara a cor destes elementos com especificidade 0,0,1; a reserva precisa empatar para valer. */
+const CONTROLS = ':is(button, a, input, select, textarea)'
+/** Campos têm fundo próprio do navegador, que uma regra de autor apagaria. */
+const NOT_FIELD = ':where(:not(input, select, textarea))'
+/** Quatro repetições: vence toda regra de componente e fica abaixo do CSS livre do tema. */
+const THEMED = 'html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]'
+
+const list = (selectors) => selectors.join(',\n  ')
+const rule = (selector, declarations) => `${selector} {\n${declarations.map((d) => `  ${d};`).join('\n')}\n}\n`
+
+export function buildThemePartsCss(contract) {
+  const blocks = [
+    '/* Gerado por scripts/theme-parts-css.mjs a partir de parts.json. Não edite à mão. */\n',
+  ]
+  const known = new Set()
+  for (const [name, part] of Object.entries(contract.parts)) {
+    if (name === 'app') continue
+    const selectors = [...new Set([...part.selectors, ...Object.values(part.variants).flatMap((variant) => variant.selectors)])]
+    selectors.forEach((sel) => known.add(sel))
+    const all = `:where(\n  ${list(selectors)}\n)`
+    const read = (suffix, fallback) => `var(--orin-part-${name}-${suffix}, ${fallback})`
+    const has = (property) => part.properties.includes(property)
+
+    const outer = selectors.filter((sel) => !INNER_SELECTORS.includes(sel))
+    const base = []
+    if (has('color')) base.push(`color: ${read('color', 'inherit')}`)
+    blocks.push(`/* ${name} */\n${base.length > 0 ? rule(all, base) : ''}`)
+    const shape = []
+    if (has('radius')) shape.push(`border-radius: ${read('radius', '0px')}`)
+    if (has('shadow')) shape.push(`box-shadow: ${read('shadow', 'none')}`)
+    if (shape.length > 0) blocks.push(rule(`:where(\n  ${list(outer)}\n)`, shape))
+
+    if (has('background')) blocks.push(rule(`${all}${NOT_FIELD}`, [`background: ${read('bg', 'transparent')}`]))
+    if (has('background')) blocks.push(rule(`:is(button, a)${all}`, [`background: ${read('bg', 'transparent')}`]))
+    if (has('color')) blocks.push(rule(`${CONTROLS}${all}`, [`color: ${read('color', 'inherit')}`]))
+
+    const borderless = selectors.filter((sel) => BORDERLESS_SELECTORS.includes(sel))
+    if (has('border') && borderless.length > 0) {
+      blocks.push(
+        rule(`:where(${borderless.join(', ')})`, [
+          `border: ${read('border-width', '0px')} ${read('border-style', 'solid')} ${read('border-color', PREFLIGHT_BORDER_COLOR)}`,
+        ]),
+      )
+    }
+    if (has('frame')) {
+      const original = part.preserved.filter((sel) => sel !== ':disabled')
+      const preserved = original.length > 0 ? `:not(:where(${original.join(', ')}))` : ''
+      blocks.push(rule(`${THEMED} :is(\n  ${list(outer)}\n)${preserved}`, [`border-image: ${read('frame', 'none')}`]))
+    }
+  }
+  const unknown = BORDERLESS_SELECTORS.filter((sel) => !known.has(sel))
+  if (unknown.length > 0) throw new Error(`Seletores sem borda fora do contrato: ${unknown.join(', ')}`)
+  return blocks.join('\n')
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const css = buildThemePartsCss(JSON.parse(fs.readFileSync(CONTRACT_PATH, 'utf8')))
+  const current = fs.existsSync(OUTPUT_PATH) ? fs.readFileSync(OUTPUT_PATH, 'utf8').replaceAll('\r\n', '\n') : ''
+  if (process.argv.includes('--check')) {
+    if (current !== css) {
+      console.error('themeParts.css está desatualizado: rode node scripts/theme-parts-css.mjs')
+      process.exitCode = 1
+    }
+  } else if (current !== css) {
+    fs.writeFileSync(OUTPUT_PATH, css)
+    console.log(`Gravado ${path.relative(ROOT, OUTPUT_PATH)}`)
+  }
+}

@@ -4,7 +4,8 @@
  * theme tokens so dark, carbon, midnight, forest and light themes all work.
  */
 
-.code-workbench {
+.code-workbench,
+[data-orin-protected][data-theme] {
   --wb-text: var(--orin-text-primary, #F4F3F8);
   --wb-muted: var(--orin-text-secondary, #9A98A6);
   --wb-line: var(--orin-border-subtle, rgba(255, 255, 255, 0.06));
@@ -15,6 +16,9 @@
   --wb-panel: var(--orin-surface-1, #141419);
   --wb-bg: var(--orin-surface-0, #101014);
   --wb-mono: var(--orin-font-mono, var(--mono, ui-monospace, monospace));
+}
+
+.code-workbench {
   --wb-tree-indent: 10px;
   --wb-tree-base: 6px;
   --wb-row-h: 22px;
@@ -37,7 +41,7 @@
   gap: 2px;
   height: 38px;
   padding: 0 6px 0 8px;
-  border-bottom: 1px solid var(--wb-line);
+  border-bottom: var(--orin-border-w) solid var(--wb-line);
   background: var(--wb-panel);
   flex-shrink: 0;
 }
@@ -49,10 +53,10 @@
   gap: 6px;
   height: auto;
   padding: 0 12px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--wb-muted);
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  border-radius: var(--orin-part-tab-radius, 0);
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--wb-muted));
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
@@ -61,7 +65,7 @@
 }
 
 .code-workbench .code-workbench__tab:hover {
-  color: var(--wb-text);
+  color: var(--orin-part-tab-color-hover, var(--wb-text));
 }
 
 .code-workbench .code-workbench__tab::after {
@@ -76,6 +80,11 @@
 }
 
 .code-workbench .code-workbench__tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-shadow: initial;
   background: transparent;
   border-color: transparent;
   color: var(--wb-text);
@@ -88,14 +97,14 @@
 .code-workbench .code-workbench__tab:focus-visible {
   outline: 1px solid var(--wb-accent);
   outline-offset: -4px;
-  border-radius: 6px;
+  border-radius: var(--orin-part-tab-radius-focus, var(--orin-r-6));
 }
 
 .code-workbench__tab-count {
   min-width: 16px;
   height: 16px;
   padding: 0 5px;
-  border-radius: 8px;
+  border-radius: var(--orin-r-8);
   background: var(--orin-alpha-2, rgba(255, 255, 255, 0.09));
   color: var(--wb-text);
   font-size: 10.5px;
@@ -121,13 +130,13 @@
   margin-left: auto;
   width: 26px;
   height: 26px;
-  border-radius: 6px;
-  color: var(--wb-muted);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-6));
+  color: var(--orin-part-icon-button-color, var(--wb-muted));
 }
 
 .code-workbench .code-workbench__close-btn:hover {
-  background: var(--wb-hover);
-  color: var(--wb-text);
+  background: var(--orin-part-icon-button-bg-hover, var(--wb-hover));
+  color: var(--orin-part-icon-button-color-hover, var(--wb-text));
 }
 
 /* ---- Body ---------------------------------------------------------------- */
@@ -171,8 +180,8 @@
   gap: 6px;
   min-width: 0;
   padding: 4px;
-  border-radius: 9px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   background: var(--wb-panel);
 }
 
@@ -185,17 +194,17 @@
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wb-muted);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-6));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, transparent);
+  background: var(--orin-part-icon-button-bg, transparent);
+  color: var(--orin-part-icon-button-color, var(--wb-muted));
   cursor: pointer;
 }
 
 .code-workbench .code-workbench__icon-btn:hover,
 .code-workbench .code-workbench__viewport-btn:hover {
-  background: var(--wb-hover);
-  color: var(--wb-text);
+  background: var(--orin-part-icon-button-bg-hover, var(--wb-hover));
+  color: var(--orin-part-icon-button-color-hover, var(--wb-text));
 }
 
 .code-workbench .code-workbench__viewport-toggle {
@@ -203,18 +212,23 @@
   display: inline-flex;
   gap: 2px;
   padding: 1px;
-  border-radius: 7px;
-  border: 1px solid var(--wb-line);
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--wb-line);
   background: transparent;
 }
 
 .code-workbench .code-workbench__viewport-btn {
   width: 26px;
   height: 24px;
-  border-radius: 5px;
+  border-radius: var(--orin-part-icon-button-radius, 5px);
 }
 
 .code-workbench .code-workbench__viewport-btn.is-active {
+  --orin-part-icon-button-bg: initial;
+  --orin-part-icon-button-color: initial;
+  --orin-part-icon-button-frame: initial;
+  --orin-part-icon-button-border-color: initial;
+  --orin-part-icon-button-shadow: initial;
   background: var(--wb-selected);
   border-color: transparent;
   color: var(--wb-text);
@@ -233,10 +247,10 @@
   min-width: 0;
   height: 28px;
   padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--wb-line);
-  background: var(--wb-bg);
-  color: var(--wb-text);
+  border-radius: var(--orin-part-field-radius, var(--orin-r-6));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--wb-line));
+  background: var(--orin-part-field-bg, var(--wb-bg));
+  color: var(--orin-part-field-color, var(--wb-text));
   font-family: var(--wb-mono);
   font-size: 12px;
   text-overflow: ellipsis;
@@ -265,10 +279,10 @@
   flex-shrink: 0;
   height: 24px;
   padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--wb-line);
-  background: transparent;
-  color: var(--wb-muted);
+  border-radius: var(--orin-part-chip-radius, var(--orin-r-6));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--wb-line));
+  background: var(--orin-part-chip-bg, transparent);
+  color: var(--orin-part-chip-color, var(--wb-muted));
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -276,11 +290,16 @@
 }
 
 .code-workbench__chip-btn:hover {
-  color: var(--wb-text);
-  background: var(--wb-hover);
+  color: var(--orin-part-chip-color-hover, var(--wb-text));
+  background: var(--orin-part-chip-bg-hover, var(--wb-hover));
 }
 
 .code-workbench__chip-btn.is-active {
+  --orin-part-chip-bg: initial;
+  --orin-part-chip-color: initial;
+  --orin-part-chip-frame: initial;
+  --orin-part-chip-border-color: initial;
+  --orin-part-chip-shadow: initial;
   color: var(--wb-text);
   border-color: var(--orin-accent-border, rgba(180, 164, 239, 0.4));
   background: var(--orin-accent-bg, rgba(180, 164, 239, 0.12));
@@ -288,9 +307,9 @@
 
 .code-workbench .code-workbench__url-error {
   padding: 6px 10px;
-  border-radius: 7px;
+  border-radius: var(--orin-r-7);
   background: var(--orin-danger-bg, rgba(248, 113, 113, 0.14));
-  border: 1px solid var(--orin-danger-border, rgba(248, 113, 113, 0.38));
+  border: var(--orin-border-w) solid var(--orin-danger-border, rgba(248, 113, 113, 0.38));
   color: var(--orin-danger, #F87171);
   font-size: 12px;
 }
@@ -300,8 +319,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--orin-r-10);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   background: var(--wb-panel);
   color: var(--wb-muted);
   overflow: hidden;
@@ -364,8 +383,8 @@
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
-  border-radius: 7px;
-  border: 1px solid var(--orin-danger-border, rgba(248, 113, 113, 0.38));
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--orin-danger-border, rgba(248, 113, 113, 0.38));
   background: var(--orin-danger-bg, rgba(248, 113, 113, 0.14));
   color: var(--wb-text);
   font-family: var(--wb-mono);
@@ -378,17 +397,17 @@
 .code-workbench__retry-btn {
   height: 28px;
   padding: 0 12px;
-  border-radius: 7px;
-  border: 1px solid var(--wb-line-strong);
-  background: var(--wb-hover);
-  color: var(--wb-text);
+  border-radius: var(--orin-part-button-radius, var(--orin-r-7));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--wb-line-strong));
+  background: var(--orin-part-button-bg, var(--wb-hover));
+  color: var(--orin-part-button-color, var(--wb-text));
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .code-workbench__retry-btn:hover {
-  border-color: var(--wb-accent);
+  border-color: var(--orin-part-button-border-color-hover, var(--wb-accent));
 }
 
 /* ---- Files: explorer + diff ---------------------------------------------- */
@@ -408,8 +427,8 @@
   min-width: 0;
   min-height: 0;
   padding: 0;
-  border-right: 1px solid var(--wb-line);
-  background: var(--wb-panel);
+  border-right: var(--orin-part-sidebar-border-width, var(--orin-border-w)) var(--orin-part-sidebar-border-style, solid) var(--orin-part-sidebar-border-color, var(--wb-line));
+  background: var(--orin-part-sidebar-bg, var(--wb-panel));
 }
 
 .code-workbench .code-workbench__files-search-wrap {
@@ -421,7 +440,7 @@
   height: 24px;
   padding: 0 8px;
   border-radius: 4px;
-  border: 1px solid var(--wb-line-strong);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   background: var(--wb-bg);
   color: var(--wb-text);
   font-size: 12px;
@@ -695,10 +714,10 @@
 [data-theme="light"] .wb-file-icon.is-json { color: #A16207; }
 [data-theme="light"] .wb-file-icon.is-svg { color: #B45309; }
 [data-theme="light"] .wb-tree__row.is-modified .wb-tree__label,
-[data-theme="light"] .wb-tree__decoration.is-modified { color: #A16207; }
+[data-theme="light"] .wb-tree__decoration.is-modified { color: var(--orin-light-warn-fg); }
 [data-theme="light"] .wb-tree__row.is-added .wb-tree__label,
-[data-theme="light"] .wb-tree__decoration.is-added { color: #15803D; }
-[data-theme="light"] .wb-tree__folder-icon { color: #B7791F; }
+[data-theme="light"] .wb-tree__decoration.is-added { color: var(--orin-light-ok-fg); }
+[data-theme="light"] .wb-tree__folder-icon { color: var(--orin-light-warn-folder); }
 
 .code-workbench .code-workbench__file-detail {
   display: flex;
@@ -714,7 +733,7 @@
   min-width: 0;
   height: 30px;
   padding: 0 12px;
-  border-bottom: 1px solid var(--wb-line);
+  border-bottom: var(--orin-border-w) solid var(--wb-line);
   flex-shrink: 0;
 }
 
@@ -761,8 +780,8 @@
 .code-workbench .code-workbench__file-badge {
   flex-shrink: 0;
   padding: 1px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--orin-r-pill);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   color: var(--wb-muted);
   font-size: 10.5px;
   font-weight: 600;
@@ -790,8 +809,8 @@
 
 .code-workbench .code-workbench__terminal-entry {
   min-width: 0;
-  border-radius: 8px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   background: var(--wb-panel);
   overflow: hidden;
 }
@@ -802,7 +821,7 @@
   gap: 8px;
   min-width: 0;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--wb-line);
+  border-bottom: var(--orin-border-w) solid var(--wb-line);
 }
 
 .code-workbench .code-workbench__terminal-cmd {
@@ -848,7 +867,7 @@
   min-width: 0;
   height: 30px;
   padding: 0 10px 0 12px;
-  border-top: 1px solid var(--wb-line);
+  border-top: var(--orin-border-w) solid var(--wb-line);
   background: var(--wb-panel);
   font-size: 11.5px;
   color: var(--wb-muted);
@@ -871,17 +890,17 @@
   flex-shrink: 0;
   height: 22px;
   padding: 0 8px;
-  border-radius: 5px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--wb-muted);
+  border-radius: var(--orin-part-button-radius, 5px);
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, transparent);
+  background: var(--orin-part-button-bg, transparent);
+  color: var(--orin-part-button-color, var(--wb-muted));
   font-size: 11.5px;
   white-space: nowrap;
 }
 
 .code-workbench .code-workbench__footer-files-btn:hover {
-  background: var(--wb-hover);
-  color: var(--wb-text);
+  background: var(--orin-part-button-bg-hover, var(--wb-hover));
+  color: var(--orin-part-button-color-hover, var(--wb-text));
 }
 
 /* ---- Narrow panel: stack explorer above the diff, trim the toolbar ------- */
@@ -893,7 +912,7 @@
 
   .code-workbench .code-workbench__files-sidebar {
     border-right: 0;
-    border-bottom: 1px solid var(--wb-line);
+    border-bottom: var(--orin-part-sidebar-border-width, var(--orin-border-w)) var(--orin-part-sidebar-border-style, solid) var(--orin-part-sidebar-border-color, var(--wb-line));
   }
 }
 
@@ -966,7 +985,7 @@
 .pane-splitter.is-dragging::before {
   width: 2px;
   background: var(--orin-accent, #B4A4EF);
-  box-shadow: 0 0 0 1px rgba(180, 164, 239, 0.22);
+  box-shadow: 0 0 0 1px var(--orin-tint-accent-22);
 }
 
 .chat.chat--resizing {
@@ -1017,9 +1036,9 @@
 
 .code-workbench .code-workbench__trust-opaque {
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, #f59e0b 55%, transparent);
-  background: color-mix(in srgb, #f59e0b 14%, transparent);
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid color-mix(in srgb, var(--orin-status-warn-fg) 55%, transparent);
+  background: color-mix(in srgb, var(--orin-status-warn-fg) 14%, transparent);
   color: var(--wb-text);
   font-size: 12px;
   line-height: 1.45;
@@ -1028,8 +1047,8 @@
 .code-workbench .code-workbench__trust-command {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--wb-line-strong);
+  border-radius: var(--orin-r-6);
+  border: var(--orin-border-w) solid var(--wb-line-strong);
   background: var(--wb-panel);
   color: var(--wb-text);
   font-family: var(--wb-mono);
@@ -1047,12 +1066,25 @@
 }
 
 .code-workbench .code-workbench__retry-btn.is-primary {
-  border-color: var(--wb-accent);
-  background: var(--wb-selected);
-  color: var(--wb-text);
+  --orin-part-button-bg: var(--orin-part-button-primary-bg);
+  --orin-part-button-color: var(--orin-part-button-primary-color);
+  --orin-part-button-radius: var(--orin-part-button-primary-radius);
+  --orin-part-button-border-color: var(--orin-part-button-primary-border-color);
+  --orin-part-button-border-width: var(--orin-part-button-primary-border-width);
+  --orin-part-button-border-style: var(--orin-part-button-primary-border-style);
+  --orin-part-button-shadow: var(--orin-part-button-primary-shadow);
+  --orin-part-button-frame: var(--orin-part-button-primary-frame);
+  border-color: var(--orin-part-button-primary-border-color, var(--wb-accent));
+  background: var(--orin-part-button-primary-bg, var(--wb-selected));
+  color: var(--orin-part-button-primary-color, var(--wb-text));
 }
 
 .code-workbench .code-workbench__retry-btn.is-cancel {
+  --orin-part-button-bg: initial;
+  --orin-part-button-color: initial;
+  --orin-part-button-frame: initial;
+  --orin-part-button-border-color: initial;
+  --orin-part-button-shadow: initial;
   background: transparent;
   color: var(--wb-muted);
 }

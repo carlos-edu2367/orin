@@ -116,21 +116,24 @@
    3. Modificadores de Intensidade de Vidro (html[data-glass])
    ========================================================================== */
 
-html[data-glass="subtle"] {
+html[data-glass="subtle"],
+[data-orin-protected][data-glass="subtle"] {
   --orin-glass-blur-sm: 8px;
   --orin-glass-blur-md: 16px;
   --orin-glass-blur-lg: 24px;
   --orin-glass-saturate: 130%;
 }
 
-html[data-glass="standard"] {
+html[data-glass="standard"],
+[data-orin-protected][data-glass="standard"] {
   --orin-glass-blur-sm: 14px;
   --orin-glass-blur-md: 28px;
   --orin-glass-blur-lg: 44px;
   --orin-glass-saturate: 160%;
 }
 
-html[data-glass="vivid"] {
+html[data-glass="vivid"],
+[data-orin-protected][data-glass="vivid"] {
   --orin-glass-blur-sm: 18px;
   --orin-glass-blur-md: 36px;
   --orin-glass-blur-lg: 54px;
@@ -142,13 +145,13 @@ html[data-glass="vivid"] {
    ========================================================================== */
 
 .orin-glass-pill {
-  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill));
-  border: 1px solid var(--orin-glass-border);
-  border-radius: var(--orin-radius-pill);
-  box-shadow: var(--orin-glass-shadow-sm);
+  background: var(--orin-part-chip-bg, linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill)));
+  border: var(--orin-part-chip-border-width, var(--orin-border-w)) var(--orin-part-chip-border-style, solid) var(--orin-part-chip-border-color, var(--orin-glass-border));
+  border-radius: var(--orin-part-chip-radius, var(--orin-radius-pill));
+  box-shadow: var(--orin-part-chip-shadow, var(--orin-glass-shadow-sm));
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
-  color: var(--orin-text-primary);
+  color: var(--orin-part-chip-color, var(--orin-text-primary));
   transition:
     background-color 180ms var(--orin-spring-snappy),
     border-color 180ms var(--orin-spring-snappy),
@@ -157,47 +160,47 @@ html[data-glass="vivid"] {
 }
 
 .orin-glass-card {
-  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-subtle));
-  border: 1px solid var(--orin-glass-border);
-  border-radius: var(--orin-radius-card);
-  box-shadow: var(--orin-glass-shadow-sm);
+  background: var(--orin-part-card-bg, linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-subtle)));
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-glass-border));
+  border-radius: var(--orin-part-card-radius, var(--orin-radius-card));
+  box-shadow: var(--orin-part-card-shadow, var(--orin-glass-shadow-sm));
   backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
-  color: var(--orin-text-primary);
+  color: var(--orin-part-card-color, var(--orin-text-primary));
 }
 
 .orin-glass-sheet {
   background:
-    linear-gradient(160deg, var(--orin-glass-fill-top) 0%, transparent 42%),
-    var(--orin-glass-fill-sheet);
-  border: 1px solid var(--orin-glass-border);
-  border-radius: var(--orin-radius-sheet);
-  box-shadow: var(--orin-glass-shadow);
+    var(--orin-part-modal-bg, linear-gradient(160deg, var(--orin-glass-fill-top) 0%, transparent 42%),
+    var(--orin-glass-fill-sheet));
+  border: var(--orin-part-modal-border-width, var(--orin-border-w)) var(--orin-part-modal-border-style, solid) var(--orin-part-modal-border-color, var(--orin-glass-border));
+  border-radius: var(--orin-part-modal-radius, var(--orin-radius-sheet));
+  box-shadow: var(--orin-part-modal-shadow, var(--orin-glass-shadow));
   backdrop-filter: blur(var(--orin-glass-blur-lg)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-lg)) saturate(var(--orin-glass-saturate));
-  color: var(--orin-text-primary);
+  color: var(--orin-part-modal-color, var(--orin-text-primary));
 }
 
 .orin-glass-popover {
   background:
-    linear-gradient(155deg, var(--orin-glass-fill-top) 0%, transparent 45%),
-    var(--orin-glass-fill-sheet);
-  border: 1px solid var(--orin-glass-border);
-  border-radius: var(--orin-radius-card);
-  box-shadow: var(--orin-glass-shadow);
+    var(--orin-part-popover-bg, linear-gradient(155deg, var(--orin-glass-fill-top) 0%, transparent 45%),
+    var(--orin-glass-fill-sheet));
+  border: var(--orin-part-popover-border-width, var(--orin-border-w)) var(--orin-part-popover-border-style, solid) var(--orin-part-popover-border-color, var(--orin-glass-border));
+  border-radius: var(--orin-part-popover-radius, var(--orin-radius-card));
+  box-shadow: var(--orin-part-popover-shadow, var(--orin-glass-shadow));
   backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
-  color: var(--orin-text-primary);
+  color: var(--orin-part-popover-color, var(--orin-text-primary));
 }
 
 .orin-glass-composer {
-  background: linear-gradient(150deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
-  border: 1px solid var(--orin-glass-border);
-  border-radius: var(--orin-radius-card);
-  box-shadow: var(--orin-glass-shadow);
+  background: var(--orin-part-composer-bg, linear-gradient(150deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated)));
+  border: var(--orin-part-composer-border-width, var(--orin-border-w)) var(--orin-part-composer-border-style, solid) var(--orin-part-composer-border-color, var(--orin-glass-border));
+  border-radius: var(--orin-part-composer-radius, var(--orin-radius-card));
+  box-shadow: var(--orin-part-composer-shadow, var(--orin-glass-shadow));
   backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-md)) saturate(var(--orin-glass-saturate));
-  color: var(--orin-text-primary);
+  color: var(--orin-part-composer-color, var(--orin-text-primary));
   transition:
     border-color 180ms var(--orin-spring-snappy),
     box-shadow 180ms var(--orin-spring-snappy);
@@ -256,11 +259,11 @@ html[data-glass="vivid"] {
   justify-content: center;
   gap: 8px;
   padding: 8px 14px;
-  border-radius: var(--orin-radius-pill);
-  border: 1px solid var(--orin-glass-border);
-  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill));
-  color: var(--orin-text-primary);
-  box-shadow: var(--orin-glass-shadow-sm);
+  border-radius: var(--orin-part-button-radius, var(--orin-radius-pill));
+  border: var(--orin-part-button-border-width, var(--orin-border-w)) var(--orin-part-button-border-style, solid) var(--orin-part-button-border-color, var(--orin-glass-border));
+  background: var(--orin-part-button-bg, linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-pill)));
+  color: var(--orin-part-button-color, var(--orin-text-primary));
+  box-shadow: var(--orin-part-button-shadow, var(--orin-glass-shadow-sm));
   backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   -webkit-backdrop-filter: blur(var(--orin-glass-blur-sm)) saturate(var(--orin-glass-saturate));
   font-weight: var(--orin-font-weight-medium);
@@ -273,8 +276,8 @@ html[data-glass="vivid"] {
 }
 
 .orin-glass-button:hover:not(:disabled) {
-  border-color: var(--orin-border-strong);
-  background: linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated));
+  border-color: var(--orin-part-button-border-color-hover, var(--orin-border-strong));
+  background: var(--orin-part-button-bg-hover, linear-gradient(145deg, var(--orin-glass-fill-top), var(--orin-glass-fill-elevated)));
 }
 
 .orin-glass-button:active:not(:disabled) {
@@ -292,18 +295,18 @@ html[data-glass="vivid"] {
 }
 
 .orin-glass-button--primary {
-  background: var(--orin-accent);
-  border-color: var(--orin-accent-border);
-  color: var(--orin-accent-ink);
+  background: var(--orin-part-button-primary-bg, var(--orin-accent));
+  border-color: var(--orin-part-button-primary-border-color, var(--orin-accent-border));
+  color: var(--orin-part-button-primary-color, var(--orin-accent-ink));
   box-shadow:
-    0 10px 26px rgb(var(--orin-accent-rgb) / 0.28),
-    inset 0 1px 0 rgb(255 255 255 / 0.26);
+    var(--orin-part-button-primary-shadow, 0 10px 26px rgb(var(--orin-accent-rgb) / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.26));
   font-weight: var(--orin-font-weight-semibold);
 }
 
 .orin-glass-button--primary:hover:not(:disabled) {
-  background: var(--orin-accent-hover);
-  border-color: var(--orin-accent);
+  background: var(--orin-part-button-primary-bg-hover, var(--orin-accent-hover));
+  border-color: var(--orin-part-button-primary-border-color-hover, var(--orin-accent));
 }
 
 .orin-glass-button--primary:focus-visible {
@@ -316,37 +319,69 @@ html[data-glass="vivid"] {
    ========================================================================== */
 
 @supports not (backdrop-filter: blur(1px)) {
-  .orin-glass-pill,
+  .orin-glass-pill {
+    background: var(--orin-part-chip-bg, rgb(var(--orin-surface-rgb) / 0.94));
+    border-color: var(--orin-part-chip-border-color, var(--orin-border-strong));
+  }
+
   .orin-glass-button {
-    background: rgb(var(--orin-surface-rgb) / 0.94);
-    border-color: var(--orin-border-strong);
+    background: var(--orin-part-button-bg, rgb(var(--orin-surface-rgb) / 0.94));
+    border-color: var(--orin-part-button-border-color, var(--orin-border-strong));
   }
 
   .orin-glass-card {
-    background: rgb(var(--orin-surface-rgb) / 0.95);
-    border-color: var(--orin-border-strong);
+    background: var(--orin-part-card-bg, rgb(var(--orin-surface-rgb) / 0.95));
+    border-color: var(--orin-part-card-border-color, var(--orin-border-strong));
   }
 
-  .orin-glass-sheet,
-  .orin-glass-popover,
+  .orin-glass-sheet {
+    background: var(--orin-part-modal-bg, var(--orin-surface-2));
+    border-color: var(--orin-part-modal-border-color, var(--orin-border-strong));
+  }
+
+  .orin-glass-popover {
+    background: var(--orin-part-popover-bg, var(--orin-surface-2));
+    border-color: var(--orin-part-popover-border-color, var(--orin-border-strong));
+  }
+
   .orin-glass-composer {
-    background: var(--orin-surface-2);
-    border-color: var(--orin-border-strong);
+    background: var(--orin-part-composer-bg, var(--orin-surface-2));
+    border-color: var(--orin-part-composer-border-color, var(--orin-border-strong));
   }
 
-  [data-theme="light"] .orin-glass-pill,
-  [data-theme="light"] .orin-glass-button,
-  [data-theme="light"] .orin-glass-card,
-  [data-theme="light"] .orin-glass-sheet,
-  [data-theme="light"] .orin-glass-popover,
+  [data-theme="light"] .orin-glass-pill {
+    background: var(--orin-part-chip-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-chip-border-color, var(--orin-border-strong));
+  }
+
+  [data-theme="light"] .orin-glass-button {
+    background: var(--orin-part-button-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-button-border-color, var(--orin-border-strong));
+  }
+
+  [data-theme="light"] .orin-glass-card {
+    background: var(--orin-part-card-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-card-border-color, var(--orin-border-strong));
+  }
+
+  [data-theme="light"] .orin-glass-sheet {
+    background: var(--orin-part-modal-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-modal-border-color, var(--orin-border-strong));
+  }
+
+  [data-theme="light"] .orin-glass-popover {
+    background: var(--orin-part-popover-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-popover-border-color, var(--orin-border-strong));
+  }
+
   [data-theme="light"] .orin-glass-composer {
-    background: rgb(var(--orin-surface-rgb) / 0.98);
-    border-color: var(--orin-border-strong);
+    background: var(--orin-part-composer-bg, rgb(var(--orin-surface-rgb) / 0.98));
+    border-color: var(--orin-part-composer-border-color, var(--orin-border-strong));
   }
 
   .orin-glass-button--primary {
-    background: var(--orin-accent);
-    color: var(--orin-accent-ink);
+    background: var(--orin-part-button-primary-bg, var(--orin-accent));
+    color: var(--orin-part-button-primary-color, var(--orin-accent-ink));
   }
 }
 

@@ -88,18 +88,18 @@ html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.ch
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 6px 12px;
-  background: var(--orin-surface-2);
-  border: 1px solid var(--orin-border);
-  border-left: 3px solid var(--orin-accent);
-  border-radius: 10px;
+  background: var(--orin-part-bubble-user-bg, var(--orin-surface-2));
+  border: var(--orin-part-bubble-user-border-width, var(--orin-border-w)) var(--orin-part-bubble-user-border-style, solid) var(--orin-part-bubble-user-border-color, var(--orin-border));
+  border-left: 3px solid var(--orin-part-bubble-user-border-color, var(--orin-accent));
+  border-radius: var(--orin-part-bubble-user-radius, var(--orin-r-10));
   padding: 12px 16px;
   margin: 4px 0;
   box-sizing: border-box;
 }
 
 html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user:hover {
-  border-color: var(--orin-border-strong);
-  border-left-color: var(--orin-accent);
+  border-color: var(--orin-part-bubble-user-border-color-hover, var(--orin-border-strong));
+  border-left-color: var(--orin-part-bubble-user-border-color-hover, var(--orin-accent));
 }
 
 html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.chat--pulse-friendly) .bubble--user > .chat__user-avatar {
@@ -123,14 +123,34 @@ html[data-user-message-style="bar"] .chat:not(.conversation-pane--panel):not(.ch
 
 /* ---------- 3. Enhanced Contrast: Tool Cards vs. Working Text vs. Final Reply ---------- */
 
+html[data-chat-contrast="enhanced"] [data-testid="code-tool-call-block"] {
+  background: var(--orin-surface-0);
+  border: var(--orin-border-w) solid var(--orin-border);
+  border-left: 3px solid var(--orin-border-strong);
+  border-radius: var(--orin-r-9);
+  margin: 6px 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
 html[data-chat-contrast="enhanced"] .code-tool-call-block,
-html[data-chat-contrast="enhanced"] [data-testid="code-tool-call-block"],
 html[data-chat-contrast="enhanced"] .code-tool-batch,
 html[data-chat-contrast="enhanced"] .activity-card--tool {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-radius: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-width: initial;
+  --orin-part-tool-card-border-style: initial;
+  --orin-part-tool-card-shadow: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-border-color-hover: initial;
   background: var(--orin-surface-0);
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   border-left: 3px solid var(--orin-border-strong);
-  border-radius: 9px;
+  border-radius: var(--orin-r-9);
   margin: 6px 0;
   overflow: hidden;
   box-sizing: border-box;
@@ -221,6 +241,14 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="running"]
 /* Recoverable individual tool failures use calm amber in both standard and enhanced modes;
    red (--orin-danger) is reserved for actual turn/connection failures. */
 .activity-card--tool[data-state="failed"]:not([data-event-type="process.exited"]) {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-color-hover: initial;
+  --orin-part-tool-card-shadow: initial;
   border-color: var(--orin-warn-border);
   border-left-color: var(--orin-warn);
 }
@@ -259,11 +287,27 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"]:
 }
 
 .activity-card[data-event-type="process.exited"] {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-color-hover: initial;
+  --orin-part-tool-card-shadow: initial;
   border-color: var(--orin-border-subtle);
   background: var(--orin-surface-translucent);
 }
 
 .activity-card[data-event-type="process.exited"]:hover {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-color-hover: initial;
+  --orin-part-tool-card-shadow: initial;
   border-color: var(--orin-border);
 }
 
@@ -275,7 +319,7 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-status="failed"]:
 
 html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="process.exited"] {
   background: var(--orin-surface-translucent);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   border-left: 2px solid var(--orin-border-strong);
   box-shadow: none;
 }
@@ -297,6 +341,14 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="proce
 
 /* Real turn/connection failures (non-tool activity cards, excluding background process.exited) stay distinctly red */
 .activity-card:not(.activity-card--tool):not([data-event-type="process.exited"])[data-state="failed"] {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-color-hover: initial;
+  --orin-part-tool-card-shadow: initial;
   border-color: var(--orin-danger-border);
   border-left: 3px solid var(--orin-danger);
   background: linear-gradient(90deg, var(--orin-danger-bg) 0%, var(--orin-surface-1) 36%);
@@ -304,20 +356,42 @@ html[data-chat-contrast="enhanced"] .code-tool-call-block[data-event-type="proce
 
 /* Intermediate working text (between tool calls) vs. clean final reply */
 html[data-chat-contrast="enhanced"] .turn-timeline__text:has(~ .turn-timeline__activity :is(.code-tool-call-block, .code-tool-batch, .subagent-task-group, .parallel-subagents-group, .activity-card--tool)) {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-radius: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-width: initial;
+  --orin-part-tool-card-border-style: initial;
+  --orin-part-tool-card-shadow: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-border-color-hover: initial;
   position: relative;
   margin: 10px 0;
   padding: 10px 14px 10px 16px;
-  border-radius: 9px;
+  border-radius: var(--orin-r-9);
   background: var(--orin-surface-2);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
   border-left: 3px solid var(--orin-accent);
   color: var(--orin-text-primary);
 }
 
 html[data-chat-contrast="enhanced"] .turn-timeline__activity + .turn-timeline__text:not(:has(~ .turn-timeline__activity :is(.code-tool-call-block, .code-tool-batch, .subagent-task-group, .parallel-subagents-group, .activity-card--tool))):not([data-streaming="true"]) {
+  --orin-part-tool-card-bg: initial;
+  --orin-part-tool-card-color: initial;
+  --orin-part-tool-card-radius: initial;
+  --orin-part-tool-card-border-color: initial;
+  --orin-part-tool-card-border-width: initial;
+  --orin-part-tool-card-border-style: initial;
+  --orin-part-tool-card-shadow: initial;
+  --orin-part-tool-card-frame: initial;
+  --orin-part-tool-card-bg-hover: initial;
+  --orin-part-tool-card-color-hover: initial;
+  --orin-part-tool-card-border-color-hover: initial;
   margin-top: 10px;
   padding-top: 14px;
-  border-top: 1px solid var(--orin-border);
+  border-top: var(--orin-border-w) solid var(--orin-border);
 }
 
 /* Subagent groups & thought blocks.
@@ -326,9 +400,9 @@ html[data-chat-contrast="enhanced"] .turn-timeline__activity + .turn-timeline__t
    Status is conveyed by the border colors instead. */
 html[data-chat-contrast="enhanced"] .subagent-task-group {
   background: var(--orin-surface-0);
-  border: 1px solid var(--orin-accent-border);
+  border: var(--orin-border-w) solid var(--orin-accent-border);
   border-left: 3px solid var(--orin-accent);
-  border-radius: 9px;
+  border-radius: var(--orin-r-9);
   padding: 8px 12px;
   margin: 6px 0;
 }
@@ -349,9 +423,9 @@ html[data-chat-contrast="enhanced"] .subagent-task-group[data-status="failed"] {
 
 html[data-chat-contrast="enhanced"] .parallel-subagents-group {
   background: var(--orin-surface-0);
-  border: 1px solid var(--orin-border);
+  border: var(--orin-border-w) solid var(--orin-border);
   border-left: 3px solid var(--orin-accent);
-  border-radius: 10px;
+  border-radius: var(--orin-r-10);
   padding: 10px 12px;
   margin: 8px 0;
 }
@@ -359,7 +433,7 @@ html[data-chat-contrast="enhanced"] .parallel-subagents-group {
 html[data-chat-contrast="enhanced"] .thought-block {
   background: var(--orin-surface-translucent);
   border-left: 2px solid var(--orin-border-strong);
-  border-radius: 0 7px 7px 0;
+  border-radius: 0 var(--orin-r-7) var(--orin-r-7) 0;
   padding: 6px 12px;
   margin: 5px 0;
 }
@@ -440,10 +514,10 @@ html[data-chat-font="large"] .composer__input {
   width: 28px;
   height: 28px;
   padding: 0;
-  border-radius: 8px;
-  border: 1px solid var(--orin-border);
-  background: var(--orin-surface-translucent);
-  color: var(--orin-text-secondary);
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-r-8));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-border));
+  background: var(--orin-part-icon-button-bg, var(--orin-surface-translucent));
+  color: var(--orin-part-icon-button-color, var(--orin-text-secondary));
   font-size: 17px;
   line-height: 1;
   cursor: pointer;
@@ -452,8 +526,8 @@ html[data-chat-font="large"] .composer__input {
 }
 
 .update-banner__close:hover {
-  background: var(--orin-surface-hover);
-  border-color: var(--orin-border-strong);
-  color: var(--orin-text-primary);
+  background: var(--orin-part-icon-button-bg-hover, var(--orin-surface-hover));
+  border-color: var(--orin-part-icon-button-border-color-hover, var(--orin-border-strong));
+  color: var(--orin-part-icon-button-color-hover, var(--orin-text-primary));
 }
 

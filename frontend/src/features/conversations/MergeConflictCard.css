@@ -1,24 +1,58 @@
 .merge-card {
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-bg: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-width: initial;
+  --orin-part-card-border-style: initial;
+  --orin-part-card-shadow: initial;
+  --orin-part-card-frame: initial;
   display: grid;
   gap: 10px;
   padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  border: var(--orin-border-w) solid var(--line);
+  border-radius: var(--orin-r-10);
   background: var(--raised);
   color: var(--text);
   font-size: 13px;
 }
 
 .merge-card[data-merge-kind='applied'] {
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
+  --orin-part-card-bg: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
   border-color: color-mix(in srgb, var(--signal, #22c55e) 45%, var(--line));
 }
 
 .merge-card[data-merge-kind='conflict'],
 .merge-card[data-merge-kind='check_failed'] {
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
+  --orin-part-card-bg: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
   border-color: color-mix(in srgb, var(--danger, #ef4444) 55%, var(--line));
 }
 
 .merge-card[data-merge-kind='discarded'] {
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
+  --orin-part-card-bg: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
   border-color: var(--line);
   opacity: 0.85;
 }
@@ -54,9 +88,9 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--ink);
+  border-radius: var(--orin-part-badge-radius, var(--orin-r-pill));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--line));
+  background: var(--orin-part-badge-bg, var(--ink));
   font-size: 11.5px;
   font-weight: 600;
 }
@@ -112,8 +146,8 @@
 
 .merge-card__file {
   padding: 5px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--line);
+  border-radius: var(--orin-r-7);
+  border: var(--orin-border-w) solid var(--line);
   background: var(--ink);
   font: 12px/1.4 var(--mono, monospace);
   overflow-wrap: anywhere;
@@ -122,8 +156,8 @@
 .merge-card__detail {
   margin: 0;
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
+  border-radius: var(--orin-r-8);
+  border: var(--orin-border-w) solid var(--line);
   background: var(--ink);
   font: 11.5px/1.45 var(--mono, monospace);
   color: var(--text);

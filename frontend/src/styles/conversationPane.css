@@ -15,7 +15,7 @@
   overflow: hidden;
   isolation: auto;
   background: var(--orin-surface-1);
-  color: var(--orin-text-primary);
+  color: var(--orin-part-app-color, var(--orin-text-primary));
 }
 
 .conversation-pane__header {
@@ -26,8 +26,8 @@
   gap: 10px;
   min-height: 44px;
   padding: 8px 14px;
-  background: var(--orin-surface-1);
-  border-bottom: 1px solid var(--orin-border-subtle);
+  background: var(--orin-part-header-bg, var(--orin-surface-1));
+  border-bottom: var(--orin-part-header-border-width, var(--orin-border-w)) var(--orin-part-header-border-style, solid) var(--orin-part-header-border-color, var(--orin-border-subtle));
 }
 
 .conversation-pane__title {
@@ -88,7 +88,7 @@
   width: 100%;
   padding: 10px 12px 12px;
   background: var(--orin-surface-1);
-  border-top: 1px solid var(--orin-border-subtle);
+  border-top: var(--orin-border-w) solid var(--orin-border-subtle);
 }
 
 .chat.conversation-pane--panel > .chat__foot > * {

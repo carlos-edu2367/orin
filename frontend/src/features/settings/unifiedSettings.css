@@ -21,7 +21,7 @@
   gap: 14px;
   flex-wrap: wrap;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--orin-glass-border, var(--line));
+  border-bottom: var(--orin-border-w) solid var(--orin-glass-border, var(--line));
 }
 
 .unified-settings__brand {
@@ -124,8 +124,8 @@
   justify-content: space-between;
   gap: 12px;
   text-align: left;
-  border: 1px solid transparent;
-  border-radius: 14px;
+  border: var(--orin-border-w) solid transparent;
+  border-radius: var(--orin-r-14);
   background: transparent;
   color: inherit;
   padding: 9px 12px;
@@ -161,7 +161,7 @@
   font-size: 0.72rem;
   padding: 2px 8px;
   border-radius: var(--orin-radius-pill, 9999px);
-  border: 1px solid var(--orin-glass-border, var(--line));
+  border: var(--orin-border-w) solid var(--orin-glass-border, var(--line));
   color: var(--orin-text-secondary, var(--muted));
 }
 
@@ -188,15 +188,15 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: var(--orin-radius-pill, 9999px);
-  border: 1px solid var(--orin-glass-border, var(--line));
-  background: var(--orin-glass-fill-subtle, transparent);
-  color: inherit;
+  border-radius: var(--orin-part-icon-button-radius, var(--orin-radius-pill, 9999px));
+  border: var(--orin-part-icon-button-border-width, var(--orin-border-w)) var(--orin-part-icon-button-border-style, solid) var(--orin-part-icon-button-border-color, var(--orin-glass-border, var(--line)));
+  background: var(--orin-part-icon-button-bg, var(--orin-glass-fill-subtle, transparent));
+  color: var(--orin-part-icon-button-color, inherit);
   cursor: pointer;
 }
 
 .unified-settings__close-btn:hover {
-  background: var(--orin-glass-fill-elevated, rgb(255 255 255 / 0.1));
+  background: var(--orin-part-icon-button-bg-hover, var(--orin-glass-fill-elevated, rgb(255 255 255 / 0.1)));
 }
 
 .unified-settings__layout {
@@ -226,11 +226,11 @@
   gap: 10px;
   width: 100%;
   text-align: left;
-  border: 1px solid transparent;
-  border-radius: 16px;
+  border: var(--orin-part-tab-border-width, var(--orin-border-w)) var(--orin-part-tab-border-style, solid) var(--orin-part-tab-border-color, transparent);
+  border-radius: var(--orin-part-tab-radius, var(--orin-r-16));
   padding: 10px 12px;
-  background: transparent;
-  color: var(--orin-text-secondary, var(--muted));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary, var(--muted)));
   cursor: pointer;
   transition:
     background-color 160ms var(--orin-spring-snappy, ease),
@@ -239,11 +239,19 @@
 }
 
 .unified-settings__hub-tab:hover {
-  color: var(--orin-text-primary, var(--fg));
-  background: var(--orin-glass-fill-subtle, rgb(255 255 255 / 0.05));
+  color: var(--orin-part-tab-color-hover, var(--orin-text-primary, var(--fg)));
+  background: var(--orin-part-tab-bg-hover, var(--orin-glass-fill-subtle, rgb(255 255 255 / 0.05)));
 }
 
 .unified-settings__hub-tab.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   color: var(--orin-text-primary, var(--fg));
   background: var(--orin-glass-fill-elevated, rgb(255 255 255 / 0.1));
   border-color: var(--orin-glass-border, var(--line));
@@ -313,7 +321,7 @@
 }
 
 .unified-hub__hero-card {
-  border-color: var(--orin-accent-border, var(--orin-glass-border));
+  border-color: var(--orin-part-card-border-color, var(--orin-accent-border, var(--orin-glass-border)));
 }
 
 .unified-hub__section {
@@ -357,9 +365,9 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 10px;
-  border-radius: var(--orin-radius-pill, 9999px);
-  border: 1px solid var(--orin-glass-border, var(--line));
-  background: var(--orin-glass-fill-pill, transparent);
+  border-radius: var(--orin-part-badge-radius, var(--orin-radius-pill, 9999px));
+  border: var(--orin-part-badge-border-width, var(--orin-border-w)) var(--orin-part-badge-border-style, solid) var(--orin-part-badge-border-color, var(--orin-glass-border, var(--line)));
+  background: var(--orin-part-badge-bg, var(--orin-glass-fill-pill, transparent));
   font-size: 0.75rem;
   font-weight: 500;
 }
@@ -418,10 +426,10 @@
   align-items: center;
   gap: 8px;
   padding: 12px;
-  border-radius: 18px;
-  border: 1px solid var(--orin-glass-border, var(--line));
-  background: var(--orin-glass-fill-subtle, transparent);
-  color: inherit;
+  border-radius: var(--orin-part-card-radius, 18px);
+  border: var(--orin-part-card-border-width, var(--orin-border-w)) var(--orin-part-card-border-style, solid) var(--orin-part-card-border-color, var(--orin-glass-border, var(--line)));
+  background: var(--orin-part-card-bg, var(--orin-glass-fill-subtle, transparent));
+  color: var(--orin-part-card-color, inherit);
   cursor: pointer;
   text-align: center;
   transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
@@ -438,6 +446,14 @@
 
 .unified-hub__choice-card.is-active,
 .unified-hub__avatar-choice.is-active {
+  --orin-part-card-bg: initial;
+  --orin-part-card-bg-hover: initial;
+  --orin-part-card-color: initial;
+  --orin-part-card-color-hover: initial;
+  --orin-part-card-frame: initial;
+  --orin-part-card-border-color: initial;
+  --orin-part-card-border-color-hover: initial;
+  --orin-part-card-shadow: initial;
   border-color: var(--accent, var(--orin-accent));
   background: var(--orin-glass-fill-elevated, rgb(255 255 255 / 0.1));
 }
@@ -458,16 +474,16 @@
   gap: 6px;
   padding: 4px;
   border-radius: var(--orin-radius-pill, 9999px);
-  border: 1px solid var(--orin-glass-border, var(--line));
+  border: var(--orin-border-w) solid var(--orin-glass-border, var(--line));
   background: var(--orin-glass-fill-subtle, transparent);
   width: fit-content;
 }
 
 .unified-hub__segmented-btn {
-  border: 0;
-  border-radius: var(--orin-radius-pill, 9999px);
-  background: transparent;
-  color: var(--orin-text-secondary, var(--muted));
+  border: var(--orin-part-tab-border-width, 0) var(--orin-part-tab-border-style, none) var(--orin-part-tab-border-color, currentcolor);
+  border-radius: var(--orin-part-tab-radius, var(--orin-radius-pill, 9999px));
+  background: var(--orin-part-tab-bg, transparent);
+  color: var(--orin-part-tab-color, var(--orin-text-secondary, var(--muted)));
   padding: 6px 14px;
   font-size: 0.84rem;
   font-weight: 500;
@@ -475,6 +491,14 @@
 }
 
 .unified-hub__segmented-btn.is-active {
+  --orin-part-tab-bg: initial;
+  --orin-part-tab-bg-hover: initial;
+  --orin-part-tab-color: initial;
+  --orin-part-tab-color-hover: initial;
+  --orin-part-tab-frame: initial;
+  --orin-part-tab-border-color: initial;
+  --orin-part-tab-border-color-hover: initial;
+  --orin-part-tab-shadow: initial;
   background: var(--orin-glass-fill-elevated, rgb(255 255 255 / 0.14));
   color: var(--orin-text-primary, var(--fg));
   box-shadow: var(--orin-glass-shadow-sm, none);
@@ -502,10 +526,10 @@
 .unified-hub__select,
 .unified-hub__textarea {
   width: 100%;
-  border-radius: 14px;
-  border: 1px solid var(--orin-glass-border, var(--line));
-  background: var(--orin-glass-fill-subtle, transparent);
-  color: inherit;
+  border-radius: var(--orin-part-field-radius, var(--orin-r-14));
+  border: var(--orin-part-field-border-width, var(--orin-border-w)) var(--orin-part-field-border-style, solid) var(--orin-part-field-border-color, var(--orin-glass-border, var(--line)));
+  background: var(--orin-part-field-bg, var(--orin-glass-fill-subtle, transparent));
+  color: var(--orin-part-field-color, inherit);
   padding: 9px 12px;
   font: inherit;
   font-size: 0.88rem;
@@ -578,7 +602,7 @@
 
 .unified-settings-accordion__panel {
   padding: 0 20px 20px;
-  border-top: 1px solid var(--orin-glass-border, var(--line));
+  border-top: var(--orin-border-w) solid var(--orin-glass-border, var(--line));
   padding-top: 16px;
 }
 

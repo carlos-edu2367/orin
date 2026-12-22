@@ -305,6 +305,45 @@
   --orin-font-weight-regular: 400;
   --orin-font-weight-medium: 500;
   --orin-font-weight-semibold: 600;
+
+  /* Tokens Semânticos do Tema Claro (Etapa 4) */
+  --orin-light-ink: #18181b;
+  --orin-light-ink-soft: #1f1d24;
+  --orin-light-muted: #3f3b4a;
+  --orin-light-surface-subtle: #f7f6f3;
+  --orin-light-surface-pill: #f4f4f5;
+  --orin-light-border-pill: #d4d4d8;
+  --orin-light-border-hairline: rgba(23, 22, 29, 0.12);
+  --orin-light-border-subtle: rgba(23, 22, 29, 0.14);
+  --orin-light-border-field: rgba(23, 22, 29, 0.22);
+  --orin-light-border-strong: rgba(24, 24, 27, 0.28);
+  --orin-light-hover-tint: rgba(23, 22, 29, 0.05);
+  --orin-light-accent-bg: #5b21b6;
+  --orin-light-accent-border: #4c1d95;
+  --orin-light-accent-ink-deep: #3b0764;
+  --orin-light-accent-surface: #f5f0ff;
+  --orin-light-accent-tint: rgba(109, 40, 217, 0.12);
+  --orin-light-accent-tint-soft: rgba(109, 40, 217, 0.1);
+  --orin-light-accent-tint-border: rgba(109, 40, 217, 0.34);
+  --orin-light-accent-tint-border-soft: rgba(109, 40, 217, 0.25);
+  --orin-light-ok-ink: #14532d;
+  --orin-light-ok-fg: #15803d;
+  --orin-light-ok-bg: rgba(21, 128, 61, 0.12);
+  --orin-light-ok-border: rgba(21, 128, 61, 0.28);
+  --orin-light-ok-border-strong: rgba(21, 128, 61, 0.3);
+  --orin-light-warn-ink: #78350f;
+  --orin-light-warn-fg: #a16207;
+  --orin-light-warn-folder: #b7791f;
+  --orin-light-warn-bg: #fef3c7;
+  --orin-light-warn-bg-soft: rgba(180, 83, 9, 0.14);
+  --orin-light-warn-border: #fcd34d;
+  --orin-light-warn-border-soft: rgba(180, 83, 9, 0.3);
+  --orin-light-danger-ink: #991b1b;
+  --orin-light-danger-bg: rgba(220, 38, 38, 0.1);
+  --orin-light-danger-border: rgba(220, 38, 38, 0.28);
+  --orin-light-shadow-soft: rgba(20, 18, 28, 0.06);
+  --orin-light-shadow-mid: rgba(20, 18, 28, 0.08);
+  --orin-light-ink-hover: #17161d;
 }
 
 /* Tema Claro Automático via Sistema quando data-theme="system" está ativo */
@@ -649,7 +688,7 @@
 }
 
 [data-ambient="off"] .app-shell {
-  background: var(--orin-surface);
+  background: var(--orin-part-app-bg, var(--orin-surface));
 }
 
 /* Aliases Semânticos Unificados e Métricas Estruturais (Zero tokens órfãos) */
@@ -725,6 +764,96 @@
   --orin-font-entry: max(16px, 0.9375rem);
   --orin-font-heading: 1rem;
   --orin-font-title: 1.375rem;
+
+  /* Tokens de Forma (--orin-r-*, --orin-border-w) */
+  --orin-r-6: 6px;
+  --orin-r-7: 7px;
+  --orin-r-8: 8px;
+  --orin-r-9: 9px;
+  --orin-r-10: 10px;
+  --orin-r-12: 12px;
+  --orin-r-14: 14px;
+  --orin-r-16: 16px;
+  --orin-r-pill: 999px;
+  --orin-border-w: 1px;
+
+  /* Tokens Semânticos de Superfície, Sobreposição e Status (Etapa 4) */
+  --orin-pure-white: #ffffff;
+  --orin-modal-backdrop: rgb(4 5 7 / .7);
+  --orin-dialog-backdrop: rgb(5 5 8 / .6);
+  --orin-overlay-1: rgba(255, 255, 255, 0.02);
+  --orin-overlay-2: rgba(255, 255, 255, 0.03);
+  --orin-overlay-3: rgba(255, 255, 255, 0.04);
+  --orin-overlay-4: rgba(255, 255, 255, 0.05);
+  --orin-overlay-5: rgba(255, 255, 255, 0.06);
+  --orin-overlay-6: rgba(255, 255, 255, 0.07);
+  --orin-overlay-7: rgba(255, 255, 255, 0.08);
+  --orin-overlay-8: rgba(255, 255, 255, 0.1);
+  --orin-overlay-9: rgba(255, 255, 255, 0.12);
+  --orin-overlay-10: rgba(255, 255, 255, 0.14);
+  --orin-overlay-11: rgba(255, 255, 255, 0.18);
+  --orin-scrim-soft: rgba(0, 0, 0, 0.22);
+  --orin-scrim-mid: rgba(0, 0, 0, 0.3);
+  --orin-scrim-strong: rgba(0, 0, 0, 0.32);
+  --orin-scrim-modal: rgba(5, 4, 12, 0.6);
+  --orin-ui-ink: #f4f3f8;
+  --orin-ui-muted: #9a98a6;
+  --orin-ui-card-bg: #181820;
+  --orin-ui-control-bg: #20202b;
+  --orin-ui-field-bg: #14141b;
+  --orin-ui-accent-ink: #14121d;
+  --orin-ui-danger-ink: #1b0d0d;
+  --orin-ui-friend-accent: #a78bfa;
+  --orin-ui-slider-border: #c4b7f7;
+  /* Onda 2 (compilador de temas): derivar --orin-tint-accent-* a partir do acento do tema;
+     mantidos fixos nos temas embutidos para preservar equivalencia computada exata. */
+  --orin-tint-accent-12: rgba(180, 164, 239, 0.12);
+  --orin-tint-accent-14: rgba(180, 164, 239, 0.14);
+  --orin-tint-accent-18: rgba(180, 164, 239, 0.18);
+  --orin-tint-accent-20: rgba(180, 164, 239, 0.2);
+  --orin-tint-accent-22: rgba(180, 164, 239, 0.22);
+  --orin-tint-accent-28: rgba(180, 164, 239, 0.28);
+  --orin-tint-accent-30: rgba(180, 164, 239, 0.3);
+  --orin-tint-accent-35: rgba(180, 164, 239, 0.35);
+  --orin-tint-accent-45: rgba(180, 164, 239, 0.45);
+  --orin-tint-violet-14: rgba(155, 124, 246, 0.14);
+  --orin-tint-violet-16: rgba(155, 124, 246, 0.16);
+  --orin-tint-violet-25: rgba(155, 124, 246, 0.25);
+  --orin-tint-violet-28: rgba(155, 124, 246, 0.28);
+  --orin-violet-bright: #9b7cf6;
+  --orin-status-warn-fg: #f59e0b;
+  --orin-status-warn-dot: #fbbf24;
+  --orin-status-warn-glow: rgba(251, 191, 36, .55);
+  --orin-status-warn-bg-soft: rgba(245, 158, 11, 0.1);
+  --orin-status-warn-bg: rgba(245, 158, 11, 0.14);
+  --orin-status-warn-border: rgba(245, 158, 11, 0.35);
+  --orin-status-warn-border-strong: rgba(245, 158, 11, 0.45);
+  --orin-status-ok-fg: #10b981;
+  --orin-status-ok-fg-soft: #6ee7b7;
+  --orin-status-ok-fg-mint: #86d9a5;
+  --orin-status-ok-bg: rgba(16, 185, 129, 0.14);
+  --orin-status-ok-border: rgba(16, 185, 129, 0.35);
+  --orin-status-ok-bg-emerald: rgba(46, 204, 143, 0.16);
+  --orin-status-ok-border-emerald: rgba(46, 204, 143, 0.34);
+  --orin-status-info-fg: #818cf8;
+  --orin-status-info-bg: rgba(99, 102, 241, 0.14);
+  --orin-status-info-bg-strong: rgba(99, 102, 241, 0.16);
+  --orin-status-info-border: rgba(99, 102, 241, 0.35);
+  /* Onda 2 (compilador de temas): derivar --orin-status-danger-* a partir de --orin-danger;
+     mantidos fixos nos temas embutidos para preservar equivalencia computada exata. */
+  --orin-status-danger-fg: #fb7185;
+  --orin-status-danger-fg-soft: #fca5a5;
+  --orin-status-danger-fg-coral: #ff9d91;
+  --orin-status-danger-fg-peach: #ffb7ad;
+  --orin-status-danger-bg: rgba(244, 63, 94, 0.14);
+  --orin-status-danger-bg-soft: rgba(248, 113, 113, 0.12);
+  --orin-status-danger-bg-rgb: rgb(248 113 113 / .12);
+  --orin-status-danger-border: rgba(244, 63, 94, 0.35);
+  --orin-status-danger-border-rgb: rgb(248 113 113 / .5);
+  --orin-status-danger-border-coral: rgba(255, 157, 145, 0.5);
+  --orin-status-danger-border-coral-soft: rgba(255, 157, 145, .3);
+  --orin-status-danger-border-coral-mid: rgba(255, 157, 145, .23);
+  --orin-status-danger-bg-coral: rgba(255, 157, 145, .045);
 }
 
 code,

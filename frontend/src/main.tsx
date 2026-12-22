@@ -6,6 +6,7 @@ import { ThemeProvider, initThemeDom } from './app/ThemeContext'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import './styles/theme.css'
 import './styles/index.css'
+import './styles/themeParts.css'
 // Loaded after the Tailwind layers so the product's component styles win over
 // preflight without any !important.
 import './styles/agentos.css'
@@ -20,6 +21,7 @@ import './styles/composer-dictation.css'
 import './styles/sessions.css'
 import './styles/serverAuth.css'
 import './styles/comfortUi.css'
+import './styles/protectedSurface.css'
 
 initThemeDom()
 installChunkRecovery()

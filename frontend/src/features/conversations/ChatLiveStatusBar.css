@@ -27,8 +27,8 @@
   min-height: 30px;
   padding: 5px 12px;
   margin-bottom: 6px;
-  border-radius: 9px;
-  border: 1px solid var(--orin-border);
+  border-radius: var(--orin-r-9);
+  border: var(--orin-border-w) solid var(--orin-border);
   background: var(--orin-surface-2);
   color: var(--orin-text-secondary);
   font-size: var(--orin-font-code, 12px);
@@ -90,7 +90,7 @@
 .chat-live-status__dot {
   width: 8px;
   height: 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   flex: 0 0 auto;
   background: var(--orin-success);
 }
@@ -177,10 +177,10 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   font-size: var(--orin-font-caption, 11px);
   font-weight: var(--orin-font-weight-semibold, 600);
-  border: 1px solid var(--orin-warn-border);
+  border: var(--orin-border-w) solid var(--orin-warn-border);
   background: var(--orin-warn-bg);
   color: var(--orin-warn);
   white-space: nowrap;
@@ -198,7 +198,7 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
 .chat-live-status__chip-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--orin-r-pill);
   background: var(--orin-warn);
 }
 
@@ -209,7 +209,7 @@ body.reduce-motion .chat-live-status.is-running .chat-live-status__dot {
   font-weight: var(--orin-font-weight-semibold, 600);
   color: var(--orin-text-primary);
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--orin-r-6);
   background: var(--orin-surface-translucent);
-  border: 1px solid var(--orin-border-subtle);
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
 }

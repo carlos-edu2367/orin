@@ -5,7 +5,7 @@
   gap: var(--space-2, 8px);
   padding: var(--space-2, 6px) var(--space-3, 10px);
   margin-bottom: var(--space-2, 6px);
-  border: 1px solid var(--border-subtle, var(--border));
+  border: var(--orin-border-w) solid var(--border-subtle, var(--border));
   border-radius: var(--radius-md, 8px);
   background: var(--surface-subtle, var(--surface-2, transparent));
   font-size: 12px;
@@ -33,7 +33,7 @@
   gap: 6px;
   padding: 2px 8px;
   border-radius: var(--radius-sm, 6px);
-  border: 1px solid var(--border-subtle, var(--border));
+  border: var(--orin-border-w) solid var(--border-subtle, var(--border));
   background: var(--surface-1, transparent);
 }
 
