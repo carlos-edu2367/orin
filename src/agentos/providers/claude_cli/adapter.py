@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from uuid import uuid4
 
 from agentos.providers.claude_cli import catalog as catalog_mod
 from agentos.providers.claude_cli import command as cmd_mod
@@ -100,7 +101,7 @@ class ClaudeCliAdapter:
         )
 
     def encode_user_turn(self, content: list[dict[str, Any]]) -> bytes:
-        return cmd_mod.user_event_line(content).encode("utf-8")
+        return cmd_mod.user_event_line(content, message_uuid=str(uuid4())).encode("utf-8")
 
     def loggable_command(self, argv: Sequence[str]) -> list[str]:
         return cmd_mod.redact_argv(argv)

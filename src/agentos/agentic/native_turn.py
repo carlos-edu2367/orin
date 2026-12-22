@@ -48,9 +48,11 @@ from agentos.agentic.text_sanitize import new_assistant_text_stream, sanitize_as
 from agentos.agentic.tool_media import save_tool_images, tool_media_note
 from agentos.agentic.tool_text_rules import (
     HISTORY_HEADER,
+    escape_user_message_tag,
     has_tool_use_record,
     is_tool_result_block,
     strip_tool_use_records,
+    user_message_block,
 )
 from agentos.agentic.tools._shared import AgentToolError
 from agentos.agentic.tools.public_names import (
@@ -83,6 +85,7 @@ from .tool_deferral import (
 )
 from .events import AgentActivityEventType
 from .lifecycle import HookEvent
+from .message_ack import ack_delivered_reminders, control_id_from_reminder_key
 from .reminders import VOLATILE_REMINDER_CHARS, render_reminders, system_reminder
 from .runtime import (
     CLOSING_INSTRUCTION,
@@ -108,6 +111,7 @@ _LOGGER = logging.getLogger(__name__)
 
 BATCH_GATHER_SECONDS: float = 0.1
 MAX_EMPTY_TURN_RETRIES = 2
+QUEUED_MESSAGE_HEADER = "The user sent a message while you were working:"
 EMPTY_TURN_REMINDER = (
     "[Sistema] Sua resposta anterior veio vazia e sem chamadas de ferramentas. "
     "Continue a tarefa usando as ferramentas disponíveis ou forneça uma resposta direta ao usuário."
@@ -1755,6 +1759,24 @@ class RuntimeToolExecutor(ToolExecutor):
             payload=payload,
         )
 
+    def _deliver_messages(self, texts: Sequence[str], *, header: str = "") -> str:
+        """Hand the model what the person sent mid-turn. Returns the block for the tool result, "" when not needed.
+
+        A tool result is data to the model, so a message written inside one reads as an injected instruction and is
+        ignored. The CLI takes it as a user message when it can; otherwise it goes in Orin's own message block.
+        """
+        body = "\n\n".join(text for text in texts if text.strip())
+        if not body:
+            return ""
+        send = getattr(self.handle, "send_user_mid_turn", None)
+        if callable(send):
+            try:
+                if send([{"type": "text", "text": body}]) is True:
+                    return ""
+            except Exception:  # noqa: BLE001 - the block below still delivers it
+                _LOGGER.warning("could not send the user's message through the CLI's stdin", exc_info=True)
+        return user_message_block(f"{header}\n{body}" if header else body)
+
     def _turn_notes(self, *, claim_queue: bool = True) -> str:
         self.runtime._check_external_changes(self.turn)
         self.runtime._add_periodic_reminders()
@@ -1762,7 +1784,11 @@ class RuntimeToolExecutor(ToolExecutor):
             pending = self.runtime.reminders.drain()
         except Exception:  # noqa: BLE001
             pending = []
-        reminder_body = render_reminders(pending)
+        # Direct messages to this agent are not notes from Orin: they go the way of the person's queued messages.
+        direct = [item for item in pending if control_id_from_reminder_key(item.key)]
+        reminder_body = escape_user_message_tag(
+            render_reminders([item for item in pending if not control_id_from_reminder_key(item.key)])
+        )
         queued_texts = self._claim_queued_texts() if claim_queue else []
         parts: list[str] = []
         phase_note = getattr(self.runtime, "_phase_transition_note", None)
@@ -1772,17 +1798,13 @@ class RuntimeToolExecutor(ToolExecutor):
             parts.append(str(phase_note))
         if reminder_body:
             parts.append(reminder_body)
-            from .message_ack import ack_delivered_reminders
-
+        if direct:
+            parts.append(self._deliver_messages([item.text for item in direct]))
+        if pending:
             ack_delivered_reminders(pending, getattr(self.runtime, "on_reminder_ack", None))
         if queued_texts:
-            parts.append(
-                system_reminder(
-                    "The user sent a message while you were working:\n"
-                    + "\n\n".join(queued_texts)
-                )
-            )
-        return "\n\n".join(parts)
+            parts.append(self._deliver_messages(queued_texts, header=QUEUED_MESSAGE_HEADER))
+        return "\n\n".join(part for part in parts if part)
 
     def _wait_for_answer(self, poll_seconds: float = 0.25) -> str | None:
         step = max(0.02, min(0.1, float(poll_seconds)))
@@ -2239,13 +2261,8 @@ class RuntimeToolExecutor(ToolExecutor):
                     else ""
                 )
                 if pre_ask_user_queued and self.abort_code is None:
-                    pre_note = system_reminder(
-                        "The user sent a message while you were working:\n"
-                        + "\n\n".join(pre_ask_user_queued)
-                    )
-                    trailing_notes = (
-                        f"{trailing_notes}\n\n{pre_note}" if trailing_notes else pre_note
-                    )
+                    pre_note = self._deliver_messages(pre_ask_user_queued, header=QUEUED_MESSAGE_HEADER)
+                    trailing_notes = "\n\n".join(part for part in (trailing_notes, pre_note) if part)
 
                 out_results: list[ToolCallResult] = []
                 batch_exceeded_action_limit = (
@@ -2256,7 +2273,7 @@ class RuntimeToolExecutor(ToolExecutor):
                 for idx, res in enumerate(results):
                     status = str(res.get("status") or "failed")
                     is_err = status != "succeeded"
-                    text = str(res.get("content") or "")
+                    text = escape_user_message_tag(str(res.get("content") or ""))
                     if (
                         self.abort_code is not None
                         and self.abort_code
@@ -4302,6 +4319,16 @@ class NativeTurnRunner:
                         self.runtime.limits.max_turns is not None
                         and sink.model_calls >= self.runtime.limits.max_turns
                     )
+
+                    # A message sent through stdin that the model did not read before finishing: the CLI is already
+                    # answering it in a round of its own, so the turn goes on until that round ends.
+                    unread_fn = getattr(handle, "has_unread_user_message", None)
+                    if callable(unread_fn) and unread_fn() is True:
+                        if not closing_sent and not turns_used:
+                            sink.reset_for_new_message()
+                            self.runtime._life(self.turn, "running")
+                            continue
+                        handle.refuse_tools("turn limit reached")
 
                     if (
                         sink.consume_text_tool_call()

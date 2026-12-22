@@ -802,12 +802,17 @@ def redact_argv(argv: Sequence[str]) -> list[str]:
     return redacted
 
 
-def user_event_line(content: str | list[dict[str, object]]) -> str:
-    """Format a user message for `--input-format stream-json` stdin."""
+def user_event_line(content: str | list[dict[str, object]], *, message_uuid: str | None = None) -> str:
+    """Format a user message for `--input-format stream-json` stdin.
+
+    With ``message_uuid`` the CLI reports what happens to the message (`command_lifecycle`: queued, started,
+    completed), which is how Orin knows a message sent in the middle of a turn was read.
+    """
     return (
         json.dumps(
             {
                 "type": "user",
+                **({"uuid": message_uuid} if message_uuid else {}),
                 "message": {
                     "role": "user",
                     "content": content,

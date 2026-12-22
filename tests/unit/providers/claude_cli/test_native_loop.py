@@ -864,4 +864,51 @@ def test_adapter_without_idle_timeout_seconds_keeps_default_180(
         handle.close()
 
 
+def _mid_turn_handle(tmp_path: Path, mode: str) -> tuple[NativeTurnHandle, list[bool]]:
+    sent: list[bool] = []
+    holder: dict[str, NativeTurnHandle] = {}
 
+    def _tool(request: ToolCallRequest) -> ToolCallResult:
+        if not sent:
+            sent.append(holder["handle"].send_user_mid_turn([{"type": "text", "text": "usa o libra"}]))
+        return ToolCallResult(text="ok")
+
+    provider = ClaudeCliProvider(binary=FAKE_CLAUDE_SCRIPT, env={"FAKE_CLAUDE_MODE": mode})
+    holder["handle"] = provider.start_native_turn(_make_request(tmp_path, executor=_EchoExecutor(on_call=_tool)))
+    return holder["handle"], sent
+
+
+def test_mid_turn_message_is_read_in_the_same_round(tmp_path: Path) -> None:
+    handle, sent = _mid_turn_handle(tmp_path, "mid_turn_read")
+    try:
+        out = handle.run_until_result(_RecordingSink())
+        assert sent == [True]
+        assert out.final_text == "tool=ok|user=usa o libra"
+        assert handle.has_unread_user_message() is False
+        # The round is over: a late tool thread can no longer write into the CLI's next round.
+        assert handle.send_user_mid_turn([{"type": "text", "text": "tarde demais"}]) is False
+    finally:
+        handle.close()
+
+
+def test_mid_turn_message_left_unread_is_answered_in_the_next_round_with_tools(tmp_path: Path) -> None:
+    handle, sent = _mid_turn_handle(tmp_path, "mid_turn_late")
+    try:
+        first = handle.run_until_result(_RecordingSink())
+        assert sent == [True] and first.final_text == "tool=ok"
+        assert handle.has_unread_user_message() is True
+        second = handle.run_until_result(_RecordingSink())
+        assert second.final_text == "user=usa o libra|tool=ok"
+        assert handle.has_unread_user_message() is False
+    finally:
+        handle.close()
+
+
+def test_mid_turn_message_is_refused_when_the_cli_does_not_report_reads(tmp_path: Path) -> None:
+    handle, sent = _mid_turn_handle(tmp_path, "mid_turn_no_reports")
+    try:
+        out = handle.run_until_result(_RecordingSink())
+        assert sent == [False] and out.final_text == "tool=ok"
+        assert handle.has_unread_user_message() is False
+    finally:
+        handle.close()

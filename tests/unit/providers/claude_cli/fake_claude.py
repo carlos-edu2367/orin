@@ -397,6 +397,44 @@ def main() -> int:
         )
         return 0
 
+    if mode in {"mid_turn_read", "mid_turn_late", "mid_turn_no_reports"}:
+        # As the real 2.1.355 does: a user message that carries a uuid is reported as queued, then started when the
+        # model reads it. One it did not read before the result is answered in a round of its own.
+        def _state(line_str: str, state: str) -> None:
+            if mode != "mid_turn_no_reports":
+                _emit({"type": "command_lifecycle", "command_uuid": json.loads(line_str).get("uuid"), "state": state})
+
+        def _say(text: str) -> None:
+            delta = {"type": "text_delta", "text": text}
+            _emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": delta}})
+            _emit({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": "sess-fake"})
+
+        def _call(call_id: int) -> str:
+            params = {"name": "echo", "arguments": {"text": "hi"}, "_meta": {"claudecode/toolUseId": f"tu_{call_id}"}}
+            res = _mcp_rpc(mcp_url, mcp_headers, {"jsonrpc": "2.0", "id": call_id, "method": "tools/call", "params": params})
+            return str(res.get("result", {}).get("content", [{}])[0].get("text", ""))
+
+        _state(first_line, "queued")
+        _state(first_line, "started")
+        # The parent reads the reports above before the tool runs.
+        time.sleep(0.3)
+        tool_text = _call(3)
+        if mode == "mid_turn_no_reports":
+            _say(f"tool={tool_text}")
+            return 0
+        second = sys.stdin.readline()
+        _state(second, "queued")
+        if mode == "mid_turn_read":
+            _state(second, "started")
+            _say(f"tool={tool_text}|user={_extract_user_text(second)}")
+        else:
+            _say(f"tool={tool_text}")
+            _state(second, "started")
+            _say(f"user={_extract_user_text(second)}|tool={_call(4)}")
+        for _ in sys.stdin:
+            pass
+        return 0
+
     # Default mode: "two_dependent_calls"
     # Step 1: call echo("A")
     _emit(

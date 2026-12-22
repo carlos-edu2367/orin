@@ -131,7 +131,7 @@ def test_normal_message_queued_before_the_question_is_not_taken_as_the_answer(tm
     threading.Timer(0.2, store.enqueue, args=("Respostas às perguntas do agente:\nSQLite", "q-ans")).start()
     res = executor.call_tool(ToolCallRequest("AskUserQuestion", QUESTIONS, {TOOL_USE_ID_META_KEY: "tu_ask"}))
     assert res.is_error is False
-    head = res.text.split("<system-reminder>")[0]
+    head = res.text.split("<orin_message>")[0]
     assert "SQLite" in head and "Lembrete" not in head
     assert "Lembrete: Python 3.12" in res.text
 

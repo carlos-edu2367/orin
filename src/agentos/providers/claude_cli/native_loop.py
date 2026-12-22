@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence
+from uuid import uuid4
 
 from agentos.installation.paths import orin_paths
 from agentos.providers.claude_cli.command import (
@@ -60,7 +61,7 @@ from agentos.providers.cli_adapter import (
 
 _LOGGER = logging.getLogger(__name__)
 _OVERFLOW_DIAGNOSTIC_MAX_RESULT_BYTES = 2048
-from agentos.agentic.tool_text_rules import ONLY_ORIN_TOOLS_RULE
+from agentos.agentic.tool_text_rules import ONLY_ORIN_TOOLS_RULE, USER_MESSAGE_RULE
 from agentos.providers.cli_queue import CliSlotTicket, acquire_cli_slot
 from agentos.providers.cli_tools_mcp import (
     BackgroundTurnToolServer,
@@ -175,7 +176,7 @@ def isolated_cli_note(
         base_note = "\n".join(lines)
     # One fixed paragraph for the three CLIs (Claude, Codex, Antigravity): the same text on every turn keeps the
     # prompt cache stable. `builtin_tool_reminder` only speaks after a CLI tool was called; this speaks before.
-    base_note = f"{base_note}\n\n{ONLY_ORIN_TOOLS_RULE}"
+    base_note = f"{base_note}\n\n{ONLY_ORIN_TOOLS_RULE}\n\n{USER_MESSAGE_RULE}"
 
     if adapter_slug == "codex":
         adapter_section = (
@@ -873,6 +874,10 @@ class NativeTurnHandle:
         self._holds_slot = True
         self._closed = False
         self._close_lock = threading.Lock()
+        # Messages sent while a round runs (send_user_mid_turn). Lock order: _user_message_lock, then _close_lock.
+        self._user_message_lock = threading.Lock()
+        self._mid_turn_user_messages: set[str] = set()
+        self._round_finished = False
 
     @property
     def mcp_url(self) -> str:
@@ -1016,7 +1021,7 @@ class NativeTurnHandle:
         """Park this live CLI handle for a follow-up live-voice turn, releasing its CLI slot while idle."""
         if not (PERSISTENT_STDIN_OK and self._adapter.capabilities.persistent_stdin):
             return False
-        if self._executor_wrapper is None:
+        if self._executor_wrapper is None or self.has_unread_user_message():
             return False
         with self._close_lock:
             if self._closed or self._proc.poll() is not None:
@@ -1119,6 +1124,40 @@ class NativeTurnHandle:
                 line = user_event_line(content)
             stdin.write(line)
             stdin.flush()
+
+    def send_user_mid_turn(self, content: list[dict[str, Any]]) -> bool:
+        """Give the CLI a user message while it works, for it to read after the tool results of this step.
+
+        It reaches the model as the person's own message, outside every tool result. False when this CLI cannot take
+        it (no lifecycle reports, round already over, process gone): the caller then delivers the text another way.
+        A message the model did not get to read before it finished opens one more round; see
+        `has_unread_user_message`.
+        """
+        if not getattr(self._parser, "reports_user_messages", False):
+            return False
+        with self._user_message_lock, self._close_lock:
+            if self._round_finished or self._closed or self._proc.poll() is not None:
+                return False
+            stdin = getattr(self._proc, "stdin", None)
+            if stdin is None or getattr(stdin, "closed", False):
+                return False
+            message_uuid = str(uuid4())
+            try:
+                stdin.write(user_event_line(content, message_uuid=message_uuid))
+                stdin.flush()
+            except (OSError, ValueError):
+                return False
+            self._mid_turn_user_messages.add(message_uuid)
+        return True
+
+    def has_unread_user_message(self) -> bool:
+        """A message from `send_user_mid_turn` still waits in the CLI, which answers it in a round of its own."""
+        with self._user_message_lock:
+            return self._has_unread_user_message_locked()
+
+    def _has_unread_user_message_locked(self) -> bool:
+        settled = getattr(self._parser, "settled_user_messages", None) or set()
+        return bool(self._mid_turn_user_messages - settled)
 
     def _stop_for_forbidden(self, bad_kinds: Sequence[str]) -> None:
         """Stop the process for a built-in tool or forbidden item; always raises.
@@ -1342,7 +1381,12 @@ class NativeTurnHandle:
         if ev.kind == CliEventKind.RESULT:
             res = ev.result if ev.result is not None else self._parser.result
             if res is not None:
-                self.refuse_tools("turn round completed")
+                with self._user_message_lock:
+                    self._round_finished = True
+                    unread = self._has_unread_user_message_locked()
+                # With a message still to be read the CLI starts the next round by itself and needs its tools.
+                if res.is_error or not unread:
+                    self.refuse_tools("turn round completed")
                 if res.is_error and res.subtype != "error_max_turns":
                     self._end_reason = "error_result"
                     err_info = self._adapter.classify_error(
@@ -1470,6 +1514,8 @@ class NativeTurnHandle:
             fn(seconds)
 
     def run_until_result(self, sink: NativeTurnSink) -> NativeTurnOutcome:
+        with self._user_message_lock:
+            self._round_finished = False
         reset_fn = getattr(self._parser, "reset_result", None)
         if callable(reset_fn):
             reset_fn()

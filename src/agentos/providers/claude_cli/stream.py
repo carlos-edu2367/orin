@@ -48,6 +48,9 @@ class StreamJsonParser:
         self._saw_stream_thinking_msgs: set[str] = set()
         self.synthetic_error_text: str | None = None
         self._synthetic_error_msg_ids: set[str] = set()
+        # `command_lifecycle` packets: the CLI reports what it does with each user message that carries a uuid.
+        self.reports_user_messages: bool = False
+        self.settled_user_messages: set[str] = set()
 
     @staticmethod
     def _is_synthetic_error_packet(
@@ -194,6 +197,14 @@ class StreamJsonParser:
                 events.append(CliEvent(kind=CliEventKind.INIT, raw=packet))
             elif subtype == "compact_boundary":
                 events.append(CliEvent(kind=CliEventKind.COMPACT_BOUNDARY, raw=packet))
+            return events
+
+        if pkt_type == "command_lifecycle":
+            self.reports_user_messages = True
+            message_uuid = str(packet.get("command_uuid") or "")
+            # "queued" is the only state in which the model has not seen the message yet.
+            if message_uuid and str(packet.get("state") or "") != "queued":
+                self.settled_user_messages.add(message_uuid)
             return events
 
         if pkt_type == "rate_limit_event":
