@@ -1326,3 +1326,39 @@ def test_http_list_themes_returns_200_with_locked_item_error(
     assert set(by_id.keys()) == {t1["id"], t2["id"]}
     assert "error" not in by_id[t2["id"]]
     assert by_id[t1["id"]]["error"]["code"] == "theme_locked"
+
+
+def test_http_active_theme_returns_503_while_theme_is_locked(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy theme is a retryable 503, never a 500 nor a theme reported as missing."""
+    from contextlib import contextmanager
+
+    from agentos.themes.models import ThemeLockTimeoutError
+    from agentos.themes.store import ThemeStore
+
+    a = world.admin()
+    tid = a.api.post("/v1/themes", json={"theme": _make_theme("Busy")}, headers=_theme_headers(a)).json()["id"]
+    body = {"refs": {"general": f"custom:{tid}"}}
+    before = a.api.get("/v1/themes/active").json()
+
+    @contextmanager
+    def _busy_lock(self: ThemeStore, theme_id: str):
+        raise ThemeLockTimeoutError(f"Timed out acquiring lock for {theme_id}")
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ThemeStore, "_theme_lock", _busy_lock)
+        r_put = a.api.put("/v1/themes/active", json=body, headers=_theme_headers(a))
+        assert r_put.status_code == 503, r_put.text
+        assert r_put.json()["error"]["code"] == "theme_locked"
+    assert a.api.get("/v1/themes/active").json()["refs"] == before["refs"]
+
+    assert a.api.put("/v1/themes/active", json=body, headers=_theme_headers(a)).status_code == 200
+    with monkeypatch.context() as patch:
+        patch.setattr(ThemeStore, "_theme_lock", _busy_lock)
+        r_get = a.api.get("/v1/themes/active")
+        assert r_get.status_code == 503, r_get.text
+        assert r_get.json()["error"]["code"] == "theme_locked"
+        # Only the layout changes: no theme is checked first, so the busy one is hit when building the answer.
+        r_layout = a.api.put("/v1/themes/active", json={"use_theme_layout": False}, headers=_theme_headers(a))
+        assert r_layout.status_code == 503, r_layout.text
+    assert a.api.get("/v1/themes/active").json()["refs"]["general"] == f"custom:{tid}"

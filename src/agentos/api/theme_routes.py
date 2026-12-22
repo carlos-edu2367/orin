@@ -824,6 +824,8 @@ def register_theme_routes(
                                 f"Referenced theme {ref!r} not found",
                                 problems=[{"path": f"refs.{scope}", "message": f"Theme {tid!r} not found"}],
                             )
+                        except ThemeLockTimeoutError as exc:
+                            return _theme_error_response(exc)
                         except ThemeCorrupted as exc:
                             return _error_response(
                                 500,
@@ -862,13 +864,17 @@ def register_theme_routes(
             except Exception:
                 return _error_response(500, "theme_state_error", "Failed to update active theme state")
 
-            payload = _resolve_active_payload(
-                user_id=current.user_id,
-                store=store,
-                preset_store=preset_store,
-                state_repo=state_repo,
-                initial_state=state,
-            )
+            try:
+                payload = _resolve_active_payload(
+                    user_id=current.user_id,
+                    store=store,
+                    preset_store=preset_store,
+                    state_repo=state_repo,
+                    initial_state=state,
+                )
+            except ThemeError as exc:
+                # The choice is already saved; repeating the same request is harmless.
+                return _theme_error_response(exc)
             return JSONResponse(payload)
 
         return await run_in_threadpool(_update)

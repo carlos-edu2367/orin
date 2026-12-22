@@ -512,6 +512,30 @@ class ThemeStore:
             pass
         shutil.rmtree(obsolete, ignore_errors=True)
 
+    def _drop_draft_leftovers_unlocked(self, theme_dir: Path) -> None:
+        """Remove every `.draft_trash_*` once a newer draft exists, so recovery can never bring one back."""
+        try:
+            entries = list(theme_dir.iterdir())
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.name.startswith(".draft_trash_") or _is_link(entry) or not entry.is_dir():
+                continue
+            obsolete = theme_dir / f".draft_obsolete_{int(time.time())}_{secrets.token_hex(8)}"
+            try:
+                os.replace(entry, obsolete)
+            except OSError:
+                try:
+                    _atomic_write_bytes(entry / _DRAFT_DISCARDED_MARKER, b"1", create_parents=False)
+                except OSError:
+                    pass
+                continue
+            try:
+                os.utime(obsolete, None)
+            except OSError:
+                pass
+            shutil.rmtree(obsolete, ignore_errors=True)
+
     def _recover_draft_unlocked(self, theme_dir: Path) -> None:
         """Recover `.draft_trash_*` if a crash happened mid-swap (no `draft/` present), regardless of folder age."""
         draft_dir = theme_dir / "draft"
@@ -520,7 +544,7 @@ class ThemeStore:
                 self._try_retire_discarded_draft_unlocked(theme_dir)
             return
 
-        candidates: list[tuple[int, float, str, Path]] = []
+        candidates: list[tuple[float, str, Path]] = []
         try:
             entries = list(theme_dir.iterdir())
         except OSError:
@@ -532,17 +556,19 @@ class ThemeStore:
                 continue
             if self._is_discarded_draft_dir(entry):
                 continue
-            has_core = int((entry / "theme.json").is_file() and (entry / "meta.json").is_file())
+            # A partially deleted folder is a leftover of a finished swap, not a draft to recover.
+            if not (entry / "theme.json").is_file() or not (entry / "meta.json").is_file():
+                continue
             try:
                 mtime = entry.stat().st_mtime
             except OSError:
                 mtime = 0.0
-            candidates.append((has_core, mtime, entry.name, entry))
+            candidates.append((mtime, entry.name, entry))
 
         if not candidates:
             return
-        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-        best = candidates[0][3]
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        best = candidates[0][2]
         try:
             os.replace(best, draft_dir)
         except OSError:
@@ -1251,11 +1277,12 @@ class ThemeStore:
                 except OSError as exc:
                     raise ThemeError("Failed to delete theme", code="theme_storage_error") from exc
             shutil.rmtree(trash_dir, ignore_errors=True)
-            lock_file = self.root / ".locks" / f"{clean_id}.lock"
-            try:
-                lock_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+            locks_dir = self.root / ".locks"
+            for lock_file in (locks_dir / f"{clean_id}.lock", *locks_dir.glob(f"blur_{clean_id}_*.lock")):
+                try:
+                    lock_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def duplicate_theme(
         self,
@@ -1459,12 +1486,7 @@ class ThemeStore:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise
             if moved_old:
-                shutil.rmtree(old_trash, ignore_errors=True)
-                if old_trash.exists():
-                    try:
-                        os.utime(old_trash, None)
-                    except OSError:
-                        pass
+                self._drop_draft_leftovers_unlocked(theme_dir)
 
             new_refs = (
                 set(collect_asset_refs(_pub_theme).all)
@@ -1526,6 +1548,7 @@ class ThemeStore:
             except ThemeCorrupted:
                 pass
 
+            self._drop_draft_leftovers_unlocked(theme_dir)
             obsolete_dir = theme_dir / f".draft_obsolete_{int(time.time())}_{secrets.token_hex(8)}"
             try:
                 os.replace(draft_dir, obsolete_dir)
@@ -1585,6 +1608,7 @@ class ThemeStore:
             )
             self._write_published_files_unlocked(theme_dir, d_theme, d_css)
 
+            self._drop_draft_leftovers_unlocked(theme_dir)
             draft_dir = theme_dir / "draft"
             obsolete_dir = theme_dir / f".draft_obsolete_{int(time.time())}_{secrets.token_hex(8)}"
             if draft_dir.exists() and not _is_link(draft_dir) and draft_dir.is_dir():
@@ -1731,6 +1755,13 @@ class ThemeStore:
 
         # Step 2: Outside theme lock, acquire per-derived-asset lock and compute blur
         with self._blur_lock(clean_id, sha, radius):
+            # Whoever held the lock before us may have just produced this very file.
+            with self._theme_lock(clean_id):
+                if target.is_file() and not _is_link(target) and not _is_link(derived_dir):
+                    try:
+                        return target, target.read_bytes()
+                    except OSError:
+                        pass
             blurred_bytes = render_blurred_image_bytes(source_bytes, radius)
 
             # Step 3: Persist derived file under theme lock, NEVER using mkdir(parents=True)

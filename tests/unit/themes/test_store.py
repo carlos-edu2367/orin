@@ -779,6 +779,8 @@ def test_publish_single_commit_point_permission_error_on_every_write(
                 assert loaded["theme"]["name"] == f"CommitV2-{idx}"
                 css_text, _ = store.get_css(tid)
                 assert css_text == updated_css
+                assert len(list(theme_dir.glob("theme.*.json"))) == 1
+                assert len(list(theme_dir.glob("theme.*.css"))) == (1 if updated_css else 0)
                 break
 
             # After failure: theme MUST load intact at the OLD version with matching CSS and intact draft!
@@ -1115,3 +1117,112 @@ def test_list_themes_reports_locked_theme_without_failing_whole_list(
     assert "error" in by_id[t1["id"]]
     assert by_id[t1["id"]]["error"]["code"] == "theme_locked"
     assert by_id[t1["id"]]["error"]["code"] != "theme_corrupted"
+
+
+def _leave_draft_leftover(store: ThemeStore, tid: str, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Save a draft while removal of the previous one fails, as when a file inside it is open."""
+    from agentos.themes import store as store_mod
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod.shutil, "rmtree", lambda *_a, **_k: None)
+        store.save_draft(tid, make_theme(name), origin="user")
+
+
+@pytest.mark.parametrize("finish", ["publish", "discard"])
+@pytest.mark.parametrize("rename_blocked", [False, True])
+def test_old_draft_leftover_never_comes_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    finish: str,
+    rename_blocked: bool,
+) -> None:
+    store = ThemeStore(tmp_path / "themes")
+    tid = store.create_theme(make_theme("Base"))["id"]
+    theme_dir = store.root / tid
+    store.save_draft(tid, make_theme("Rascunho velho"), origin="user")
+    # Same on-disk state left by a crash between swapping the drafts and deleting the old one.
+    leftover = theme_dir / ".draft_trash_deadbeef"
+    leftover.mkdir()
+    for name in ("theme.json", "meta.json"):
+        (leftover / name).write_bytes((theme_dir / "draft" / name).read_bytes())
+
+    real_replace = os.replace
+
+    def _replace(src: Any, dst: Any) -> None:
+        if rename_blocked and Path(src) == leftover:
+            raise PermissionError(13, "in use", str(src))
+        real_replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", _replace)
+        if finish == "publish":
+            published = store.publish_draft(tid)
+            assert published["has_draft"] is False
+            assert published["draft"] is None
+        else:
+            assert store.discard_draft(tid) is True
+
+    assert store.get_draft(tid) is None
+    assert store.get_theme(tid)["has_draft"] is False
+    # The agent is free to propose a new draft: no `user` draft came back to block it.
+    assert store.save_draft(tid, make_theme("Do agente"), origin="agent")["origin"] == "agent"
+
+
+def test_leftover_from_failed_removal_on_save_never_comes_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ThemeStore(tmp_path / "themes")
+    tid = store.create_theme(make_theme("Base"))["id"]
+    store.save_draft(tid, make_theme("Rascunho velho"), origin="user")
+    _leave_draft_leftover(store, tid, monkeypatch, "Rascunho novo")
+    assert store.publish_draft(tid)["theme"]["name"] == "Rascunho novo"
+    assert store.get_draft(tid) is None
+
+
+def test_partial_draft_leftover_is_not_restored(tmp_path: Path) -> None:
+    store = ThemeStore(tmp_path / "themes")
+    tid = store.create_theme(make_theme("Base"))["id"]
+    partial = store.root / tid / ".draft_trash_deadbeef"
+    partial.mkdir()
+    (partial / "theme.json").write_bytes(b"{}")
+    assert store.get_draft(tid) is None
+    assert store.get_theme(tid)["has_draft"] is False
+
+
+def test_blur_is_rendered_once_for_concurrent_requests_and_locks_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    from agentos.themes import store as store_mod
+
+    store = ThemeStore(tmp_path / "themes")
+    tid = store.create_theme(make_theme("Blur"))["id"]
+    sha = store.add_asset(tid, make_png_bytes())["name"].split(".")[0]
+    real_render = store_mod.render_blurred_image_bytes
+    renders: list[int] = []
+
+    def _render(src: bytes, radius: int) -> bytes:
+        renders.append(radius)
+        time.sleep(0.3)
+        return real_render(src, radius)
+
+    monkeypatch.setattr(store_mod, "render_blurred_image_bytes", _render)
+    results: list[bytes] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(store.read_asset_bytes(tid, f"{sha}.blur8.webp")[0]))
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert len(results) == 4
+    assert len(set(results)) == 1
+    assert renders == [8]
+
+    locks_dir = store.root / ".locks"
+    assert list(locks_dir.glob(f"blur_{tid}_*"))
+    store.delete_theme(tid)
+    assert not list(locks_dir.glob(f"*{tid}*"))
