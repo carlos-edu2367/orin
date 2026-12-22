@@ -152,7 +152,7 @@ describe('ThemeContext & initThemeDom', () => {
     expect(agentosCss).toContain('html[data-desktop="true"] .chat__head')
     expect(agentosCss).toContain('html[data-desktop="true"] .settings-shell__bar')
     expect(agentosCss).toContain('html[data-desktop="true"] .rewind-time-machine__topbar')
-    expect(indexCss).toContain('html[data-desktop="true"] .update-banner')
+    expect(indexCss).toContain('html[data-desktop="true"] .app-banner-stack')
     expect(indexCss).toContain('html[data-desktop="true"] .topbar')
   })
 
@@ -387,8 +387,8 @@ describe('ThemeContext & initThemeDom', () => {
     expect(themeCss).toContain('[data-theme="light"] .orin-mascot')
     expect(themeCss).toContain('[data-theme="light"][data-accent="violet"] .orin-mascot')
     expect(themeCss).toContain(':root[data-theme="system"] .orin-mascot')
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#E4DCFF/i)
-    expect(themeCss).toMatch(/--orin-accent-strong:\s*#8870DF/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#E4DCFF\)/i)
+    expect(themeCss).toMatch(/--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#8870DF\)/i)
     expect(themeCss).toMatch(/--orin-mascot-shadow:\s*rgba\(28,\s*22,\s*48,\s*0\.12\)/i)
     expect(themeCss).toMatch(/--orin-mascot-feature:\s*#282333/i)
 
@@ -399,11 +399,11 @@ describe('ThemeContext & initThemeDom', () => {
       expect(themeCss).toContain(`:root[data-theme="system"][data-accent="${accent}"] .orin-mascot`)
     }
 
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#DCE8FF;\s*--orin-accent:\s*#82A8F8;\s*--orin-accent-strong:\s*#547EEB;/i)
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#D1FAE5;\s*--orin-accent:\s*#5CE0B2;\s*--orin-accent-strong:\s*#22B886;/i)
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#FEF3C7;\s*--orin-accent:\s*#FCD34D;\s*--orin-accent-strong:\s*#F59E0B;/i)
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#FCE0E8;\s*--orin-accent:\s*#F4A2B8;\s*--orin-accent-strong:\s*#E47293;/i)
-    expect(themeCss).toMatch(/--orin-accent-soft:\s*#F4F4F6;\s*--orin-accent:\s*#D4D4D8;\s*--orin-accent-strong:\s*#A1A1AA;/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#DCE8FF\);\s*--orin-accent:\s*var\(--orin-mascot-accent,\s*#82A8F8\);\s*--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#547EEB\);/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#D1FAE5\);\s*--orin-accent:\s*var\(--orin-mascot-accent,\s*#5CE0B2\);\s*--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#22B886\);/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#FEF3C7\);\s*--orin-accent:\s*var\(--orin-mascot-accent,\s*#FCD34D\);\s*--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#F59E0B\);/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#FCE0E8\);\s*--orin-accent:\s*var\(--orin-mascot-accent,\s*#F4A2B8\);\s*--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#E47293\);/i)
+    expect(themeCss).toMatch(/--orin-accent-soft:\s*var\(--orin-mascot-accent-soft,\s*#F4F4F6\);\s*--orin-accent:\s*var\(--orin-mascot-accent,\s*#D4D4D8\);\s*--orin-accent-strong:\s*var\(--orin-mascot-accent-strong,\s*#A1A1AA\);/i)
 
     const hexLuminance = (hex: string): number => {
       const clean = hex.replace('#', '')

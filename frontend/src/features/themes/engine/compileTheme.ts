@@ -66,6 +66,13 @@ import type {
   ThemeVariantName,
 } from './types'
 
+/**
+ * Versão da saída do compilador de temas.
+ * Incremente sempre que mudar o CSS/atributos gerados, tokens derivados, contraste ou peças,
+ * para invalidar caches compilados antigos gravados no localStorage.
+ */
+export const THEME_COMPILER_VERSION = 1
+
 export interface CompileThemeOptions {
   readonly id: string
   readonly assets: ThemeAssets
@@ -475,20 +482,67 @@ function serializeFrame(
   }
 }
 
-function deriveDiscreteHoverColor(solid: Rgba, pageBg: Rgb): string {
+function deriveDiscreteHoverColor(solid: Rgba, pageBg: Rgb, textColor: Rgb): string {
   const bgL = rgbToOklch(pageBg).L
   const fgLch = rgbToOklch(solid)
-  // Desloca ~0.04 em L para longe do fundo (no escuro clareia; no claro escurece; inverte nos extremos)
-  let delta = bgL < 0.5 ? 0.04 : -0.04
-  if (fgLch.L + delta > 0.98 || fgLch.L + delta < 0.04) {
-    delta = -delta
+  const resolveHoverBg = (delta: number): { shifted: Rgb; blended: Rgb; ratio: number } => {
+    const shifted = oklchToRgb({
+      L: Math.min(1, Math.max(0, fgLch.L + delta)),
+      C: fgLch.C,
+      h: fgLch.h,
+    })
+    const blended = solid.a < 1 ? blendOver({ ...shifted, a: solid.a }, pageBg) : shifted
+    return { shifted, blended, ratio: contrastRatio(textColor, blended) }
   }
-  const shifted = oklchToRgb({
-    L: Math.min(1, Math.max(0, fgLch.L + delta)),
-    C: fgLch.C,
-    h: fgLch.h,
-  })
-  return formatCssColor({ ...shifted, a: solid.a })
+
+  const baseBlended = solid.a < 1 ? blendOver(solid, pageBg) : solid
+  const baseRatio = contrastRatio(textColor, baseBlended)
+
+  // Desloca ~0.04 em L para longe do fundo (no escuro clareia; no claro escurece; inverte nos extremos)
+  let preferredDelta = bgL < 0.5 ? 0.04 : -0.04
+  if (fgLch.L + preferredDelta > 0.98 || fgLch.L + preferredDelta < 0.04) {
+    preferredDelta = -preferredDelta
+  }
+
+  const primary = resolveHoverBg(preferredDelta)
+  if (primary.ratio >= 4.5) {
+    return formatCssColor({ ...primary.shifted, a: solid.a })
+  }
+
+  // Se o deslocamento preferido derrubou o contraste abaixo de 4,5:1, tenta inverter a direção
+  const invertedDelta = -preferredDelta
+  const inverted = resolveHoverBg(invertedDelta)
+  if (inverted.ratio >= 4.5 && formatHex(inverted.shifted) !== formatHex(solid)) {
+    return formatCssColor({ ...inverted.shifted, a: solid.a })
+  }
+
+  // Se base já passa 4,5:1, reduz o passo até o maior deslocamento que preserva >= 4,5:1
+  if (baseRatio >= 4.5) {
+    for (const dir of [invertedDelta, preferredDelta]) {
+      let lo = 0
+      let hi = Math.abs(dir)
+      const sign = dir >= 0 ? 1 : -1
+      let bestShifted: Rgb | null = null
+      for (let i = 0; i < 12; i += 1) {
+        const mid = (lo + hi) * 0.5
+        const candidate = resolveHoverBg(sign * mid)
+        if (candidate.ratio >= 4.5) {
+          bestShifted = candidate.shifted
+          lo = mid
+        } else {
+          hi = mid
+        }
+      }
+      if (bestShifted && formatHex(bestShifted) !== formatHex(solid)) {
+        return formatCssColor({ ...bestShifted, a: solid.a })
+      }
+    }
+    return formatCssColor(solid)
+  }
+
+  // Se a base já estava abaixo de 4,5:1 (fixContrast=false), escolhe a direção com maior contraste
+  const chosen = inverted.ratio > primary.ratio ? inverted.shifted : primary.shifted
+  return formatCssColor({ ...chosen, a: solid.a })
 }
 
 function compileFont(
@@ -781,12 +835,22 @@ function compileParts(
         }
       }
 
+      // Resolve a cor de texto efetiva em hover para validar contraste do hover automático
+      const defaultHoverTextRgb = parseCssColor(
+        tokens[partName === 'button-primary' ? '--orin-accent-ink' : '--orin-text-primary'],
+      ) ?? { r: 244, g: 243, b: 248 }
+      const rawHoverTextColor = part.states?.hover?.color ?? part.color
+      const hoverTextRgba = rawHoverTextColor !== undefined
+        ? resolveColorValue(rawHoverTextColor, tokens, `${partPath}.color`).rgba
+        : { ...defaultHoverTextRgb, a: 1 }
+      const hoverTextRgb = hoverTextRgba.a < 1 ? blendOver(hoverTextRgba, pageBg) : hoverTextRgba
+
       const explicitHover = part.states?.hover?.background !== undefined
         ? serializeFill(part.states.hover.background, tokens, resolveAssetUrl, `${partPath}.states.hover.background`).css
         : undefined
       const hoverFinal = explicitHover ?? (
         baseBgFill?.solidRgba && AUTO_HOVER_PARTS.has(partName)
-          ? deriveDiscreteHoverColor(baseBgFill.solidRgba, pageBg)
+          ? deriveDiscreteHoverColor(baseBgFill.solidRgba, pageBg, hoverTextRgb)
           : baseBgFill?.css
       )
 
@@ -1191,7 +1255,10 @@ export function compileTheme(
 
   // 2. Contraste e correção opcional
   if (options.fixContrast) {
-    const fixed = fixContrast(tokens, partsToCompile, options.assets)
+    const fixed = fixContrast(tokens, partsToCompile, options.assets, {
+      variantName: variant,
+      variant: rawVariant,
+    })
     tokens = fixed.tokens
     partsToCompile = fixed.parts
     for (const fix of fixed.fixes) {
@@ -1240,6 +1307,31 @@ export function compileTheme(
   // 3. Monta o mapa único de variáveis CSS
   const vars: Record<string, string> = { ...tokens }
   const fontFaces: string[] = []
+
+  // Mascote na variante clara: substitui os tons pastéis fixos por acento mantendo luminosidade pastel
+  if (variant === 'light') {
+    const finalAccentRgba = parseCssColor(tokens['--orin-accent']) ?? { r: 109, g: 40, b: 217, a: 1 }
+    const accentLch = rgbToOklch(finalAccentRgba.a < 1 ? blendOver(finalAccentRgba, pageBg) : finalAccentRgba)
+    const isAchromatic = accentLch.C < 0.015
+    const mascotSoft = oklchToRgb({
+      L: isAchromatic ? 0.96 : 0.92,
+      C: isAchromatic ? 0 : Math.min(0.055, accentLch.C * 0.35),
+      h: accentLch.h,
+    })
+    const mascotMid = oklchToRgb({
+      L: isAchromatic ? 0.87 : 0.75,
+      C: isAchromatic ? 0 : Math.min(0.115, accentLch.C * 0.72),
+      h: accentLch.h,
+    })
+    const mascotStrong = oklchToRgb({
+      L: isAchromatic ? 0.71 : 0.61,
+      C: isAchromatic ? 0 : Math.min(0.155, accentLch.C * 0.92),
+      h: accentLch.h,
+    })
+    vars['--orin-mascot-accent-soft'] = formatHex(mascotSoft)
+    vars['--orin-mascot-accent'] = formatHex(mascotMid)
+    vars['--orin-mascot-accent-strong'] = formatHex(mascotStrong)
+  }
 
   // Tipografia
   if (theme.typography !== undefined) {

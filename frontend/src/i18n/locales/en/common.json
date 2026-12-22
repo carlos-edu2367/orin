@@ -236,5 +236,24 @@
     "queuedBehindQuestion": "Queued: waiting for your answer to the question above",
     "copyReply": "Copy reply",
     "copied": "Copied"
+  },
+  "themeSafeMode": {
+    "eyebrow": "Theme safe mode",
+    "title": "Custom theme disabled in this window",
+    "hint": "Orin temporarily switched back to the default theme so the interface stays readable.",
+    "reactivate": "Re-enable theme",
+    "resetToDefault": "Reset to default",
+    "resetting": "Restoring...",
+    "resetFailed": "Could not reset to the default theme. Please try again.",
+    "hide": "Hide safe mode notice"
+  },
+  "themeError": {
+    "eyebrow": "Custom theme unavailable",
+    "missingTitle": "The configured theme was not found",
+    "compileTitle": "Could not apply theme {{name}}",
+    "invalidTitle": "Invalid theme reference",
+    "hint": "Orin fell back to the default theme so the app stays usable.",
+    "resetToDefault": "Reset to default",
+    "dismiss": "Dismiss theme notice"
   }
 }

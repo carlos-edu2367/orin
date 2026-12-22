@@ -6,6 +6,7 @@ export type GlobalEventKind =
   | 'notification.pushed'
   | 'schedule.alert'
   | 'execution.event'
+  | 'theme.changed'
   | 'pulse.status.changed'
   | 'pulse.message.delivered'
   | 'pulse.initiative.created'
@@ -26,6 +27,7 @@ export type GlobalEventsClientOptions = {
   client: ApiClient
   onEvent: (event: GlobalEventMessage) => void
   onPollTick: () => void | Promise<void>
+  onReconnect?: () => void
   pollIntervalMs?: number
   maxSseErrors?: number
   baseReconnectMs?: number
@@ -60,6 +62,7 @@ export const GLOBAL_EVENT_TYPES: readonly GlobalEventKind[] = [
   'notification.pushed',
   'schedule.alert',
   'execution.event',
+  'theme.changed',
   ...PULSE_GLOBAL_EVENT_TYPES,
 ]
 
@@ -70,6 +73,8 @@ export const GLOBAL_EVENT_TYPES: readonly GlobalEventKind[] = [
  *   and EventSource exists in the runtime.
  * - Automatically falls back to periodic polling when PAT/Authorization header is present,
  *   EventSource is unavailable, or after `maxSseErrors` consecutive stream failures.
+ * - Notifies `onReconnect` when SSE recovers after an error so subscribers can re-read state
+ *   that may have changed while disconnected (e.g. `GET /v1/themes/active`).
  */
 export function createGlobalEventsClient(options: GlobalEventsClientOptions): GlobalEventsHandle {
   const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 12_000)
@@ -83,8 +88,15 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
   let pollTimer: ReturnType<typeof globalThis.setInterval> | null = null
   let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null
   let consecutiveErrors = 0
+  let needsReconnectSync = false
   const doc: Document | undefined = typeof document === 'undefined' ? undefined : document
   let visibilityListener: (() => void) | null = null
+
+  const notifyReconnectIfNeeded = () => {
+    if (!needsReconnectSync || stopped) return
+    needsReconnectSync = false
+    options.onReconnect?.()
+  }
 
   const startPolling = () => {
     if (stopped) return
@@ -132,10 +144,17 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
     }
     source = es
 
+    es.onopen = () => {
+      if (stopped || source !== es) return
+      consecutiveErrors = 0
+      notifyReconnectIfNeeded()
+    }
+
     const handleEvent = (kind: GlobalEventKind) => (raw: Event) => {
       const msg = raw as MessageEvent
       if (stopped) return
       consecutiveErrors = 0
+      notifyReconnectIfNeeded()
       let payload: Record<string, unknown> = {}
       if (typeof msg.data === 'string' && msg.data.length > 0) {
         try {
@@ -155,6 +174,7 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
     }
     es.addEventListener('heartbeat', () => {
       consecutiveErrors = 0
+      notifyReconnectIfNeeded()
     })
 
     es.onerror = () => {
@@ -162,6 +182,7 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
       es.close()
       if (source === es) source = null
       consecutiveErrors += 1
+      needsReconnectSync = true
       if (consecutiveErrors >= maxSseErrors) {
         startPolling()
         return
@@ -204,4 +225,158 @@ export function createGlobalEventsClient(options: GlobalEventsClientOptions): Gl
       }
     },
   }
+}
+
+export type GlobalEventsSubscriberOptions = {
+  client: ApiClient
+  onEvent: (event: GlobalEventMessage) => void
+  onPollTick: () => void | Promise<void>
+  onReconnect?: () => void
+  pollIntervalMs?: number
+  eventSourceFactory?: (url: string) => EventSource
+  /**
+   * Confirmed session identifier when the caller knows it (`'local-user'` or `session.user.userId`).
+   * Used when `configureGlobalEventsSession` has not been set explicitly (e.g. isolated component tests).
+   */
+  sessionUserKey?: string | null
+}
+
+type SubscriberEntry = {
+  client: ApiClient
+  onEvent: (event: GlobalEventMessage) => void
+  onPollTick: () => void | Promise<void>
+  onReconnect?: () => void
+  pollIntervalMs?: number
+  eventSourceFactory?: (url: string) => EventSource
+  sessionUserKey?: string | null
+}
+
+const subscribers = new Set<SubscriberEntry>()
+let activeHandle: GlobalEventsHandle | null = null
+let activeSessionKey: string | null = null
+let explicitSessionConfigured = false
+let explicitSessionKey: string | null = null
+
+function resolveHubSessionKey(): string | null {
+  if (explicitSessionConfigured) {
+    return explicitSessionKey
+  }
+  for (const sub of subscribers) {
+    if (typeof sub.sessionUserKey === 'string' && sub.sessionUserKey.length > 0) {
+      return sub.sessionUserKey
+    }
+  }
+  return null
+}
+
+function stopHubConnection(): void {
+  if (activeHandle) {
+    activeHandle.stop()
+    activeHandle = null
+  }
+  activeSessionKey = null
+}
+
+function syncHubConnection(): void {
+  if (subscribers.size === 0) {
+    stopHubConnection()
+    return
+  }
+
+  const desiredSessionKey = resolveHubSessionKey()
+  if (desiredSessionKey === null) {
+    stopHubConnection()
+    return
+  }
+
+  if (activeHandle && activeSessionKey === desiredSessionKey) {
+    return
+  }
+
+  // Recreate connection cleanly on user change (also resets consecutive SSE errors / polling fallback).
+  stopHubConnection()
+
+  let leadClient: ApiClient | null = null
+  let minPollIntervalMs = 12_000
+  let eventSourceFactory: ((url: string) => EventSource) | undefined
+  for (const sub of subscribers) {
+    if (!leadClient) leadClient = sub.client
+    if (typeof sub.pollIntervalMs === 'number' && sub.pollIntervalMs > 0) {
+      minPollIntervalMs = Math.min(minPollIntervalMs, sub.pollIntervalMs)
+    }
+    if (!eventSourceFactory && sub.eventSourceFactory) {
+      eventSourceFactory = sub.eventSourceFactory
+    }
+  }
+  if (!leadClient) return
+
+  activeSessionKey = desiredSessionKey
+  activeHandle = createGlobalEventsClient({
+    client: leadClient,
+    pollIntervalMs: minPollIntervalMs,
+    eventSourceFactory,
+    onEvent: (event) => {
+      for (const sub of Array.from(subscribers)) {
+        sub.onEvent(event)
+      }
+    },
+    onPollTick: () => {
+      for (const sub of Array.from(subscribers)) {
+        void sub.onPollTick()
+      }
+    },
+    onReconnect: () => {
+      for (const sub of Array.from(subscribers)) {
+        sub.onReconnect?.()
+      }
+    },
+  })
+}
+
+/**
+ * Sets the confirmed session user for the page-level global events hub.
+ * Passing `null` pauses/closes the shared connection until a session is confirmed.
+ * Passing a different user id tears down the previous connection and opens a fresh one.
+ */
+export function configureGlobalEventsSession(userId: string | null): void {
+  explicitSessionConfigured = true
+  const normalized = typeof userId === 'string' && userId.length > 0 ? userId : null
+  if (explicitSessionKey === normalized && (normalized === null ? activeHandle === null : activeSessionKey === normalized)) {
+    return
+  }
+  explicitSessionKey = normalized
+  syncHubConnection()
+}
+
+/**
+ * Subscribes to the shared page-level `/v1/events/global` connection.
+ * Returns an unsubscribe function; when the last subscriber leaves, the connection closes.
+ */
+export function subscribeGlobalEvents(options: GlobalEventsSubscriberOptions): () => void {
+  const entry: SubscriberEntry = {
+    client: options.client,
+    onEvent: options.onEvent,
+    onPollTick: options.onPollTick,
+    onReconnect: options.onReconnect,
+    pollIntervalMs: options.pollIntervalMs,
+    eventSourceFactory: options.eventSourceFactory,
+    sessionUserKey: options.sessionUserKey,
+  }
+  subscribers.add(entry)
+  syncHubConnection()
+  return () => {
+    subscribers.delete(entry)
+    syncHubConnection()
+  }
+}
+
+export function getGlobalEventsSubscriberCount(): number {
+  return subscribers.size
+}
+
+export function resetGlobalEventsHub(): void {
+  subscribers.clear()
+  stopHubConnection()
+  explicitSessionConfigured = false
+  explicitSessionKey = null
 }

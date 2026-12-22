@@ -703,6 +703,11 @@
   --orin-image-empty-state-opacity: initial;
   --orin-image-empty-state-veil: initial;
   --orin-image-empty-state-max: initial;
+
+  /* Reset mascot light-mode accent overrides so the official Orin seal stays fixed */
+  --orin-mascot-accent-soft: initial;
+  --orin-mascot-accent: initial;
+  --orin-mascot-accent-strong: initial;
 }
 
 /*
@@ -753,9 +758,28 @@ button:where([data-custom-theme] [data-orin-protected], [data-orin-protected][da
 [data-custom-theme] .chat__foot > .composer:is([data-menu-open="true"], :has([aria-haspopup][aria-expanded="true"])) {
   position: relative;
   z-index: 20;
-  --orin-part-composer-shadow: initial;
-  --orin-part-composer-shadow-hover: initial;
-  --orin-part-composer-shadow-focus: initial;
+  --orin-part-composer-shadow: none;
+  --orin-part-composer-shadow-hover: none;
+  --orin-part-composer-shadow-focus: none;
+  --orin-part-button-shadow: none;
+  --orin-part-button-shadow-hover: none;
+  --orin-part-button-shadow-active: none;
+  --orin-part-button-shadow-disabled: none;
+  --orin-part-button-primary-shadow: none;
+  --orin-part-button-primary-shadow-hover: none;
+  --orin-part-button-primary-shadow-active: none;
+  --orin-part-button-primary-shadow-disabled: none;
+  --orin-part-icon-button-shadow: none;
+  --orin-part-icon-button-shadow-hover: none;
+  --orin-part-icon-button-shadow-active: none;
+  --orin-part-icon-button-shadow-disabled: none;
+  --orin-part-chip-shadow: none;
+  --orin-part-chip-shadow-hover: none;
+  --orin-part-popover-shadow: none;
+  --orin-part-popover-shadow-hover: none;
+  --orin-part-popover-shadow-active: none;
+  --orin-part-popover-shadow-focus: none;
+  --orin-part-popover-shadow-disabled: none;
 }
 
 /* Fixed official Orin badge rendered inside real approval cards only while a custom theme is active */

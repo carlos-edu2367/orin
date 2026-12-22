@@ -10,6 +10,7 @@ import { ChangePasswordPage } from '../features/auth/ChangePasswordPage'
 import { LoginPage } from '../features/auth/LoginPage'
 import { SetupPage } from '../features/auth/SetupPage'
 import { afterOnboarding } from '../features/onboarding/destination'
+import { themeRuntimeStore } from '../features/themes/runtime/store'
 import { useI18n } from '../i18n'
 import { SessionContext, type SessionContextValue } from './useSession'
 
@@ -86,6 +87,18 @@ function ServerSessionGate({ children, client: providedClient }: { children: Rea
       navigate(afterOnboarding(nextPath), { replace: true })
     }
   }, [state, location.pathname, location.search, navigate, nextPath, isInviteRoute])
+
+  const blocksAppMount =
+    state.status === 'error' ||
+    state.status === 'setup' ||
+    state.status === 'anonymous' ||
+    (state.status === 'ready' && (state.session.user.mustChangePassword || location.pathname === '/change-password'))
+
+  useEffect(() => {
+    if (blocksAppMount) {
+      themeRuntimeStore.markBootSettled()
+    }
+  }, [blocksAppMount])
 
   const signOut = useCallback(async () => {
     try { await logout(client) } catch { /* the session may already be gone */ }

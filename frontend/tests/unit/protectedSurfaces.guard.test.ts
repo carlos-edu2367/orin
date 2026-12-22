@@ -251,10 +251,10 @@ describe('protected surfaces AST & CSS guard (Pacote 1D)', () => {
     expect(report.unprotectedCatalogFiles).toEqual(['src/features/demo/BrokenCard.tsx'])
   })
 
-  it('resets every --orin-part-* and --orin-image-* variable (from parts.json and production CSS) to initial in protectedSurface.css', () => {
+  it('resets every --orin-part-*, --orin-image-* and --orin-mascot-accent* variable (from parts.json and production CSS) to initial in protectedSurface.css', () => {
     const css = fs.readFileSync(PROTECTED_CSS_PATH, 'utf-8')
     const resetVars = new Set<string>()
-    for (const match of css.matchAll(/(--orin-(?:part|image)-[a-z0-9-]+)\s*:\s*initial\s*;/g)) {
+    for (const match of css.matchAll(/(--orin-(?:part|image|mascot)-[a-z0-9-]+)\s*:\s*initial\s*;/g)) {
       resetVars.add(match[1])
     }
 

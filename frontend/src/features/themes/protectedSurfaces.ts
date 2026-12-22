@@ -385,11 +385,11 @@ export const PROTECTED_SURFACE_ENTRIES: readonly ProtectedSurfaceEntry[] = [
   {
     id: 'theme-safe-mode-banner',
     component: 'ThemeSafeModeBanner',
-    file: null,
+    file: 'src/features/themes/ThemeSafeModeBanner.tsx',
     category: 'session-and-system',
-    protectedElement: 'Safe-mode recovery banner (scheduled for Wave 2)',
+    protectedElement: '<aside className="update-banner theme-recovery-banner"> (safe-mode and theme-error recovery banner)',
     hasOrinSeal: false,
-    implemented: false,
+    implemented: true,
     wave: 2,
   },
   {
@@ -823,10 +823,16 @@ export function getAllImageResetCssVars(): readonly string[] {
   return vars
 }
 
+export const THEME_MASCOT_RESET_VARS = [
+  '--orin-mascot-accent-soft',
+  '--orin-mascot-accent',
+  '--orin-mascot-accent-strong',
+] as const
+
 /**
  * Returns all CSS custom properties that `styles/protectedSurface.css` must reset to `initial`
  * when a custom theme is active.
  */
 export function getAllProtectedResetCssVars(): readonly string[] {
-  return [...getAllPartResetCssVars(), ...getAllImageResetCssVars()]
+  return [...getAllPartResetCssVars(), ...getAllImageResetCssVars(), ...THEME_MASCOT_RESET_VARS]
 }

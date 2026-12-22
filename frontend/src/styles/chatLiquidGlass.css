@@ -107,6 +107,7 @@
 .bubble--assistant {
   align-self: stretch;
   padding: 4px 2px;
+  border-radius: var(--orin-part-bubble-assistant-radius, var(--radius));
   border: var(--orin-part-bubble-assistant-border-width, 0px) var(--orin-part-bubble-assistant-border-style, none) var(--orin-part-bubble-assistant-border-color, currentColor);
   background: var(--orin-part-bubble-assistant-bg, transparent);
   box-shadow: var(--orin-part-bubble-assistant-shadow, none);

@@ -236,5 +236,24 @@
     "queuedBehindQuestion": "Na fila: o agente ainda espera a resposta da pergunta acima",
     "copyReply": "Copiar resposta",
     "copied": "Copiado"
+  },
+  "themeSafeMode": {
+    "eyebrow": "Modo seguro do tema",
+    "title": "Tema personalizado desativado nesta janela",
+    "hint": "O Orin voltou temporariamente ao tema padrão para manter a interface legível.",
+    "reactivate": "Reativar tema",
+    "resetToDefault": "Voltar ao padrão",
+    "resetting": "Restaurando...",
+    "resetFailed": "Não foi possível voltar ao tema padrão. Tente novamente.",
+    "hide": "Ocultar aviso do modo seguro"
+  },
+  "themeError": {
+    "eyebrow": "Tema personalizado indisponível",
+    "missingTitle": "O tema configurado não foi encontrado",
+    "compileTitle": "Não foi possível aplicar o tema {{name}}",
+    "invalidTitle": "Referência de tema inválida",
+    "hint": "O Orin aplicou o tema padrão para manter a interface utilizável.",
+    "resetToDefault": "Voltar ao padrão",
+    "dismiss": "Dispensar aviso do tema"
   }
 }

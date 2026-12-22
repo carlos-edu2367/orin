@@ -224,7 +224,9 @@ for (const { name, tag, classes, chain } of fromJsx) {
   shapes.set(name, [...(shapes.get(name) ?? []), { tag, classes }])
 }
 for (const [name, contexts] of collectFromCss()) {
-  const forms = shapes.get(name) ?? [{ tag: TAG_BY_PART[partsByClass.get(name)[0]] ?? 'div', classes: name }]
+  const bemBase = name.match(/^([a-z][\w-]*)--[\w-]+$/)?.[1]
+  const fallbackClasses = bemBase ? `${bemBase} ${name}` : name
+  const forms = shapes.get(name) ?? [{ tag: TAG_BY_PART[partsByClass.get(name)[0]] ?? 'div', classes: fallbackClasses }]
   for (const context of contexts) {
     const chain = context.split(' ').filter(Boolean).map((c) => ({ tag: 'div', classes: c.split('.').join(' ') }))
     for (const { tag, classes } of forms) addCase(name, tag, classes, chain)

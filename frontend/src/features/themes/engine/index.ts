@@ -56,6 +56,7 @@ export {
   type ContrastIssue,
   type ContrastPair,
   type ContrastReport,
+  type FixContrastContext,
   type FixContrastResult,
 } from './contrast'
 export { resolveVariant, type ThemeVariantPreference } from './resolveVariant'
@@ -69,6 +70,7 @@ export {
 } from './images'
 export { BUBBLE_SHAPES, compileBubbles, type CompiledBubbles } from './bubbles'
 export {
+  THEME_COMPILER_VERSION,
   compileTheme,
   type CompiledChrome,
   type CompiledTerminal,

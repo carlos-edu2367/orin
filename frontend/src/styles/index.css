@@ -77,9 +77,13 @@ h1 { margin: 0; color: var(--orin-text); font-size: clamp(42px, 6vw, 76px); font
 .button--danger:hover:not(:disabled) { color: var(--orin-status-danger-fg-coral); }
 .button__icon { width: 14px; height: 14px; }
 
+.app-banner-stack { position: fixed; top: 60px; right: 22px; z-index: 25; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; width: min(620px, calc(100vw - 44px)); pointer-events: none; }
+html[data-desktop="true"] .app-banner-stack { top: 60px; }
+.app-banner-stack:empty { display: none; }
+.app-banner-stack > .update-banner { position: relative; top: auto; right: auto; bottom: auto; width: 100%; pointer-events: auto; }
 .update-banner { position: fixed; top: 60px; right: 22px; z-index: 25; display: flex; align-items: center; gap: 22px; width: min(620px, calc(100vw - 44px)); padding: 14px 16px; border: var(--orin-border-w) solid rgb(var(--orin-accent-rgb) / .45); border-radius: 13px; background: linear-gradient(115deg, rgb(var(--orin-accent-rgb) / .16), rgb(var(--orin-surface-rgb) / .92) 52%); box-shadow: 0 16px 42px rgb(0 0 0 / .28); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
-html[data-desktop="true"] .update-banner { top: 60px; }
 .update-banner__copy { display: grid; min-width: 0; gap: 4px; }
+.theme-recovery-banner .update-banner__copy { flex: 1 1 auto; }
 .update-banner__eyebrow { color: var(--orin-accent); font-size: 10px; font-weight: 750; letter-spacing: .13em; text-transform: uppercase; }
 .update-banner__copy strong { color: var(--orin-text); font-size: 12px; font-weight: 650; }
 .update-banner__hint { color: rgb(var(--orin-text-rgb) / .56); font-size: 11px; line-height: 1.35; }

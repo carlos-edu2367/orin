@@ -81,8 +81,8 @@ export const UNSUPPORTED_ACTIONS = new Set([
   'agents:switchView', 'agents:togglePin', 'agents:find', 'agents:rename', 'agents:previousGroup', 'agents:nextGroup',
 ])
 
-/** Keys no binding may take: copy, paste and the text editing every field relies on (Claude Code reserves ctrl+c/ctrl+d). */
-export const RESERVED_KEYS = new Set(['ctrl+c', 'ctrl+d', 'ctrl+v', 'ctrl+x', 'ctrl+a', 'ctrl+z', 'cmd+c', 'cmd+v', 'cmd+x', 'cmd+a', 'cmd+z', 'ctrl+m', 'ctrl+i', 'ctrl+h', 'ctrl+['])
+/** Keys no binding may take: copy, paste, text editing every field relies on (Claude Code reserves ctrl+c/ctrl+d), and the fixed theme safe-mode recovery shortcut (`ctrl+alt+shift+0`). */
+export const RESERVED_KEYS = new Set(['ctrl+c', 'ctrl+d', 'ctrl+v', 'ctrl+x', 'ctrl+a', 'ctrl+z', 'cmd+c', 'cmd+v', 'cmd+x', 'cmd+a', 'cmd+z', 'ctrl+m', 'ctrl+i', 'ctrl+h', 'ctrl+[', 'ctrl+alt+shift+0'])
 
 /** Keys a browser keeps for itself: they work only in the desktop app. */
 export const BROWSER_RESERVED_KEYS = new Set([

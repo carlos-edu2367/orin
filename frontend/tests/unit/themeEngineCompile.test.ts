@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest'
 import tokensContract from '../../src/features/themes/contract/tokens.json'
 import {
   compileTheme,
+  contrastRatio,
+  parseCssColor,
   resolveVariant,
+  rgbToOklch,
   ThemeCompileError,
 } from '../../src/features/themes/engine'
 import type { CompileThemeOptions } from '../../src/features/themes/engine'
@@ -623,5 +626,68 @@ describe('theme engine — compileTheme', () => {
     times.sort((x, y) => x - y)
     const median = times[Math.floor(times.length / 2)]
     expect(median).toBeLessThan(20)
+  })
+
+  it('preserves text contrast >= 4.5 on automatically derived part hover backgrounds', () => {
+    const base = makeBaseTheme()
+    // Dark theme where button bg is just barely at ~4.55:1 contrast with text:
+    // standard lighter shift (+0.04 L) would push contrast below 4.5:1!
+    const theme: ThemeDocument = {
+      ...base,
+      parts: {
+        button: {
+          background: '#6e6e78',
+          color: '#ffffff',
+        },
+        card: {
+          background: '#6e6e78',
+          color: '#ffffff',
+        },
+      },
+    }
+    const compiled = compileTheme(theme, 'dark', 'general', { ...OPTIONS, fixContrast: true })
+    const vars = extractEmittedVars(compiled.css)
+    const btnBgHover = vars.get('--orin-part-button-bg-hover')!
+    const btnColorHover = vars.get('--orin-part-button-color-hover')!
+    expect(btnBgHover).toBeDefined()
+    expect(btnBgHover).not.toBe('#6e6e78')
+    expect(contrastRatio(btnColorHover, btnBgHover)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('emits --orin-mascot-accent-{soft,default,strong} only on light variant with pastel accent hue', () => {
+    const theme: ThemeDocument = {
+      ...makeBaseTheme(),
+      variants: {
+        dark: {
+          palette: { background: '#0d0d14', surface: '#141420', text: '#f2f2fa', accent: '#f472b6' },
+        },
+        light: {
+          palette: { background: '#fdf5f8', surface: '#ffffff', text: '#24131c', accent: '#db2777' },
+        },
+      },
+    }
+    const darkCompiled = compileTheme(theme, 'dark', 'general', { ...OPTIONS, fixContrast: true })
+    const darkVars = extractEmittedVars(darkCompiled.css)
+    expect(darkVars.has('--orin-mascot-accent-soft')).toBe(false)
+    expect(darkVars.has('--orin-mascot-accent')).toBe(false)
+    expect(darkVars.has('--orin-mascot-accent-strong')).toBe(false)
+
+    const lightCompiled = compileTheme(theme, 'light', 'general', { ...OPTIONS, fixContrast: true })
+    const lightVars = extractEmittedVars(lightCompiled.css)
+    const soft = lightVars.get('--orin-mascot-accent-soft')
+    const mid = lightVars.get('--orin-mascot-accent')
+    const strong = lightVars.get('--orin-mascot-accent-strong')
+    expect(soft).toMatch(/^#[0-9a-f]{6}$/)
+    expect(mid).toMatch(/^#[0-9a-f]{6}$/)
+    expect(strong).toMatch(/^#[0-9a-f]{6}$/)
+    // Pastel lightness ordering: soft > mid > strong
+    const lSoft = rgbToOklch(parseCssColor(soft!)!).L
+    const lMid = rgbToOklch(parseCssColor(mid!)!).L
+    const lStrong = rgbToOklch(parseCssColor(strong!)!).L
+    expect(lSoft).toBeGreaterThan(0.85)
+    expect(lMid).toBeGreaterThan(0.68)
+    expect(lMid).toBeLessThan(lSoft)
+    expect(lStrong).toBeGreaterThan(0.52)
+    expect(lStrong).toBeLessThan(lMid)
   })
 })

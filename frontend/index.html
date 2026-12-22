@@ -4,6 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0b0a14" />
+    <script>
+      !(function () {
+        try {
+          if (/[?&]theme=safe(?:&|$)/.test(location.search)) return
+          var raw = localStorage.getItem('orin.theme.boot.v1')
+          if (!raw) return
+          var data = JSON.parse(raw)
+          if (!data || data.v !== 2 || !data.scopes || typeof data.scopes !== 'object') return
+          var scope = /^\/pulse(?:\/|$)/.test(location.pathname || '') ? 'pulse' : 'general'
+          var entry = data.scopes[scope]
+          if (!entry || typeof entry !== 'object') return
+          if (entry.variant !== 'dark' && entry.variant !== 'light') return
+          if (typeof entry.bg !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(entry.bg)) return
+          var root = document.documentElement
+          root.setAttribute('data-theme', entry.variant)
+          root.style.setProperty('--orin-bg-primary', entry.bg)
+          root.style.setProperty('--orin-page-bg', entry.bg)
+          root.style.backgroundColor = entry.bg
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) meta.setAttribute('content', entry.bg)
+        } catch (_) {}
+      })()
+    </script>
     <link rel="icon" type="image/svg+xml" href="./src/assets/orin-favicon.svg" />
     <!-- O host autenticado substitui/insere content antes de servir este documento. -->
     <meta name="csrf-token" content="">

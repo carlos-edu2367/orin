@@ -10,6 +10,7 @@ import type { PulseInstance } from '../../api/pulses'
 import { ApiError } from '../../api/errors'
 import { copyTextToClipboard } from '../../utils/clipboard'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
+import { publishConversationScope } from '../themes/runtime/scopeCache'
 import { listCustomAgents } from '../../api/customAgents'
 import { createProject, listProjects, type Project } from '../../api/projects'
 import { listPluginCommands, type PluginCommand } from '../../api/plugins'
@@ -391,6 +392,10 @@ function ConversationPaneInner({
       markDeveloperSignal()
     }
   }, [conversationMode, markDeveloperSignal])
+  useEffect(() => {
+    if (isPanel || !conversation || conversation.conversation_id !== conversationId) return
+    publishConversationScope(conversationId, conversationMode, { isPanel: false })
+  }, [conversation, conversationId, conversationMode, isPanel])
   const projectIdRef = useRef<string | null>(projectId ?? null)
   useEffect(() => { projectIdRef.current = conversation?.project_id ?? projectId ?? null }, [conversation?.project_id, projectId])
   const pendingAttentionStateRef = useRef<{ conversationId: string; pending: boolean }>({

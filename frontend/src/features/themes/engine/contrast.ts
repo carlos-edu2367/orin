@@ -11,14 +11,12 @@ import {
   blendOver,
   contrastRatio,
   formatHex,
-  formatRgba,
-  formatRgbSlash,
   parseCssColor,
-  shiftOklchLightness,
+  relativeLuminance,
   type Rgb,
   type Rgba,
 } from './color'
-import { ALLOWED_COLOR_TOKENS, recomputeRgbTriplets } from './deriveTokens'
+import { ALLOWED_COLOR_TOKENS, deriveTokens, recomputeRgbTriplets } from './deriveTokens'
 import type {
   ThemeAssets,
   ThemeColor,
@@ -27,6 +25,8 @@ import type {
   ThemePartName,
   ThemePartState,
   ThemePartStateStyle,
+  ThemeVariant,
+  ThemeVariantName,
 } from './types'
 
 export type ContrastCheckStatus = 'pass' | 'fail' | 'skipped'
@@ -60,6 +60,11 @@ export interface ContrastFix {
   readonly after: string
   readonly ratioBefore: number
   readonly ratioAfter: number
+}
+
+export interface FixContrastContext {
+  readonly variantName: ThemeVariantName
+  readonly variant: ThemeVariant
 }
 
 export interface FixContrastResult {
@@ -349,52 +354,26 @@ function cloneParts(
   return out
 }
 
-function updateAccentDependents(tokens: Record<string, string>, newAccent: Rgb): void {
-  const hex = formatHex(newAccent)
-  for (const pct of [12, 14, 18, 20, 22, 28, 30, 35, 45] as const) {
-    tokens[`--orin-tint-accent-${pct}`] = formatRgba(newAccent, pct / 100)
-  }
-  tokens['--orin-accent-bg'] = formatRgba(newAccent, 0.12)
-  tokens['--orin-accent-border'] = formatRgba(newAccent, 0.4)
-  tokens['--orin-accent-dim'] = formatRgba(newAccent, 0.86)
-  tokens['--orin-surface-selected'] = formatRgba(newAccent, 0.14)
-  tokens['--orin-orb-core'] = hex
-}
-
-function updateDangerDependents(tokens: Record<string, string>, newDanger: Rgb): void {
-  const hex = formatHex(newDanger)
-  const soft = shiftOklchLightness(newDanger, 0.06, 0.85)
-  const coral = shiftOklchLightness(newDanger, 0.07, 0.9)
-  const peach = shiftOklchLightness(newDanger, 0.12, 0.72)
-  tokens['--orin-danger-bg'] = formatRgba(newDanger, 0.14)
-  tokens['--orin-danger-border'] = formatRgba(newDanger, 0.38)
-  tokens['--orin-status-danger-fg'] = hex
-  tokens['--orin-status-danger-fg-soft'] = formatHex(soft)
-  tokens['--orin-status-danger-fg-coral'] = formatHex(coral)
-  tokens['--orin-status-danger-fg-peach'] = formatHex(peach)
-  tokens['--orin-status-danger-bg'] = formatRgba(newDanger, 0.14)
-  tokens['--orin-status-danger-bg-soft'] = formatRgba(newDanger, 0.12)
-  tokens['--orin-status-danger-bg-rgb'] = formatRgbSlash(newDanger, 0.12)
-  tokens['--orin-status-danger-border'] = formatRgba(newDanger, 0.35)
-  tokens['--orin-status-danger-border-rgb'] = formatRgbSlash(newDanger, 0.5)
-  tokens['--orin-status-danger-border-coral'] = formatRgba(coral, 0.5)
-  tokens['--orin-status-danger-border-coral-soft'] = formatRgba(coral, 0.3)
-  tokens['--orin-status-danger-border-coral-mid'] = formatRgba(coral, 0.23)
-  tokens['--orin-status-danger-bg-coral'] = formatRgba(coral, 0.045)
+function hasOwnKey(obj: Record<string, string> | undefined, key: string): boolean {
+  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key))
 }
 
 /**
  * Corrige falhas de contraste ajustando somente a luminosidade em OKLCH com deslocamento mínimo.
+ * Quando sementes ou tokens-base são corrigidos, re-deriva os tokens dependentes via `deriveTokens`
+ * preservando `variant.tokens` da pessoa (sobrescrevendo apenas overrides que reprovaram no contraste).
  * Não muta os objetos de entrada.
  */
 export function fixContrast(
   tokens: Record<string, string>,
   parts?: Partial<Record<ThemePartName, ThemePart>>,
   assets?: ThemeAssets,
+  context?: FixContrastContext,
 ): FixContrastResult {
-  const nextTokens: Record<string, string> = { ...tokens }
+  let nextTokens: Record<string, string> = { ...tokens }
   const nextParts = cloneParts(parts)
   const fixes: ContrastFix[] = []
+  const fixedTokenValues: Record<string, string> = Object.create(null) as Record<string, string>
 
   const pageBg = tokenToRgb(nextTokens, '--orin-page-bg', { r: 16, g: 16, b: 20 })
   const surface1 = tokenToRgb(nextTokens, '--orin-surface-1', pageBg)
@@ -425,6 +404,7 @@ export function fixContrast(
     const afterHex = formatHex(fixed)
     if (beforeHex !== afterHex) {
       nextTokens[tokenName] = afterHex
+      fixedTokenValues[tokenName] = afterHex
       fixes.push({
         id,
         target: tokenName,
@@ -438,69 +418,205 @@ export function fixContrast(
     return null
   }
 
-  // 1. Texto sobre todas as superfícies
+  // 1. Corrige sementes/tokens-base que reprovaram no contraste
+  const origTextPrimary = tokenToRgb(nextTokens, '--orin-text-primary', { r: 244, g: 243, b: 248 })
+  const origAccent = tokenToRgb(nextTokens, '--orin-accent', { r: 180, g: 164, b: 239 })
+
   const fixedPrimaryText = fixTokenAgainst(
     'text-primary-on-surfaces',
     '--orin-text-primary',
     [pageBg, surface1, surface2, surface3],
     TEXT_MIN_RATIO,
   )
-  if (fixedPrimaryText) {
-    nextTokens['--orin-ui-ink'] = formatHex(fixedPrimaryText)
-  }
   const fixedSecondaryText = fixTokenAgainst(
     'text-secondary-on-surface-1',
     '--orin-text-secondary',
     [surface1],
     TEXT_MIN_RATIO,
   )
-  if (fixedSecondaryText) {
-    nextTokens['--orin-ui-muted'] = formatHex(fixedSecondaryText)
-  }
-  fixTokenAgainst('text-muted-on-surface-1', '--orin-text-muted', [surface1], TEXT_MIN_RATIO)
-
-  // 2. Acento e anel de foco (3:1 sobre fundo e superfície 1)
-  const oldAccent = nextTokens['--orin-accent']
-  const fixedAccent = fixTokenAgainst('accent-on-surfaces', '--orin-accent', [pageBg, surface1], UI_MIN_RATIO)
-  if (fixedAccent) {
-    updateAccentDependents(nextTokens, fixedAccent)
-    if (nextTokens['--orin-border-focus'] === oldAccent) {
-      nextTokens['--orin-border-focus'] = formatHex(fixedAccent)
-    }
-  }
-  fixTokenAgainst('focus-ring-on-surfaces', '--orin-border-focus', [pageBg, surface1], UI_MIN_RATIO)
-
-  // 3. Texto do acento sobre acento final (4,5:1)
-  const finalAccent = tokenToRgb(nextTokens, '--orin-accent', { r: 180, g: 164, b: 239 })
-  const fixedAccentInk = fixTokenAgainst('accent-ink-on-accent', '--orin-accent-ink', [finalAccent], TEXT_MIN_RATIO)
-  if (fixedAccentInk) {
-    nextTokens['--orin-ui-accent-ink'] = formatHex(fixedAccentInk)
-  }
-
-  // 4. Semânticas sobre superfície 1 (4,5:1)
+  const fixedMutedText = fixTokenAgainst(
+    'text-muted-on-surface-1',
+    '--orin-text-muted',
+    [surface1],
+    TEXT_MIN_RATIO,
+  )
+  const fixedAccent = fixTokenAgainst(
+    'accent-on-surfaces',
+    '--orin-accent',
+    [pageBg, surface1],
+    UI_MIN_RATIO,
+  )
+  const fixedBorderFocus = fixTokenAgainst(
+    'focus-ring-on-surfaces',
+    '--orin-border-focus',
+    [pageBg, surface1],
+    UI_MIN_RATIO,
+  )
+  const provisionalAccent = tokenToRgb(nextTokens, '--orin-accent', origAccent)
+  const fixedAccentInk = fixTokenAgainst(
+    'accent-ink-on-accent',
+    '--orin-accent-ink',
+    [provisionalAccent],
+    TEXT_MIN_RATIO,
+  )
   const fixedDanger = fixTokenAgainst('danger-on-surface-1', '--orin-danger', [surface1], TEXT_MIN_RATIO)
-  if (fixedDanger) {
-    updateDangerDependents(nextTokens, fixedDanger)
+  const fixedSuccess = fixTokenAgainst('success-on-surface-1', '--orin-success', [surface1], TEXT_MIN_RATIO)
+  const fixedWarn = fixTokenAgainst('warn-on-surface-1', '--orin-warn', [surface1], TEXT_MIN_RATIO)
+  const fixedInfo = fixTokenAgainst('info-on-surface-1', '--orin-info', [surface1], TEXT_MIN_RATIO)
+
+  const needsRederive = Boolean(
+    fixedPrimaryText ||
+    fixedSecondaryText ||
+    fixedMutedText ||
+    fixedAccent ||
+    fixedBorderFocus ||
+    fixedAccentInk ||
+    fixedDanger ||
+    fixedSuccess ||
+    fixedWarn ||
+    fixedInfo,
+  )
+
+  // 2. Re-deriva todos os tokens dependentes via `deriveTokens` (sem duplicar fórmulas),
+  //    preservando `variant.tokens` da pessoa que não reprovaram no contraste.
+  if (needsRederive) {
+    const variantName: ThemeVariantName =
+      context?.variantName ?? (relativeLuminance(pageBg) < 0.25 ? 'dark' : 'light')
+
+    let basePalette: ThemeVariant['palette']
+    let userOverrides: Record<string, string>
+    const nonHexPreserved: Record<string, string> = Object.create(null) as Record<string, string>
+
+    if (context?.variant) {
+      basePalette = { ...context.variant.palette }
+      userOverrides = context.variant.tokens ? { ...context.variant.tokens } : {}
+    } else {
+      basePalette = {
+        background: formatHex(pageBg),
+        surface: formatHex(surface1),
+        text: formatHex(origTextPrimary),
+        accent: formatHex(origAccent),
+      }
+      const baseline = deriveTokens(variantName, { palette: basePalette })
+      userOverrides = {}
+      for (const [k, v] of Object.entries(tokens)) {
+        if (!ALLOWED_COLOR_TOKENS.has(k)) continue
+        if (baseline[k] !== v) {
+          if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v)) {
+            userOverrides[k] = v
+          } else {
+            nonHexPreserved[k] = v
+          }
+        }
+      }
+    }
+
+    const nextPalette: ThemeVariant['palette'] = {
+      ...basePalette,
+      text:
+        fixedPrimaryText && !hasOwnKey(userOverrides, '--orin-text-primary')
+          ? formatHex(fixedPrimaryText)
+          : basePalette.text,
+      accent:
+        fixedAccent && !hasOwnKey(userOverrides, '--orin-accent')
+          ? formatHex(fixedAccent)
+          : basePalette.accent,
+    }
+
+    const nextOverrides: Record<string, string> = { ...userOverrides }
+    // Tokens corrigidos que vieram de overrides do usuário (ou semânticas/raízes fora da paleta)
+    // são fixados como overrides; tokens derivados de semente (como text-secondary/muted/border-focus/accent-ink)
+    // que NÃO eram overrides do usuário deixam `deriveTokens` re-derivá-los das novas sementes.
+    const rootTokens = new Set([
+      '--orin-text-primary',
+      '--orin-accent',
+      '--orin-danger',
+      '--orin-success',
+      '--orin-warn',
+      '--orin-info',
+    ])
+    for (const [tok, hex] of Object.entries(fixedTokenValues)) {
+      if (hasOwnKey(userOverrides, tok)) {
+        nextOverrides[tok] = hex
+      } else if (rootTokens.has(tok)) {
+        if (tok === '--orin-text-primary' || tok === '--orin-accent') {
+          // Já atualizado na semente da paleta acima
+          continue
+        }
+        nextOverrides[tok] = hex
+      }
+    }
+
+    const rederived = deriveTokens(variantName, {
+      palette: nextPalette,
+      tokens: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+    })
+    for (const [k, v] of Object.entries(nonHexPreserved)) {
+      if (!hasOwnKey(fixedTokenValues, k)) {
+        rederived[k] = v
+      }
+    }
+    nextTokens = rederived
+
+    // Passe de segurança pós-rederivação: garante que nenhum token verificado por `checkContrast`
+    // (ex: accent-ink sobre o novo accent, ou text-secondary/muted se o usuário fixou surface) fique abaixo do mínimo.
+    const p2 = tokenToRgb(nextTokens, '--orin-page-bg', pageBg)
+    const s1 = tokenToRgb(nextTokens, '--orin-surface-1', surface1)
+    const s2 = tokenToRgb(nextTokens, '--orin-surface-2', surface2)
+    const s3 = tokenToRgb(nextTokens, '--orin-surface-3', surface3)
+
+    const p2Text = fixTokenAgainst('text-primary-on-surfaces', '--orin-text-primary', [p2, s1, s2, s3], TEXT_MIN_RATIO)
+    if (p2Text && !hasOwnKey(userOverrides, '--orin-ui-ink')) {
+      nextTokens['--orin-ui-ink'] = formatHex(p2Text)
+      if (!hasOwnKey(userOverrides, '--orin-light-ink')) {
+        nextTokens['--orin-light-ink'] = formatHex(p2Text)
+      }
+      if (!hasOwnKey(userOverrides, '--orin-light-ink-hover')) {
+        nextTokens['--orin-light-ink-hover'] = formatHex(p2Text)
+      }
+    }
+    const p2Sec = fixTokenAgainst('text-secondary-on-surface-1', '--orin-text-secondary', [s1], TEXT_MIN_RATIO)
+    if (p2Sec && !hasOwnKey(userOverrides, '--orin-ui-muted')) {
+      nextTokens['--orin-ui-muted'] = formatHex(p2Sec)
+      if (!hasOwnKey(userOverrides, '--orin-light-muted')) {
+        nextTokens['--orin-light-muted'] = formatHex(p2Sec)
+      }
+    }
+    fixTokenAgainst('text-muted-on-surface-1', '--orin-text-muted', [s1], TEXT_MIN_RATIO)
+    fixTokenAgainst('accent-on-surfaces', '--orin-accent', [p2, s1], UI_MIN_RATIO)
+    fixTokenAgainst('focus-ring-on-surfaces', '--orin-border-focus', [p2, s1], UI_MIN_RATIO)
+    const finalAccent2 = tokenToRgb(nextTokens, '--orin-accent', provisionalAccent)
+    const p2Ink = fixTokenAgainst('accent-ink-on-accent', '--orin-accent-ink', [finalAccent2], TEXT_MIN_RATIO)
+    if (p2Ink && !hasOwnKey(userOverrides, '--orin-ui-accent-ink')) {
+      nextTokens['--orin-ui-accent-ink'] = formatHex(p2Ink)
+    }
+    const p2Danger = fixTokenAgainst('danger-on-surface-1', '--orin-danger', [s1], TEXT_MIN_RATIO)
+    if (p2Danger && !hasOwnKey(userOverrides, '--orin-status-danger-fg')) {
+      nextTokens['--orin-status-danger-fg'] = formatHex(p2Danger)
+    }
+    fixTokenAgainst('success-on-surface-1', '--orin-success', [s1], TEXT_MIN_RATIO)
+    fixTokenAgainst('warn-on-surface-1', '--orin-warn', [s1], TEXT_MIN_RATIO)
+    fixTokenAgainst('info-on-surface-1', '--orin-info', [s1], TEXT_MIN_RATIO)
   }
-  fixTokenAgainst('success-on-surface-1', '--orin-success', [surface1], TEXT_MIN_RATIO)
-  fixTokenAgainst('warn-on-surface-1', '--orin-warn', [surface1], TEXT_MIN_RATIO)
-  fixTokenAgainst('info-on-surface-1', '--orin-info', [surface1], TEXT_MIN_RATIO)
 
-  // 5. Atualiza triplas -rgb com os valores finais
-  recomputeRgbTriplets(nextTokens, pageBg)
+  // 3. Atualiza triplas -rgb com os valores finais
+  const finalPageBg = tokenToRgb(nextTokens, '--orin-page-bg', pageBg)
+  const finalSurface1 = tokenToRgb(nextTokens, '--orin-surface-1', surface1)
+  recomputeRgbTriplets(nextTokens, finalPageBg)
 
-  // 6. Corrige peças (texto e borda de campo)
+  // 4. Corrige peças (texto e borda de campo)
   if (nextParts) {
     const finalText = tokenToRgb(nextTokens, '--orin-text-primary', { r: 244, g: 243, b: 248 })
+    const finalAccent = tokenToRgb(nextTokens, '--orin-accent', { r: 180, g: 164, b: 239 })
     const finalAccentInk = tokenToRgb(nextTokens, '--orin-accent-ink', { r: 24, g: 21, b: 35 })
 
     for (const [partName, part] of Object.entries(nextParts) as Array<[ThemePartName, ThemePart | undefined]>) {
       if (!part) continue
       const isPrimary = partName === 'button-primary'
-      const defaultBg = isPrimary ? finalAccent : partName === 'app' ? pageBg : surface1
+      const defaultBg = isPrimary ? finalAccent : partName === 'app' ? finalPageBg : finalSurface1
       const defaultFg = isPrimary ? finalAccentInk : finalText
 
-      const baseFill = resolveFillForContrast(part.background, nextTokens, surface1, defaultBg)
+      const baseFill = resolveFillForContrast(part.background, nextTokens, finalSurface1, defaultBg)
       const baseFgRgba: Rgba = part.color
         ? (resolveThemeColorRgba(part.color, nextTokens) ?? { ...defaultFg, a: 1 })
         : { ...defaultFg, a: 1 }
@@ -534,10 +650,10 @@ export function fixContrast(
       ) {
         const borderRgba = resolveThemeColorRgba(part.border.color, nextTokens)
         if (borderRgba) {
-          const ratioBefore = contrastRatio(borderRgba, surface1)
+          const ratioBefore = contrastRatio(borderRgba, finalSurface1)
           if (ratioBefore < UI_MIN_RATIO) {
-            const opaque = borderRgba.a < 1 ? blendOver(borderRgba, surface1) : borderRgba
-            const fixedBorder = adjustLightnessForContrast(opaque, surface1, UI_MIN_RATIO)
+            const opaque = borderRgba.a < 1 ? blendOver(borderRgba, finalSurface1) : borderRgba
+            const fixedBorder = adjustLightnessForContrast(opaque, finalSurface1, UI_MIN_RATIO)
             const afterHex = formatHex(fixedBorder)
             part.border.color = afterHex
             fixes.push({
@@ -546,7 +662,7 @@ export function fixContrast(
               before: formatHex(opaque),
               after: afterHex,
               ratioBefore: roundRatio(ratioBefore),
-              ratioAfter: roundRatio(contrastRatio(fixedBorder, surface1)),
+              ratioAfter: roundRatio(contrastRatio(fixedBorder, finalSurface1)),
             })
           }
         }
@@ -560,7 +676,7 @@ export function fixContrast(
           const st = part.states[state]
           if (!st || (st.background === undefined && st.color === undefined)) continue
           const stFill = st.background !== undefined
-            ? resolveFillForContrast(st.background, nextTokens, surface1, defaultBg)
+            ? resolveFillForContrast(st.background, nextTokens, finalSurface1, defaultBg)
             : baseFill
           if (stFill.kind === 'texture') continue
           const stFg = st.color !== undefined
