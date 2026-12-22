@@ -29,6 +29,7 @@ MAX_FONTS_PER_THEME = 4
 _FORBIDDEN_CHAR_RE = re.compile(
     r"[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _ASSET_REF_RE = re.compile(r"^asset:([0-9a-f]{64})\Z")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
@@ -263,7 +264,14 @@ def _walk_primitives(
                 problems.append({"path": _format_path(path), "message": "Object keys must be strings"})
                 continue
             child_path = [*path, k]
-            if _FORBIDDEN_CHAR_RE.search(k):
+            if _SURROGATE_RE.search(k):
+                problems.append(
+                    {
+                        "path": _format_path(child_path),
+                        "message": "Key contains unpaired Unicode surrogate",
+                    }
+                )
+            elif _FORBIDDEN_CHAR_RE.search(k):
                 problems.append(
                     {
                         "path": _format_path(child_path),
@@ -277,7 +285,14 @@ def _walk_primitives(
                 return
             _walk_primitives(item, [*path, idx], problems)
     elif isinstance(node, str):
-        if _FORBIDDEN_CHAR_RE.search(node):
+        if _SURROGATE_RE.search(node):
+            problems.append(
+                {
+                    "path": _format_path(path),
+                    "message": "String contains unpaired Unicode surrogate",
+                }
+            )
+        elif _FORBIDDEN_CHAR_RE.search(node):
             problems.append(
                 {
                     "path": _format_path(path),
@@ -579,8 +594,8 @@ def validate_theme(data: Mapping[str, Any] | bytes | bytearray | str) -> dict[st
             allow_nan=False,
             separators=(",", ":"),
         ).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise ThemeValidationError([{"path": "", "message": f"Theme is not JSON-serializable: {exc}"}]) from exc
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise ThemeValidationError([{"path": "", "message": "Theme is not valid UTF-8 JSON"}]) from exc
 
     if len(serialized) > MAX_THEME_JSON_BYTES:
         raise ThemeValidationError(

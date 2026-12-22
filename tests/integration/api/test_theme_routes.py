@@ -381,12 +381,13 @@ def test_hostile_import_returns_400_and_leaves_no_files(world) -> None:
         ("theme.json", valid_theme_bytes),
         ("LICENSES/CON.txt", b"reserved"),
     ])
-    # 4. Disguised SVG asset
+    # 4. Disguised SVG asset (referenced so normalization runs and rejects it)
     svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
     import hashlib
     svg_sha = hashlib.sha256(svg).hexdigest()
+    svg_theme_bytes = json.dumps(_make_theme("Evil", images={"mascot": {"image": f"asset:{svg_sha}"}})).encode("utf-8")
     zip_svg = _zip_bytes([
-        ("theme.json", valid_theme_bytes),
+        ("theme.json", svg_theme_bytes),
         (f"assets/{svg_sha}.png", svg),
     ])
     # 5. Not a zip at all
@@ -777,8 +778,10 @@ def test_corrupted_theme_in_listing_get_and_active_not_deleted_or_cleared(world)
     assert act.status_code == 200
     rev_before = act.json()["revision"]
 
-    # Corrupt theme.json on disk
-    theme_json_path = user_themes_root(a.user_id) / tid / "theme.json"
+    # Corrupt pointed theme.<sha256>.json on disk
+    theme_dir = user_themes_root(a.user_id) / tid
+    manifest = json.loads((theme_dir / "publish.json").read_text(encoding="utf-8"))
+    theme_json_path = theme_dir / f"theme.{manifest['json_sha256']}.json"
     theme_json_path.write_text("{corrupted json", encoding="utf-8")
 
     # 1. Listing includes corrupted item with error.code == theme_corrupted, without leaking disk path
@@ -960,3 +963,366 @@ def test_sse_receives_theme_changed_after_draft_publish(world, tmp_path: Path) -
         assert theme_events[0]["data"] == {"revision": 1}
     finally:
         set_activity_signal_bus(prev_bus)
+
+
+def test_multipart_uploads_return_415_without_reading_body(world) -> None:
+    a = world.admin()
+    created = a.api.post("/v1/themes", json={"theme": _make_theme("RawOnly")}, headers=_theme_headers(a))
+    assert created.status_code == 201
+    tid = created.json()["id"]
+
+    consumed = 0
+
+    def _body():
+        nonlocal consumed
+        consumed += 1
+        yield b"--boundary\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nhello\r\n--boundary--\r\n"
+
+    r_imp = a.api.post(
+        "/v1/themes/import",
+        content=_body(),
+        headers=_theme_headers(a, {"Content-Type": "multipart/form-data; boundary=boundary"}),
+    )
+    assert r_imp.status_code == 415, r_imp.text
+    assert r_imp.json()["error"]["code"] == "theme_unsupported_media_type"
+    assert consumed == 0
+
+    r_asset = a.api.post(
+        f"/v1/themes/{tid}/assets",
+        content=_body(),
+        headers=_theme_headers(a, {"Content-Type": "multipart/form-data; boundary=boundary"}),
+    )
+    assert r_asset.status_code == 415, r_asset.text
+    assert r_asset.json()["error"]["code"] == "theme_unsupported_media_type"
+    assert consumed == 0
+
+
+def test_surrogate_and_1e400_return_422_on_theme_mutations(world) -> None:
+    a = world.admin()
+    created = a.api.post("/v1/themes", json={"theme": _make_theme("Safe")}, headers=_theme_headers(a))
+    assert created.status_code == 201
+    tid = created.json()["id"]
+    etag = created.json()["etag"]
+
+    surrogate_body = (
+        b'{"theme":{"schemaVersion":1,"name":"Bad\\ud800Name","variants":{"dark":'
+        b'{"palette":{"background":"#101218","surface":"#1a1d26","text":"#f0f2f8","accent":"#7c5cff"}}}}}'
+    )
+    inf_body = (
+        b'{"theme":{"schemaVersion":1,"name":"Inf","variants":{"dark":'
+        b'{"palette":{"background":"#101218","surface":"#1a1d26","text":"#f0f2f8","accent":"#7c5cff"},'
+        b'"density":1e400}}}}'
+    )
+
+    for label, payload in [("surrogate", surrogate_body), ("1e400", inf_body)]:
+        r_post = a.api.post(
+            "/v1/themes",
+            content=payload,
+            headers=_theme_headers(a, {"Content-Type": "application/json"}),
+        )
+        assert r_post.status_code == 422, (label, r_post.status_code, r_post.text)
+        assert r_post.json()["error"]["code"] == "theme_invalid"
+
+        r_put = a.api.put(
+            f"/v1/themes/{tid}",
+            content=payload,
+            headers=_theme_headers(a, {"Content-Type": "application/json", "If-Match": f'"{etag}"'}),
+        )
+        assert r_put.status_code == 422, (label, r_put.status_code, r_put.text)
+        assert r_put.json()["error"]["code"] == "theme_invalid"
+
+        r_draft = a.api.put(
+            f"/v1/themes/{tid}/draft",
+            content=payload,
+            headers=_theme_headers(a, {"Content-Type": "application/json", "If-Match": f'"{etag}"'}),
+        )
+        assert r_draft.status_code == 422, (label, r_draft.status_code, r_draft.text)
+        assert r_draft.json()["error"]["code"] == "theme_invalid"
+
+
+def test_corrupted_draft_does_not_break_published_theme_or_active_via_http(world) -> None:
+    a = world.admin()
+    created = a.api.post("/v1/themes", json={"theme": _make_theme("DraftResilient")}, headers=_theme_headers(a))
+    assert created.status_code == 201
+    tid = created.json()["id"]
+    etag = created.json()["etag"]
+
+    assert a.api.put(
+        "/v1/themes/active",
+        json={"refs": {"general": f"custom:{tid}"}},
+        headers=_theme_headers(a),
+    ).status_code == 200
+
+    assert a.api.put(
+        f"/v1/themes/{tid}/draft",
+        json={"theme": _make_theme("DraftResilient v2")},
+        headers=_theme_headers(a, {"If-Match": f'"{etag}"'}),
+    ).status_code == 200
+
+    # Corrupt draft by deleting meta.json
+    (user_themes_root(a.user_id) / tid / "draft" / "meta.json").unlink()
+
+    # GET /v1/themes/{id} returns 200 with draft: {"error": "theme_corrupted"}
+    got = a.api.get(f"/v1/themes/{tid}")
+    assert got.status_code == 200, got.text
+    assert got.json()["etag"] == etag
+    assert got.json()["draft"] == {"error": "theme_corrupted"}
+
+    # GET /v1/themes/active still resolves the published theme (NOT in missing)
+    act = a.api.get("/v1/themes/active")
+    assert act.status_code == 200, act.text
+    assert act.json()["missing"] == []
+    assert f"custom:{tid}" in act.json()["themes"]
+
+    # GET /draft still returns 500 theme_corrupted
+    draft_get = a.api.get(f"/v1/themes/{tid}/draft")
+    assert draft_get.status_code == 500
+    assert draft_get.json()["error"]["code"] == "theme_corrupted"
+
+    # DELETE /draft succeeds and removes the corrupted draft
+    draft_del = a.api.delete(f"/v1/themes/{tid}/draft", headers=_theme_headers(a))
+    assert draft_del.status_code == 200, draft_del.text
+    assert a.api.get(f"/v1/themes/{tid}").json()["draft"] is None
+
+
+def test_error_messages_never_leak_spaced_windows_path_and_busy_delete_returns_503(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from agentos.themes.store import ThemeStore
+
+    a = world.admin()
+    created = a.api.post("/v1/themes", json={"theme": _make_theme("NoLeak")}, headers=_theme_headers(a))
+    assert created.status_code == 201
+    tid = created.json()["id"]
+
+    # 1. Non-ThemeError OSError (EIO) and RuntimeError with spaces in Windows path -> fixed message, zero leak
+    spaced_path = r"C:\Users\Nome Sobrenome\AppData\Local\Orin\secret_file.json"
+
+    def _boom_io(_self, _tid: str):
+        raise OSError(5, "Input/output error", spaced_path)
+
+    monkeypatch.setattr(ThemeStore, "get_theme", _boom_io)
+    r_err = a.api.get(f"/v1/themes/{tid}")
+    assert r_err.status_code == 500, r_err.text
+    assert r_err.json()["error"]["code"] == "theme_storage_error"
+    assert "Nome Sobrenome" not in r_err.text
+    assert "secret_file.json" not in r_err.text
+    assert "C:\\Users" not in r_err.text
+
+    def _boom_runtime(_self, _tid: str):
+        raise RuntimeError(f"unexpected failure reading {spaced_path}")
+
+    monkeypatch.setattr(ThemeStore, "get_theme", _boom_runtime)
+    r_rt = a.api.get(f"/v1/themes/{tid}")
+    assert r_rt.status_code == 500, r_rt.text
+    assert "Nome Sobrenome" not in r_rt.text
+    assert "secret_file.json" not in r_rt.text
+    monkeypatch.undo()
+
+    # 2. Busy directory on DELETE -> 503 theme_locked, theme intact
+    theme_dir = user_themes_root(a.user_id) / tid
+    real_replace = os.replace
+
+    def _busy_replace(src: Any, dst: Any) -> None:
+        if Path(src) == theme_dir:
+            raise PermissionError(13, "In use", spaced_path)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _busy_replace)
+    r_del = a.api.delete(f"/v1/themes/{tid}", headers=_theme_headers(a))
+    assert r_del.status_code == 503, r_del.text
+    assert r_del.json()["error"]["code"] == "theme_locked"
+    assert "Nome Sobrenome" not in r_del.text
+    assert theme_dir.is_dir()
+
+
+def test_import_bzip2_and_corrupt_deflate_return_400(world) -> None:
+    a = world.admin()
+    valid_json = json.dumps(_make_theme("BadComp")).encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_BZIP2) as zf:
+        zf.writestr("theme.json", valid_json)
+    r_bz2 = a.api.post(
+        "/v1/themes/import",
+        content=buf.getvalue(),
+        headers=_theme_headers(a, {"Content-Type": "application/zip"}),
+    )
+    assert r_bz2.status_code == 400, r_bz2.text
+    assert r_bz2.json()["error"]["code"] == "theme_package_invalid"
+
+    # Corrupt deflate stream -> zlib.error mapped to 400
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("theme.json", valid_json * 4)
+    corrupt = bytearray(buf2.getvalue())
+    for i in range(40, min(len(corrupt) - 22, 56)):
+        corrupt[i] ^= 0xFF
+    r_zlib = a.api.post(
+        "/v1/themes/import",
+        content=bytes(corrupt),
+        headers=_theme_headers(a, {"Content-Type": "application/zip"}),
+    )
+    assert r_zlib.status_code == 400, r_zlib.text
+    assert r_zlib.json()["error"]["code"] == "theme_package_invalid"
+
+
+def test_http_publish_and_put_preserve_etag_and_revision_on_write_failure(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    a = world.admin()
+    r_create = a.api.post(
+        "/v1/themes",
+        json={"theme": _make_theme("AtomicHTTP v1"), "css": "orin-button { opacity: 0.9; }"},
+        headers=_theme_headers(a),
+    )
+    assert r_create.status_code == 201, r_create.text
+    created = r_create.json()
+    tid = created["id"]
+    etag_v1 = created["etag"]
+
+    r_act = a.api.put(
+        "/v1/themes/active",
+        json={"refs": {"general": f"custom:{tid}"}},
+        headers=_theme_headers(a),
+    )
+    assert r_act.status_code == 200, r_act.text
+    rev_before = r_act.json()["revision"]
+
+    theme_dir = user_themes_root(a.user_id) / tid
+    real_replace = os.replace
+
+    def _fail_publish_json(src: Any, dst: Any) -> None:
+        if Path(dst) == theme_dir / "publish.json":
+            raise PermissionError(13, "Busy publish pointer", str(dst))
+        real_replace(src, dst)
+
+    # 1. PUT fails at publish.json -> 503, revision unchanged, ETag unchanged, retry succeeds!
+    monkeypatch.setattr(os, "replace", _fail_publish_json)
+    r_put_fail = a.api.put(
+        f"/v1/themes/{tid}",
+        json={"theme": _make_theme("AtomicHTTP v2", accent="#00aaff"), "css": "orin-button { opacity: 0.5; }"},
+        headers=_theme_headers(a, {"If-Match": f'"{etag_v1}"'}),
+    )
+    assert r_put_fail.status_code == 503, r_put_fail.text
+    monkeypatch.undo()
+
+    assert a.api.get("/v1/themes/active").json()["revision"] == rev_before
+    r_get = a.api.get(f"/v1/themes/{tid}")
+    assert r_get.status_code == 200
+    assert r_get.json()["etag"] == etag_v1
+    assert r_get.json()["theme"]["name"] == "AtomicHTTP v1"
+
+    r_put_ok = a.api.put(
+        f"/v1/themes/{tid}",
+        json={"theme": _make_theme("AtomicHTTP v2", accent="#00aaff"), "css": "orin-button { opacity: 0.5; }"},
+        headers=_theme_headers(a, {"If-Match": f'"{etag_v1}"'}),
+    )
+    assert r_put_ok.status_code == 200, r_put_ok.text
+    etag_v2 = r_put_ok.json()["etag"]
+    rev_v2 = a.api.get("/v1/themes/active").json()["revision"]
+    assert rev_v2 == rev_before + 1
+
+    # 2. Save draft, fail publish at publish.json -> 503, revision unchanged, draft intact, retry succeeds!
+    r_draft = a.api.put(
+        f"/v1/themes/{tid}/draft",
+        json={"theme": _make_theme("AtomicHTTP v3", accent="#ffaa00"), "css": ""},
+        headers=_theme_headers(a, {"If-Match": f'"{etag_v2}"'}),
+    )
+    assert r_draft.status_code == 200, r_draft.text
+    draft_etag = r_draft.json()["etag"]
+
+    monkeypatch.setattr(os, "replace", _fail_publish_json)
+    r_pub_fail = a.api.post(
+        f"/v1/themes/{tid}/draft/publish",
+        headers=_theme_headers(a, {"If-Match": f'"{draft_etag}"'}),
+    )
+    assert r_pub_fail.status_code == 503, r_pub_fail.text
+    monkeypatch.undo()
+
+    assert a.api.get("/v1/themes/active").json()["revision"] == rev_v2
+    assert a.api.get(f"/v1/themes/{tid}").json()["etag"] == etag_v2
+    assert a.api.get(f"/v1/themes/{tid}/draft").json()["etag"] == draft_etag
+
+    r_pub_ok = a.api.post(
+        f"/v1/themes/{tid}/draft/publish",
+        headers=_theme_headers(a, {"If-Match": f'"{draft_etag}"'}),
+    )
+    assert r_pub_ok.status_code == 200, r_pub_ok.text
+    assert r_pub_ok.json()["theme"]["name"] == "AtomicHTTP v3"
+    assert a.api.get("/v1/themes/active").json()["revision"] == rev_v2 + 1
+
+
+def test_http_rejects_over_200mp_referenced_images_with_422(world) -> None:
+    from tests.unit.themes.test_assets import make_png_bytes
+
+    a = world.admin()
+    r_create = a.api.post("/v1/themes", json={"theme": _make_theme("PixelHTTP")}, headers=_theme_headers(a))
+    assert r_create.status_code == 201
+    created = r_create.json()
+    tid = created["id"]
+
+    shas: list[str] = []
+    for i in range(12):
+        png = make_png_bytes((4096, 4096), (i * 19, (i * 41) & 0xFF, (i * 67) & 0xFF, 255))
+        r_up = a.api.post(
+            f"/v1/themes/{tid}/assets",
+            content=png,
+            headers=_theme_headers(a, {"Content-Type": "image/png"}),
+        )
+        assert r_up.status_code == 201, r_up.text
+        shas.append(r_up.json()["name"].split(".", 1)[0])
+
+    over_css = "\n".join(f".bg-{i} {{ background-image: url('asset:{s}'); }}" for i, s in enumerate(shas))
+
+    r_put = a.api.put(
+        f"/v1/themes/{tid}",
+        json={"theme": _make_theme("PixelHTTP Over"), "css": over_css},
+        headers=_theme_headers(a, {"If-Match": f'"{created["etag"]}"'}),
+    )
+    assert r_put.status_code == 422, r_put.text
+    assert r_put.json()["error"]["code"] == "theme_limit_exceeded"
+    assert "200" in r_put.json()["error"]["message"]
+
+    r_draft = a.api.put(
+        f"/v1/themes/{tid}/draft",
+        json={"theme": _make_theme("PixelHTTP Draft Over"), "css": over_css},
+        headers=_theme_headers(a, {"If-Match": f'"{created["etag"]}"'}),
+    )
+    assert r_draft.status_code == 422, r_draft.text
+    assert r_draft.json()["error"]["code"] == "theme_limit_exceeded"
+
+
+def test_http_list_themes_returns_200_with_locked_item_error(
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+    from agentos.themes.models import ThemeLockTimeoutError
+    from agentos.themes.store import ThemeStore
+
+    a = world.admin()
+    t1 = a.api.post("/v1/themes", json={"theme": _make_theme("LockedOne")}, headers=_theme_headers(a)).json()
+    t2 = a.api.post("/v1/themes", json={"theme": _make_theme("FreeTwo")}, headers=_theme_headers(a)).json()
+
+    real_lock = ThemeStore._theme_lock
+
+    @contextmanager
+    def _busy_lock(self: ThemeStore, theme_id: str):
+        if theme_id == t1["id"]:
+            raise ThemeLockTimeoutError(f"Timed out acquiring lock for {theme_id}")
+        with real_lock(self, theme_id):
+            yield
+
+    monkeypatch.setattr(ThemeStore, "_theme_lock", _busy_lock)
+    r_list = a.api.get("/v1/themes")
+    assert r_list.status_code == 200, r_list.text
+    by_id = {item["id"]: item for item in r_list.json()["themes"]}
+    assert set(by_id.keys()) == {t1["id"], t2["id"]}
+    assert "error" not in by_id[t2["id"]]
+    assert by_id[t1["id"]]["error"]["code"] == "theme_locked"

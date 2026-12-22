@@ -1076,14 +1076,15 @@ test('desktop:set-window-theme updates main and Orin PC windows, persists across
     assert.equal(pcWin.opts.backgroundColor, '#101014')
 
     const fsp = require('node:fs/promises')
-    const origWriteFile = fsp.writeFile
+    const origRename = fsp.rename
     const prefsPath = path.join(ctx.tmpDir, 'orin-preferences.json')
     let prefWrites = 0
-    fsp.writeFile = async function (target, ...rest) {
-      if (path.resolve(String(target)) === path.resolve(prefsPath)) {
+    fsp.rename = async function (src, dest, ...rest) {
+      if (path.resolve(String(dest)) === path.resolve(prefsPath)) {
+        assert.notEqual(path.resolve(String(src)), path.resolve(prefsPath))
         prefWrites += 1
       }
-      return origWriteFile.call(this, target, ...rest)
+      return origRename.call(this, src, dest, ...rest)
     }
 
     try {
@@ -1145,7 +1146,7 @@ test('desktop:set-window-theme updates main and Orin PC windows, persists across
       assert.equal(await setWindowTheme(mainEvent, null), true)
       assert.equal(prefWrites, 3)
     } finally {
-      fsp.writeFile = origWriteFile
+      fsp.rename = origRename
     }
   })
 
@@ -1218,5 +1219,76 @@ test('desktop:set-window-theme tolerates platforms without overlay/background me
 
     mainWin.destroy()
     assert.equal(await setWindowTheme(mainEvent, { background: '#223344', symbol: '#ccddee' }), false)
+  })
+})
+
+test('preferences writes are atomic (temp + rename) and serialized under concurrent calls', async () => {
+  await runMainScenario(async (ctx) => {
+    await ctx.boot()
+    const loadApp = ctx.ipcHandlers.get('desktop:load-app')
+    await loadApp({ senderFrame: { url: SPLASH_URL } }, 'http://127.0.0.1:49200/')
+    const setWindowTheme = ctx.ipcHandlers.get('desktop:set-window-theme')
+    const setPreferences = ctx.ipcHandlers.get('desktop:set-preferences')
+    const mainWin = ctx.getWindow()
+    const mainEvent = {
+      sender: mainWin.webContents,
+      senderFrame: mainWin.webContents.mainFrame,
+    }
+
+    const fsp = require('node:fs/promises')
+    const origWriteFile = fsp.writeFile
+    const origRename = fsp.rename
+    const prefsPath = path.join(ctx.tmpDir, 'orin-preferences.json')
+    let inFlight = 0
+    let maxConcurrent = 0
+    let writeIndex = 0
+    const renameTargets = []
+
+    fsp.writeFile = async function (target, data, ...rest) {
+      const targetStr = String(target)
+      if (path.dirname(path.resolve(targetStr)) === path.resolve(ctx.tmpDir) && targetStr.includes('orin-preferences.json')) {
+        assert.notEqual(path.resolve(targetStr), path.resolve(prefsPath), 'preferences must be written to temp file before rename')
+        inFlight += 1
+        maxConcurrent = Math.max(maxConcurrent, inFlight)
+        const myIdx = writeIndex++
+        // Delay earlier write longer than later writes to expose any missing serialization
+        await new Promise((r) => setTimeout(r, myIdx === 0 ? 40 : 5))
+        try {
+          return await origWriteFile.call(this, target, data, ...rest)
+        } finally {
+          inFlight -= 1
+        }
+      }
+      return origWriteFile.call(this, target, data, ...rest)
+    }
+
+    fsp.rename = async function (src, dest, ...rest) {
+      if (path.resolve(String(dest)) === path.resolve(prefsPath)) {
+        renameTargets.push({ src: String(src), dest: String(dest) })
+      }
+      return origRename.call(this, src, dest, ...rest)
+    }
+
+    try {
+      await Promise.all([
+        setWindowTheme(mainEvent, { background: '#111111', symbol: '#eeeeee' }),
+        setPreferences(mainEvent, { closeBehavior: 'quit' }),
+        setWindowTheme(mainEvent, { background: '#223344', symbol: '#ddeeff' }),
+      ])
+
+      assert.equal(maxConcurrent, 1, 'preference writes must be serialized')
+      assert.ok(renameTargets.length >= 1, 'preferences must be persisted via atomic rename')
+      const stored = JSON.parse(fs.readFileSync(prefsPath, 'utf8'))
+      assert.deepEqual(stored, {
+        closeBehavior: 'quit',
+        windowTheme: { background: '#223344', symbol: '#ddeeff' },
+      })
+      // No leftover .tmp files
+      const leftovers = fs.readdirSync(ctx.tmpDir).filter((name) => name.startsWith('orin-preferences.json.'))
+      assert.deepEqual(leftovers, [])
+    } finally {
+      fsp.writeFile = origWriteFile
+      fsp.rename = origRename
+    }
   })
 })

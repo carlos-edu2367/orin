@@ -1118,14 +1118,36 @@ async function loadPreferences() {
   return { closeBehavior: 'ask' }
 }
 
-async function savePreferences(next) {
+let preferencesWriteChain = Promise.resolve()
+
+async function writePreferencesAtomically(filePath, serialized) {
+  await fs.mkdir(path.dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`
+  try {
+    await fs.writeFile(tmpPath, serialized, 'utf8')
+    await fs.rename(tmpPath, filePath)
+  } catch (err) {
+    try {
+      await fs.unlink(tmpPath)
+    } catch {}
+    throw err
+  }
+}
+
+function savePreferences(next) {
   const sanitized = sanitizeStoredPreferences(next)
   preferences = sanitized
-  try {
-    await fs.writeFile(preferencesFile(), JSON.stringify(sanitized), 'utf8')
-  } catch {
-    // Not persisting only means asking again next time.
-  }
+  const serialized = JSON.stringify(sanitized)
+  const targetPath = preferencesFile()
+  const run = preferencesWriteChain.then(async () => {
+    try {
+      await writePreferencesAtomically(targetPath, serialized)
+    } catch {
+      // Not persisting only means asking again next time.
+    }
+  })
+  preferencesWriteChain = run.catch(() => {})
+  return run
 }
 
 function stopLauncherLifecycle() {

@@ -39,6 +39,7 @@ from .models import ThemeAssetError, ThemeNotFoundError
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_DIMENSION = 4096
 MAX_IMAGE_PIXELS = MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION  # 16,777,216 px
+MAX_TOTAL_IMAGE_PIXELS = 200_000_000  # 200 megapixels cap across referenced images per theme
 PIXEL_ART_PNG_MAX_SIDE = 512
 PIXEL_ART_MAX_COLORS = 256
 
@@ -227,6 +228,39 @@ def measure_luminance(img: Image.Image) -> dict[str, float]:
     return {"p5": round(p5, 4), "p95": round(p95, 4)}
 
 
+def peek_image_dimensions(raw_bytes: bytes) -> tuple[int, int]:
+    """Quickly validate image header and return (width, height) without decoding pixel buffers."""
+    if not raw_bytes:
+        raise ThemeAssetError("Image file is empty")
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise ThemeAssetError(f"Image exceeds {MAX_IMAGE_BYTES} bytes limit")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                fmt = (img.format or "").upper()
+                if fmt not in ALLOWED_IMAGE_FORMATS:
+                    raise ThemeAssetError("Image must be a valid PNG, WebP or JPEG")
+                width, height = img.size
+                if (
+                    width < 1
+                    or height < 1
+                    or width > MAX_IMAGE_DIMENSION
+                    or height > MAX_IMAGE_DIMENSION
+                    or (width * height) > MAX_IMAGE_PIXELS
+                ):
+                    raise ThemeAssetError(
+                        f"Image dimensions ({width}x{height}) exceed {MAX_IMAGE_DIMENSION}px limit"
+                    )
+                return width, height
+    except ThemeAssetError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise ThemeAssetError("Image rejected as decompression bomb") from exc
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise ThemeAssetError("Image is not a valid PNG, WebP or JPEG") from exc
+
+
 def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
     """Validate and idempotently normalize a PNG, WebP or JPEG image without metadata."""
     if not raw_bytes:
@@ -315,9 +349,9 @@ def normalize_image(raw_bytes: bytes) -> NormalizedAsset:
         Image.DecompressionBombError,
         Image.DecompressionBombWarning,
     ) as exc:
-        raise ThemeAssetError(f"Image rejected as decompression bomb: {exc}") from exc
+        raise ThemeAssetError("Image rejected as decompression bomb") from exc
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
-        raise ThemeAssetError(f"Image is not a valid PNG, WebP or JPEG: {exc}") from exc
+        raise ThemeAssetError("Image is not a valid PNG, WebP or JPEG") from exc
 
     buf = io.BytesIO()
     if _should_keep_png(fmt, out_w, out_h):
@@ -447,6 +481,29 @@ def _find_source_image(assets_dir: Path, sha256: str) -> Path:
     raise ThemeNotFoundError(f"Image asset {sha256} not found")
 
 
+def render_blurred_image_bytes(source_bytes: bytes, radius: int) -> bytes:
+    """Render a Gaussian-blurred WebP image in memory from raw source image bytes."""
+    if isinstance(radius, bool) or radius not in BLUR_RADII:
+        raise ThemeAssetError(f"Blur radius must be one of {BLUR_RADII}")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(source_bytes)) as img:
+                w, h = img.size
+                if w < 1 or h < 1 or w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION:
+                    raise ThemeAssetError("Source image exceeds maximum dimensions")
+                clean = _strip_to_clean_image(img)
+                blurred = clean.filter(ImageFilter.GaussianBlur(radius=radius))
+    except ThemeAssetError:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError) as exc:
+        raise ThemeAssetError("Failed to blur image asset") from exc
+
+    buf = io.BytesIO()
+    blurred.save(buf, format="WEBP", quality=82, method=4)
+    return buf.getvalue()
+
+
 def get_or_create_blurred_image(
     assets_dir: Path,
     sha256: str,
@@ -473,22 +530,15 @@ def get_or_create_blurred_image(
 
     source_path = _find_source_image(assets_dir, sha256)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(source_path) as img:
-                w, h = img.size
-                if w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION:
-                    raise ThemeAssetError("Source image exceeds maximum dimensions")
-                clean = _strip_to_clean_image(img)
-                blurred = clean.filter(ImageFilter.GaussianBlur(radius=radius))
-    except ThemeAssetError:
-        raise
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, ValueError) as exc:
-        raise ThemeAssetError(f"Failed to blur asset {sha256}: {exc}") from exc
+        source_bytes = source_path.read_bytes()
+    except OSError as exc:
+        raise ThemeAssetError(f"Failed to read asset {sha256}") from exc
 
-    buf = io.BytesIO()
-    blurred.save(buf, format="WEBP", quality=82, method=4)
-    _atomic_write_bytes(target, buf.getvalue())
+    blurred_bytes = render_blurred_image_bytes(source_bytes, radius)
+    try:
+        _atomic_write_bytes(target, blurred_bytes)
+    except OSError as exc:
+        raise ThemeAssetError(f"Failed to write blurred asset {sha256}") from exc
     return target
 
 
@@ -499,11 +549,14 @@ __all__ = [
     "MAX_FONT_BYTES",
     "MAX_IMAGE_BYTES",
     "MAX_IMAGE_DIMENSION",
+    "MAX_TOTAL_IMAGE_PIXELS",
     "PIXEL_ART_PNG_MAX_SIDE",
     "NormalizedAsset",
     "get_or_create_blurred_image",
     "inspect_stored_asset",
     "measure_luminance",
     "normalize_image",
+    "peek_image_dimensions",
+    "render_blurred_image_bytes",
     "validate_font_woff2",
 ]

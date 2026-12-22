@@ -277,6 +277,17 @@ def test_global_events_sse_theme_changed_lifecycle_resume_legacy_cursor_and_isol
         assert any(f.get("id") == "act:2" for f in legacy_frames)
         assert not [f for f in legacy_frames if f.get("event") == "theme.changed"]
 
+        # 5b. Last-Event-ID: theme:1 combined with explicit query cursor ?last_activity_id=1
+        # preserves the query cursor without resetting it to latest
+        resp_combined = client.get(
+            "/v1/events/global?last_activity_id=1&heartbeat_seconds=0.05&max_ticks=1",
+            headers={"Last-Event-ID": "theme:1"},
+        )
+        assert resp_combined.status_code == 200
+        combined_frames = _parse_sse(resp_combined.text)
+        assert any(f.get("id") == "act:2" for f in combined_frames)
+        assert any(f.get("id") == "theme:3" and f.get("event") == "theme.changed" for f in combined_frames)
+
         # 6. Strict per-user isolation: user-b with last_theme_revision=0 sees nothing from user-a
         active_user["id"] = "user-b"
         resp_b = client.get(

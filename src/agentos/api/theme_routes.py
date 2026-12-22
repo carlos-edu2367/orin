@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import email.parser
-import email.policy
 import io
 import json
 import re
@@ -11,12 +9,11 @@ import unicodedata
 import urllib.parse
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import JSONResponse, Response
 
 from agentos.themes.assets import MAX_IMAGE_BYTES
 from agentos.themes.models import (
@@ -33,6 +30,7 @@ from agentos.themes.models import (
     ThemeValidationError,
     canonical_theme_json,
     normalize_etag,
+    validate_theme,
 )
 from agentos.themes.package import (
     MAX_PACKAGE_COMPRESSED_BYTES,
@@ -59,7 +57,6 @@ THEME_CLIENT_HEADER_VALUE = "1"
 # - Theme JSON + CSS + small envelope/escaping overhead (32 KB)
 MAX_THEME_PAYLOAD_BYTES = MAX_THEME_JSON_BYTES + MAX_THEME_CSS_BYTES + 32 * 1024
 MAX_SMALL_JSON_BYTES = 16 * 1024
-MAX_MULTIPART_OVERHEAD_BYTES = 64 * 1024
 MAX_ASSET_BODY_BYTES = MAX_IMAGE_BYTES
 MAX_IMPORT_BODY_BYTES = MAX_PACKAGE_COMPRESSED_BYTES
 
@@ -70,10 +67,6 @@ _ASSET_SECURITY_HEADERS: dict[str, str] = {
     "Cache-Control": "private, max-age=31536000, immutable",
 }
 
-_WIN_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s'\"`<>]+")
-_POSIX_PATH_RE = re.compile(
-    r"/(?:Users|home|tmp|var|opt|etc|srv|mnt|root|private|data)/[^\s'\"`<>]+"
-)
 _CTRL_AND_BIDI_RE = re.compile(
     r"[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
 )
@@ -97,10 +90,8 @@ class _PayloadTooLargeError(Exception):
         self.max_bytes = max_bytes
 
 
-def _sanitize_message(message: str, *, max_len: int = 300) -> str:
-    text = _WIN_PATH_RE.sub("<path>", str(message or ""))
-    text = _POSIX_PATH_RE.sub("<path>", text)
-    text = " ".join(text.splitlines()).strip()
+def _normalize_message(message: str, *, max_len: int = 300) -> str:
+    text = " ".join(str(message or "").splitlines()).strip()
     if len(text) > max_len:
         text = text[: max_len - 3].rstrip() + "..."
     return text
@@ -119,13 +110,13 @@ def _error_response(
     sanitized_problems = [
         {
             "path": str(item.get("path", "")),
-            "message": _sanitize_message(str(item.get("message", ""))),
+            "message": _normalize_message(str(item.get("message", ""))),
         }
         for item in (problems or [])
     ]
     error_obj: dict[str, Any] = {
         "code": code,
-        "message": _sanitize_message(message),
+        "message": _normalize_message(message),
         "problems": sanitized_problems,
     }
     if extra_error:
@@ -147,7 +138,7 @@ def _theme_error_response(exc: ThemeError, *, status_override: int | None = None
         status = 404
     elif isinstance(exc, ThemeConflict):
         status = 409
-    elif isinstance(exc, ThemeCorrupted):
+    elif isinstance(exc, ThemeCorrupted) or exc.code == "theme_storage_error":
         status = 500
     elif isinstance(exc, ThemeLockTimeoutError):
         status = 503
@@ -158,6 +149,22 @@ def _theme_error_response(exc: ThemeError, *, status_override: int | None = None
     else:
         status = 400
     return _error_response(status, exc.code, exc.message, problems=exc.problems)
+
+
+def _unexpected_error_response(
+    exc: Exception,
+    *,
+    default_code: str = "theme_storage_error",
+    default_message: str = "Theme storage operation failed",
+) -> JSONResponse:
+    """Return a fixed error message by exception class for any non-ThemeError exception."""
+    if isinstance(exc, ThemeError):
+        return _theme_error_response(exc)
+    if isinstance(exc, PermissionError):
+        return _error_response(503, "theme_locked", "Theme resource is currently in use")
+    if isinstance(exc, OSError):
+        return _error_response(500, "theme_storage_error", "Theme storage operation failed")
+    return _error_response(500, default_code, default_message)
 
 
 def _conflict_response(
@@ -334,7 +341,18 @@ def _parse_theme_mutation_body(
             message="Request body must include 'theme' object",
         )
 
-    if len(canonical_theme_json(theme_obj)) > MAX_THEME_JSON_BYTES:
+    try:
+        serialized = canonical_theme_json(theme_obj)
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        # Delegate to validate_theme so unpaired surrogates / non-finite floats (e.g. 1e400)
+        # return structured 422 ThemeValidationError with exact paths.
+        validate_theme(theme_obj)
+        raise ThemeValidationError(
+            [{"path": "theme", "message": "Theme contains non-finite number or invalid UTF-8 surrogate"}],
+            message="Theme validation failed",
+        ) from exc
+
+    if len(serialized) > MAX_THEME_JSON_BYTES:
         raise ThemeValidationError(
             [{"path": "theme", "message": f"theme.json exceeds {MAX_THEME_JSON_BYTES} bytes limit"}],
             message=f"theme.json exceeds {MAX_THEME_JSON_BYTES} bytes limit",
@@ -366,43 +384,25 @@ def _parse_optional_duplicate_name(raw_bytes: bytes) -> str | None:
             [{"path": "name", "message": "'name' must be a non-empty string"}],
             message="'name' must be a non-empty string",
         )
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ThemeValidationError(
+            [{"path": "name", "message": "'name' must be valid UTF-8"}],
+            message="'name' must be valid UTF-8",
+        ) from exc
     return name
 
 
-def _extract_binary_upload(raw_body: bytes, content_type: str, max_file_bytes: int) -> bytes:
-    ct_lower = content_type.lower()
-    if ct_lower.startswith("multipart/form-data"):
-        header_block = (
-            b"Content-Type: "
-            + content_type.encode("latin-1", errors="ignore")
-            + b"\r\nMIME-Version: 1.0\r\n\r\n"
+def _reject_multipart_upload(request: Request) -> JSONResponse | None:
+    content_type = (request.headers.get("content-type") or "").strip().lower()
+    if content_type.startswith("multipart/"):
+        return _error_response(
+            415,
+            "theme_unsupported_media_type",
+            "Multipart uploads are not supported; send raw binary body",
         )
-        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header_block + raw_body)
-        if not msg.is_multipart():
-            return b""
-        chosen: bytes | None = None
-        fallback: bytes | None = None
-        for part in msg.iter_parts():
-            if part.is_multipart():
-                continue
-            field_name = part.get_param("name", header="content-disposition")
-            filename = part.get_filename()
-            payload = part.get_payload(decode=True)
-            if payload is None:
-                continue
-            if field_name == "file":
-                chosen = payload
-                break
-            if fallback is None and filename is not None:
-                fallback = payload
-        data = chosen if chosen is not None else (fallback if fallback is not None else b"")
-        if len(data) > max_file_bytes:
-            raise _PayloadTooLargeError(max_file_bytes)
-        return data
-
-    if len(raw_body) > max_file_bytes:
-        raise _PayloadTooLargeError(max_file_bytes)
-    return raw_body
+    return None
 
 
 def _build_export_content_disposition(theme_name: str, theme_id: str) -> str:
@@ -473,11 +473,11 @@ def _sanitize_summary_error(item: dict[str, Any]) -> dict[str, Any]:
     if isinstance(err, dict):
         item["error"] = {
             "code": str(err.get("code", "theme_corrupted")),
-            "message": _sanitize_message(str(err.get("message", "Theme is corrupted"))),
+            "message": _normalize_message(str(err.get("message", "Theme is corrupted"))),
             "problems": [
                 {
                     "path": str(p.get("path", "")),
-                    "message": _sanitize_message(str(p.get("message", ""))),
+                    "message": _normalize_message(str(p.get("message", ""))),
                 }
                 for p in (err.get("problems") or [])
                 if isinstance(p, dict)
@@ -529,7 +529,7 @@ def _format_draft_response(draft: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _build_asset_response(request: Request, asset_path: Path, media_type: str, asset_name: str) -> Response:
+def _build_asset_bytes_response(request: Request, content: bytes, media_type: str, asset_name: str) -> Response:
     etag_header = _format_etag_header(asset_name)
     headers = {**_ASSET_SECURITY_HEADERS, "ETag": etag_header}
 
@@ -539,8 +539,8 @@ def _build_asset_response(request: Request, asset_path: Path, media_type: str, a
         if "*" in candidates or asset_name in candidates:
             return Response(status_code=304, headers=headers)
 
-    return FileResponse(
-        asset_path,
+    return Response(
+        content=content,
         media_type=media_type,
         headers=headers,
     )
@@ -662,6 +662,8 @@ def register_theme_routes(
                 raw_presets = preset_store.list_presets()
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             themes = [
                 _apply_css_approval(item, user_id=current.user_id, state_repo=state_repo, is_summary=True)
@@ -700,6 +702,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if exc.code == "theme_invalid_json" else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
@@ -723,6 +727,8 @@ def register_theme_routes(
                 )
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc, default_code="theme_state_error", default_message="Failed to load active themes")
             return JSONResponse(payload)
 
         return await run_in_threadpool(_load)
@@ -873,15 +879,12 @@ def register_theme_routes(
         if rejected is not None or current is None:
             return rejected  # type: ignore[return-value]
 
-        content_type = request.headers.get("content-type") or ""
-        stream_limit = (
-            MAX_IMPORT_BODY_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
-            if content_type.lower().startswith("multipart/form-data")
-            else MAX_IMPORT_BODY_BYTES
-        )
+        multipart_err = _reject_multipart_upload(request)
+        if multipart_err is not None:
+            return multipart_err
+
         try:
-            raw_body = await _read_limited_body(request, stream_limit)
-            zip_bytes = _extract_binary_upload(raw_body, content_type, MAX_IMPORT_BODY_BYTES)
+            zip_bytes = await _read_limited_body(request, MAX_IMPORT_BODY_BYTES)
         except _PayloadTooLargeError as exc:
             return _error_response(413, "theme_payload_too_large", str(exc))
 
@@ -900,6 +903,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if isinstance(exc, (ThemePackageError, ThemeValidationError, ThemeAssetError)) else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
@@ -921,6 +926,8 @@ def register_theme_routes(
                 doc = store.get_theme(theme_id)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
             return JSONResponse(doc, headers={"ETag": _format_etag_header(doc["etag"])})
 
@@ -951,6 +958,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if exc.code == "theme_invalid_json" else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             try:
@@ -975,6 +984,8 @@ def register_theme_routes(
                 store.delete_theme(theme_id)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             try:
@@ -1005,6 +1016,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if exc.code == "theme_invalid_json" else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
@@ -1028,15 +1041,12 @@ def register_theme_routes(
             )
         typed_kind: Literal["auto", "image", "font"] = clean_kind  # type: ignore[assignment]
 
-        content_type = request.headers.get("content-type") or ""
-        stream_limit = (
-            MAX_ASSET_BODY_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
-            if content_type.lower().startswith("multipart/form-data")
-            else MAX_ASSET_BODY_BYTES
-        )
+        multipart_err = _reject_multipart_upload(request)
+        if multipart_err is not None:
+            return multipart_err
+
         try:
-            raw_body = await _read_limited_body(request, stream_limit)
-            asset_bytes = _extract_binary_upload(raw_body, content_type, MAX_ASSET_BODY_BYTES)
+            asset_bytes = await _read_limited_body(request, MAX_ASSET_BODY_BYTES)
         except _PayloadTooLargeError as exc:
             return _error_response(413, "theme_payload_too_large", str(exc))
 
@@ -1046,25 +1056,29 @@ def register_theme_routes(
                 meta = store.add_asset(theme_id, asset_bytes, kind=typed_kind)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             return JSONResponse(meta, status_code=201)
 
         return await run_in_threadpool(_upload)
 
     @app.get("/v1/themes/{theme_id}/assets/{asset_name}")
     async def get_theme_asset(theme_id: str, asset_name: str, request: Request) -> Response:
-        def _locate() -> tuple[Path, str] | JSONResponse:
+        def _load() -> tuple[bytes, str] | JSONResponse:
             current = principal(request, mutable=False, purpose="themes.assets.get")
             store = ThemeStore(user_themes_root(current.user_id))
             try:
-                return store.get_asset_path(theme_id, asset_name)
+                return store.read_asset_bytes(theme_id, asset_name)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
-        result = await run_in_threadpool(_locate)
+        result = await run_in_threadpool(_load)
         if isinstance(result, JSONResponse):
             return result
-        asset_path, media_type = result
-        return _build_asset_response(request, asset_path, media_type, asset_name)
+        asset_bytes, media_type = result
+        return _build_asset_bytes_response(request, asset_bytes, media_type, asset_name)
 
     @app.get("/v1/themes/{theme_id}/export")
     async def export_theme(theme_id: str, request: Request) -> Response:
@@ -1075,6 +1089,8 @@ def register_theme_routes(
                 zip_bytes = export_theme_package(store, theme_id)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             name = _extract_exported_theme_name(zip_bytes, fallback=theme_id)
             return zip_bytes, name
 
@@ -1102,6 +1118,8 @@ def register_theme_routes(
                 draft = store.get_draft(theme_id)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             if draft is None:
                 return _error_response(404, "theme_not_found", "Theme has no draft")
             payload = _format_draft_response(draft)
@@ -1145,6 +1163,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if exc.code == "theme_invalid_json" else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             payload = _format_draft_response(draft)
             return JSONResponse(payload, headers={"ETag": _format_etag_header(draft["etag"])})
@@ -1163,6 +1183,8 @@ def register_theme_routes(
                 discarded = store.discard_draft(theme_id)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             return JSONResponse({"discarded": discarded, "id": theme_id})
 
         return await run_in_threadpool(_discard)
@@ -1185,6 +1207,8 @@ def register_theme_routes(
                 return _conflict_response(exc, store, theme_id, prefer_draft=True)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             try:
@@ -1210,6 +1234,8 @@ def register_theme_routes(
                 raw_presets = preset_store.list_presets()
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             presets = [
                 _apply_css_approval(item, user_id="", state_repo=None, is_summary=True)
                 for item in raw_presets
@@ -1227,25 +1253,30 @@ def register_theme_routes(
                 doc = preset_store.get_preset(slug)
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
             return JSONResponse(doc, headers={"ETag": _format_etag_header(doc["etag"])})
 
         return await run_in_threadpool(_load)
 
     @app.get("/v1/theme-presets/{slug}/assets/{asset_name}")
     async def get_theme_preset_asset(slug: str, asset_name: str, request: Request) -> Response:
-        def _locate() -> tuple[Path, str] | JSONResponse:
+        def _load() -> tuple[bytes, str] | JSONResponse:
             principal(request, mutable=False, purpose="themes.presets.assets.get")
             preset_store = _resolve_preset_store(services)
             try:
-                return preset_store.get_asset_path(slug, asset_name)
+                asset_path, media_type = preset_store.get_asset_path(slug, asset_name)
+                return asset_path.read_bytes(), media_type
             except ThemeError as exc:
                 return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
-        result = await run_in_threadpool(_locate)
+        result = await run_in_threadpool(_load)
         if isinstance(result, JSONResponse):
             return result
-        asset_path, media_type = result
-        return _build_asset_response(request, asset_path, media_type, asset_name)
+        asset_bytes, media_type = result
+        return _build_asset_bytes_response(request, asset_bytes, media_type, asset_name)
 
     @app.post("/v1/theme-presets/{slug}/duplicate")
     async def duplicate_theme_preset(slug: str, request: Request) -> JSONResponse:
@@ -1267,6 +1298,8 @@ def register_theme_routes(
             except ThemeError as exc:
                 status = 400 if exc.code == "theme_invalid_json" else None
                 return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
 
             state_repo = _resolve_state_repo(services)
             doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
