@@ -14,16 +14,37 @@
 5. Um commit por pacote aprovado. Sem push nem release até o Carlos pedir.
 6. Ao iniciar cada onda, trazer `origin/main` por merge e conferir o head do Alembic.
 
-## Gates de toda onda
+## Gates
+
+Regra do Carlos (22/12/2026): sem suíte completa durante o trabalho. O backend roda sempre só os testes relacionados; o frontend roda uma única suíte completa no fim de cada onda.
+
+**Durante a onda, inclusive nos subagentes e no Red Team:** só os testes dos arquivos alterados.
 
 ```bash
-.venv/Scripts/python.exe -m pytest tests/unit -q -p no:cacheprovider
-.venv/Scripts/python.exe -m pytest tests/integration/api/test_profile_isolation.py -q -p no:cacheprovider
-.venv/Scripts/python.exe scripts/check_ruff_baseline.py
-.venv/Scripts/python.exe -m alembic heads
+cd frontend && npx vitest run --maxWorkers=2 <arquivos de teste relacionados>
+.venv/Scripts/python.exe -m pytest <arquivos de teste relacionados> -q -p no:cacheprovider
+```
+
+**No fim da onda, uma vez, depois do `APPROVED` do Red Team:**
+
+```bash
 cd frontend && npm run typecheck && npm run lint && npx vitest run && npm run build
+```
+
+**Só quando a onda toca a área:**
+
+```bash
+# backend
+.venv/Scripts/python.exe scripts/check_ruff_baseline.py
+# rotas
+.venv/Scripts/python.exe -m pytest tests/integration/api/test_profile_isolation.py -q -p no:cacheprovider
+# migração
+.venv/Scripts/python.exe -m alembic heads
+# desktop
 node --check desktop/electron/main.cjs && cd desktop && npm test
 ```
+
+Se a suíte do fim da onda falhar, corrigir e repetir só os arquivos que falharam.
 
 `npm run test:visual` saiu dos gates: 67 testes já falham no commit-base (`docs/reports/temas/baseline.md`). A prova visual é o comparador de 1A. Os gates rodam um por vez, para não gerar falhas por sobrecarga.
 
