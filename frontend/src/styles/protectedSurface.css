@@ -355,11 +355,13 @@
   --orin-part-card-bg-active: initial;
   --orin-part-card-bg-focus: initial;
   --orin-part-card-bg-disabled: initial;
+  --orin-part-card-bg-rest: initial;
   --orin-part-card-color: initial;
   --orin-part-card-color-hover: initial;
   --orin-part-card-color-active: initial;
   --orin-part-card-color-focus: initial;
   --orin-part-card-color-disabled: initial;
+  --orin-part-card-color-rest: initial;
   --orin-part-card-radius: initial;
   --orin-part-card-radius-hover: initial;
   --orin-part-card-radius-active: initial;
@@ -372,11 +374,13 @@
   --orin-part-card-border-color-active: initial;
   --orin-part-card-border-color-focus: initial;
   --orin-part-card-border-color-disabled: initial;
+  --orin-part-card-border-color-rest: initial;
   --orin-part-card-shadow: initial;
   --orin-part-card-shadow-hover: initial;
   --orin-part-card-shadow-active: initial;
   --orin-part-card-shadow-focus: initial;
   --orin-part-card-shadow-disabled: initial;
+  --orin-part-card-shadow-rest: initial;
   --orin-part-card-frame: initial;
   --orin-part-card-frame-source: initial;
   --orin-part-card-frame-slice: initial;
@@ -594,11 +598,13 @@
   --orin-part-tool-card-bg-active: initial;
   --orin-part-tool-card-bg-focus: initial;
   --orin-part-tool-card-bg-disabled: initial;
+  --orin-part-tool-card-bg-rest: initial;
   --orin-part-tool-card-color: initial;
   --orin-part-tool-card-color-hover: initial;
   --orin-part-tool-card-color-active: initial;
   --orin-part-tool-card-color-focus: initial;
   --orin-part-tool-card-color-disabled: initial;
+  --orin-part-tool-card-color-rest: initial;
   --orin-part-tool-card-radius: initial;
   --orin-part-tool-card-radius-hover: initial;
   --orin-part-tool-card-radius-active: initial;
@@ -611,11 +617,13 @@
   --orin-part-tool-card-border-color-active: initial;
   --orin-part-tool-card-border-color-focus: initial;
   --orin-part-tool-card-border-color-disabled: initial;
+  --orin-part-tool-card-border-color-rest: initial;
   --orin-part-tool-card-shadow: initial;
   --orin-part-tool-card-shadow-hover: initial;
   --orin-part-tool-card-shadow-active: initial;
   --orin-part-tool-card-shadow-focus: initial;
   --orin-part-tool-card-shadow-disabled: initial;
+  --orin-part-tool-card-shadow-rest: initial;
   --orin-part-tool-card-frame: initial;
   --orin-part-tool-card-frame-source: initial;
   --orin-part-tool-card-frame-slice: initial;
@@ -630,7 +638,7 @@
   --orin-image-app-background-repeat: initial;
   --orin-image-app-background-opacity: initial;
   --orin-image-app-background-veil: initial;
-  --orin-image-app-background-max-size: initial;
+  --orin-image-app-background-max: initial;
 
   --orin-image-chat-background: initial;
   --orin-image-chat-background-size: initial;
@@ -638,7 +646,7 @@
   --orin-image-chat-background-repeat: initial;
   --orin-image-chat-background-opacity: initial;
   --orin-image-chat-background-veil: initial;
-  --orin-image-chat-background-max-size: initial;
+  --orin-image-chat-background-max: initial;
 
   --orin-image-sidebar-background: initial;
   --orin-image-sidebar-background-size: initial;
@@ -646,7 +654,7 @@
   --orin-image-sidebar-background-repeat: initial;
   --orin-image-sidebar-background-opacity: initial;
   --orin-image-sidebar-background-veil: initial;
-  --orin-image-sidebar-background-max-size: initial;
+  --orin-image-sidebar-background-max: initial;
 
   --orin-image-home-hero: initial;
   --orin-image-home-hero-size: initial;
@@ -654,7 +662,7 @@
   --orin-image-home-hero-repeat: initial;
   --orin-image-home-hero-opacity: initial;
   --orin-image-home-hero-veil: initial;
-  --orin-image-home-hero-max-size: initial;
+  --orin-image-home-hero-max: initial;
 
   --orin-image-mascot: initial;
   --orin-image-mascot-size: initial;
@@ -662,7 +670,7 @@
   --orin-image-mascot-repeat: initial;
   --orin-image-mascot-opacity: initial;
   --orin-image-mascot-veil: initial;
-  --orin-image-mascot-max-size: initial;
+  --orin-image-mascot-max: initial;
 
   --orin-image-assistant-avatar: initial;
   --orin-image-assistant-avatar-size: initial;
@@ -670,7 +678,7 @@
   --orin-image-assistant-avatar-repeat: initial;
   --orin-image-assistant-avatar-opacity: initial;
   --orin-image-assistant-avatar-veil: initial;
-  --orin-image-assistant-avatar-max-size: initial;
+  --orin-image-assistant-avatar-max: initial;
 
   --orin-image-sticker-top-right: initial;
   --orin-image-sticker-top-right-size: initial;
@@ -678,7 +686,7 @@
   --orin-image-sticker-top-right-repeat: initial;
   --orin-image-sticker-top-right-opacity: initial;
   --orin-image-sticker-top-right-veil: initial;
-  --orin-image-sticker-top-right-max-size: initial;
+  --orin-image-sticker-top-right-max: initial;
 
   --orin-image-sticker-bottom-right: initial;
   --orin-image-sticker-bottom-right-size: initial;
@@ -686,7 +694,7 @@
   --orin-image-sticker-bottom-right-repeat: initial;
   --orin-image-sticker-bottom-right-opacity: initial;
   --orin-image-sticker-bottom-right-veil: initial;
-  --orin-image-sticker-bottom-right-max-size: initial;
+  --orin-image-sticker-bottom-right-max: initial;
 
   --orin-image-empty-state: initial;
   --orin-image-empty-state-size: initial;
@@ -694,7 +702,7 @@
   --orin-image-empty-state-repeat: initial;
   --orin-image-empty-state-opacity: initial;
   --orin-image-empty-state-veil: initial;
-  --orin-image-empty-state-max-size: initial;
+  --orin-image-empty-state-max: initial;
 }
 
 /*

@@ -16,11 +16,13 @@ Objetivo: preparar o CSS e o JSX para temas sem que nada mude para quem não usa
 | Prova | O que garante | Resultado |
 |---|---|---|
 | Equivalência, conjunto extra | Sem tema, nada mudou: desktop, contraste reforçado, balão em barra, movimento, hover, active e foco com descendentes | 110.336 elementos, 0 diferenças |
-| Equivalência, conjunto completo | Sem tema, nada mudou: 4 variantes, acentos, vidro, larguras e estados | PENDENTE |
+| Equivalência, conjunto completo | Sem tema, nada mudou: 4 variantes, acentos, vidro, larguras e estados | 351.120 elementos em 880 combinações, 0 diferenças |
 | `npm run test:themes` (peças) | Com tema, cada peça obedece às próprias variáveis | 1.699 casos x 8, 0 falhas |
 | `npm run test:themes` (protegidas) | Tema hostil não altera superfície protegida | 47 superfícies x 2, 0 vazamentos |
 
 O teste das protegidas falha de propósito quando a proteção é retirada (110 problemas ao remover `[data-orin-protected]` do bloco de tokens de `agentos.css`).
+
+**Suíte única do front (22/12/2026, commit `d07b8fcc`):** typecheck, lint e build ok; Vitest 2.198 de 2.199. A única falha foi a guarda que exige zerar as variáveis `-rest` nas superfícies protegidas; corrigida e repetida sozinha (15 de 15).
 
 ## Red Team
 

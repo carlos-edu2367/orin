@@ -789,7 +789,7 @@ const IMAGE_SLOT_SUFFIXES = [
   '-repeat',
   '-opacity',
   '-veil',
-  '-max-size',
+  '-max',
 ] as const
 
 /**
