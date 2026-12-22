@@ -1,5 +1,7 @@
 'use strict'
 
+const { DEFAULT_WINDOW_THEME, isValidHexColor } = require('./window_theme.cjs')
+
 function buildOrinPcScreenUrl(appUrl) {
   if (typeof appUrl !== 'string' || !appUrl.trim()) return null
   try {
@@ -11,14 +13,17 @@ function buildOrinPcScreenUrl(appUrl) {
   }
 }
 
-function buildOrinPcWindowOptions({ preloadPath, iconPath }) {
+function buildOrinPcWindowOptions({ preloadPath, iconPath, backgroundColor }) {
+  const safeBackground = isValidHexColor(backgroundColor)
+    ? backgroundColor.toLowerCase()
+    : DEFAULT_WINDOW_THEME.background
   return {
     width: 1280,
     height: 800,
     minWidth: 720,
     minHeight: 480,
     show: false,
-    backgroundColor: '#101014',
+    backgroundColor: safeBackground,
     title: 'Orin PC',
     icon: iconPath,
     autoHideMenuBar: true,

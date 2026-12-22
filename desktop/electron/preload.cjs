@@ -33,4 +33,5 @@ contextBridge.exposeInMainWorld('orinDesktop', Object.freeze({
   },
   openOrinPcWindow: () => ipcRenderer.invoke('desktop:open-orin-pc-window'),
   setPcKeyboardCapture: (active) => ipcRenderer.invoke('desktop:set-pc-keyboard-capture', Boolean(active)),
+  setWindowTheme: (theme) => ipcRenderer.invoke('desktop:set-window-theme', theme),
 }))

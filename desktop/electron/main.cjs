@@ -26,6 +26,17 @@ const { createVoiceOwnerTracker } = require('./voice_owners.cjs')
 const { configureWindowsGpuSwitches } = require('./gpu_flags.cjs')
 const { buildOrinPcWindowOptions, createOrinPcWindowController } = require('./orin_pc_window.cjs')
 const {
+  applyWindowTheme,
+  buildTitleBarOverlay,
+  clonePreferences,
+  isMainWindowMainFrame,
+  mergeCloseBehaviorPreference,
+  parseWindowThemePayload,
+  resolveWindowTheme,
+  sanitizeStoredPreferences,
+  withWindowThemePreference,
+} = require('./window_theme.cjs')
+const {
   LIVE_VOICE_ACCELERATOR,
   createPcKeyboardCaptureController,
 } = require('./pc_keyboard_capture.cjs')
@@ -85,6 +96,7 @@ const orinPcWindow = createOrinPcWindowController({
       buildOrinPcWindowOptions({
         preloadPath: path.join(__dirname, 'preload.cjs'),
         iconPath,
+        backgroundColor: resolveWindowTheme(preferences.windowTheme).background,
       }),
     )
     const senderId = win.webContents && typeof win.webContents.id === 'number'
@@ -122,7 +134,6 @@ let reloadTimer = null
 let recoveryDialogOpen = false
 let windowUnresponsive = false
 
-const CLOSE_BEHAVIORS = ['ask', 'background', 'quit']
 let preferences = { closeBehavior: 'ask' }
 
 if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
@@ -210,22 +221,19 @@ app.whenReady().then(async () => {
   pcKeyboardCapture.enable()
   preferences = await loadPreferences()
   registerIpc()
+  const initialWindowTheme = resolveWindowTheme(preferences.windowTheme)
   mainWindow = new BrowserWindow({
     width: 1120,
     height: 760,
     minWidth: 900,
     minHeight: 620,
     show: false,
-    backgroundColor: '#101014',
+    backgroundColor: initialWindowTheme.background,
     title: 'Orin',
     icon: iconPath,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#00000000',
-      symbolColor: '#f4f3f8',
-      height: 40,
-    },
+    titleBarOverlay: buildTitleBarOverlay(initialWindowTheme),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -286,12 +294,24 @@ function registerIpc() {
     if (status && status.mode === 'error' && startHidden) showWindow()
     return status
   })
-  ipcMain.handle('desktop:get-preferences', (event) => fromApp(event) ? { ...preferences } : null)
+  ipcMain.handle('desktop:get-preferences', (event) => fromApp(event) ? clonePreferences(preferences) : null)
   ipcMain.handle('desktop:set-preferences', async (event, value) => {
     if (!fromApp(event)) return null
-    const behavior = value && value.closeBehavior
-    if (CLOSE_BEHAVIORS.includes(behavior)) await savePreferences({ ...preferences, closeBehavior: behavior })
-    return { ...preferences }
+    const { changed, next } = mergeCloseBehaviorPreference(preferences, value)
+    if (changed) await savePreferences(next)
+    return clonePreferences(preferences)
+  })
+  ipcMain.handle('desktop:set-window-theme', async (event, payload) => {
+    if (!isMainWindowMainFrame(event, mainWindow, fromApp)) return false
+    const parsed = parseWindowThemePayload(payload)
+    if (!parsed.valid) return false
+    applyWindowTheme(mainWindow, parsed.theme, { includeTitleBarOverlay: true })
+    applyWindowTheme(orinPcWindow.getWindow(), parsed.theme, { includeTitleBarOverlay: false })
+    const { changed, next } = withWindowThemePreference(preferences, parsed.theme)
+    if (changed) {
+      await savePreferences(next)
+    }
+    return true
   })
   ipcMain.handle('desktop:load-app', async (event, url) => {
     if (!fromSplash(event)) return false
@@ -993,7 +1013,12 @@ async function handleCloseRequest() {
       icon: nativeImage.createFromPath(iconPath),
     })
     if (response === 2) return
-    if (checkboxChecked) await savePreferences({ ...preferences, closeBehavior: response === 0 ? 'background' : 'quit' })
+    if (checkboxChecked) {
+      const { changed, next } = mergeCloseBehaviorPreference(preferences, {
+        closeBehavior: response === 0 ? 'background' : 'quit',
+      })
+      if (changed) await savePreferences(next)
+    }
     if (response === 0) hideToBackground()
     else await closeWindow()
   } catch (err) {
@@ -1088,15 +1113,16 @@ function preferencesFile() {
 async function loadPreferences() {
   try {
     const stored = JSON.parse(await fs.readFile(preferencesFile(), 'utf8'))
-    if (CLOSE_BEHAVIORS.includes(stored.closeBehavior)) return { closeBehavior: stored.closeBehavior }
+    return sanitizeStoredPreferences(stored)
   } catch {}
   return { closeBehavior: 'ask' }
 }
 
 async function savePreferences(next) {
-  preferences = next
+  const sanitized = sanitizeStoredPreferences(next)
+  preferences = sanitized
   try {
-    await fs.writeFile(preferencesFile(), JSON.stringify(next), 'utf8')
+    await fs.writeFile(preferencesFile(), JSON.stringify(sanitized), 'utf8')
   } catch {
     // Not persisting only means asking again next time.
   }
