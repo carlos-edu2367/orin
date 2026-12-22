@@ -767,7 +767,7 @@ class ChatWorker:
                     ensure_primary_if_missing=is_user_schedule and not explicit_opt_out,
                 )
         except Exception:
-            _LOGGER.debug(
+            _LOGGER.warning(
                 "could not emit pulse.task.finished for schedule %s",
                 schedule_id,
                 exc_info=True,

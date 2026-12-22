@@ -2028,6 +2028,7 @@ def collect_all_deltas(
     monitor_providers: Sequence[MonitorProvider] = (),
     update_status_provider: UpdateStatusProvider | None = None,
     defer_cursors: Sequence[str] = (),
+    task_events_only: bool = False,
     now: datetime | None = None,
 ) -> ObservationBatch:
     """Run all 7 deterministic Zero-LLM collectors and persist updated cursors idempotently.
@@ -2036,6 +2037,9 @@ def collect_all_deltas(
     it via ``batch.cursors`` + ``batch.deferred_cursors`` without writing to the DB yet, so
     callers (e.g. ``PulseEngine.run_cycle``) can commit deterministic cursors ONLY after
     delivery succeeds (preventing silent loss on post-collection aborts like ``lease_lost``).
+
+    ``task_events_only`` runs just the finished-task collector and leaves every other cursor
+    untouched, so what the skipped collectors would have seen is still there for the next full cycle.
     """
     utc_now = _utcnow(now)
     defer_set = {str(name).strip() for name in defer_cursors if str(name).strip()}
@@ -2051,53 +2055,54 @@ def collect_all_deltas(
         else:
             store.set_cursor(pulse.user_id, pulse.pulse_id, cname, next_cur, last_delta_count=delta_count)
 
-    conv_collector = ConversationsCollector()
-    conv_cursor = store.get_cursor(pulse.pulse_id, conv_collector.name)
-    previous_cursors[conv_collector.name] = copy.deepcopy(conv_cursor)
-    conv_deltas, conv_next = conv_collector.collect(engine, pulse, conv_cursor, now=utc_now)
-    _record_cursor(conv_collector.name, conv_next, len(conv_deltas))
-    all_deltas.extend(conv_deltas)
+    if not task_events_only:
+        conv_collector = ConversationsCollector()
+        conv_cursor = store.get_cursor(pulse.pulse_id, conv_collector.name)
+        previous_cursors[conv_collector.name] = copy.deepcopy(conv_cursor)
+        conv_deltas, conv_next = conv_collector.collect(engine, pulse, conv_cursor, now=utc_now)
+        _record_cursor(conv_collector.name, conv_next, len(conv_deltas))
+        all_deltas.extend(conv_deltas)
 
-    files_collector = FilesAndProjectsCollector(
-        profile_files=profile_files,
-        sandbox_manager=sandbox_manager,
-    )
-    files_cursor = store.get_cursor(pulse.pulse_id, files_collector.name)
-    previous_cursors[files_collector.name] = copy.deepcopy(files_cursor)
-    files_deltas, files_next = files_collector.collect(engine, pulse, files_cursor, now=utc_now)
-    _record_cursor(files_collector.name, files_next, len(files_deltas))
-    all_deltas.extend(files_deltas)
+        files_collector = FilesAndProjectsCollector(
+            profile_files=profile_files,
+            sandbox_manager=sandbox_manager,
+        )
+        files_cursor = store.get_cursor(pulse.pulse_id, files_collector.name)
+        previous_cursors[files_collector.name] = copy.deepcopy(files_cursor)
+        files_deltas, files_next = files_collector.collect(engine, pulse, files_cursor, now=utc_now)
+        _record_cursor(files_collector.name, files_next, len(files_deltas))
+        all_deltas.extend(files_deltas)
 
-    obj_collector = ObjectivesAndGoalsCollector()
-    obj_cursor = store.get_cursor(pulse.pulse_id, obj_collector.name)
-    previous_cursors[obj_collector.name] = copy.deepcopy(obj_cursor)
-    obj_deltas, obj_next = obj_collector.collect(engine, store, pulse, obj_cursor, now=utc_now)
-    _record_cursor(obj_collector.name, obj_next, len(obj_deltas))
-    all_deltas.extend(obj_deltas)
+        obj_collector = ObjectivesAndGoalsCollector()
+        obj_cursor = store.get_cursor(pulse.pulse_id, obj_collector.name)
+        previous_cursors[obj_collector.name] = copy.deepcopy(obj_cursor)
+        obj_deltas, obj_next = obj_collector.collect(engine, store, pulse, obj_cursor, now=utc_now)
+        _record_cursor(obj_collector.name, obj_next, len(obj_deltas))
+        all_deltas.extend(obj_deltas)
 
-    ext_collector = ExternalMonitorsCollector(providers=monitor_providers)
-    ext_cursor = store.get_cursor(pulse.pulse_id, ext_collector.name)
-    previous_cursors[ext_collector.name] = copy.deepcopy(ext_cursor)
-    ext_deltas, ext_next = ext_collector.collect(pulse, ext_cursor, now=utc_now)
-    _record_cursor(ext_collector.name, ext_next, len(ext_deltas))
-    all_deltas.extend(ext_deltas)
+        ext_collector = ExternalMonitorsCollector(providers=monitor_providers)
+        ext_cursor = store.get_cursor(pulse.pulse_id, ext_collector.name)
+        previous_cursors[ext_collector.name] = copy.deepcopy(ext_cursor)
+        ext_deltas, ext_next = ext_collector.collect(pulse, ext_cursor, now=utc_now)
+        _record_cursor(ext_collector.name, ext_next, len(ext_deltas))
+        all_deltas.extend(ext_deltas)
 
-    sys_collector = SystemEventsCollector(
-        profile_files=profile_files,
-        update_status_provider=update_status_provider,
-    )
-    sys_cursor = store.get_cursor(pulse.pulse_id, sys_collector.name)
-    previous_cursors[sys_collector.name] = copy.deepcopy(sys_cursor)
-    sys_deltas, sys_next = sys_collector.collect(engine, pulse, sys_cursor, now=utc_now)
-    _record_cursor(sys_collector.name, sys_next, len(sys_deltas))
-    all_deltas.extend(sys_deltas)
+        sys_collector = SystemEventsCollector(
+            profile_files=profile_files,
+            update_status_provider=update_status_provider,
+        )
+        sys_cursor = store.get_cursor(pulse.pulse_id, sys_collector.name)
+        previous_cursors[sys_collector.name] = copy.deepcopy(sys_cursor)
+        sys_deltas, sys_next = sys_collector.collect(engine, pulse, sys_cursor, now=utc_now)
+        _record_cursor(sys_collector.name, sys_next, len(sys_deltas))
+        all_deltas.extend(sys_deltas)
 
-    mem_collector = MemoriesCollector()
-    mem_cursor = store.get_cursor(pulse.pulse_id, mem_collector.name)
-    previous_cursors[mem_collector.name] = copy.deepcopy(mem_cursor)
-    mem_deltas, mem_next = mem_collector.collect(engine, pulse, mem_cursor, now=utc_now)
-    _record_cursor(mem_collector.name, mem_next, len(mem_deltas))
-    all_deltas.extend(mem_deltas)
+        mem_collector = MemoriesCollector()
+        mem_cursor = store.get_cursor(pulse.pulse_id, mem_collector.name)
+        previous_cursors[mem_collector.name] = copy.deepcopy(mem_cursor)
+        mem_deltas, mem_next = mem_collector.collect(engine, pulse, mem_cursor, now=utc_now)
+        _record_cursor(mem_collector.name, mem_next, len(mem_deltas))
+        all_deltas.extend(mem_deltas)
 
     from .task_events import TaskFinishedCollector
 

@@ -46,6 +46,11 @@ _FAILURE_STATUSES = frozenset({"failed", "interrupted", "budget_exceeded"})
 _WAITING_USER_STATUSES = frozenset({"waiting_user", "paused", "reconciliation_required"})
 _SUCCESS_STATUSES = frozenset({"succeeded", "completed", "ok", "done"})
 _URGENT_FAILURE_THRESHOLD = 3
+# Task reports need no LLM, so an exhausted daily token budget must not silence them.
+TASK_REPORT_PULSE_STATUSES = ("active", "quota_limited")
+# For a quota-limited Pulse a full page is always "ready": it may hold only silent events hiding a reportable one,
+# and there is no regular cycle to move past it. An active Pulse has one, and waking it early would cost LLM calls.
+_READINESS_PAGE_SIZE = 50
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _WS_RE = re.compile(r"\s+")
@@ -284,7 +289,7 @@ def emit_pulse_task_finished(
     ensure_primary_if_missing: bool = False,
     now: datetime | None = None,
 ) -> list[int]:
-    """Emit ``pulse.task.finished`` for the user's active primary Pulse and wake a lightweight cycle.
+    """Emit ``pulse.task.finished`` for the user's primary Pulse (active or quota-limited) and wake a cycle.
 
     Strictly non-blocking (Zero LLM in caller process); safe to call from chat worker,
     goal controller, pipeline engine, and subagent runner.
@@ -300,7 +305,7 @@ def emit_pulse_task_finished(
                 select(pulse_instances.c.pulse_id, pulse_instances.c.is_primary)
                 .where(
                     pulse_instances.c.user_id == uid,
-                    pulse_instances.c.status == "active",
+                    pulse_instances.c.status.in_(TASK_REPORT_PULSE_STATUSES),
                     pulse_instances.c.autonomy_level > 0,
                 )
                 .order_by(desc(pulse_instances.c.is_primary), pulse_instances.c.created_at.asc())
@@ -347,6 +352,14 @@ def emit_pulse_task_finished(
             except Exception:
                 _LOGGER.debug("Could not auto-bootstrap primary Pulse for user %s", uid, exc_info=True)
         if not pulse_rows:
+            _LOGGER.info(
+                "No Pulse available to report finished task: user=%s source=%s schedule=%s turn=%s status=%s",
+                uid,
+                source,
+                schedule_id,
+                turn_id,
+                status,
+            )
             return []
 
     raw_result = str(result_text or "").strip()
@@ -475,6 +488,7 @@ def has_pending_task_finished_events(
     pulse_id: str,
     user_id: str,
     *,
+    quota_limited: bool = False,
     quiet_hours: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> bool:
@@ -499,11 +513,13 @@ def has_pending_task_finished_events(
                     pulse_events.c.id > last_event_id,
                 )
                 .order_by(pulse_events.c.id.asc())
-                .limit(50)
+                .limit(_READINESS_PAGE_SIZE)
             )
             .mappings()
             .all()
         )
+    if quota_limited and len(rows) >= _READINESS_PAGE_SIZE:
+        return True
     unseen: list[tuple[Mapping[str, Any], datetime]] = []
     for row in rows:
         payload = _parse_json_mapping(row.get("payload_json"))
@@ -515,7 +531,7 @@ def has_pending_task_finished_events(
 def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = None) -> bool:
     """Lightweight poll used by the 3s scheduler loop to wake a Pulse when a window closes or an urgent failure occurs.
 
-    Step 1 (1 lightweight query): fetch only active Pulse cursors + quiet hours — NO ``pulse_events`` rows.
+    Step 1 (1 lightweight query): fetch only active/quota-limited Pulse cursors + quiet hours — NO ``pulse_events`` rows.
       If any Pulse already has a ready cursor buffer (closed window, ended quiet hours, or suppressed failures),
       return True immediately in 1 query.
     Step 2 (1 lightweight aggregate query): filter ``pulse_events`` strictly by ``id > last_event_id`` IN SQL
@@ -531,6 +547,7 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                 select(
                     pulse_instances.c.pulse_id,
                     pulse_instances.c.user_id,
+                    pulse_instances.c.status,
                     pulse_instances.c.quiet_hours_json,
                     pulse_observation_cursors.c.cursor_json,
                 )
@@ -543,7 +560,7 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                     )
                 )
                 .where(
-                    pulse_instances.c.status == "active",
+                    pulse_instances.c.status.in_(TASK_REPORT_PULSE_STATUSES),
                     pulse_instances.c.autonomy_level > 0,
                 )
             )
@@ -553,6 +570,7 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
         if not pulse_rows:
             return False
 
+        limited_ids = {str(row["pulse_id"]) for row in pulse_rows if row["status"] == "quota_limited"}
         pulse_meta: dict[str, tuple[str, Mapping[str, Any] | None, dict[str, Any], int]] = {}
         for row in pulse_rows:
             pid = str(row["pulse_id"])
@@ -612,11 +630,13 @@ def has_any_pending_pulse_task_events(engine: Engine, *, now: datetime | None = 
                         pulse_events.c.id > last_event_id,
                     )
                     .order_by(pulse_events.c.id.asc())
-                    .limit(50)
+                    .limit(_READINESS_PAGE_SIZE)
                 )
                 .mappings()
                 .all()
             )
+            if pid in limited_ids and len(ev_rows) >= _READINESS_PAGE_SIZE:
+                return True
             unseen: list[tuple[Mapping[str, Any], datetime]] = []
             for erow in ev_rows:
                 payload = _parse_json_mapping(erow.get("payload_json"))
@@ -1268,6 +1288,7 @@ __all__ = [
     "DEFAULT_MAX_DAILY_TASK_REPORTS",
     "FAILURE_DEDUP_HOURS",
     "TASK_FINISHED_COLLECTOR_NAME",
+    "TASK_REPORT_PULSE_STATUSES",
     "TaskFinishedCollector",
     "TaskSummarizer",
     "build_task_finished_proposals",
