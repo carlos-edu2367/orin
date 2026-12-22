@@ -108,6 +108,15 @@ Falhas que já existam na base são registradas no início da onda 1 e não cont
 - **Tema hostil sem CSS:** valores extremos permitidos pelo schema, com todas as superfícies protegidas na tela. Elas continuam visíveis, legíveis e clicáveis. O teste **compara os pixels** da superfície com e sem o ataque, porque um botão coberto por sombra ainda responde ao clique por coordenada. Inclui a sombra do composer sobre o `CodePermissionDock` e, no sentido inverso, os menus do composer abertos com um pedido pendente e com a `ConversationGrantsBar` visível. A onda 4 estende este mesmo teste ao CSS livre.
 - **Vitória do tema:** para cada peça e variante, aplicar um valor conhecido e conferir o estilo computado, incluindo que perigo e selecionado continuam distintos.
 
+**Herdado da onda 1 (obrigatório para o 2C e o 2D)**
+- **Estados:** o CSS lê só a variável da própria peça e do próprio estado. O compilador emite `-hover`, `-active`, `-focus` e `-disabled` a partir da base, e `button-primary` a partir de `button`, quando o tema não define cada um.
+- **Tokens derivados:** o compilador emite `--orin-tint-accent-*` a partir do acento e `--orin-status-danger-*` a partir de `--orin-danger`. No CSS a derivação mudaria os temas embutidos.
+- **Moldura:** só aparece com `data-custom-theme` no `<html>` e exige largura e estilo de borda. O compilador emite os dois junto com ela.
+- **Estados preservados:** zeram cor, fundo, sombra e moldura da peça, mas não largura e estilo da borda.
+- **Atributo no `<html>`:** `data-custom-theme` só existe com tema ativo; é ele que liga a moldura e as superfícies protegidas.
+- **Provas prontas para reusar:** `frontend/tests/equivalence/parts-respond.mjs` (base da "Vitória do tema") e `protected-hostile.mjs` (base do "Tema hostil sem CSS"). Falta nelas: foco, `active`, `disabled` e a comparação por pixels.
+- Depois de mudar `parts.json`: `node scripts/theme-parts-css.mjs` e copiar o arquivo para `src/agentos/themes/contract/`.
+
 **Aceite:** um tema feito à mão em JSON é importado, aplicado por modo, exportado e reimportado com o mesmo resultado.
 
 ---

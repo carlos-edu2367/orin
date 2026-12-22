@@ -99,7 +99,8 @@ Tamanho da fonte do chat, contraste das ferramentas e "reduzir movimento" são s
 
 - **Peças da v1:** `app`, `sidebar`, `header`, `composer`, `button`, `button-primary`, `icon-button`, `tab`, `chip`, `badge`, `card`, `field`, `modal`, `popover`, `bubble-user`, `bubble-assistant`, `code-block`, `tool-card`.
 - **Por que um mapa e não um atributo no JSX:** evita editar 259 arquivos, mantém o contrato num só lugar e permite renomear classes sem quebrar temas.
-- **Como a peça muda:** a regra-base de cada seletor do mapa passa a ler a variável com o valor atual como reserva, por exemplo `background: var(--orin-part-button-bg, var(--raised))`. Sem tema, a variável não existe e nada muda.
+- **Como a peça muda:** a regra-base de cada seletor do mapa passa a ler a variável com o valor atual como reserva, por exemplo `background: var(--orin-part-button-bg, var(--raised))`. Sem tema, a variável não existe e nada muda. O CSS lê só a variável da própria peça/estado, com o valor original como reserva; toda herança (estados `-hover`, `-active`, `-focus` e `-disabled` a partir da base, e `button-primary` a partir de `button`) é emitida pelo compilador na onda 2.
+- **Propriedade que o componente não declara:** `styles/themeParts.css`, gerado de `parts.json`, lê a variável com especificidade mínima e o valor inicial como reserva. A moldura só existe com tema ativo (`html[data-custom-theme]`), porque `border: ...` zera `border-image`. `tests/equivalence/parts-respond.mjs` prova no Chromium que todo seletor do mapa responde.
 - **Variantes e estados preservados:** `--danger`, `is-active`, `aria-pressed` e `disabled` têm regras próprias, que continuam vencendo a base. Cada uma lê a sua variável quando o tema puder alterá-la. O tema não apaga o vermelho de perigo nem a marca de selecionado: a cor de perigo só muda pelo token `--orin-danger`, com contraste verificado.
 - **`!important`:** as regras do tema claro em `agentos.css:9553-9574` e as demais que atingem peças do mapa passam a ler as mesmas variáveis e perdem o `!important`.
 - **Guarda:** um teste falha se um seletor do mapa não existir mais no código, ou se um `<button>` novo não estiver classificado. A contagem é por AST. Botões sem classe ou com classe dinâmica entram por arquivo numa lista de exceções com contagem fixa, que só pode diminuir.
@@ -213,6 +214,8 @@ A aprovação protege contra pacotes de terceiros. **Ela não impede um agente l
   - Segredos: os formulários com `type="password"` em providers, MCP, Discord, Orin PC, onboarding e acesso remoto.
 - **Guarda:** um teste falha se um arquivo novo tiver `type="password"` ou chamar uma API de aprovação sem estar na lista ou nas exceções justificadas.
 - Um teste de navegador ativa um tema hostil e confere que cada superfície continua visível, legível e clicável, inclusive com ataques aplicados aos ancestrais.
+
+**Ações destrutivas:** ficam protegidas as que apagam trabalho sem volta: descartar uma worktree, restaurar arquivos sem cópia e confirmar a reversão de um turno. Apagar sessão, agente ou item de lista segue o tema, com a cor de perigo do token `--orin-danger`. A autonomia padrão do Modo Code também é protegida, como os demais seletores de permissão.
 
 ## 11. Legibilidade e saída de emergência
 
