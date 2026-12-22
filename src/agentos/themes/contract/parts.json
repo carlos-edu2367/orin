@@ -1,0 +1,1031 @@
+{
+  "version": 1,
+  "parts": {
+    "app": {
+      "selectors": [
+        ".workspace-shell",
+        ".workspace-shell__canvas",
+        ".canvas-stage",
+        ".app-shell"
+      ],
+      "properties": [
+        "background",
+        "color"
+      ],
+      "variants": {
+        "home": {
+          "selectors": [
+            ".home"
+          ]
+        },
+        "chat": {
+          "selectors": [
+            ".chat"
+          ]
+        },
+        "pulse": {
+          "selectors": [
+            ".pulse-workspace"
+          ]
+        }
+      },
+      "states": {},
+      "preserved": []
+    },
+    "sidebar": {
+      "selectors": [
+        ".workspace-navigation"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {
+        "workbenchFiles": {
+          "selectors": [
+            ".code-workbench__files-sidebar"
+          ]
+        }
+      },
+      "states": {
+        "collapsed": ".is-rail-collapsed",
+        "mobileOpen": ".is-mobile-open"
+      },
+      "preserved": [
+        ".is-rail-collapsed"
+      ]
+    },
+    "header": {
+      "selectors": [
+        ".canvas-header",
+        ".topbar"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {
+        "glass": {
+          "selectors": [
+            ".canvas-header--glass"
+          ]
+        },
+        "pinnedBar": {
+          "selectors": [
+            ".canvas-pinned-bar"
+          ]
+        },
+        "paneHeader": {
+          "selectors": [
+            ".conversation-pane__header"
+          ]
+        }
+      },
+      "states": {},
+      "preserved": []
+    },
+    "composer": {
+      "selectors": [
+        ".composer__surface",
+        ".orin-glass-composer",
+        ".project-dashboard__composer"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "focused": ".is-focused",
+        "running": ".is-running"
+      },
+      "preserved": [
+        ".composer--shell",
+        ".composer--btw"
+      ]
+    },
+    "button": {
+      "selectors": [
+        ".button",
+        ".button--secondary",
+        ".button--quiet",
+        ".ghost-button",
+        ".orin-glass-button",
+        ".orin-pc-btn",
+        ".vcp-btn",
+        ".memory-review__btn",
+        ".characters-section__btn",
+        ".schedules-action-btn",
+        ".session-context-popover__btn",
+        ".agent-map-btn",
+        ".agent-msg-box__btn",
+        ".agent-msg-box__trigger",
+        ".btw-card__action-btn",
+        ".code-workbench__retry-btn",
+        ".composer__dictation-btn",
+        ".composer__action",
+        ".project-navigation__action",
+        ".project-navigation__footer-btn",
+        ".voice-button",
+        ".turn-timeline__rewind-button",
+        ".chat__load-older-btn",
+        ".chat__new-activity",
+        ".chat__team-toggle-btn",
+        ".palette-trigger",
+        ".providers-ref14__connect-btn",
+        ".memory-card-v6__edit-btn",
+        ".memory-card-v6__more-btn",
+        ".schedules-drawer__test-btn",
+        ".schedules-drawer__close-edit",
+        ".pulse-studio__preset-btn",
+        ".project-dashboard__context-action-btn",
+        ".skill-example-card__btn",
+        ".security-ref15__add-folder-btn",
+        ".security-ref15__folder-remove",
+        ".agent-map-trigger",
+        ".agent-rail__expand",
+        ".cli-account-switcher__trigger",
+        ".cli-account-switcher__mini-btn",
+        ".code-workbench__footer-files-btn",
+        ".goal-banner__toggle",
+        ".live-stage__engines",
+        ".markdown-code-block__copy",
+        ".session-dialog__cancel",
+        ".session-tabs__pin-current",
+        ".workspace-file-preview__diff-mode",
+        ".workspace-file-preview__close",
+        ".workspace-folder__button",
+        ".connections-ref13__add-server-btn",
+        ".session-context-popover__trigger"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {
+        "secondary": {
+          "selectors": [
+            ".orin-pc-btn--secondary",
+            ".project-navigation__action--secondary"
+          ]
+        },
+        "ghost": {
+          "selectors": [
+            ".orin-pc-btn--ghost",
+            ".vcp-btn--ghost"
+          ]
+        },
+        "compact": {
+          "selectors": [
+            ".orin-pc-btn--sm",
+            ".vcp-btn--sm"
+          ]
+        }
+      },
+      "states": {
+        "hover": ":hover:not(:disabled)",
+        "active": ":active:not(:disabled)",
+        "focus": ":focus-visible",
+        "selected": ".is-active",
+        "pressed": "[aria-pressed=\"true\"]",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ".button--danger",
+        ".w7-danger-button",
+        ".orin-pc-btn--danger",
+        ".vcp-btn--danger",
+        ".vcp-btn--danger-ghost",
+        ".memory-review__btn--danger",
+        ".characters-section__btn--danger",
+        ".agent-map-btn--danger",
+        ".pipelines-btn--danger",
+        ".merge-card__action--danger",
+        ".pulse-studio__danger-btn",
+        ".session-dialog__danger",
+        ".connections-inspector__disconnect-btn",
+        ".btw-card__action-btn--stop",
+        ".composer__action--stop",
+        ".is-danger",
+        ".is-danger-ghost",
+        ".is-active",
+        ".is-selected",
+        "[aria-pressed=\"true\"]",
+        ":disabled",
+        ".plugin-card__remove",
+        ".agents-studio__danger-link",
+        ".rewind-picker__main",
+        ".workspace-folder__risk-action"
+      ]
+    },
+    "button-primary": {
+      "extends": "button",
+      "selectors": [
+        ".button--primary",
+        ".orin-glass-button--primary",
+        ".primary-button",
+        ".orin-pc-btn--primary",
+        ".vcp-btn--primary",
+        ".memory-review__btn--primary",
+        ".characters-section__btn--primary",
+        ".session-context-popover__btn--primary",
+        ".agent-map-btn--primary",
+        ".agent-msg-box__btn--primary",
+        ".composer__dictation-btn--primary",
+        ".composer__action--send",
+        ".project-navigation__action--primary",
+        ".project-navigation__new-conversation-btn",
+        ".project-dashboard__composer-submit",
+        ".live-task-card__action",
+        ".memory-ref11__add-btn",
+        ".memory-inspector__save-btn",
+        ".schedules-ref09__new-btn",
+        ".schedules-drawer__submit",
+        ".projects-gallery__new-btn",
+        ".skills-ref12__create-btn",
+        ".connections-ref13__add-btn",
+        ".rewind-time-machine__restore-btn"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover:not(:disabled)",
+        "active": ":active:not(:disabled)",
+        "focus": ":focus-visible",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ":disabled"
+      ]
+    },
+    "icon-button": {
+      "selectors": [
+        ".icon-button",
+        ".orin-pc-icon-btn",
+        ".agent-map-icon-btn",
+        ".agent-rail__overflow",
+        ".btw-card__icon-btn",
+        ".cli-account-switcher__icon-btn",
+        ".code-workbench__icon-btn",
+        ".code-workbench__close-btn",
+        ".code-workbench__viewport-btn",
+        ".composer__attach",
+        ".composer__voice-button",
+        ".live-icon-button",
+        ".live-round-button",
+        ".schedules-icon-btn",
+        ".project-navigation__rail-toggle",
+        ".project-navigation__add-chat",
+        ".project-navigation__close-mobile",
+        ".project-dashboard__composer-icon-btn",
+        ".projects-gallery__card-menu",
+        ".agents-studio__icon-button",
+        ".pulse-proactive-toast__close",
+        ".pulse-studio__close-btn",
+        ".push-toast__close",
+        ".quota-popover__close",
+        ".unified-settings__close-btn",
+        ".update-banner__close",
+        ".workspace-navigation__mobile-trigger"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover:not(:disabled)",
+        "active": ":active:not(:disabled)",
+        "focus": ":focus-visible",
+        "pressed": "[aria-pressed=\"true\"]",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ".is-end",
+        ".is-danger-ghost",
+        ".is-active",
+        "[aria-pressed=\"true\"]",
+        ":disabled"
+      ]
+    },
+    "tab": {
+      "selectors": [
+        ".unified-hub__segmented-btn",
+        ".pulse-studio__segmented-btn",
+        ".dictation-popover__seg-btn",
+        ".chat-header-voice-switch__btn",
+        ".vcp-engine-device-btn",
+        ".hub-page__tab",
+        ".memory-review__tab",
+        ".memory-ref11__tab",
+        ".project-dashboard__tab",
+        ".pulse-studio__tab",
+        ".pulse-studio__customizer-tab",
+        ".pulse-modal__tab",
+        ".schedules-ref09__tab",
+        ".skills-ref12__tab",
+        ".connections-ref13__tab",
+        ".plugins-section__tab",
+        ".unified-settings__hub-tab",
+        ".users-tab",
+        ".picker-provider-tab",
+        ".agent-map-popover__tab",
+        ".agent-map-filter-btn",
+        ".cli-account-switcher__scope-btn",
+        ".onboarding-family-tabs__btn",
+        ".onboarding-locale-pill__btn",
+        ".session-tab",
+        ".code-workbench__tab"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover",
+        "active": ".is-active",
+        "selected": ".is-selected",
+        "focus": ":focus-visible",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ".is-active",
+        ".is-selected",
+        "[aria-selected=\"true\"]",
+        "[aria-pressed=\"true\"]",
+        ":disabled"
+      ]
+    },
+    "chip": {
+      "selectors": [
+        ".chip",
+        ".orin-glass-pill",
+        ".canvas-header__voice-btn",
+        ".home__quick-chip",
+        ".attachment-chip",
+        ".chat__workspace-chip",
+        ".composer__mode-pill",
+        ".composer__code",
+        ".composer__worktree",
+        ".composer__live-toggle",
+        ".discord-v2-chip",
+        ".onboarding-provider-chip",
+        ".onboarding-goal-chip",
+        ".overview__agent",
+        ".provider-panel__catalog-chip",
+        ".pulse-chat-hero__name-btn",
+        ".pulse-studio__chip",
+        ".pulse-studio__switcher-pill",
+        ".pulse-feed__filter-pill",
+        ".pulse-modal__project-chip",
+        ".pulse-modal__classics-toggle",
+        ".pulse-selector-bar__pill",
+        ".vcp-voice-chip",
+        ".agents-studio__chip-button",
+        ".code-workbench__chip-btn",
+        ".live-pill-button",
+        ".orin-pc-context-toggle",
+        ".chat-header-left__expand-btn",
+        ".chat-header-workbench-btn",
+        ".chat-header-pulse-settings-btn",
+        ".chat-header-more-btn",
+        ".project-navigation__new-code-btn"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover:not(:disabled)",
+        "active": ".is-active",
+        "selected": ".is-selected",
+        "focus": ":focus-visible",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ".is-active",
+        ".is-selected",
+        "[aria-pressed=\"true\"]",
+        ":disabled",
+        ".chip--action"
+      ]
+    },
+    "badge": {
+      "selectors": [
+        ".status-label",
+        ".pulse-badge",
+        ".pipeline-badge",
+        ".unified-hub__badge",
+        ".vcp-badge",
+        ".skill-tag",
+        ".chat-header-left__code-badge",
+        ".chat-header-workbench-btn__badge",
+        ".hub-page__tab-badge",
+        ".memory-review__badge",
+        ".agent-map-badge",
+        ".btw-card__badge",
+        ".verification-card__badge",
+        ".merge-card__badge",
+        ".quota-card__badge",
+        ".pulse-studio__badge",
+        ".onboarding-pill-badge",
+        ".schedules-status-pill",
+        ".unified-hub__status-pill",
+        ".orin-pc-mode-badge"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow"
+      ],
+      "variants": {},
+      "states": {},
+      "preserved": [
+        ".status-label--danger",
+        ".status-label--success",
+        ".status-label--waiting",
+        ".pulse-badge--danger",
+        ".pulse-badge--success",
+        ".pulse-badge--warn",
+        ".pipeline-badge--bad",
+        ".pipeline-badge--ok",
+        ".pipeline-badge--warn",
+        ".verification-card__badge--fail",
+        ".verification-card__badge--pass",
+        ".verification-card__badge--warn",
+        ".agent-map-badge--main",
+        ".onboarding-pill-badge--accent",
+        ".pulse-studio__badge--accent",
+        ".pulse-badge--accent",
+        ".pipeline-badge--muted",
+        ".chat__code-badge",
+        ".chat__workbench-toggle-badge"
+      ]
+    },
+    "card": {
+      "selectors": [
+        ".orin-glass-card",
+        ".provider-card",
+        ".plugin-card",
+        ".plugin-library-card",
+        ".mcp-server-card",
+        ".pipeline-card",
+        ".projects-gallery__card",
+        ".project-dashboard__chat-card",
+        ".project-dashboard__context-card",
+        ".home__continue-card",
+        ".memory-card-v6",
+        ".memory-review__card",
+        ".characters-section__char-card",
+        ".pulse-link-preview-card",
+        ".pulse-modal__template-card",
+        ".pulse-modal__character-option",
+        ".pulse-studio__avatar-card",
+        ".pulse-studio__choice-card",
+        ".pulse-studio__family-btn",
+        ".pulse-studio__discord-card",
+        ".pulse-studio__part-tile",
+        ".agents-studio__card",
+        ".agents-studio__template",
+        ".devices-access__card",
+        ".remote-access-card__mode-option",
+        ".security-ref15__card",
+        ".security-ref15__radio-card",
+        ".providers-ref14__card",
+        ".connection-row-card",
+        ".discord-v2-card",
+        ".quota-card",
+        ".code-changed-files-card",
+        ".code-mode-card",
+        ".live-task-card",
+        ".friend-delivery-card",
+        ".onboarding-ready-card",
+        ".onboarding-avatar-option",
+        ".orin-pc-install-card",
+        ".orin-pc-state-card",
+        ".orin-progress-card",
+        ".schedule-recurrence-card",
+        ".schedules-ref09__table-card",
+        ".unified-hub__choice-card",
+        ".unified-hub__avatar-choice",
+        ".cli-accounts-panel__card"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover",
+        "active": ".is-active",
+        "selected": ".is-selected",
+        "focus": ":focus-visible"
+      },
+      "preserved": [
+        ".is-active",
+        ".is-selected",
+        ".orin-pc-state-card--error",
+        ".agents-studio__card--skeleton",
+        ".installation-status__update"
+      ]
+    },
+    "field": {
+      "selectors": [
+        ".palette__input",
+        ".unified-hub__input",
+        ".unified-hub__select",
+        ".unified-hub__textarea",
+        ".orin-pc-input",
+        ".orin-pc-select",
+        ".orin-pc-chat-select",
+        ".pulse-studio__input",
+        ".pulse-studio__select",
+        ".pulse-studio__textarea",
+        ".pulse-modal__input",
+        ".pulse-modal__select",
+        ".pulse-modal__textarea",
+        ".pulse-objectives__input",
+        ".pulse-objectives__select",
+        ".onboarding-input",
+        ".onboarding-select",
+        ".characters-section__input",
+        ".characters-section__select",
+        ".memory-inspector__select",
+        ".memory-inspector__textarea",
+        ".memory-ref11__search-input",
+        ".skills-ref12__search-input",
+        ".agent-map-msg-input",
+        ".agent-msg-box__input",
+        ".code-workbench__url-input",
+        ".discord-inspector__input",
+        ".discord-v2-select",
+        ".effort-panel__select",
+        ".session-rename-input",
+        ".chat-header-overflow__project-input",
+        ".orin-select__trigger",
+        ".projects-gallery__search-box"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow"
+      ],
+      "variants": {},
+      "states": {
+        "focus": ":focus-visible",
+        "disabled": ":disabled"
+      },
+      "preserved": [
+        ":disabled",
+        ".orin-pc-field-error"
+      ]
+    },
+    "modal": {
+      "selectors": [
+        ".orin-glass-sheet",
+        ".palette",
+        ".preferences-modal__dialog--liquid-glass",
+        ".session-dialog",
+        ".input-limit-dialog",
+        ".pulse-modal-sheet",
+        ".orin-pc-modal",
+        ".onboarding-sheet",
+        ".slide-over-drawer",
+        ".schedules-drawer",
+        ".settings-drawer",
+        ".memory-history-drawer",
+        ".orin-pc-context-drawer",
+        ".chat__workspace-drawer",
+        ".project-dialog__sheet",
+        ".command-info"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {},
+      "preserved": []
+    },
+    "popover": {
+      "selectors": [
+        ".orin-glass-popover",
+        ".chat-header-overflow",
+        ".session-context-popover__panel",
+        ".quota-popover__panel",
+        ".agent-map-popover",
+        ".dictation-popover",
+        ".effort-picker__panel",
+        ".picker-panel",
+        ".cli-account-switcher__panel",
+        ".command-picker",
+        ".context-indicator__popover",
+        ".orin-select__menu",
+        ".session-menu",
+        ".pulse-initiative-card__snooze-menu",
+        ".live-speaker-picker"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {},
+      "preserved": []
+    },
+    "bubble-user": {
+      "selectors": [
+        ".bubble--user"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover"
+      },
+      "preserved": []
+    },
+    "bubble-assistant": {
+      "selectors": [
+        ".bubble--assistant"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {},
+      "states": {
+        "hover": ":hover"
+      },
+      "preserved": []
+    },
+    "code-block": {
+      "selectors": [
+        ".markdown-code-block",
+        ".workspace-diff"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {
+        "header": {
+          "selectors": [
+            ".markdown-code-block__header"
+          ]
+        }
+      },
+      "states": {},
+      "preserved": []
+    },
+    "tool-card": {
+      "selectors": [
+        ".activity-card",
+        ".activity-group",
+        ".code-tool-call-block",
+        ".code-tool-batch",
+        ".btw-card",
+        ".agent-progress-row",
+        ".agent-exchange",
+        ".verification-card",
+        ".memory-learned"
+      ],
+      "properties": [
+        "background",
+        "color",
+        "radius",
+        "border",
+        "shadow",
+        "frame"
+      ],
+      "variants": {
+        "tool": {
+          "selectors": [
+            ".activity-card--tool"
+          ]
+        },
+        "expanded": {
+          "selectors": [
+            ".btw-card--expanded"
+          ]
+        }
+      },
+      "states": {
+        "hover": ":hover"
+      },
+      "preserved": [
+        ".verification-card__badge--fail",
+        ".agent-progress-row__badge--interrupted",
+        ".agent-progress-row__badge--stalled",
+        ".workspace-trust"
+      ]
+    }
+  },
+  "neutral": {
+    "switches": {
+      "selectors": [
+        ".pulse-studio__switch",
+        ".orin-pc-switch",
+        ".agents-studio__switch",
+        ".dictation-popover__switch",
+        ".preferences-ambient-toggle",
+        ".plugin-card__hooks-toggle"
+      ],
+      "reason": "Interruptores com trilho/polegar proprios ou linhas booleanas completas: acompanham apenas tokens do tema e nao podem receber fundo, borda ou moldura de peca."
+    },
+    "disclosure-rows": {
+      "selectors": [
+        ".disclosure__trigger",
+        ".activity-group__trigger",
+        ".activity-card__trigger",
+        ".agent-exchange__trigger",
+        ".btw-pill__trigger",
+        ".unified-settings-accordion__trigger",
+        ".onboarding-accordion__trigger",
+        ".skill-instructions-accordion__trigger",
+        ".thought-block__toggle",
+        ".code-tool-batch__toggle",
+        ".plugin-card__toggle",
+        ".cli-account-switcher__recent-toggle",
+        ".live-task-card__toggle",
+        ".rewind-time-machine__file-card-toggle",
+        ".remote-access-card__advanced-toggle"
+      ],
+      "reason": "Linhas e cabecalhos expansiveis (acordeoes, blocos de pensamento, lotes de ferramentas e detalhes recolhiveis) cuja superficie vem do conteiner pai."
+    },
+    "menu-and-list-rows": {
+      "selectors": [
+        ".palette__item",
+        ".picker-option",
+        ".chat-header-overflow__item",
+        ".pulse-initiative-card__snooze-item",
+        ".cli-account-switcher__option",
+        ".vcp-device-option",
+        ".agent-map-main-row",
+        ".agent-map-node-btn",
+        ".workspace-file-card__main",
+        ".unified-settings__search-result",
+        ".pipeline-list__button",
+        ".code-changed-files-card__file-btn",
+        ".profile-menu__button",
+        ".schedules-table__title-trigger",
+        ".pulse-proactive-toast__open-area",
+        ".scene-hud__agent-btn",
+        ".onboarding-cli-item"
+      ],
+      "reason": "Itens clicaveis de menus, paletas, listas, tabelas, arvores e areas de clique em toasts que ocupam a linha inteira ou herdam a superficie do conteiner."
+    },
+    "text-links": {
+      "selectors": [
+        ".onboarding-link-btn",
+        ".pipeline-link-button",
+        ".activity-detail__link",
+        ".agents-studio__link-button",
+        ".agents-studio__back",
+        ".scene-recent-activity__link",
+        ".memory-saved-toast__undo",
+        ".memory-learned__undo",
+        ".dictation-popover__settings-link",
+        ".effort-picker__reset",
+        ".pipeline-issues__go",
+        ".code-changed-files-card__btn",
+        ".sticky-user-message__toggle",
+        ".agent-rail__collapse",
+        ".skill-version-row__remove",
+        ".providers-ref14__manage-btn",
+        ".security-ref15__preview-diff-btn",
+        ".security-ref15__review-link"
+      ],
+      "reason": "Botoes com aparencia de link ou acao textual inline (sem fundo nem borda proprios na regra-base) que devem acompanhar apenas os tokens do tema."
+    },
+    "color-swatches": {
+      "selectors": [
+        ".preferences-accent-swatch",
+        ".pulse-studio__color-dot",
+        ".pulse-studio__accent-btn"
+      ],
+      "reason": "Amostras e seletores de cor de destaque ou paleta de avatar: a cor exibida e a propria informacao do controle e um tema nao pode sobrescreve-la."
+    },
+    "custom-controls": {
+      "selectors": [
+        ".agent-glyph__trigger",
+        ".orin-activity-center__trigger",
+        ".onboarding-progress__btn",
+        ".characters-section__chip-remove",
+        ".attachment-chip__remove",
+        ".session-tab__close",
+        ".unified-settings__search-clear",
+        ".code-changed-files-card__chevron",
+        ".wb-explorer__action",
+        ".project-navigation__chevron"
+      ],
+      "reason": "Controles com desenho proprio ou micro-controles embutidos sem fundo nem borda dentro de outro componente (glifo de agente, mascote, passos do onboarding, remocao/fechar dentro de chip/aba/campo e chevrons/acoes inline em arvores)."
+    },
+    "status-and-danger": {
+      "selectors": [
+        ".connections-inspector__disconnect-btn",
+        ".memory-inspector__forget-btn",
+        ".mcp-server-card__remove",
+        ".workspace-folder__risk-action",
+        ".chat-live-status__chip",
+        ".memory-conflict-card",
+        ".via-friend-badge",
+        ".project-navigation__active-badge--compact"
+      ],
+      "reason": "Controles e avisos cuja cor-base ja comunica perigo ou alerta: mudam so pelos tokens --orin-danger e --orin-warn, nunca pelo fundo ou borda de uma peca."
+    },
+    "scene-pixel-ui": {
+      "selectors": [
+        ".scene-agent-modal",
+        ".scene-agent-modal__close",
+        ".scene-hud__card",
+        ".scene-hud__btn",
+        ".scene-hud__composer-textarea"
+      ],
+      "reason": "Interface da Cena, com arte em pixel e estilo proprios (scene.css), fora do escopo de personalizacao."
+    },
+    "embedded-inputs": {
+      "selectors": [
+        ".composer__input",
+        ".unified-settings__search-input",
+        ".projects-gallery__search-input",
+        ".project-dashboard__composer-input"
+      ],
+      "reason": "Entradas de texto transparentes dentro de uma caixa que ja e uma peca: pintar a entrada desenharia um campo dentro do outro."
+    }
+  },
+  "protected": {
+    "approval-cards": {
+      "selectors": [
+        ".approval-card",
+        ".approval-card__submit",
+        ".approval-card__decline",
+        ".approval-card__folder-btn",
+        ".tool-permission-card",
+        ".plan-approval-card",
+        ".workspace-trust",
+        ".workspace-trust__action",
+        ".merge-card"
+      ],
+      "reason": "Superficies de aprovacao de ferramentas, MCP, plugins, planos, confianca de workspace e autoridade (secao 10): protegidas contra estilizacao ou ocultacao por temas."
+    },
+    "code-permission-dock": {
+      "selectors": [
+        ".code-perm-dock-wrap",
+        ".code-perm-dock__btn",
+        ".code-perm-dock__diff-toggle",
+        ".code-perm-dock__feedback-input"
+      ],
+      "reason": "Dock de permissoes de execucao do modo Code (secao 10): aprova comandos e edicoes sensiveis e nao pode ser estilizado por tema."
+    },
+    "conversation-grants-bar": {
+      "selectors": [
+        ".conversation-grants-bar",
+        ".conversation-grants-bar__revoke"
+      ],
+      "reason": "Barra de permissoes concedidas na sessao e revogacao (secao 10): deve permanecer sempre visivel e legivel."
+    },
+    "user-question": {
+      "selectors": [
+        ".user-question-card",
+        ".user-question-card__submit",
+        ".user-question-card__back",
+        ".user-question-card__note-toggle",
+        ".user-question-card__chip"
+      ],
+      "reason": "Cartao de perguntas interativas do agente ao usuario (secao 10): fluxo decisorio protegido."
+    },
+    "permission-mode-selectors": {
+      "selectors": [
+        ".composer__permission-pill",
+        ".composer__permission-mode",
+        ".session-context-popover__permission-pill",
+        ".session-context-popover__permission-option"
+      ],
+      "reason": "Seletores de modo de permissao no Composer e no SessionContextPopover (secao 10): controles de seguranca que nao podem ser disfarcados."
+    },
+    "activity-center-approvals": {
+      "selectors": [
+        ".orin-activity-center__popover",
+        ".orin-activity-center__card",
+        ".orin-activity-center__btn",
+        ".orin-activity-center__mark-read-btn",
+        ".orin-activity-center__session-link",
+        ".orin-activity-center__update-row"
+      ],
+      "reason": "Painel do OrinActivityCenter que aprova permissoes, planos, workspace trust e plugins diretamente na lista (secao 10, OrinActivityCenter.tsx:1671-1701)."
+    },
+    "scene-pending-decisions": {
+      "selectors": [
+        ".scene-hud__pending-card",
+        ".scene-decision-card__btn"
+      ],
+      "reason": "Cartoes de decisoes e aprovacoes pendentes na Cena (ScenePendingCards e SceneHud, secao 10)."
+    },
+    "pulse-proactive-approvals": {
+      "selectors": [
+        ".pulse-proactive-actions",
+        ".pulse-proactive-actions__chip",
+        ".pulse-proactive-feedback__btn"
+      ],
+      "reason": "Controles de aprovacao e resolucao de acoes proativas do Pulse (PulseProactiveMessageExtras, secao 10)."
+    },
+    "plugin-and-repo-dialogs": {
+      "selectors": [
+        ".plugin-dialog"
+      ],
+      "reason": "Dialogos de instalacao de plugins e servidores MCP por repositorio (McpFromRepoDialog e PluginInstallDialog, secao 10)."
+    },
+    "pipeline-approvals": {
+      "selectors": [
+        ".pipeline-approval",
+        ".pipeline-review"
+      ],
+      "reason": "Revisao e aprovacao de execucao de pipelines (PipelineRunForm, secao 10)."
+    },
+    "auth-and-session": {
+      "selectors": [
+        ".auth-page",
+        ".auth-card",
+        ".auth-form"
+      ],
+      "reason": "Telas de autenticacao, configuracao inicial e troca de senha em features/auth (secao 10)."
+    },
+    "secrets-and-credentials": {
+      "selectors": [
+        ".onboarding-key-toggle",
+        ".onboarding-input--masked",
+        ".remote-access-card__password-change",
+        ".cli-accounts-panel__login-box"
+      ],
+      "reason": "Controles de exibicao e entrada de chaves/segredos com type=password (secao 10)."
+    }
+  }
+}
