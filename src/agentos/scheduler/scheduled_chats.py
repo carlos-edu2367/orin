@@ -1381,6 +1381,7 @@ class ScheduledChatService:
         ref_now = max(clock_now, _utc(reference_now)) if reference_now is not None else clock_now
         is_permanent = isinstance(error, _PermanentMaterializeError)
         reason_code = error.reason_code if is_permanent else "materialize_error"
+        permanent_failure_event: dict[str, Any] | None = None
         with self._engine.begin() as connection:
             current = connection.execute(
                 select(
@@ -1410,6 +1411,7 @@ class ScheduledChatService:
                 exc_info=not is_permanent,
             )
             if is_permanent or next_attempt >= MAX_DISPATCH_ATTEMPTS:
+                clean_error = redact_text(str(error) or reason_code).strip()[:512] or reason_code
                 connection.execute(
                     update(schedule_occurrences)
                     .where(*where_clauses)
@@ -1417,6 +1419,8 @@ class ScheduledChatService:
                         state="FAILED",
                         dispatch_attempt_count=next_attempt,
                         reason_code=reason_code[:96],
+                        error_message=clean_error,
+                        finished_at=ref_now,
                         claim_id=None,
                         claim_owner=None,
                         claim_expires_at=None,
@@ -1424,6 +1428,53 @@ class ScheduledChatService:
                         updated_at=ref_now,
                     )
                 )
+                sched_row = connection.execute(
+                    select(
+                        schedules,
+                        scheduled_chat_tasks.c.message,
+                        scheduled_chat_tasks.c.conversation_id,
+                    )
+                    .outerjoin(scheduled_chat_tasks, scheduled_chat_tasks.c.schedule_id == schedules.c.schedule_id)
+                    .where(schedules.c.schedule_id == schedule_id)
+                ).mappings().first()
+                if sched_row is not None:
+                    rule = dict(sched_row["rule"] or {})
+                    sched_source = str(rule.get("source") or "user").strip().lower()
+                    rule_kind = str(rule.get("kind") or "once").strip().lower()
+                    prev_failures = int(sched_row.get("consecutive_failures") or 0)
+                    next_failures = prev_failures + 1
+                    auto_paused = False
+                    sched_updates: dict[str, object] = {
+                        "consecutive_failures": next_failures,
+                        "last_status": "failed",
+                        "last_error": clean_error,
+                        "last_run_at": ref_now,
+                        "updated_at": ref_now,
+                    }
+                    if sched_source not in FATIGUE_EXEMPT_SOURCES and next_failures >= FATIGUE_AUTO_PAUSE_THRESHOLD:
+                        sched_updates["state"] = "PAUSED"
+                        sched_updates["auto_paused_reason"] = AUTO_PAUSE_REASON_FAILURES
+                        auto_paused = True
+                    connection.execute(
+                        update(schedules)
+                        .where(schedules.c.schedule_id == schedule_id)
+                        .values(**sched_updates)
+                    )
+                    if auto_paused:
+                        self._cancel_claimed_occurrences(connection, schedule_id, ref_now)
+                    permanent_failure_event = {
+                        "user_id": str(sched_row["user_id"]),
+                        "schedule_id": schedule_id,
+                        "conversation_id": str(sched_row["conversation_id"]) if sched_row.get("conversation_id") else None,
+                        "message": str(sched_row.get("message") or ""),
+                        "source": sched_source,
+                        "rule_kind": rule_kind,
+                        "report_to_pulse": rule.get("report_to_pulse"),
+                        "report_requested": bool(rule.get("report_to_pulse") or rule.get("notify_on_complete")),
+                        "error": clean_error,
+                        "auto_paused": auto_paused,
+                        "consecutive_failures": next_failures,
+                    }
             else:
                 backoff = DISPATCH_BACKOFF_SECONDS[min(next_attempt - 1, len(DISPATCH_BACKOFF_SECONDS) - 1)]
                 connection.execute(
@@ -1436,6 +1487,46 @@ class ScheduledChatService:
                         version=schedule_occurrences.c.version + 1,
                         updated_at=ref_now,
                     )
+                )
+
+        if permanent_failure_event is not None:
+            try:
+                from agentos.pulse.task_events import emit_pulse_task_finished
+
+                uid = str(permanent_failure_event["user_id"]).strip()
+                sched_source = str(permanent_failure_event["source"])
+                is_user_schedule = sched_source not in TOOL_SCHEDULE_SOURCES
+                explicit_opt_out = permanent_failure_event.get("report_to_pulse") is False
+                effective_report_requested = bool(permanent_failure_event["report_requested"]) or (
+                    is_user_schedule and not explicit_opt_out
+                )
+                effective_urgent = is_user_schedule and not explicit_opt_out
+                raw_msg = str(permanent_failure_event.get("message") or "").strip()
+                sched_title = raw_msg.splitlines()[0][:100] if raw_msg else schedule_id
+                if uid:
+                    emit_pulse_task_finished(
+                        self._engine,
+                        user_id=uid,
+                        source="schedule",
+                        title=sched_title,
+                        status="failed",
+                        conversation_id=permanent_failure_event.get("conversation_id"),
+                        schedule_id=schedule_id,
+                        error=str(permanent_failure_event.get("error") or reason_code),
+                        schedule_source=sched_source,
+                        is_recurring=(str(permanent_failure_event["rule_kind"]) != "once"),
+                        report_requested=effective_report_requested,
+                        urgent=effective_urgent,
+                        auto_paused=bool(permanent_failure_event["auto_paused"]),
+                        consecutive_failures=int(permanent_failure_event["consecutive_failures"] or 0),
+                        ensure_primary_if_missing=is_user_schedule and not explicit_opt_out,
+                        now=ref_now,
+                    )
+            except Exception:
+                _LOGGER.debug(
+                    "could not emit pulse.task.finished for failed schedule materialization %s",
+                    schedule_id,
+                    exc_info=True,
                 )
 
     def _next_after_rule(self, rule: dict[str, object], timezone: str, logical_at: datetime, now: datetime) -> datetime | None:
@@ -1547,7 +1638,7 @@ class ScheduledChatService:
         schedule_id: str,
         *,
         turn_id: str,
-        status: Literal["succeeded", "failed", "cancelled", "waiting_user"],
+        status: Literal["succeeded", "failed", "cancelled", "waiting_user", "paused"],
         error: str | None = None,
         finished_at: datetime | None = None,
     ) -> dict[str, object] | None:
@@ -1669,6 +1760,7 @@ class ScheduledChatService:
             "message": str(row.get("message") or ""),
             "source": str(rule.get("source") or "user"),
             "rule_kind": str(rule.get("kind") or "once"),
+            "report_to_pulse": rule.get("report_to_pulse"),
             "report_requested": bool(rule.get("report_to_pulse") or rule.get("notify_on_complete")),
             "turn_id": turn_id,
             "status": status,

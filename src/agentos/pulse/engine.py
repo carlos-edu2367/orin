@@ -2415,6 +2415,7 @@ class PulseEngine:
                 engine=self._engine,
                 pulse=pulse,
                 effective_language=effective_language,
+                now=utc_now,
             )
             covered_sched_ids: set[str] = set()
             for tp in task_finished_proposals:

@@ -538,6 +538,9 @@ class NotificationDeliveryStore:
                     pulse_notification_deliveries.c.user_id == clean_uid,
                     pulse_notification_deliveries.c.initiative_id == clean_iid,
                     pulse_notification_deliveries.c.channel_kind == "discord",
+                    pulse_notification_deliveries.c.status.in_(
+                        ("sent", "resolved", "suppressed", "pending", "sending", "grace_delayed", "queued_digest")
+                    ),
                 )
                 .limit(1)
             ).scalar()
@@ -1049,6 +1052,13 @@ class PulseNotificationRouter:
         locale = self._ui_locale_for(user_id)
         dstore = self._get_discord_store()
 
+        init_meta = initiative.metadata if isinstance(initiative.metadata, Mapping) else {}
+        is_informational_task_report = (
+            init_meta.get("task_report") is True
+            and init_meta.get("informational_only") is True
+            and str(initiative.state or "").strip().lower() == "ready"
+        )
+
         async def _send() -> tuple[str | None, str | None]:
             rest_client, should_close, channel_id = await self._acquire_discord_client_and_channel(
                 user_id,
@@ -1057,6 +1067,16 @@ class PulseNotificationRouter:
             if rest_client is None or not channel_id:
                 return None, None
             try:
+                if is_informational_task_report:
+                    raw_body = str(initiative.summary_markdown or initiative.title or "").strip()
+                    formatted = _format_discord_chat_mirror_content(
+                        pulse.display_name,
+                        raw_body,
+                        locale=locale,
+                    )
+                    if formatted:
+                        sent = await rest_client.send_message(channel_id, content=formatted)
+                        return channel_id, str(sent.get("id") or "").strip() or None
                 msg_id, _binding_ids = await publish_pulse_initiative_card(
                     rest_client,
                     dstore,
@@ -1074,8 +1094,9 @@ class PulseNotificationRouter:
         try:
             ext_channel_id, ext_message_id = self._run_async(_send)
         except Exception as exc:
-            _LOGGER.warning("Discord delivery failed for delivery_id=%s: %s", delivery["delivery_id"], exc)
-            self._delivery_store.mark_failed(delivery["delivery_id"], str(exc), now=now)
+            safe_err = _sanitize_error_message(exc)
+            _LOGGER.warning("Discord delivery failed for delivery_id=%s: %s", delivery["delivery_id"], safe_err)
+            self._delivery_store.mark_failed(delivery["delivery_id"], safe_err, now=now)
             return self._delivery_store.get_delivery(delivery["delivery_id"]) or delivery
 
         if not ext_channel_id or not ext_message_id:
@@ -2301,6 +2322,10 @@ class PulseNotificationRouter:
                         linked_init = None
 
                 if msg_role != "result" and source_init_id:
+                    if linked_init is not None and linked_init.state in TERMINAL_INITIATIVE_STATES:
+                        highest_id = max(highest_id, ev_id)
+                        stats["skipped"] += 1
+                        continue
                     if self._delivery_store.has_discord_delivery_for_initiative(
                         user_id,
                         source_init_id,

@@ -568,9 +568,15 @@ def evaluate_proposal(
         return _skip("autonomy_reactive")
 
     # 2) Contention gates: quota constrained or active Orin Code turn on same project.
-    if quota_constrained:
+    # Deterministic task reports (Zero-LLM) are never dropped by quota_constrained or active_code contention.
+    is_det_task_report = (
+        isinstance(proposal.metadata, Mapping)
+        and proposal.metadata.get("task_report") is True
+        and _is_deterministic_system_proposal(proposal)
+    )
+    if quota_constrained and not is_det_task_report:
         return _skip("quota_constrained")
-    if proposal.project_id and proposal.project_id in active_code_project_ids:
+    if proposal.project_id and proposal.project_id in active_code_project_ids and not is_det_task_report:
         return _skip("contention_active_code")
 
     # 2b) Smart session dedup: avoid suggesting work already in progress or just handled.
@@ -596,9 +602,9 @@ def evaluate_proposal(
     if is_in_quiet_hours(pulse.quiet_hours, utc_now) and effective_urgency != "immediate":
         effective_urgency = "digest"
 
-    # 3b) Hard topic veto for strongly disliked topics (only deterministic system immediate alerts bypass).
+    # 3b) Hard topic veto for strongly disliked topics (deterministic system immediate alerts and task reports bypass).
     is_deterministic_immediate = effective_urgency == "immediate" and _is_deterministic_system_proposal(proposal)
-    if not is_deterministic_immediate and _has_suppressed_topic(proposal, weights):
+    if not is_deterministic_immediate and not is_det_task_report and _has_suppressed_topic(proposal, weights):
         return _skip("topic_suppressed_by_feedback")
 
     effective_threshold = float(threshold)
@@ -611,17 +617,16 @@ def evaluate_proposal(
             pacing,
             now=utc_now,
         )
-        if effective_urgency != "immediate":
+        if effective_urgency != "immediate" and not is_det_task_report:
             effective_threshold = min(0.90, effective_threshold + threshold_boost)
 
-    # 4) Anti-noise composite score threshold (feedback-adjusted when pacing is active).
-    if composite < effective_threshold:
+    # 4) Anti-noise composite score threshold (feedback-adjusted when pacing is active; deterministic task reports bypass).
+    if not is_det_task_report and composite < effective_threshold:
         return _skip("below_threshold")
 
     # 5) Anti-spam & pacing gates (non-immediate outreach only).
-    # Task-report proposals use their own coalescence/anti-spam/daily-cap pipeline outside max_daily_proactive=2.
-    is_task_report = isinstance(proposal.metadata, Mapping) and proposal.metadata.get("task_report") is True
-    if pacing is not None and effective_urgency != "immediate" and not is_task_report:
+    # Deterministic task-report proposals use their own coalescence/anti-spam/daily-cap pipeline outside max_daily_proactive=2.
+    if pacing is not None and effective_urgency != "immediate" and not is_det_task_report:
         if int(cycle_accepted_count) >= max(1, int(pacing.max_per_cycle)):
             return _skip("cycle_proactive_cap")
 

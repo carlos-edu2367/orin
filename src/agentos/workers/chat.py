@@ -663,6 +663,53 @@ class ChatWorker:
                     exc_info=True,
                 )
 
+    def _pause_store_for_reconciliation(
+        self,
+        turn: Mapping[str, object],
+        *,
+        code: str,
+        end_reason: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        scheduled_id: str | None = str(turn.get("scheduled_by_schedule_id") or "").strip() or None
+        already_paused = False
+        eng = getattr(self.store, "_engine", None)
+        turn_id = turn.get("turn_id")
+        if eng is not None and turn_id:
+            try:
+                with eng.connect() as conn:
+                    existing = conn.execute(
+                        select(
+                            conversation_turns.c.state,
+                            conversation_turns.c.scheduled_by_schedule_id,
+                        ).where(conversation_turns.c.turn_id == turn_id)
+                    ).mappings().first()
+                if existing is not None:
+                    if existing.get("scheduled_by_schedule_id"):
+                        scheduled_id = str(existing["scheduled_by_schedule_id"]).strip() or scheduled_id
+                    if str(existing.get("state") or "") == "paused":
+                        already_paused = True
+            except Exception:
+                _LOGGER.debug("could not inspect turn state before pause_for_reconciliation", exc_info=True)
+        kwargs: dict[str, object] = {"code": code}
+        if end_reason is not None and _callable_accepts_kwarg(self.store.pause_for_reconciliation, "end_reason"):
+            kwargs["end_reason"] = end_reason
+        if message is not None and _callable_accepts_kwarg(self.store.pause_for_reconciliation, "message"):
+            kwargs["message"] = message
+        self.store.pause_for_reconciliation(turn, **kwargs)
+        if scheduled_id and not already_paused:
+            turn_view = dict(turn)
+            turn_view.setdefault("scheduled_by_schedule_id", scheduled_id)
+            try:
+                self._on_scheduled_turn_finished(turn_view, "paused", code, message)
+            except Exception:
+                _LOGGER.warning(
+                    "on_scheduled_turn_finished callback failed on pause for schedule=%s turn=%s",
+                    scheduled_id,
+                    turn_id,
+                    exc_info=True,
+                )
+
     def _on_scheduled_turn_finished(
         self,
         turn: Mapping[str, object],
@@ -684,6 +731,48 @@ class ChatWorker:
         if not result:
             return
         notify_kind = result.get("notify_kind")
+        # Emit structured pulse.task.finished event (Zero-LLM in chat worker) and wake a lightweight Pulse cycle.
+        pulse_event_ids: list[int] = []
+        try:
+            eng = getattr(self.store, "_engine", None)
+            uid = str(result.get("user_id") or turn.get("user_id") or "").strip()
+            if eng is not None and uid:
+                from agentos.pulse.task_events import emit_pulse_task_finished
+
+                rule_kind = str(result.get("rule_kind") or "once").strip().lower()
+                sched_source = str(result.get("source") or "user").strip().lower()
+                is_user_schedule = sched_source not in {"wakeup", "monitor", "subagent"}
+                explicit_opt_out = result.get("report_to_pulse") is False
+                effective_report_requested = bool(result.get("report_requested")) or (
+                    is_user_schedule and not explicit_opt_out
+                )
+                effective_urgent = is_user_schedule and not explicit_opt_out
+                sched_title = str(result.get("message") or "").strip().splitlines()[0][:100] if str(result.get("message") or "").strip() else schedule_id
+                pulse_event_ids = emit_pulse_task_finished(
+                    eng,
+                    user_id=uid,
+                    source="schedule",
+                    title=sched_title,
+                    status=str(result.get("status") or status),
+                    conversation_id=str(result.get("conversation_id") or turn.get("conversation_id") or "") or None,
+                    turn_id=str(turn.get("turn_id") or "") or None,
+                    schedule_id=schedule_id,
+                    error=str(result.get("error") or err or "") or None,
+                    schedule_source=sched_source,
+                    is_recurring=(rule_kind != "once"),
+                    report_requested=effective_report_requested,
+                    urgent=effective_urgent,
+                    auto_paused=(notify_kind == "auto_paused" or bool(result.get("auto_paused_reason"))),
+                    consecutive_failures=int(result.get("consecutive_failures") or 0),
+                    ensure_primary_if_missing=is_user_schedule and not explicit_opt_out,
+                )
+        except Exception:
+            _LOGGER.debug(
+                "could not emit pulse.task.finished for schedule %s",
+                schedule_id,
+                exc_info=True,
+            )
+
         if notify_kind in {"first_failure", "auto_paused"}:
             activity_fn = getattr(self.store, "_activity", None)
             is_auto_pause = notify_kind == "auto_paused"
@@ -692,10 +781,11 @@ class ChatWorker:
                 if is_auto_pause
                 else "Falha na execução de agenda"
             )
+            safe_err = str(result.get("error") or "").strip()
             summary = (
                 f"A agenda foi pausada após {result.get('consecutive_failures', 10)} falhas seguidas."
                 if is_auto_pause
-                else f"Uma execução agendada falhou ({err or 'erro desconhecido'})."
+                else f"Uma execução agendada falhou ({safe_err or 'erro desconhecido'})."
             )
             if callable(activity_fn):
                 from agentos.agentic.events import AgentActivityEventType
@@ -714,8 +804,10 @@ class ChatWorker:
                         "error": result.get("error"),
                     },
                 )
+            # Only send direct REST Discord fallback when Pulse did not pick up the event (e.g. Pulse paused/off)
+            # so active Pulse does not double-post to Discord.
             user_id = str(turn.get("user_id") or "").strip()
-            if user_id:
+            if user_id and not pulse_event_ids:
                 self._notify_schedule_failure_discord(
                     user_id=user_id,
                     title=title,
@@ -723,38 +815,6 @@ class ChatWorker:
                     schedule_id=schedule_id,
                     notify_kind=str(notify_kind),
                 )
-        # Emit structured pulse.task.finished event (Zero-LLM in chat worker) and wake a lightweight Pulse cycle.
-        try:
-            eng = getattr(self.store, "_engine", None)
-            uid = str(result.get("user_id") or turn.get("user_id") or "").strip()
-            if eng is not None and uid:
-                from agentos.pulse.task_events import emit_pulse_task_finished
-
-                rule_kind = str(result.get("rule_kind") or "once").strip().lower()
-                sched_source = str(result.get("source") or "user").strip().lower()
-                sched_title = str(result.get("message") or "").strip().splitlines()[0][:100] if str(result.get("message") or "").strip() else schedule_id
-                emit_pulse_task_finished(
-                    eng,
-                    user_id=uid,
-                    source="schedule",
-                    title=sched_title,
-                    status=str(result.get("status") or status),
-                    conversation_id=str(result.get("conversation_id") or turn.get("conversation_id") or "") or None,
-                    turn_id=str(turn.get("turn_id") or "") or None,
-                    schedule_id=schedule_id,
-                    error=str(result.get("error") or err or "") or None,
-                    schedule_source=sched_source,
-                    is_recurring=(rule_kind != "once"),
-                    report_requested=bool(result.get("report_requested")),
-                    auto_paused=(notify_kind == "auto_paused" or bool(result.get("auto_paused_reason"))),
-                    consecutive_failures=int(result.get("consecutive_failures") or 0),
-                )
-        except Exception:
-            _LOGGER.debug(
-                "could not emit pulse.task.finished for schedule %s",
-                schedule_id,
-                exc_info=True,
-            )
 
     def _notify_schedule_failure_discord(
         self,
@@ -988,7 +1048,7 @@ class ChatWorker:
                     self._finish_store(turn, failed=True, code="TURN_CANCELLED")
             elif result_state == "reconciliation_required":
                 self._project(turn, "PAUSED", "effect_reconciliation_required")
-                self.store.pause_for_reconciliation(
+                self._pause_store_for_reconciliation(
                     turn,
                     code=error_code or "EFFECT_RECONCILIATION_REQUIRED",
                     end_reason=getattr(result, "end_reason", None) or (str(turn.get("end_reason")) if turn.get("end_reason") else None),
@@ -1357,7 +1417,7 @@ class ChatWorker:
             effects = self._journal.mark_unresolved_unknown(scope, now=datetime.now(UTC))
             if any(effect.state is ExecutionEffectState.UNKNOWN for effect in effects):
                 self._transition(turn, "PAUSED", "effect_reconciliation_required")
-                self.store.pause_for_reconciliation(turn, code="EFFECT_RECONCILIATION_REQUIRED")
+                self._pause_store_for_reconciliation(turn, code="EFFECT_RECONCILIATION_REQUIRED")
                 continue
             # With no recorded external boundary, restarting from the durable
             # conversation input is safe. Once an effect has a terminal record,
@@ -1369,7 +1429,7 @@ class ChatWorker:
                     recovered.append(str(turn["turn_id"]))
             else:
                 self._transition(turn, "PAUSED", "checkpoint_resume_required")
-                self.store.pause_for_reconciliation(turn, code="CHECKPOINT_RESUME_REQUIRED")
+                self._pause_store_for_reconciliation(turn, code="CHECKPOINT_RESUME_REQUIRED")
         recent_interrupted_fn = getattr(self.store, "recent_interrupted_paused_turns", None)
         resume_turn_fn = getattr(self.store, "resume_turn", None)
         if callable(recent_interrupted_fn) and callable(resume_turn_fn):

@@ -18,6 +18,7 @@ from agentos.persistence.postgres.schema import (
     pulse_events,
     pulse_instances,
     pulse_observation_cursors,
+    users,
 )
 from agentos.redaction import redact_text
 
@@ -42,7 +43,7 @@ DEFAULT_MAX_DAILY_TASK_REPORTS = 12
 _EXEMPT_TOOL_SOURCES = frozenset({"wakeup", "monitor", "subagent"})
 _SILENT_STATUSES = frozenset({"cancelled", "canceled"})
 _FAILURE_STATUSES = frozenset({"failed", "interrupted", "budget_exceeded"})
-_WAITING_USER_STATUSES = frozenset({"waiting_user"})
+_WAITING_USER_STATUSES = frozenset({"waiting_user", "paused", "reconciliation_required"})
 _SUCCESS_STATUSES = frozenset({"succeeded", "completed", "ok", "done"})
 _URGENT_FAILURE_THRESHOLD = 3
 _CODE_BLOCK_RE = re.compile(r"```[\s\S]*?```")
@@ -79,11 +80,18 @@ def _hash_text(text: str | None) -> str:
     return hashlib.sha256(norm.encode("utf-8", errors="replace")).hexdigest()[:24]
 
 
+def _is_auto_paused_failure(ev: Mapping[str, Any]) -> bool:
+    status = str(ev.get("status") or "").strip().lower()
+    return bool(ev.get("auto_paused")) and status in _FAILURE_STATUSES
+
+
 def _is_urgent_task_event(ev: Mapping[str, Any]) -> bool:
-    """Return True when an event requires immediate delivery (auto-pause or repeated urgent failure)."""
+    """Return True when an event requires immediate delivery (auto-pause, urgent/scheduled wake, blocked, or repeated failure)."""
     if bool(ev.get("auto_paused")) or bool(ev.get("urgent")):
         return True
     status = str(ev.get("status") or "").strip().lower()
+    if status in _WAITING_USER_STATUSES:
+        return True
     if status in _FAILURE_STATUSES and int(ev.get("consecutive_failures") or 0) >= _URGENT_FAILURE_THRESHOLD:
         return True
     return False
@@ -270,8 +278,10 @@ def emit_pulse_task_finished(
     schedule_source: str | None = None,
     is_recurring: bool = False,
     report_requested: bool = False,
+    urgent: bool = False,
     auto_paused: bool = False,
     consecutive_failures: int = 0,
+    ensure_primary_if_missing: bool = False,
     now: datetime | None = None,
 ) -> list[int]:
     """Emit ``pulse.task.finished`` for the user's active primary Pulse and wake a lightweight cycle.
@@ -299,8 +309,45 @@ def emit_pulse_task_finished(
             .mappings()
             .all()
         )
+        has_any_pulse = bool(pulse_rows)
+        user_inactive = False
+        if not has_any_pulse and ensure_primary_if_missing:
+            existing_any = conn.execute(
+                select(pulse_instances.c.pulse_id)
+                .where(pulse_instances.c.user_id == uid)
+                .limit(1)
+            ).scalar_one_or_none()
+            has_any_pulse = existing_any is not None
+            if not has_any_pulse:
+                active_flag = conn.execute(
+                    select(users.c.active)
+                    .where(users.c.user_id == uid)
+                    .limit(1)
+                ).scalar_one_or_none()
+                if active_flag is False:
+                    user_inactive = True
+
+    store = PulseStore(engine)
     if not pulse_rows:
-        return []
+        if ensure_primary_if_missing and not has_any_pulse and not user_inactive:
+            try:
+                bootstrapped = store.ensure_primary(uid)
+                if bootstrapped.status == "active" and int(bootstrapped.autonomy_level) > 0:
+                    # Seed Discord chat mirror cursor at 0 for freshly bootstrapped Pulses so
+                    # transient Discord failures on the very first scheduled run can still fall back.
+                    if "last_event_id" not in (store.get_cursor(bootstrapped.pulse_id, "discord_chat_mirror") or {}):
+                        store.set_cursor(
+                            uid,
+                            bootstrapped.pulse_id,
+                            "discord_chat_mirror",
+                            {"last_event_id": 0, "initialized_at": utc_now.isoformat()},
+                            last_delta_count=0,
+                        )
+                    pulse_rows = [{"pulse_id": bootstrapped.pulse_id, "is_primary": True}]
+            except Exception:
+                _LOGGER.debug("Could not auto-bootstrap primary Pulse for user %s", uid, exc_info=True)
+        if not pulse_rows:
+            return []
 
     raw_result = str(result_text or "").strip()
     if not raw_result and conversation_id:
@@ -310,6 +357,8 @@ def emit_pulse_task_finished(
             conversation_id=conversation_id,
             turn_id=turn_id,
         )
+    if raw_result:
+        raw_result = redact_text(raw_result).strip()
     clean_error = redact_text(str(error)).strip()[:240] if error and str(error).strip() else None
     computed_hash = str(result_hash or "").strip() or _hash_text(raw_result or clean_error or status)
     excerpt = extract_final_sentences(raw_result, min_sentences=2, max_sentences=4, max_chars=520)
@@ -334,12 +383,12 @@ def emit_pulse_task_finished(
         "schedule_source": str(schedule_source or "").strip().lower() or None,
         "is_recurring": bool(is_recurring),
         "report_requested": bool(report_requested),
+        "urgent": bool(urgent),
         "auto_paused": bool(auto_paused),
         "consecutive_failures": max(0, int(consecutive_failures or 0)),
         "occurred_at": utc_now.isoformat(),
     }
 
-    store = PulseStore(engine)
     event_ids: list[int] = []
     for prow in pulse_rows:
         pid = str(prow["pulse_id"])
@@ -390,7 +439,9 @@ def _cursor_and_events_ready(
 
     # 2) Pending coalescence window already buffered in cursor.
     if has_pending_window:
-        if any(isinstance(ev, Mapping) and _is_urgent_task_event(ev) for ev in pending):
+        if any(isinstance(ev, Mapping) and _is_auto_paused_failure(ev) for ev in pending):
+            return True
+        if not in_quiet and any(isinstance(ev, Mapping) and _is_urgent_task_event(ev) for ev in pending):
             return True
         flush_at = _ensure_utc(cursor.get("window_flush_at"))
         if flush_at is not None and utc_now >= flush_at and not in_quiet:
@@ -402,8 +453,8 @@ def _cursor_and_events_ready(
         if _is_silently_dropped_event(payload):
             continue
         if _is_urgent_task_event(payload):
-            # Auto-paused / urgent failures wake immediately even during quiet hours (auto_paused) or outside quiet hours.
-            if bool(payload.get("auto_paused")) or not in_quiet:
+            # Only auto-paused failures wake during quiet hours; all other urgent events wait for quiet hours to end.
+            if _is_auto_paused_failure(payload) or not in_quiet:
                 return True
         if in_quiet:
             continue
@@ -662,8 +713,10 @@ class TaskFinishedCollector:
             source = str(ev.get("source") or "schedule").strip().lower()
             status = str(ev.get("status") or "succeeded").strip().lower()
             is_failure = status in _FAILURE_STATUSES
+            is_waiting = status in _WAITING_USER_STATUSES
             auto_paused = bool(ev.get("auto_paused"))
             is_recurring = bool(ev.get("is_recurring"))
+            report_requested = bool(ev.get("report_requested"))
 
             # M4 + Anti-spam rule 1: silently drop cancelled and unrequested wakeup/monitor/subagent completions.
             if _is_silently_dropped_event(ev):
@@ -681,9 +734,9 @@ class TaskFinishedCollector:
             )
             entity_key = f"{source}:{entity_id}"
 
-            # Anti-spam rule 2: recurring schedule only notifies when result_hash changed or failed
+            # Anti-spam rule 2: recurring schedule without explicit report_requested only notifies when result_hash changed, failed, or blocked
             rhash = str(ev.get("result_hash") or "").strip()
-            if source == "schedule" and is_recurring and not is_failure:
+            if source == "schedule" and is_recurring and not is_failure and not is_waiting and not report_requested:
                 prev_hash = last_result_hashes.get(entity_key)
                 if rhash:
                     last_result_hashes[entity_key] = rhash
@@ -692,8 +745,9 @@ class TaskFinishedCollector:
             elif rhash:
                 last_result_hashes[entity_key] = rhash
 
-            # Anti-spam rule 3: repeated failure with same error only re-notifies after 6h (except auto_paused)
-            if is_failure and not auto_paused:
+            # Anti-spam rule 3: repeated failure with same error only re-notifies after 6h
+            # (except auto_paused or explicit report_requested user/cron schedules).
+            if is_failure and not auto_paused and not report_requested:
                 err_sig = _hash_text(str(ev.get("error_redacted") or status))
                 fail_key = f"{entity_key}:{err_sig}"
                 prev_fail_dt = _ensure_utc(failure_notified_at.get(fail_key))
@@ -705,7 +759,8 @@ class TaskFinishedCollector:
 
         # M1: True cross-cycle 10-minute coalescence window.
         # Buffer accepted events until ``first_event_occurred_at + COALESCENCE_WINDOW_SECONDS`` unless
-        # an urgent event (auto_paused or urgent failure) forces immediate flush.
+        # an urgent event forces immediate flush. During quiet hours, ONLY auto_paused failures flush
+        # while non-auto-paused pending items remain buffered until quiet hours end.
         combined_window: list[dict[str, Any]] = [*pending_window_events, *newly_accepted]
         deltas: list[ObservationDelta] = []
         next_pending_window: list[dict[str, Any]] = []
@@ -724,27 +779,44 @@ class TaskFinishedCollector:
                 else computed_flush_at
             )
             has_urgent = any(_is_urgent_task_event(ev) for ev in combined_window)
-            should_flush = (
-                (has_urgent and (any(bool(ev.get("auto_paused")) for ev in combined_window) or not in_quiet))
-                or (not in_quiet and utc_now >= effective_flush_at)
-            )
+            if in_quiet:
+                flush_items = [ev for ev in combined_window if _is_auto_paused_failure(ev)]
+                held_items = [ev for ev in combined_window if not _is_auto_paused_failure(ev)]
+                should_flush = bool(flush_items)
+                if held_items:
+                    next_pending_window = held_items[-50:]
+                    next_window_flush_at = effective_flush_at
+            else:
+                flush_items = combined_window
+                should_flush = has_urgent or (utc_now >= effective_flush_at)
 
             if not should_flush:
                 next_pending_window = combined_window[-50:]
                 next_window_flush_at = effective_flush_at
             else:
-                has_failure = any(str(i.get("status") or "").lower() in _FAILURE_STATUSES for i in combined_window)
-                has_auto_pause = any(bool(i.get("auto_paused")) for i in combined_window)
-                if has_auto_pause or len(delivered_timestamps) < daily_cap:
+                has_failure = any(str(i.get("status") or "").lower() in _FAILURE_STATUSES for i in flush_items)
+                has_waiting = any(str(i.get("status") or "").lower() in _WAITING_USER_STATUSES for i in flush_items)
+                has_auto_pause = any(_is_auto_paused_failure(i) for i in flush_items)
+                has_flush_urgent = any(_is_urgent_task_event(i) for i in flush_items)
+                has_explicit_schedule_report = any(
+                    str(i.get("source") or "").strip().lower() == "schedule" and bool(i.get("report_requested"))
+                    for i in flush_items
+                )
+                if (
+                    has_auto_pause
+                    or has_waiting
+                    or has_explicit_schedule_report
+                    or len(delivered_timestamps) < daily_cap
+                ):
                     delivered_timestamps.append(utc_now.isoformat())
-                    first = combined_window[0]
+                    first = flush_items[0]
                     first_dt = _ensure_utc(first.get("occurred_at")) or utc_now
                     bucket_id = int(first_dt.timestamp() // COALESCENCE_WINDOW_SECONDS)
-                    event_ids = [int(i.get("_event_id") or 0) for i in combined_window]
+                    event_ids = [int(i.get("_event_id") or 0) for i in flush_items]
                     group_key = f"task_group:{bucket_id}:{'-'.join(str(x) for x in event_ids[:8])}"
                     summary = (
-                        f"{len(combined_window)} task(s) finished: "
-                        + ", ".join(str(i.get("title") or "task")[:60] for i in combined_window[:4])
+                        f"{len(flush_items)} task(s) finished: "
+                        + ", ".join(str(i.get("title") or "task")[:60] for i in flush_items[:4])
                     )
                     attached_suppressed = suppressed_failures_count
                     attached_suppressed_titles = list(suppressed_failure_titles)
@@ -762,9 +834,10 @@ class TaskFinishedCollector:
                             metadata={
                                 "group_key": group_key,
                                 "bucket_id": bucket_id,
-                                "items": combined_window,
+                                "items": flush_items,
                                 "has_failure": has_failure or attached_suppressed > 0,
                                 "has_auto_pause": has_auto_pause,
+                                "has_urgent": has_flush_urgent,
                                 "suppressed_failures_count": attached_suppressed,
                                 "suppressed_failure_titles": attached_suppressed_titles,
                             },
@@ -774,7 +847,7 @@ class TaskFinishedCollector:
                     # MINOR: Daily cap MUST NOT drop failures silently — roll excess failures into a
                     # compact counter so the next permitted report appends "e mais N falhas".
                     failed_items = [
-                        i for i in combined_window if str(i.get("status") or "").lower() in _FAILURE_STATUSES
+                        i for i in flush_items if str(i.get("status") or "").lower() in _FAILURE_STATUSES
                     ]
                     suppressed_failures_count += len(failed_items)
                     for fi in failed_items:
@@ -843,9 +916,11 @@ def build_task_finished_proposals(
     pulse: PulseInstance | None = None,
     effective_language: str = "pt-BR",
     summarizer: TaskSummarizer | None = None,
+    now: datetime | None = None,
 ) -> list[ReflectionProposal]:
     """Convert coalesced ``task_finished_group`` deltas into deterministic proposals."""
     is_pt = str(effective_language or "pt-BR").strip().lower().startswith("pt")
+    in_quiet_now = bool(pulse is not None and is_in_quiet_hours(pulse.quiet_hours, _utcnow(now)))
     proposals: list[ReflectionProposal] = []
 
     for delta in batch.deltas:
@@ -997,17 +1072,32 @@ def build_task_finished_proposals(
                     else f"**{primary_title}** failed{paused_note}. {detail}{link_line}"
                 )
             elif status in _WAITING_USER_STATUSES:
-                title = (
-                    f"Aguardando resposta: {primary_title}"[:120]
-                    if is_pt
-                    else f"Waiting for reply: {primary_title}"[:120]
-                )
-                extra = f" {body_summary}" if body_summary else ""
-                proactive_msg = (
-                    f"**{primary_title}** está esperando sua resposta.{extra}{link_line}"
-                    if is_pt
-                    else f"**{primary_title}** is waiting for your reply.{extra}{link_line}"
-                )
+                is_paused_block = status in {"paused", "reconciliation_required"}
+                if is_paused_block:
+                    title = (
+                        f"Bloqueada aguardando ação: {primary_title}"[:120]
+                        if is_pt
+                        else f"Blocked awaiting action: {primary_title}"[:120]
+                    )
+                    detail = err or body_summary
+                    extra = f" {detail}" if detail else ""
+                    proactive_msg = (
+                        f"**{primary_title}** foi pausada e está bloqueada aguardando sua ação/reconciliação.{extra}{link_line}"
+                        if is_pt
+                        else f"**{primary_title}** is paused and blocked awaiting your action/reconciliation.{extra}{link_line}"
+                    )
+                else:
+                    title = (
+                        f"Aguardando resposta: {primary_title}"[:120]
+                        if is_pt
+                        else f"Waiting for reply: {primary_title}"[:120]
+                    )
+                    extra = f" {body_summary}" if body_summary else ""
+                    proactive_msg = (
+                        f"**{primary_title}** está esperando sua resposta.{extra}{link_line}"
+                        if is_pt
+                        else f"**{primary_title}** is waiting for your reply.{extra}{link_line}"
+                    )
             elif status in _SUCCESS_STATUSES:
                 title = (
                     f"Concluído: {primary_title}"[:120]
@@ -1036,18 +1126,27 @@ def build_task_finished_proposals(
                 )
         else:
             count = len(items)
+            batch_has_waiting = any(str(i.get("status") or "").lower() in _WAITING_USER_STATUSES for i in items)
             if is_pt:
                 title = (
                     f"{count} tarefas com falha ou atualização"
                     if has_failure
-                    else f"{count} tarefas concluídas"
+                    else (
+                        f"{count} tarefas aguardando sua ação"
+                        if batch_has_waiting
+                        else f"{count} tarefas concluídas"
+                    )
                 )
                 header = f"Resumo das últimas {count} tarefas:"
             else:
                 title = (
                     f"{count} tasks finished (with failures)"
                     if has_failure
-                    else f"{count} tasks finished"
+                    else (
+                        f"{count} tasks awaiting your action"
+                        if batch_has_waiting
+                        else f"{count} tasks finished"
+                    )
                 )
                 header = f"Summary of the last {count} tasks:"
             bullet_lines: list[str] = [header]
@@ -1062,12 +1161,14 @@ def build_task_finished_proposals(
                     max_sentences=2,
                     max_chars=180,
                 )
-                snippet = err if istatus in _FAILURE_STATUSES and err else excerpt
+                snippet = err if (istatus in _FAILURE_STATUSES or istatus in {"paused", "reconciliation_required"}) and err else excerpt
                 if is_pt:
                     if istatus == "budget_exceeded":
                         status_tag = "limite atingido"
                     elif istatus in _FAILURE_STATUSES:
                         status_tag = "falhou"
+                    elif istatus in {"paused", "reconciliation_required"}:
+                        status_tag = "pausada / reconciliação"
                     elif istatus in _WAITING_USER_STATUSES:
                         status_tag = "esperando sua resposta"
                     elif istatus in _SUCCESS_STATUSES:
@@ -1075,7 +1176,18 @@ def build_task_finished_proposals(
                     else:
                         status_tag = f"status {istatus}"
                 else:
-                    status_tag = istatus
+                    if istatus == "budget_exceeded":
+                        status_tag = "budget exceeded"
+                    elif istatus in _FAILURE_STATUSES:
+                        status_tag = "failed"
+                    elif istatus in {"paused", "reconciliation_required"}:
+                        status_tag = "paused / reconciliation"
+                    elif istatus in _WAITING_USER_STATUSES:
+                        status_tag = "waiting for reply"
+                    elif istatus in _SUCCESS_STATUSES:
+                        status_tag = "completed"
+                    else:
+                        status_tag = istatus
                 conv_link = f" ([ver](/chats/{cid}))" if cid else ""
                 line = f"- **{ititle}** ({status_tag}): {snippet}{conv_link}" if snippet else f"- **{ititle}** ({status_tag}){conv_link}"
                 bullet_lines.append(line)
@@ -1091,6 +1203,7 @@ def build_task_finished_proposals(
             proactive_msg = f"{proactive_msg}{extra_note}"
 
         has_waiting = any(str(i.get("status") or "").lower() in _WAITING_USER_STATUSES for i in items)
+        has_urgent = bool(meta.get("has_urgent")) or any(_is_urgent_task_event(i) for i in items)
         covered_schedule_ids = tuple(
             sorted({str(i.get("schedule_id") or "").strip() for i in items if str(i.get("schedule_id") or "").strip()})
         )
@@ -1099,11 +1212,17 @@ def build_task_finished_proposals(
             "id": primary_entity_id,
             "label": primary_title,
         }
+        # Only auto_paused failures may carry immediate urgency during quiet hours.
+        resolved_urgency = (
+            "immediate"
+            if (has_auto_pause or ((has_waiting or has_urgent) and not in_quiet_now))
+            else "normal"
+        )
         proposals.append(
             ReflectionProposal(
                 kind="blocked_followup" if (has_failure or has_waiting) else "discovery",
                 title=title,
-                summary_markdown=proactive_msg[:1200],
+                summary_markdown=proactive_msg[:2000],
                 proactive_message=proactive_msg[:4000],
                 why_now=(
                     "Falha em tarefa em segundo plano."
@@ -1114,7 +1233,7 @@ def build_task_finished_proposals(
                         else ("Conclusão de tarefa em segundo plano." if is_pt else "Background task completion.")
                     )
                 ),
-                urgency="immediate" if has_auto_pause else "normal",
+                urgency=resolved_urgency,
                 topic_tags=("task", "failure" if has_failure else ("waiting_user" if has_waiting else "completed")),
                 dedupe_key=f"system:{group_key}",
                 tainted=False,
@@ -1131,7 +1250,7 @@ def build_task_finished_proposals(
                 },
                 scores=DecisionScores(
                     relevance=0.92,
-                    urgency=0.92 if has_auto_pause else (0.84 if has_failure else 0.78),
+                    urgency=0.92 if (has_auto_pause or has_waiting) else (0.86 if (has_failure or has_urgent) else 0.78),
                     impact=0.86,
                     novelty=0.85,
                     confidence=0.98,
