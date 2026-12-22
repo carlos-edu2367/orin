@@ -4,6 +4,8 @@ All queries operate strictly on indexed user-scoped high-water cursors:
 - ``last_activity_id`` on ``conversation_activity_events.id`` (PK + ``user_id``)
 - ``last_schedule_updated_at`` on ``scheduled_chat_tasks.updated_at`` (``ix_scheduled_chat_user``)
 - ``last_lint_report_id`` on ``instruction_lint_reports.id`` (PK + ``user_id``)
+- ``last_pulse_event_id`` on ``pulse_events.id`` (PK + ``user_id``)
+- ``last_theme_revision`` on ``user_theme_state.revision`` (PK ``user_id``)
 
 This guarantees zero full-table scans on SQLite or PostgreSQL and strict
 per-user isolation.
@@ -23,6 +25,7 @@ from agentos.persistence.postgres.schema import (
     instruction_lint_reports,
     pulse_events,
     scheduled_chat_tasks,
+    user_theme_state,
 )
 
 _APPROVAL_EVENT_TYPES = frozenset({
@@ -88,6 +91,7 @@ class GlobalEventCursors:
     last_schedule_updated_at: datetime | None = None
     last_lint_report_id: int = 0
     last_pulse_event_id: int = 0
+    last_theme_revision: int = 0
 
 
 def initial_global_cursors(
@@ -98,6 +102,7 @@ def initial_global_cursors(
     last_schedule_updated_at: datetime | None = None,
     last_lint_report_id: int | None = None,
     last_pulse_event_id: int | None = None,
+    last_theme_revision: int | None = None,
 ) -> GlobalEventCursors:
     """Resolve starting high-water cursors for ``user_id`` without scanning full tables."""
     with engine.connect() as conn:
@@ -140,11 +145,22 @@ def initial_global_cursors(
         else:
             pulse_ev_id = max(0, int(last_pulse_event_id))
 
+        if last_theme_revision is None:
+            theme_row = conn.execute(
+                select(user_theme_state.c.revision).where(
+                    user_theme_state.c.user_id == user_id
+                )
+            ).scalar()
+            theme_rev = int(theme_row or 0)
+        else:
+            theme_rev = max(0, int(last_theme_revision))
+
     return GlobalEventCursors(
         last_activity_id=act_id,
         last_schedule_updated_at=_aware_or_none(sched_ts),
         last_lint_report_id=lint_id,
         last_pulse_event_id=pulse_ev_id,
+        last_theme_revision=theme_rev,
     )
 
 
@@ -363,6 +379,23 @@ def poll_global_events_batch(
                     "event_type": ev_type,
                     "payload": payload_data,
                     "created_at": _iso(row["created_at"]),
+                },
+            })
+
+        # 5. Primary-key point lookup on user_theme_state.revision (user-scoped)
+        theme_rev_row = conn.execute(
+            select(user_theme_state.c.revision).where(
+                user_theme_state.c.user_id == user_id
+            )
+        ).scalar()
+        current_theme_rev = int(theme_rev_row or 0)
+        if current_theme_rev > cursors.last_theme_revision:
+            cursors.last_theme_revision = current_theme_rev
+            emitted.append({
+                "id": f"theme:{current_theme_rev}",
+                "event": "theme.changed",
+                "data": {
+                    "revision": current_theme_rev,
                 },
             })
 
