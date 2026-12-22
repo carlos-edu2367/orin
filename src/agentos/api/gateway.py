@@ -4439,6 +4439,8 @@ def create_app(services: ApiServices) -> FastAPI:
     register_custom_agent_routes(app, services, principal_for)
     from .scene_character_routes import register_scene_character_routes
     register_scene_character_routes(app, services, principal_for)
+    from .theme_routes import register_theme_routes
+    register_theme_routes(app, services, principal_for)
     from .quota_routes import register_quota_routes
     register_quota_routes(app, services, principal_for)
     from .cli_accounts_routes import register_cli_accounts_routes

@@ -158,6 +158,18 @@ OWNED = {
     ("DELETE", "/v1/discord/pulse-routes/{pulse_id}"),
     ("DELETE", "/v1/mobile/push/register/{device_id}"),
     ("GET", "/v1/mobile/notifications/{notification_event_id}"),
+    # Custom themes (Wave 2B): per-user theme files, assets, drafts and export.
+    ("GET", "/v1/themes/{theme_id}"),
+    ("PUT", "/v1/themes/{theme_id}"),
+    ("DELETE", "/v1/themes/{theme_id}"),
+    ("POST", "/v1/themes/{theme_id}/duplicate"),
+    ("POST", "/v1/themes/{theme_id}/assets"),
+    ("GET", "/v1/themes/{theme_id}/assets/{asset_name}"),
+    ("GET", "/v1/themes/{theme_id}/export"),
+    ("GET", "/v1/themes/{theme_id}/draft"),
+    ("PUT", "/v1/themes/{theme_id}/draft"),
+    ("DELETE", "/v1/themes/{theme_id}/draft"),
+    ("POST", "/v1/themes/{theme_id}/draft/publish"),
     *{("GET", f"/v1/{resource}/{{resource_id}}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 LISTING = {
@@ -173,6 +185,7 @@ LISTING = {
     ("GET", "/v1/pulses"), ("GET", "/v1/pulses/feed"), ("GET", "/v1/pulses/objectives"),
     ("GET", "/v1/discord/pulse-routes"),
     ("GET", "/v1/orin-pc/conversations"),
+    ("GET", "/v1/themes"),
     *{("GET", f"/v1/{resource}") for resource in ("agents", "capabilities", "tools", "workspaces", "artifacts")},
 }
 SCOPED = {
@@ -225,6 +238,8 @@ SCOPED = {
     ("POST", "/v1/mobile/push/test"),
     ("GET", "/v1/events/mobile-stream"),
     ("POST", "/v1/presence/heartbeat"),
+    ("GET", "/v1/themes/active"),
+    ("PUT", "/v1/themes/active"),
 }
 CREATE = {
     ("POST", "/v1/executions"), ("POST", "/v1/uploads"), ("POST", "/v1/workspaces/inspect"), ("POST", "/v1/conversations"),
@@ -238,6 +253,9 @@ CREATE = {
     ("POST", "/v1/pulses"),
     ("POST", "/v1/pulses/objectives"),
     ("POST", "/v1/orin-pc/conversations"),
+    ("POST", "/v1/themes"),
+    ("POST", "/v1/themes/import"),
+    ("POST", "/v1/theme-presets/{slug}/duplicate"),
 }
 INSTANCE = {
     ("GET", "/v1/plugins/library"), ("GET", "/v1/mcp/catalog"), ("GET", "/v1/installation/status"), ("GET", "/v1/instance"),
@@ -293,6 +311,10 @@ INSTANCE = {
     ("GET", "/v1/settings/browser/profiles"),
     ("PUT", "/v1/settings/browser/profiles/mode"),
     ("DELETE", "/v1/settings/browser/profiles/{profile_id}"),
+    # Built-in read-only theme presets shipped with the Orin instance.
+    ("GET", "/v1/theme-presets"),
+    ("GET", "/v1/theme-presets/{slug}"),
+    ("GET", "/v1/theme-presets/{slug}/assets/{asset_name}"),
 }
 AUTH = {
     ("GET", "/v1/auth/me"),
@@ -486,6 +508,36 @@ def _seed(world, a):
         headers=a.headers(),
     )
     assert route_a.status_code == 200, route_a.text
+    theme_a = a.api.post(
+        "/v1/themes",
+        json={
+            "theme": {
+                "schemaVersion": 1,
+                "name": f"{SECRET} Tema",
+                "author": "Carla",
+                "description": f"{SECRET} desc",
+                "variants": {
+                    "dark": {
+                        "palette": {
+                            "background": "#101218",
+                            "surface": "#1a1d26",
+                            "text": "#f0f2f8",
+                            "accent": "#7c5cff",
+                        }
+                    }
+                },
+            }
+        },
+        headers={**a.headers(), "X-Orin-Theme-Client": "1"},
+    )
+    assert theme_a.status_code == 201, theme_a.text
+    theme_a_id = theme_a.json()["id"]
+    theme_a_asset = a.api.post(
+        f"/v1/themes/{theme_a_id}/assets",
+        content=png_buf.getvalue(),
+        headers={**a.headers(), "X-Orin-Theme-Client": "1", "Content-Type": "image/png"},
+    )
+    assert theme_a_asset.status_code == 201, theme_a_asset.text
     return {
         "project_id": project.project_id,
         "conversation_id": conversation.conversation_id,
@@ -508,10 +560,12 @@ def _seed(world, a):
         "objective_id": objective_a_id,
         "initiative_id": initiative_a.initiative_id,
         "notification_event_id": notif_delivery_a["event_id"],
+        "theme_id": theme_a_id,
+        "asset_name": theme_a_asset.json()["name"],
     }
 
 
-SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id"}
+SEEDED_PARAMS = {"project_id", "conversation_id", "memory_id", "schedule_id", "skill_id", "proposal_id", "version", "server_id", "tool_name", "upload_id", "path", "name", "character_id", "pose", "event_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id", "theme_id", "asset_name"}
 
 
 def _fill(path: str, seeds: dict[str, str]) -> tuple[str, bool]:
@@ -530,7 +584,8 @@ def _snapshot(a, seeds):
     paths = [f"/v1/projects/{seeds['project_id']}", f"/v1/conversations/{seeds['conversation_id']}",
              f"/v1/skills/{seeds['skill_id']}", "/v1/skill-proposals", f"/v1/mcp/servers/{seeds['server_id']}", "/v1/memories", "/v1/schedules",
              "/v1/custom-agents", "/v1/auth/devices", "/v1/auth/pats",
-             f"/v1/pulses/{seeds['pulse_id']}", "/v1/pulses/objectives", "/v1/pulses/feed"]
+             f"/v1/pulses/{seeds['pulse_id']}", "/v1/pulses/objectives", "/v1/pulses/feed",
+             f"/v1/themes/{seeds['theme_id']}"]
     snapshot = {}
     for path in paths:
         response = a.api.get(path)
@@ -557,6 +612,10 @@ def test_profile_b_cannot_reach_profile_a(world):
     for method, template in sorted(OWNED):
         path, seeded = _fill(template, seeds)
         headers = {**b.headers(), "Content-Type": "application/json"}
+        if template.startswith("/v1/themes/") and method != "GET":
+            headers["X-Orin-Theme-Client"] = "1"
+            if method == "PUT" or template.endswith("/publish"):
+                headers["If-Match"] = '"probe-etag"'
         if template.endswith("/events") or template == "/v1/events/streams/{stream_id}":
             with b.api.stream(method, path, headers=headers) as response:
                 status, text = response.status_code, ""
@@ -574,7 +633,7 @@ def test_profile_b_cannot_reach_profile_a(world):
 
     for method, template in sorted(LISTING):
         response = b.api.request(method, template, params={"path": ""} if template == "/v1/files" else None)
-        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id"}):
+        if SECRET in response.text or any(str(value) in response.text for key, value in seeds.items() if key in {"project_id", "conversation_id", "skill_id", "proposal_id", "server_id", "schedule_id", "device_id", "credential_ref", "pulse_id", "objective_id", "initiative_id", "notification_event_id", "theme_id"}):
             leaks.append(f"{method} {template} lists A's data")
         if template == "/v1/files" and "segredo-a" in response.text:
             leaks.append("B sees A's file area")
