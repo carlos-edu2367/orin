@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { ApiClient } from '../../api/client'
 import { useSession } from '../../app/useSession'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   approveMcpServer,
   createMcpServer,
@@ -30,6 +31,7 @@ type McpServerFormProps = {
  * (or sent immediately via approveMcpServer when HTTP header values are supplied).
  */
 export function McpServerForm({ client, onCreated, onClose }: McpServerFormProps) {
+  const protectedSurface = useProtectedSurface()
   const { capabilities } = useSession()
   const allowStdio = capabilities.mcp_stdio
   const [mode, setMode] = useState<Mode>('catalog')
@@ -190,7 +192,7 @@ export function McpServerForm({ client, onCreated, onClose }: McpServerFormProps
   }
 
   return (
-    <div className="mcp-server-form" role="dialog" aria-label="Adicionar servidor MCP">
+    <div className="mcp-server-form" role="dialog" aria-label="Adicionar servidor MCP" {...protectedSurface}>
       <header className="mcp-server-form__head">
         <h2>Adicionar servidor</h2>
         <button type="button" className="button--quiet" onClick={onClose}>Fechar</button>

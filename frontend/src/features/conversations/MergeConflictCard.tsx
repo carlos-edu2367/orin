@@ -3,6 +3,7 @@ import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { discardAgentWorktree, type DiscardAgentWorktreeResponse } from '../../api/conversations'
 import type { ActivityGroup, ConversationActivityEvent } from './activityTypes'
 import { copyTextToClipboard } from '../../utils/clipboard'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import './MergeConflictCard.css'
 
 export type MergeResolveDetails = {
@@ -121,6 +122,7 @@ export function MergeConflictCard({
   const detail = formatMergeDetail(payload.conflict_detail) ?? formatMergeDetail(payload.detail)
 
   const [discardState, setDiscardState] = useState<'idle' | 'working' | 'discarded' | 'failed'>('idle')
+  const discardGuard = useProtectedSurface()
   const [statusNotice, setStatusNotice] = useState<string | null>(null)
   const [errorNotice, setErrorNotice] = useState<string | null>(null)
   const [resolving, setResolving] = useState(false)
@@ -188,6 +190,7 @@ export function MergeConflictCard({
   return (
     <article
       className="merge-card"
+      {...discardGuard}
       data-testid="merge-conflict-card"
       data-merge-kind={effectiveKind}
       aria-label={TITLE_BY_KIND[effectiveKind]}

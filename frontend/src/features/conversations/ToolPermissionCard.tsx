@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { approvalActionPhrase, humanizeToolName } from '../../lib/toolHumanizer'
 import { StructuredDiffView } from './WorkspaceFileCard'
 import {
@@ -15,6 +16,7 @@ export type ToolPermissionCardProps = {
 }
 
 export function ToolPermissionCard({ request, active = true, onDecision }: ToolPermissionCardProps) {
+  const protectedSurface = useProtectedSurface()
   const [busy, setBusy] = useState<ToolPermissionDecision | null>(null)
   const [resolved, setResolved] = useState<ToolPermissionDecision | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,6 +54,7 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
       data-sensitive={sensitive ? 'true' : undefined}
       data-resolved={resolved ?? undefined}
       aria-label={sensitive ? 'Aprovação de ação em produção' : `Permissão para ${humanizedTool}`}
+      {...protectedSurface}
     >
       <header className="approval-card__header">
         <span className="approval-card__glyph" aria-hidden="true">{sensitive ? '!' : '›_'}</span>
@@ -68,6 +71,7 @@ export function ToolPermissionCard({ request, active = true, onDecision }: ToolP
             {!sensitive && request.ruleSuggestion ? ` · Regra: ${request.ruleSuggestion}` : ''}
           </p>
         </div>
+        <OrinProtectedSeal />
         {hasStats && (
           <span className="tool-permission-card__stats" aria-label={`Diff +${request.addedLines ?? 0} -${request.removedLines ?? 0}`}>
             <span className="workspace-diff__stat-add">+{request.addedLines ?? 0}</span>

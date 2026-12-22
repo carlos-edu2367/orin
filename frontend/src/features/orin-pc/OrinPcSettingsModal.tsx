@@ -10,6 +10,7 @@ import {
   type OrinPcStatus,
 } from '../../api/orinPc'
 import { useI18n } from '../../i18n'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { formatOrinPcApiError } from './orinPcErrors'
 
@@ -44,6 +45,7 @@ export function OrinPcSettingsModal({
   onClose,
   onStatusChange,
 }: OrinPcSettingsModalProps) {
+  const protectedModal = useProtectedSurface()
   const { t } = useI18n()
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -198,6 +200,7 @@ export function OrinPcSettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="orin-pc-settings-title"
+        {...protectedModal}
       >
         <div className="orin-pc-modal__header">
           <h2 id="orin-pc-settings-title" className="orin-pc-modal__title">

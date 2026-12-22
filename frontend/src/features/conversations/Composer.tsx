@@ -12,6 +12,7 @@ import type { CodeModeChoice, ConversationMode } from '../../api/conversations'
 import type { TodoItem } from './activityTypes'
 import { useTheme } from '../../app/ThemeContext'
 import { EffortPicker, type EffortPickerProps } from '../../components/EffortPicker'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { AgentMapPopover, type AgentMapControlProps } from './AgentMapPopover'
 import { CliAccountSwitcher, type CliAccountSwitcherProps } from './CliAccountSwitcher'
 import { AttachmentChips, type ComposerAttachment } from './AttachmentChips'
@@ -283,6 +284,7 @@ export function Composer({
   const activeWorktreeIsolated = sessionContext?.worktreeIsolated ?? worktreeIsolated ?? internalWorktreeIsolated
   const reduced = useReducedMotion()
   const { todoBarPlacement } = useTheme()
+  const protectedPermissionPill = useProtectedSurface()
   const showFloatingTodoBar = Boolean(
     todos && todos.length > 0 && (!agentMapControl || todoBarPlacement === 'composer'),
   )
@@ -805,7 +807,13 @@ export function Composer({
   }, [quotaControl, cliAccountOverview, cliAccountBusy, cliAccountRefreshQuotas])
 
   return (
-    <form className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}${pulseFriendly ? ' composer--pulse-friendly' : ''}`} onSubmit={submit} onDrop={onDrop} onDragOver={onDragOver}>
+    <form
+      className={`composer${focused ? ' is-focused' : ''}${running ? ' is-running' : ''}${shellMode ? ' composer--shell' : ''}${btwMode ? ' composer--btw' : ''}${pulseFriendly ? ' composer--pulse-friendly' : ''}`}
+      data-menu-open={pickerOpen || mentionPickerOpen ? 'true' : undefined}
+      onSubmit={submit}
+      onDrop={onDrop}
+      onDragOver={onDragOver}
+    >
       {showFloatingTodoBar && todos && <TodoBar todos={todos} isTurnRunning={Boolean(running)} className="mb-2" />}
       <div className="composer__surface orin-glass-composer">
         <label className="visually-hidden" htmlFor="composer-message">Mensagem</label>
@@ -1108,6 +1116,7 @@ export function Composer({
                   aria-label="Modo de permissão do Code"
                   title={formatPermissionModeTitle(activePermissionMode)}
                   onClick={() => stepPermissionMode()}
+                  {...protectedPermissionPill}
                 >
                   <PermissionModeIcon mode={activePermissionMode} />
                   <span>{formatPermissionModePill(activePermissionMode)}</span>

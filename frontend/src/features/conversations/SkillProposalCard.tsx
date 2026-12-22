@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from './activityTypes'
 
 export interface SkillProposalCardInfo {
@@ -63,6 +64,7 @@ const OPERATION_LABELS: Record<'create' | 'update' | 'remove', string> = {
 }
 
 export function SkillProposalCard({ info, client }: SkillProposalCardProps) {
+  const protectedSurface = useProtectedSurface()
   const apiClient = client ?? createBrowserApiClient()
   const [status, setStatus] = useState<'pending' | 'approved' | 'dismissed'>(
     info.status === 'approved'
@@ -104,6 +106,7 @@ export function SkillProposalCard({ info, client }: SkillProposalCardProps) {
       data-testid="skill-proposal-card"
       data-proposal-id={info.proposalId}
       aria-label={`Proposta de skill: ${info.name}`}
+      {...protectedSurface}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold">
@@ -112,16 +115,19 @@ export function SkillProposalCard({ info, client }: SkillProposalCardProps) {
             <span className="ml-1 text-[var(--text-secondary)]">({info.targetSkillId})</span>
           )}
         </div>
-        <span
-          className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)]"
-          data-testid="skill-proposal-status"
-        >
-          {status === 'approved'
-            ? 'Aprovada'
-            : status === 'dismissed'
-              ? 'Descartada'
-              : 'Aguardando aprovação'}
-        </span>
+        <div className="flex items-center gap-2">
+          <OrinProtectedSeal />
+          <span
+            className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-xs text-[var(--text-secondary)]"
+            data-testid="skill-proposal-status"
+          >
+            {status === 'approved'
+              ? 'Aprovada'
+              : status === 'dismissed'
+                ? 'Descartada'
+                : 'Aguardando aprovação'}
+          </span>
+        </div>
       </div>
 
       {info.description && <p className="text-[var(--text-secondary)]">{info.description}</p>}

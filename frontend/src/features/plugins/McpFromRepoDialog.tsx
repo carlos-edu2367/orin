@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { ApiClient } from '../../api/client'
 import { inferMcpLaunch, type McpLaunchGuess } from '../../api/plugins'
 import { approveMcpServer, createMcpServer, deleteMcpServer, type McpServerDetail, type McpTransport } from '../../api/mcp'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { McpApprovalCard } from '../conversations/McpApprovalCard'
 import { useMcpOAuth } from '../mcp/useMcpOAuth'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
 export function McpFromRepoDialog({ client, sourceUrl, onClose, onAdded }: { client: ApiClient; sourceUrl: string; onClose: () => void; onAdded: () => void }) {
+  const protectedDialog = useProtectedSurface()
   const dialogRef = useRef<HTMLDivElement>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -80,9 +82,10 @@ export function McpFromRepoDialog({ client, sourceUrl, onClose, onAdded }: { cli
 
   return (
     <div className="plugin-dialog__backdrop">
-      <div className="plugin-dialog" role="dialog" aria-modal="true" aria-labelledby="mcp-from-repo-title" tabIndex={-1} ref={dialogRef}>
+      <div className="plugin-dialog" role="dialog" aria-modal="true" aria-labelledby="mcp-from-repo-title" tabIndex={-1} ref={dialogRef} {...protectedDialog}>
         <header className="plugin-dialog__head">
           <div><span className="plugin-dialog__eyebrow">SERVIDOR MCP</span><h2 id="mcp-from-repo-title">Adicionar como servidor MCP</h2></div>
+          <OrinProtectedSeal />
           <button type="button" className="button--quiet" onClick={onClose}>Fechar</button>
         </header>
         <p className="plugin-dialog__lede">Este repositório não tem um manifesto de plugin — vamos tentar detectar como executá-lo como um servidor MCP comum.</p>

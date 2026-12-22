@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
+import { OrinProtectedSeal, useProtectedSurface } from '../../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from '../activityTypes'
 import {
   sanitizeText,
@@ -88,6 +89,7 @@ export function SceneHud({
   onOpenDeliverable,
   onViewAllActivities,
 }: SceneHudProps): JSX.Element {
+  const protectedDecision = useProtectedSurface()
   const pendingSectionRef = useRef<HTMLElement | null>(null)
   const inRouter = useInRouterContext()
   const [messageText, setMessageText] = useState('')
@@ -649,10 +651,12 @@ export function SceneHud({
         <section
           className="scene-hud__card scene-decision-card"
           data-testid="scene-decision-card"
+          {...protectedDecision}
         >
           <div className="scene-decision-card__eyebrow">
             <span aria-hidden="true">⚠️</span>
             <span>Preciso de uma decisão</span>
+            <OrinProtectedSeal />
           </div>
           <h3 className="scene-decision-card__question">
             {sanitizeText(pendingDecision.question)}

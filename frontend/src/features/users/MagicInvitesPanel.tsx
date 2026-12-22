@@ -7,6 +7,7 @@ import {
   type AdminInvite,
   type CreatedInvite,
 } from '../../api/invites'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
 import { copyTextToClipboard } from '../../utils/clipboard'
 import { authMessage } from '../auth/authErrors'
@@ -31,6 +32,7 @@ function resolveMagicLink(created: CreatedInvite): string {
 }
 
 export function MagicInvitesPanel({ client }: { client: ApiClient }) {
+  const protectedSecret = useProtectedSurface()
   const [invites, setInvites] = useState<AdminInvite[]>([])
   const [suggestedDisplayName, setSuggestedDisplayName] = useState('')
   const [role, setRole] = useState<'admin' | 'member'>('member')
@@ -125,7 +127,7 @@ export function MagicInvitesPanel({ client }: { client: ApiClient }) {
       {copiedNotice && <p className="devices-access__notice" role="status">{copiedNotice}</p>}
 
       {created && createdLink && (
-        <div className="users-reveal users-reveal--invite" role="status" data-testid="created-invite-banner">
+        <div className="users-reveal users-reveal--invite" role="status" data-testid="created-invite-banner" {...protectedSecret}>
           <div className="users-reveal__body">
             <p>
               Link Mágico gerado{created.invite.suggestedDisplayName ? ` para ${created.invite.suggestedDisplayName}` : ''}:

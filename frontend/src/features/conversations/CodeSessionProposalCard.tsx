@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { ApiClient } from '../../api/client'
 import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES } from '../../api/codeMode'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   listProviderModels,
   PROVIDER_NAMES,
@@ -118,6 +119,7 @@ export function CodeSessionProposalCard({
   onAccept,
   onDecline,
 }: CodeSessionProposalCardProps) {
+  const protectedSurface = useProtectedSurface()
   const sanitizedProposalModel = sanitizeProposalModelId(proposal.model_id, proposal.provider)
   const initialProvider = resolveInitialProvider(
     proposal.provider,
@@ -277,6 +279,7 @@ export function CodeSessionProposalCard({
         data-active="false"
         data-testid="code-proposal-card-launched"
         aria-label={`Sessão iniciada: ${proposal.title}`}
+        {...protectedSurface}
       >
         <header className="approval-card__header">
           <span className="approval-card__glyph font-mono text-xs font-bold" aria-hidden="true">
@@ -286,6 +289,7 @@ export function CodeSessionProposalCard({
             <strong>{proposal.title}</strong>
             <p>Sessão iniciada no Orin Code</p>
           </div>
+          <OrinProtectedSeal />
         </header>
         <div className="approval-card__actions">
           <Link to={launchedUrl} className="approval-card__submit" data-testid="code-proposal-open-link">
@@ -302,6 +306,7 @@ export function CodeSessionProposalCard({
       data-active={active}
       data-testid="code-proposal-card"
       aria-label={`Iniciar no Orin Code: ${proposal.title}`}
+      {...protectedSurface}
     >
       <header className="approval-card__header">
         <span className="approval-card__glyph font-mono text-xs font-bold" aria-hidden="true">
@@ -313,6 +318,7 @@ export function CodeSessionProposalCard({
             Revise a pasta, o modelo, o modo de permissão e o prompt antes de abrir a sessão no Orin Code.
           </p>
         </div>
+        <OrinProtectedSeal />
       </header>
 
       <form className="approval-card__form" onSubmit={(event) => void handleAccept(event)}>

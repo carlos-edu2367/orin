@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { createBrowserApiClient } from '../../api/client'
 import { trustConversationWorkspace } from '../../api/conversations'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from './activityTypes'
 
 type Props = {
@@ -22,6 +23,7 @@ const ITEM_LABELS: Record<string, string> = {
 }
 
 export function WorkspaceTrustCard({ event, conversationId, trust }: Props) {
+  const protectedSurface = useProtectedSurface()
   const [state, setState] = useState<'idle' | 'working' | 'trusted' | 'failed'>('idle')
   const info = event.workspaceTrust
   if (!info) return null
@@ -33,12 +35,13 @@ export function WorkspaceTrustCard({ event, conversationId, trust }: Props) {
       .catch(() => setState('failed'))
   }
   return (
-    <article className="activity-card workspace-trust" data-state={state === 'trusted' ? 'completed' : 'waiting'} data-kind="lifecycle">
+    <article className="activity-card workspace-trust" data-state={state === 'trusted' ? 'completed' : 'waiting'} data-kind="lifecycle" {...protectedSurface}>
       <span className="activity-card__glyph" aria-hidden="true">{state === 'trusted' ? '✓' : '⚠'}</span>
       <div className="workspace-trust__body">
         <span className="activity-card__label">
           {state === 'trusted' ? 'Pasta confiável — vale a partir da próxima mensagem.' : event.summary}
         </span>
+        <OrinProtectedSeal />
         {state !== 'trusted' && (
           <>
             <p className="workspace-trust__detail">

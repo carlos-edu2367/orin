@@ -14,6 +14,7 @@ import { FULL_AUTONOMY_LABEL, FULL_AUTONOMY_PROMISE, FULL_AUTONOMY_STILL_APPLIES
 import type { ConversationMode } from '../../api/conversations'
 import type { FolderInspection, InspectionOutcome, WorkspaceRisk, WorkspaceState } from '../../api/workspace'
 import { useSession } from '../../app/useSession'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { ProfileFolderBrowser } from '../files/ProfileFolderBrowser'
 
 export const SAFE_PERMISSION_CYCLE: readonly CodePermissionMode[] = [
@@ -280,6 +281,8 @@ export function SessionContextPopover({
   defaultNewProjectName = '',
   disabled = false,
 }: SessionContextPopoverProps) {
+  const protectedPermissionPill = useProtectedSurface()
+  const protectedPanel = useProtectedSurface({ position: 'preserve', zIndex: 'preserve' })
   const { capabilities } = useSession()
   const profileArea = capabilities.profile_files && client !== undefined
   const containerRef = useRef<HTMLDivElement>(null)
@@ -581,6 +584,7 @@ export function SessionContextPopover({
           title={formatPermissionModeTitle(activePermissionMode)}
           disabled={disabled}
           onClick={() => stepPermissionMode()}
+          {...protectedPermissionPill}
         >
           <PermissionModeIcon mode={activePermissionMode} />
           <span>{formatPermissionModePill(activePermissionMode)}</span>
@@ -608,6 +612,7 @@ export function SessionContextPopover({
           data-testid="session-context-dialog"
           data-placement={panelPlacement}
           style={panelStyle}
+          {...protectedPanel}
         >
           <section className="session-context-popover__section">
             {candidate ? (

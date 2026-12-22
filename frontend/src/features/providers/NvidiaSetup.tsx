@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { BrowserSessionBootstrap } from '../../api/browserSession'
 import type { NvidiaTestResult } from '../../api/providers'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ProviderActionState } from './useProviderState'
 
 export type NvidiaMode = 'cloud' | 'self-hosted'
@@ -47,6 +48,7 @@ export function NvidiaSetup({
   onBaseUrlChange,
   onEnabledChange,
 }: NvidiaSetupProps) {
+  const protectedSurface = useProtectedSurface()
   const [internalMode, setInternalMode] = useState<NvidiaMode>(controlledMode ?? 'cloud')
   const [internalBaseUrl, setInternalBaseUrl] = useState<string>(controlledBaseUrl ?? DEFAULT_NVIDIA_CLOUD_URL)
   const [internalApiKey, setInternalApiKey] = useState<string>(controlledApiKey ?? '')
@@ -118,7 +120,7 @@ export function NvidiaSetup({
   }
 
   return (
-    <form className="ollama-flow nvidia-flow" onSubmit={handleSubmit}>
+    <form className="ollama-flow nvidia-flow" onSubmit={handleSubmit} {...protectedSurface}>
       <section className="ollama-flow__overview" data-testid="nvidia-flow-overview">
         <div className="ollama-flow__overview-copy">
           <p className="ollama-flow__kicker">CONEXÃO NVIDIA NIM</p>

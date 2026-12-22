@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { isMcpAuthorizationRequired } from '../../api/mcp'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { McpSignInPanel } from '../mcp/McpSignInPanel'
 import type { McpOAuthControl } from '../mcp/useMcpOAuth'
 
@@ -32,6 +33,7 @@ export function McpApprovalCard({ server, active, onApprove, onDecline, oauth }:
   const [values, setValues] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState<'approve' | 'decline' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const protectedSurface = useProtectedSurface()
   const [needsSignIn, setNeedsSignIn] = useState(server.auth_kind === 'oauth')
 
   const missing = server.secret_names.some((name) => !values[name]?.trim())
@@ -68,7 +70,7 @@ export function McpApprovalCard({ server, active, onApprove, onDecline, oauth }:
   }
 
   return (
-    <section className="approval-card" data-active={active} aria-label={`Conectar ${server.display_name}`}>
+    <section className="approval-card" data-active={active} aria-label={`Conectar ${server.display_name}`} {...protectedSurface}>
       <header className="approval-card__header">
         <span className="approval-card__glyph" aria-hidden="true">⇄</span>
         <div>
@@ -79,6 +81,7 @@ export function McpApprovalCard({ server, active, onApprove, onDecline, oauth }:
               : `Solicitação de conexão com ${server.display_name} já foi resolvida.`}
           </p>
         </div>
+        <OrinProtectedSeal />
       </header>
 
       {active && needsSignIn ? (

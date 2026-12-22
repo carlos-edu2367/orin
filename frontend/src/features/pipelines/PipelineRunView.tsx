@@ -14,6 +14,7 @@ import {
   type StepOutput,
   type UsageRow,
 } from '../../api/pipelines'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { formatCost, formatSeconds, formatTokens, RUN_STATE_LABEL, stopReasonText, toneOf } from './format'
 import { STEP_STATE_LABEL, type StepItemState } from './pipelineProjection'
 import { maxLoopsFromText, usePipelineRun } from './usePipelineRun'
@@ -198,6 +199,7 @@ function UsageTable({ title, rows, nameOf }: { title: string; rows: readonly Usa
 }
 
 export function PipelineRunView({ client, runId }: { client: ApiClient; runId: string }) {
+  const protectedBudget = useProtectedSurface()
   const navigate = useNavigate()
   const { run, definition, budget, error, loading, refresh } = usePipelineRun(client, runId)
   const [busy, setBusy] = useState(false)
@@ -323,7 +325,8 @@ export function PipelineRunView({ client, runId }: { client: ApiClient; runId: s
       )}
 
       {askBudget && (
-        <section className="pipeline-confirm" role="group" aria-label="Continuar depois que o orçamento acabou" data-testid="budget-override">
+        <section className="pipeline-confirm" role="group" aria-label="Continuar depois que o orçamento acabou" data-testid="budget-override" {...protectedBudget}>
+          <OrinProtectedSeal />
           <h3>O orçamento acabou</h3>
           <p>
             Continuar mesmo assim zera o contador de gasto desta execução: o teto{tokensOfCeiling ? ` de ${formatTokens(tokensOfCeiling)} tokens` : ''} vale de novo a partir de agora, além do que já foi gasto

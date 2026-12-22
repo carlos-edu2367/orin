@@ -6,6 +6,7 @@ import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffC
 import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
 import { useTheme } from '../../app/ThemeContext'
+import { ProtectedSurface } from '../../components/ProtectedSurface'
 import { usePacedReveal } from './hooks/usePacedReveal'
 import { renderActivityGroup } from './ActivityStream'
 import { CodeToolCallBlock, formatToolSignature, resolveVisualStatus } from './CodeToolCallBlock'
@@ -1705,7 +1706,7 @@ export const TurnTimeline = memo(function TurnTimeline({
           <span className="font-mono text-[11px]">Checkpoint disponível</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {confirmingRewind && !rewound ? (
-              <div className="flex items-center gap-1.5" data-testid="rewind-confirm-bar">
+              <ProtectedSurface className="flex items-center gap-1.5" data-testid="rewind-confirm-bar">
                 <span className="font-mono text-[11px] text-amber-300">Confirmar reversão?</span>
                 <button
                   type="button"
@@ -1725,7 +1726,7 @@ export const TurnTimeline = memo(function TurnTimeline({
                 >
                   Cancelar
                 </button>
-              </div>
+              </ProtectedSurface>
             ) : (
               <button
                 type="button"

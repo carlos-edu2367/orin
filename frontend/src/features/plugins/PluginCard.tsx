@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { removePlugin, setPluginEnabled, setPluginHooksEnabled, type PluginSummary } from '../../api/plugins'
 import type { ApiClient } from '../../api/client'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 
 const STATE_LABEL: Record<PluginSummary['state'], string> = {
   active: 'Ativo',
@@ -10,6 +11,7 @@ const STATE_LABEL: Record<PluginSummary['state'], string> = {
 }
 
 export function PluginCard({ plugin, client, onChanged }: { plugin: PluginSummary; client: ApiClient; onChanged: () => void }) {
+  const protectedConsent = useProtectedSurface()
   const [open, setOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -44,6 +46,7 @@ export function PluginCard({ plugin, client, onChanged }: { plugin: PluginSummar
         className={`plugin-card__hooks-toggle${hooksEnabled ? ' is-active' : ''}`}
         onClick={() => void toggleHooks()}
         disabled={busy || plugin.state === 'pending_approval'}
+        {...protectedConsent}
       >
         <span className="plugin-card__hooks-copy">Permitir execução de hooks</span>
         <span className="plugin-card__hooks-pill" aria-hidden="true"><span className="plugin-card__hooks-thumb" /></span>

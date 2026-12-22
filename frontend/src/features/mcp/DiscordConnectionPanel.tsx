@@ -25,6 +25,7 @@ import {
 } from '../../api/discord'
 import { listPulses, type PulseInstance } from '../../api/pulses'
 import { PulseAvatar, resolvePulseAvatarIdentity } from '../../components/PulseAvatar'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import {
   DEFAULT_UI_LOCALE,
   readStoredUiLocale,
@@ -131,6 +132,7 @@ export function DiscordConnectionPanel({
 }: DiscordConnectionPanelProps) {
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const { t } = useI18n()
+  const protectedSecret = useProtectedSurface()
 
   const [discordState, setDiscordState] = useState<DiscordIntegrationState>(
     initialState ?? DEFAULT_DISCORD_INTEGRATION_STATE,
@@ -808,7 +810,7 @@ export function DiscordConnectionPanel({
           </span>
         </label>
 
-        <div className="connections-inspector__field">
+        <div className="connections-inspector__field" {...protectedSecret}>
           <label htmlFor="discord-bot-token-input">{t('settings.discord.botTokenLabel')}</label>
           <input
             id="discord-bot-token-input"
@@ -1205,7 +1207,7 @@ export function DiscordConnectionPanel({
                     <summary className="discord-v2-advanced__summary">
                       {t('settings.discord.routeDedicatedBotSummary')}
                     </summary>
-                    <div className="discord-v2-advanced__body">
+                    <div className="discord-v2-advanced__body" {...protectedSecret}>
                       {draft.has_dedicated_bot_token && draft.dedicated_bot_token_hint && (
                         <span className="discord-inspector__hint">
                           {t('settings.discord.routeDedicatedBotConfigured', {

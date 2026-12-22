@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { OrinProtectedSeal, useProtectedSurface } from './ProtectedSurface'
 import { createBrowserApiClient, type ApiClient } from '../api/client'
 import { ApiError } from '../api/errors'
 import { isKeyboardCaptureEvent } from '../features/keybindings/keyboardCapture'
@@ -583,6 +584,7 @@ export function OrinActivityCenter({
   className,
   onApprovalResolved,
 }: OrinActivityCenterProps) {
+  const protectedPopover = useProtectedSurface({ position: 'preserve', zIndex: 'preserve' })
   const apiClient = useMemo(() => client ?? createBrowserApiClient(), [client])
   const navigate = useNavigate()
   const { primaryPulse } = usePulseLive()
@@ -1498,6 +1500,7 @@ export function OrinActivityCenter({
           data-testid="orin-activity-center-popover"
           role="dialog"
           aria-label="Central de atividades e aprovações do Orin"
+          {...protectedPopover}
         >
           <header className="orin-activity-center__header">
             <div className="orin-activity-center__header-titles">
@@ -1508,6 +1511,7 @@ export function OrinActivityCenter({
                   : 'Tudo em dia'}
               </span>
             </div>
+            <OrinProtectedSeal />
             {unreadUpdates.length > 0 && (
               <button
                 type="button"

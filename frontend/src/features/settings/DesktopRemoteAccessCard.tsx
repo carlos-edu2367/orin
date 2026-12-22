@@ -14,6 +14,7 @@ import {
   type RemoteAccessStatus,
 } from '../../api/remoteAccess'
 import { QrCodeSvg } from '../../components/QrCodeSvg'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { useI18n } from '../../i18n'
 import { copyTextToClipboard } from '../../utils/clipboard'
 
@@ -56,6 +57,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 }
 
 export function DesktopRemoteAccessCard({ client: providedClient }: { client?: ApiClient }) {
+  const protectedForm = useProtectedSurface()
   const client = useMemo(() => providedClient ?? createBrowserApiClient(), [providedClient])
   const { t, locale } = useI18n()
 
@@ -337,7 +339,7 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
       )}
 
       {!transitioning && !status?.running && (
-        <form className="remote-access-card__setup" onSubmit={(event) => void handleStart(event)}>
+        <form className="remote-access-card__setup" onSubmit={(event) => void handleStart(event)} {...protectedForm}>
           {!status?.password_configured && (
             <div className="remote-access-card__field">
               <label htmlFor="remote-access-initial-password">
@@ -410,7 +412,7 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
             </div>
           </div>
 
-          <div className="remote-access-card__pairing">
+          <div className="remote-access-card__pairing" {...protectedForm}>
             <div className="remote-access-card__pairing-copy">
               <h3>{t('settings.remoteAccess.qrTitle')}</h3>
               <p className="devices-access__hint">{t('settings.remoteAccess.qrSubtitle')}</p>
@@ -607,6 +609,7 @@ export function DesktopRemoteAccessCard({ client: providedClient }: { client?: A
               <form
                 className="remote-access-card__password-change"
                 onSubmit={(event) => void handleSaveNewPassword(event)}
+                {...protectedForm}
               >
                 <div className="remote-access-card__field">
                   <label htmlFor="remote-access-change-password">

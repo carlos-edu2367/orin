@@ -9,6 +9,7 @@ import {
   type SharedPoolProvider,
 } from '../../api/sharedPool'
 import { authMessage } from '../auth/authErrors'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 
 const PROVIDER_LABELS: Record<string, string> = {
   openrouter: 'OpenRouter',
@@ -19,6 +20,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 }
 
 export function SharedPoolPanel({ client }: { client: ApiClient }) {
+  const protectedForm = useProtectedSurface()
   const [state, setState] = useState<AdminSharedPoolState>({
     providers: [],
     usageSummary: [],
@@ -185,7 +187,7 @@ export function SharedPoolPanel({ client }: { client: ApiClient }) {
         )}
       </section>
 
-      <form className="users-pool-form" onSubmit={(event) => void handleSave(event)}>
+      <form className="users-pool-form" onSubmit={(event) => void handleSave(event)} {...protectedForm}>
         <h2>Configurar provedor compartilhado</h2>
         <p className="devices-access__hint">
           A chave é cifrada no servidor e nunca é reexibida após salvar.

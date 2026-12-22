@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from './activityTypes'
 import { MarkdownMessage } from './MarkdownMessage'
 
@@ -52,6 +53,7 @@ export function PlanApprovalCard({
   disabled = false,
   resolvedDecision = null,
 }: PlanApprovalCardProps) {
+  const protectedSurface = useProtectedSurface()
   const [editingFeedback, setEditingFeedback] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [submittedDecision, setSubmittedDecision] = useState<PlanApprovalDecision | null>(null)
@@ -89,6 +91,7 @@ export function PlanApprovalCard({
       data-testid="plan-approval-card"
       data-resolved={isLocked ? 'true' : 'false'}
       aria-label="Plano pronto para revisão"
+      {...protectedSurface}
     >
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
         <div className="flex items-center gap-2">
@@ -103,6 +106,7 @@ export function PlanApprovalCard({
           </strong>
         </div>
         <div className="flex items-center gap-2">
+          <OrinProtectedSeal />
           {receiptLabel && (
             <span
               className="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-300"

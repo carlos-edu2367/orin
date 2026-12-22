@@ -11,6 +11,7 @@ import type {
   PulseInitiativeUrgency,
 } from '../../api/pulses'
 import { useTheme } from '../../app/ThemeContext'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 import { useUserPreferences } from '../../app/UserPreferencesContext'
 import { useI18n, type TranslationKey } from '../../i18n'
@@ -201,6 +202,7 @@ export function PulseInitiativeCard({
       : 'pulse.initiatives.approve'
 
   const urgencyMeta = URGENCY_META[initiative.urgency] ?? URGENCY_META.normal
+  const protectedSurface = useProtectedSurface()
 
   return (
     <motion.article
@@ -211,6 +213,7 @@ export function PulseInitiativeCard({
       transition={motionTransition(ORIN_SPRING_SNAPPY, reduceMotion)}
       className={`pulse-initiative-card${className ? ` ${className}` : ''}`}
       data-testid={`pulse-initiative-card-${initiative.initiative_id}`}
+      {...protectedSurface}
     >
       <header className="pulse-initiative-card__header">
         <div className="pulse-initiative-card__badges">

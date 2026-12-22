@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import { createUser, listUsers, resetUserPassword, updateUser, type SessionUser } from '../../api/auth'
 import { createBrowserApiClient, type ApiClient } from '../../api/client'
 import { useSession } from '../../app/useSession'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import { authMessage } from '../auth/authErrors'
 import { SettingsSection } from '../settings/SettingsSection'
 import { MagicInvitesPanel } from './MagicInvitesPanel'
@@ -26,6 +27,7 @@ export function UsersSection({
   const [displayName, setDisplayName] = useState('')
   const [role, setRole] = useState<'admin' | 'member'>('member')
   const [revealed, setRevealed] = useState<Revealed | null>(null)
+  const revealGuard = useProtectedSurface()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -91,7 +93,7 @@ export function UsersSection({
       {activeTab === 'profiles' && (
         <>
           {revealed && (
-            <div className="users-reveal" role="status">
+            <div className="users-reveal" role="status" {...revealGuard}>
               <p>Senha provisória de <strong>{revealed.username}</strong>: <code>{revealed.password}</code></p>
               <p>Ela não será mostrada de novo. Envie para a pessoa; ela troca no primeiro login.</p>
               <button type="button" className="button button--quiet" onClick={() => void copyTextToClipboard(revealed.password)}>Copiar</button>

@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { OPAQUE_LAUNCH_WARNING, type StructuredPatchHunk, type ToolPermissionRequest } from './activityTypes'
 import { isKeyboardCaptureEvent } from '../keybindings/keyboardCapture'
 
@@ -250,6 +251,7 @@ export function CodePermissionDock({
     [currentRequestId],
   )
 
+  const protectedSurface = useProtectedSurface({ backdrop: 'transparent' })
   const dockRef = useRef<HTMLDivElement | null>(null)
   const feedbackInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -376,7 +378,7 @@ export function CodePermissionDock({
     .join(' ')
 
   return (
-    <div className="code-perm-dock-wrap" ref={dockRef}>
+    <div className="code-perm-dock-wrap" ref={dockRef} {...protectedSurface}>
       <AnimatePresence mode="wait">
         <motion.div
           key={current.requestId}
@@ -412,6 +414,7 @@ export function CodePermissionDock({
                 </span>
               )}
             </div>
+            <OrinProtectedSeal />
             {queuedCount > 0 && (
               <span
                 className="code-perm-dock__queue-badge"

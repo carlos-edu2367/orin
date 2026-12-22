@@ -1,4 +1,5 @@
 import { FULL_AUTONOMY_LABEL } from '../../api/codeMode'
+import { useProtectedSurface } from '../../components/ProtectedSurface'
 import type { ConversationActivityEvent } from './activityTypes'
 
 /** True for the audit events of what ran without a card because of the person's authority ("Sem restrições"). */
@@ -17,6 +18,7 @@ function labelsOf(event: ConversationActivityEvent): string[] {
  * command's arguments or a secret), so this card shows exactly that.
  */
 export function AuthorityActionCard({ event }: { event: ConversationActivityEvent }) {
+  const protectedSurface = useProtectedSurface()
   const production = event.type === 'permission.production_action'
   const labels = labelsOf(event)
   return (
@@ -25,6 +27,7 @@ export function AuthorityActionCard({ event }: { event: ConversationActivityEven
       data-state="completed"
       data-kind="lifecycle"
       data-testid={production ? 'production-action-card' : 'authority-action-card'}
+      {...protectedSurface}
     >
       <span className="activity-card__glyph" aria-hidden="true">◈</span>
       <span className="activity-card__label">

@@ -10,6 +10,7 @@ import {
   type PulseLinkPreviewItem,
   type ResolveProactiveActionResponse,
 } from '../../api/pulses'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import { useI18n } from '../../i18n'
 import './pulseChat.css'
 
@@ -213,6 +214,8 @@ export function PulseProactiveMessageExtras({
   onActionResolved,
   onConflictReload,
 }: PulseProactiveMessageExtrasProps) {
+  const protectedSurface = useProtectedSurface()
+  const protectedFeedback = useProtectedSurface({ backdrop: 'transparent' })
   const { t } = useI18n()
   const metadata = message.metadata
 
@@ -425,7 +428,9 @@ export function PulseProactiveMessageExtras({
           data-testid="pulse-proactive-actions"
           role="region"
           aria-label={t('pulse.chat.proactiveActionsLabel')}
+          {...protectedSurface}
         >
+          <OrinProtectedSeal />
           {isActionResolved ? (
             <div
               className={`pulse-proactive-actions__resolved-pill${
@@ -521,6 +526,7 @@ export function PulseProactiveMessageExtras({
             feedbackChoice || feedbackError ? ' is-visible' : ''
           }`}
           data-testid="pulse-proactive-feedback"
+          {...protectedFeedback}
         >
           {feedbackChoice ? (
             <span

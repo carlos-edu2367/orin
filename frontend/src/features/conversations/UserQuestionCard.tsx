@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { OrinProtectedSeal, useProtectedSurface } from '../../components/ProtectedSurface'
 import type { UserQuestion } from './activityTypes'
 
 export type UserQuestionAnswer = { id: string; selected: string[]; note: string }
@@ -19,6 +20,7 @@ type AnswerMap = Record<string, UserQuestionAnswer>
  * because the waiting-user turn resumes only after the complete batch arrives.
  */
 export function UserQuestionCard({ questions, active, submitting = false, onSubmit, answeredText }: UserQuestionCardProps) {
+  const protectedSurface = useProtectedSurface()
   const [answers, setAnswers] = useState<AnswerMap>({})
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>({})
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -81,13 +83,14 @@ export function UserQuestionCard({ questions, active, submitting = false, onSubm
   }
 
   return (
-    <section className="user-question-card" data-testid="user-question-card" data-active={active} aria-label="Perguntas do agente">
+    <section className="user-question-card" data-testid="user-question-card" data-active={active} aria-label="Perguntas do agente" {...protectedSurface}>
       <header className="user-question-card__header">
         <span className="user-question-card__glyph" aria-hidden="true">?</span>
         <div>
           <strong>O agente precisa da sua decisão</strong>
           <p>{active ? 'Uma pergunta por vez. Você pode voltar e ajustar qualquer resposta.' : 'As respostas foram enviadas para o agente.'}</p>
         </div>
+        <OrinProtectedSeal />
       </header>
 
       {active ? (
