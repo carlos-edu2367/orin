@@ -228,7 +228,7 @@ A aprovação protege contra pacotes de terceiros. **Ela não impede um agente l
 
 ### 12.1 Armazenamento
 
-- **Arquivos:** `user_root(uid)/themes/<theme_id>/` com `theme.json`, `theme.css`, `assets/` e, quando houver, `draft/` com `theme.json`, `theme.css` e `meta.json` (`base_etag` e `origin`: `user` ou `agent`). Assets são compartilhados entre os dois e só são removidos quando nenhum os cita. Escrita atômica e trava entre processos (`file_lock.py`). JSON corrompido gera erro; nunca vira estado vazio.
+- **Arquivos:** `user_root(uid)/themes/<theme_id>/` com `theme.json`, `theme.css`, `assets/` e, quando houver, `draft/` com `theme.json`, `theme.css` e `meta.json` (`base_etag` e `origin`: `user` ou `agent`). Assets são compartilhados entre os dois e só são removidos quando nenhum os cita. A remoção só acontece quando falta espaço no limite do tema, do mais antigo para o mais novo, para o desfazer do editor continuar funcionando. Escrita atômica e trava entre processos (`file_lock.py`). JSON corrompido gera erro; nunca vira estado vazio.
 - **Banco, migração `0092_user_themes`:**
   - `user_theme_state`: `user_id` (PK), `general_ref`, `chat_ref`, `code_ref`, `pulse_ref`, `use_theme_layout`, `revision`, `updated_at`;
   - `user_theme_css_approvals`: `user_id`, `theme_id`, `css_sha256`, `approved_at` (PK composta).
@@ -284,6 +284,8 @@ A aprovação protege contra pacotes de terceiros. **Ela não impede um agente l
 ```
 
 - O ETag vai no corpo e no cabeçalho `ETag: "<sha256>"`; `If-Match` aceita o mesmo valor entre aspas.
+- Imagem, fonte e pacote sobem como corpo binário cru; `multipart` responde 415.
+- `draft` pode ser `{ "error": "theme_corrupted" }`: um rascunho ilegível não derruba o tema publicado.
 - Desfoque: `assets/<sha256>.blur<n>.webp`, com `n` em 4, 8, 12, 16, 24, 32 ou 40. É gerado no primeiro pedido, guardado em `assets/derived/` e não entra na exportação.
 
 ### 12.3 Limites
@@ -296,6 +298,8 @@ A aprovação protege contra pacotes de terceiros. **Ela não impede um agente l
 | Fonte | 2 MB, até 4 por tema, só WOFF2 com assinatura válida |
 | `theme.json` / `theme.css` | 256 KB / 128 KB |
 | Temas por usuário | 100 |
+| Assets por tema | 48 e 36 MB somados, para todo tema caber no pacote |
+| Imagens a normalizar por importação | 200 megapixels |
 
 O extrator é próprio. Antes de extrair, só aceita `theme.json`, `theme.css`, `assets/<sha256>.<ext>` e `LICENSES/<nome>.txt`. Recusa duplicatas sem diferenciar maiúsculas, links, `:` e nomes reservados do Windows, e conta bytes reais. O hash de cada asset é recalculado.
 
