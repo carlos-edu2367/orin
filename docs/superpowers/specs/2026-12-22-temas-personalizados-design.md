@@ -62,9 +62,9 @@ meu-tema.orintheme          (zip)
 | `layout` | Opções por região (seção 7) |
 | `terminal` | 16 cores ANSI, fundo, texto e cursor; opcional, derivado da paleta |
 
-Todo valor é número com faixa, enum, cor validada (`#rgb`, `#rrggbb`, `#rrggbbaa`) ou referência `asset:<sha256>`. Nenhuma string do JSON vira CSS sem passar por serialização tipada.
+Todo valor é número com faixa, enum, cor validada (`#rgb`, `#rrggbb`, `#rrggbbaa`), referência a um token da variante em uso (`token:--orin-accent`, só nomes de `tokens.json`) ou referência `asset:<sha256>`. A referência a token existe porque `parts`, `images` e `terminal` valem para as duas variantes. Nenhuma string do JSON vira CSS sem passar por serialização tipada.
 
-**Fonte única:** `src/agentos/themes/contract/theme.schema.json` e `parts.json`. O frontend usa uma cópia em `frontend/src/features/themes/contract/`, e um teste falha se as duas diferirem.
+**Fonte única:** `src/agentos/themes/contract/theme.schema.json`, `tokens.json` e `parts.json`. O frontend usa uma cópia em `frontend/src/features/themes/contract/`, e um teste falha se as duas diferirem.
 
 ### 3.3 Paleta
 
@@ -109,6 +109,7 @@ Tamanho da fonte do chat, contraste das ferramentas e "reduzir movimento" são s
 - **Ajustes por peça:** fundo (cor, gradiente de até 4 paradas, textura), texto, raio, borda (cor, largura, estilo), sombra (de 0 a 3, limitadas), moldura por imagem (`border-image` com fatias validadas e sem `outset`) e estados `hover`, `active`, `focus` e `disabled`.
 - **Balões:** formatos `rounded`, `square`, `cut`, `manga` e `pixel`, com ou sem cauda. O estilo "barra" continua sendo preferência da pessoa e, quando ativo, desliga o formato, não as cores.
 - **Foco:** o anel de foco pode mudar de cor, mas nunca sumir.
+- **Estados que o componente não declara:** `themeParts.css` tem uma regra por peça, estado e propriedade, ligada só quando o tema define aquele ajuste: `html[data-theme-states~="button.active.bg"]`. O compilador preenche o atributo. Os estados aceitos por peça estão em `theme.schema.json`.
 
 ## 6. Imagens
 
@@ -257,6 +258,33 @@ A aprovação protege contra pacotes de terceiros. **Ela não impede um agente l
 - **Toda mutação exige o cabeçalho `X-Orin-Theme-Client: 1`.** Como não há CORS liberado, outro site não consegue enviá-lo.
 - Assets saem com content-type do formato validado, `nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cross-Origin-Resource-Policy: same-origin` e cache privado imutável.
 - `/css` só devolve conteúdo filtrado e aprovado para o hash atual; senão, 404.
+
+#### Formato das respostas
+
+```jsonc
+// GET /v1/themes
+{ "themes": [Resumo], "presets": [Resumo], "limits": { "themes": 100 } }
+// Resumo
+{ "id": "<id ou slug>", "ref": "custom:<id>", "name": "", "author": "", "description": "", "variants": ["dark"],
+  "preview": { "dark": { "background": "#", "surface": "#", "text": "#", "accent": "#" } },
+  "etag": "<sha256>", "updated_at": "<ISO>", "has_draft": false, "css": "none|pending|approved" }
+// GET /v1/themes/{id} (Tema) e GET /v1/theme-presets/{slug}
+{ ...Resumo, "theme": { /* theme.json */ }, "assets": { "<sha256>": Asset },
+  "css_sha256": null, "draft": null | { "etag": "", "origin": "user|agent", "base_etag": "" } }
+// Asset
+{ "name": "<sha256>.webp", "kind": "image|font", "bytes": 1, "width": 1, "height": 1, "luma": { "p5": 0, "p95": 1 } }
+// GET/PUT /v1/themes/{id}/draft
+{ "theme": {}, "css": "<texto ou vazio>", "etag": "", "origin": "user", "base_etag": "", "assets": {} }
+// GET /v1/themes/active
+{ "revision": 3, "use_theme_layout": true,
+  "refs": { "general": null, "chat": "custom:<id>", "code": null, "pulse": null },
+  "themes": { "custom:<id>": Tema }, "missing": ["custom:<id excluído>"] }
+// PUT /v1/themes/active: { "refs": { "chat": "custom:<id>" }, "use_theme_layout": true }. Só muda o que veio.
+// Erro: { "error": { "code": "theme_conflict", "message": "", "problems": [ { "path": "parts.button.radius", "message": "" } ] } }
+```
+
+- O ETag vai no corpo e no cabeçalho `ETag: "<sha256>"`; `If-Match` aceita o mesmo valor entre aspas.
+- Desfoque: `assets/<sha256>.blur<n>.webp`, com `n` em 4, 8, 12, 16, 24, 32 ou 40. É gerado no primeiro pedido, guardado em `assets/derived/` e não entra na exportação.
 
 ### 12.3 Limites
 
