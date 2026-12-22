@@ -534,6 +534,221 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   border-image: var(--orin-part-button-frame, none);
 }
 
+:where(html[data-custom-theme] :is(
+  .button,
+  .button--secondary,
+  .button--quiet,
+  .ghost-button,
+  .orin-glass-button,
+  .orin-pc-btn,
+  .vcp-btn,
+  .memory-review__btn,
+  .characters-section__btn,
+  .schedules-action-btn,
+  .session-context-popover__btn,
+  .agent-map-btn,
+  .agent-msg-box__btn,
+  .agent-msg-box__trigger,
+  .btw-card__action-btn,
+  .code-workbench__retry-btn,
+  .composer__dictation-btn,
+  .composer__action,
+  .project-navigation__action,
+  .project-navigation__footer-btn,
+  .voice-button,
+  .turn-timeline__rewind-button,
+  .chat__load-older-btn,
+  .chat__new-activity,
+  .chat__team-toggle-btn,
+  .palette-trigger,
+  .providers-ref14__connect-btn,
+  .memory-card-v6__edit-btn,
+  .memory-card-v6__more-btn,
+  .schedules-drawer__test-btn,
+  .schedules-drawer__close-edit,
+  .pulse-studio__preset-btn,
+  .project-dashboard__context-action-btn,
+  .skill-example-card__btn,
+  .security-ref15__add-folder-btn,
+  .security-ref15__folder-remove,
+  .agent-map-trigger,
+  .agent-rail__expand,
+  .cli-account-switcher__trigger,
+  .cli-account-switcher__mini-btn,
+  .code-workbench__footer-files-btn,
+  .goal-banner__toggle,
+  .live-stage__engines,
+  .markdown-code-block__copy,
+  .session-dialog__cancel,
+  .session-tabs__pin-current,
+  .workspace-file-preview__diff-mode,
+  .workspace-file-preview__close,
+  .workspace-folder__button,
+  .connections-ref13__add-server-btn,
+  .session-context-popover__trigger,
+  .orin-pc-btn--secondary,
+  .project-navigation__action--secondary,
+  .orin-pc-btn--ghost,
+  .vcp-btn--ghost,
+  .orin-pc-btn--sm,
+  .vcp-btn--sm
+):hover:not(:disabled)) {
+  --orin-part-button-bg: var(--orin-part-button-bg-hover);
+  --orin-part-button-color: var(--orin-part-button-color-hover);
+  --orin-part-button-border-color: var(--orin-part-button-border-color-hover);
+  --orin-part-button-shadow: var(--orin-part-button-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .button,
+  .button--secondary,
+  .button--quiet,
+  .ghost-button,
+  .orin-glass-button,
+  .orin-pc-btn,
+  .vcp-btn,
+  .memory-review__btn,
+  .characters-section__btn,
+  .schedules-action-btn,
+  .session-context-popover__btn,
+  .agent-map-btn,
+  .agent-msg-box__btn,
+  .agent-msg-box__trigger,
+  .btw-card__action-btn,
+  .code-workbench__retry-btn,
+  .composer__dictation-btn,
+  .composer__action,
+  .project-navigation__action,
+  .project-navigation__footer-btn,
+  .voice-button,
+  .turn-timeline__rewind-button,
+  .chat__load-older-btn,
+  .chat__new-activity,
+  .chat__team-toggle-btn,
+  .palette-trigger,
+  .providers-ref14__connect-btn,
+  .memory-card-v6__edit-btn,
+  .memory-card-v6__more-btn,
+  .schedules-drawer__test-btn,
+  .schedules-drawer__close-edit,
+  .pulse-studio__preset-btn,
+  .project-dashboard__context-action-btn,
+  .skill-example-card__btn,
+  .security-ref15__add-folder-btn,
+  .security-ref15__folder-remove,
+  .agent-map-trigger,
+  .agent-rail__expand,
+  .cli-account-switcher__trigger,
+  .cli-account-switcher__mini-btn,
+  .code-workbench__footer-files-btn,
+  .goal-banner__toggle,
+  .live-stage__engines,
+  .markdown-code-block__copy,
+  .session-dialog__cancel,
+  .session-tabs__pin-current,
+  .workspace-file-preview__diff-mode,
+  .workspace-file-preview__close,
+  .workspace-folder__button,
+  .connections-ref13__add-server-btn,
+  .session-context-popover__trigger,
+  .orin-pc-btn--secondary,
+  .project-navigation__action--secondary,
+  .orin-pc-btn--ghost,
+  .vcp-btn--ghost,
+  .orin-pc-btn--sm,
+  .vcp-btn--sm
+):active:not(:disabled)) {
+  --orin-part-button-bg: var(--orin-part-button-bg-active);
+  --orin-part-button-color: var(--orin-part-button-color-active);
+  --orin-part-button-border-color: var(--orin-part-button-border-color-active);
+  --orin-part-button-shadow: var(--orin-part-button-shadow-active);
+  --orin-part-button-bg-hover: var(--orin-part-button-bg-active);
+  --orin-part-button-color-hover: var(--orin-part-button-color-active);
+  --orin-part-button-border-color-hover: var(--orin-part-button-border-color-active);
+  --orin-part-button-shadow-hover: var(--orin-part-button-shadow-active);
+  --orin-part-button-bg-focus: var(--orin-part-button-bg-active);
+  --orin-part-button-color-focus: var(--orin-part-button-color-active);
+  --orin-part-button-border-color-focus: var(--orin-part-button-border-color-active);
+  --orin-part-button-shadow-focus: var(--orin-part-button-shadow-active);
+}
+
+:where(html[data-custom-theme] :is(
+  .button,
+  .button--secondary,
+  .button--quiet,
+  .ghost-button,
+  .orin-glass-button,
+  .orin-pc-btn,
+  .vcp-btn,
+  .memory-review__btn,
+  .characters-section__btn,
+  .schedules-action-btn,
+  .session-context-popover__btn,
+  .agent-map-btn,
+  .agent-msg-box__btn,
+  .agent-msg-box__trigger,
+  .btw-card__action-btn,
+  .code-workbench__retry-btn,
+  .composer__dictation-btn,
+  .composer__action,
+  .project-navigation__action,
+  .project-navigation__footer-btn,
+  .voice-button,
+  .turn-timeline__rewind-button,
+  .chat__load-older-btn,
+  .chat__new-activity,
+  .chat__team-toggle-btn,
+  .palette-trigger,
+  .providers-ref14__connect-btn,
+  .memory-card-v6__edit-btn,
+  .memory-card-v6__more-btn,
+  .schedules-drawer__test-btn,
+  .schedules-drawer__close-edit,
+  .pulse-studio__preset-btn,
+  .project-dashboard__context-action-btn,
+  .skill-example-card__btn,
+  .security-ref15__add-folder-btn,
+  .security-ref15__folder-remove,
+  .agent-map-trigger,
+  .agent-rail__expand,
+  .cli-account-switcher__trigger,
+  .cli-account-switcher__mini-btn,
+  .code-workbench__footer-files-btn,
+  .goal-banner__toggle,
+  .live-stage__engines,
+  .markdown-code-block__copy,
+  .session-dialog__cancel,
+  .session-tabs__pin-current,
+  .workspace-file-preview__diff-mode,
+  .workspace-file-preview__close,
+  .workspace-folder__button,
+  .connections-ref13__add-server-btn,
+  .session-context-popover__trigger,
+  .orin-pc-btn--secondary,
+  .project-navigation__action--secondary,
+  .orin-pc-btn--ghost,
+  .vcp-btn--ghost,
+  .orin-pc-btn--sm,
+  .vcp-btn--sm
+):is(:disabled, [aria-disabled="true"])) {
+  --orin-part-button-bg: var(--orin-part-button-bg-disabled);
+  --orin-part-button-color: var(--orin-part-button-color-disabled);
+  --orin-part-button-border-color: var(--orin-part-button-border-color-disabled);
+  --orin-part-button-shadow: var(--orin-part-button-shadow-disabled);
+  --orin-part-button-bg-hover: var(--orin-part-button-bg-disabled);
+  --orin-part-button-color-hover: var(--orin-part-button-color-disabled);
+  --orin-part-button-border-color-hover: var(--orin-part-button-border-color-disabled);
+  --orin-part-button-shadow-hover: var(--orin-part-button-shadow-disabled);
+  --orin-part-button-bg-focus: var(--orin-part-button-bg-disabled);
+  --orin-part-button-color-focus: var(--orin-part-button-color-disabled);
+  --orin-part-button-border-color-focus: var(--orin-part-button-border-color-disabled);
+  --orin-part-button-shadow-focus: var(--orin-part-button-shadow-disabled);
+  --orin-part-button-bg-active: var(--orin-part-button-bg-disabled);
+  --orin-part-button-color-active: var(--orin-part-button-color-disabled);
+  --orin-part-button-border-color-active: var(--orin-part-button-border-color-disabled);
+  --orin-part-button-shadow-active: var(--orin-part-button-shadow-disabled);
+}
+
 /* button-primary */
 :where(
   .button--primary,
@@ -712,6 +927,122 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .rewind-time-machine__restore-btn
 ) {
   border-image: var(--orin-part-button-primary-frame, none);
+}
+
+:where(html[data-custom-theme] :is(
+  .button--primary,
+  .orin-glass-button--primary,
+  .primary-button,
+  .orin-pc-btn--primary,
+  .vcp-btn--primary,
+  .memory-review__btn--primary,
+  .characters-section__btn--primary,
+  .session-context-popover__btn--primary,
+  .agent-map-btn--primary,
+  .agent-msg-box__btn--primary,
+  .composer__dictation-btn--primary,
+  .composer__action--send,
+  .project-navigation__action--primary,
+  .project-navigation__new-conversation-btn,
+  .project-dashboard__composer-submit,
+  .live-task-card__action,
+  .memory-ref11__add-btn,
+  .memory-inspector__save-btn,
+  .schedules-ref09__new-btn,
+  .schedules-drawer__submit,
+  .projects-gallery__new-btn,
+  .skills-ref12__create-btn,
+  .connections-ref13__add-btn,
+  .rewind-time-machine__restore-btn
+):hover:not(:disabled)) {
+  --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-hover);
+  --orin-part-button-primary-color: var(--orin-part-button-primary-color-hover);
+  --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-hover);
+  --orin-part-button-primary-shadow: var(--orin-part-button-primary-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .button--primary,
+  .orin-glass-button--primary,
+  .primary-button,
+  .orin-pc-btn--primary,
+  .vcp-btn--primary,
+  .memory-review__btn--primary,
+  .characters-section__btn--primary,
+  .session-context-popover__btn--primary,
+  .agent-map-btn--primary,
+  .agent-msg-box__btn--primary,
+  .composer__dictation-btn--primary,
+  .composer__action--send,
+  .project-navigation__action--primary,
+  .project-navigation__new-conversation-btn,
+  .project-dashboard__composer-submit,
+  .live-task-card__action,
+  .memory-ref11__add-btn,
+  .memory-inspector__save-btn,
+  .schedules-ref09__new-btn,
+  .schedules-drawer__submit,
+  .projects-gallery__new-btn,
+  .skills-ref12__create-btn,
+  .connections-ref13__add-btn,
+  .rewind-time-machine__restore-btn
+):active:not(:disabled)) {
+  --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-active);
+  --orin-part-button-primary-color: var(--orin-part-button-primary-color-active);
+  --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-active);
+  --orin-part-button-primary-shadow: var(--orin-part-button-primary-shadow-active);
+  --orin-part-button-primary-bg-hover: var(--orin-part-button-primary-bg-active);
+  --orin-part-button-primary-color-hover: var(--orin-part-button-primary-color-active);
+  --orin-part-button-primary-border-color-hover: var(--orin-part-button-primary-border-color-active);
+  --orin-part-button-primary-shadow-hover: var(--orin-part-button-primary-shadow-active);
+  --orin-part-button-primary-bg-focus: var(--orin-part-button-primary-bg-active);
+  --orin-part-button-primary-color-focus: var(--orin-part-button-primary-color-active);
+  --orin-part-button-primary-border-color-focus: var(--orin-part-button-primary-border-color-active);
+  --orin-part-button-primary-shadow-focus: var(--orin-part-button-primary-shadow-active);
+}
+
+:where(html[data-custom-theme] :is(
+  .button--primary,
+  .orin-glass-button--primary,
+  .primary-button,
+  .orin-pc-btn--primary,
+  .vcp-btn--primary,
+  .memory-review__btn--primary,
+  .characters-section__btn--primary,
+  .session-context-popover__btn--primary,
+  .agent-map-btn--primary,
+  .agent-msg-box__btn--primary,
+  .composer__dictation-btn--primary,
+  .composer__action--send,
+  .project-navigation__action--primary,
+  .project-navigation__new-conversation-btn,
+  .project-dashboard__composer-submit,
+  .live-task-card__action,
+  .memory-ref11__add-btn,
+  .memory-inspector__save-btn,
+  .schedules-ref09__new-btn,
+  .schedules-drawer__submit,
+  .projects-gallery__new-btn,
+  .skills-ref12__create-btn,
+  .connections-ref13__add-btn,
+  .rewind-time-machine__restore-btn
+):is(:disabled, [aria-disabled="true"])) {
+  --orin-part-button-primary-bg: var(--orin-part-button-primary-bg-disabled);
+  --orin-part-button-primary-color: var(--orin-part-button-primary-color-disabled);
+  --orin-part-button-primary-border-color: var(--orin-part-button-primary-border-color-disabled);
+  --orin-part-button-primary-shadow: var(--orin-part-button-primary-shadow-disabled);
+  --orin-part-button-primary-bg-hover: var(--orin-part-button-primary-bg-disabled);
+  --orin-part-button-primary-color-hover: var(--orin-part-button-primary-color-disabled);
+  --orin-part-button-primary-border-color-hover: var(--orin-part-button-primary-border-color-disabled);
+  --orin-part-button-primary-shadow-hover: var(--orin-part-button-primary-shadow-disabled);
+  --orin-part-button-primary-bg-focus: var(--orin-part-button-primary-bg-disabled);
+  --orin-part-button-primary-color-focus: var(--orin-part-button-primary-color-disabled);
+  --orin-part-button-primary-border-color-focus: var(--orin-part-button-primary-border-color-disabled);
+  --orin-part-button-primary-shadow-focus: var(--orin-part-button-primary-shadow-disabled);
+  --orin-part-button-primary-bg-active: var(--orin-part-button-primary-bg-disabled);
+  --orin-part-button-primary-color-active: var(--orin-part-button-primary-color-disabled);
+  --orin-part-button-primary-border-color-active: var(--orin-part-button-primary-border-color-disabled);
+  --orin-part-button-primary-shadow-active: var(--orin-part-button-primary-shadow-disabled);
 }
 
 /* icon-button */
@@ -912,6 +1243,131 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   border-image: var(--orin-part-icon-button-frame, none);
 }
 
+:where(html[data-custom-theme] :is(
+  .icon-button,
+  .orin-pc-icon-btn,
+  .agent-map-icon-btn,
+  .agent-rail__overflow,
+  .btw-card__icon-btn,
+  .cli-account-switcher__icon-btn,
+  .code-workbench__icon-btn,
+  .code-workbench__close-btn,
+  .code-workbench__viewport-btn,
+  .composer__attach,
+  .composer__voice-button,
+  .live-icon-button,
+  .live-round-button,
+  .schedules-icon-btn,
+  .project-navigation__rail-toggle,
+  .project-navigation__add-chat,
+  .project-navigation__close-mobile,
+  .project-dashboard__composer-icon-btn,
+  .projects-gallery__card-menu,
+  .agents-studio__icon-button,
+  .pulse-proactive-toast__close,
+  .pulse-studio__close-btn,
+  .push-toast__close,
+  .quota-popover__close,
+  .unified-settings__close-btn,
+  .update-banner__close,
+  .workspace-navigation__mobile-trigger
+):hover:not(:disabled)) {
+  --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-hover);
+  --orin-part-icon-button-color: var(--orin-part-icon-button-color-hover);
+  --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-hover);
+  --orin-part-icon-button-shadow: var(--orin-part-icon-button-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .icon-button,
+  .orin-pc-icon-btn,
+  .agent-map-icon-btn,
+  .agent-rail__overflow,
+  .btw-card__icon-btn,
+  .cli-account-switcher__icon-btn,
+  .code-workbench__icon-btn,
+  .code-workbench__close-btn,
+  .code-workbench__viewport-btn,
+  .composer__attach,
+  .composer__voice-button,
+  .live-icon-button,
+  .live-round-button,
+  .schedules-icon-btn,
+  .project-navigation__rail-toggle,
+  .project-navigation__add-chat,
+  .project-navigation__close-mobile,
+  .project-dashboard__composer-icon-btn,
+  .projects-gallery__card-menu,
+  .agents-studio__icon-button,
+  .pulse-proactive-toast__close,
+  .pulse-studio__close-btn,
+  .push-toast__close,
+  .quota-popover__close,
+  .unified-settings__close-btn,
+  .update-banner__close,
+  .workspace-navigation__mobile-trigger
+):active:not(:disabled)) {
+  --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-active);
+  --orin-part-icon-button-color: var(--orin-part-icon-button-color-active);
+  --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-active);
+  --orin-part-icon-button-shadow: var(--orin-part-icon-button-shadow-active);
+  --orin-part-icon-button-bg-hover: var(--orin-part-icon-button-bg-active);
+  --orin-part-icon-button-color-hover: var(--orin-part-icon-button-color-active);
+  --orin-part-icon-button-border-color-hover: var(--orin-part-icon-button-border-color-active);
+  --orin-part-icon-button-shadow-hover: var(--orin-part-icon-button-shadow-active);
+  --orin-part-icon-button-bg-focus: var(--orin-part-icon-button-bg-active);
+  --orin-part-icon-button-color-focus: var(--orin-part-icon-button-color-active);
+  --orin-part-icon-button-border-color-focus: var(--orin-part-icon-button-border-color-active);
+  --orin-part-icon-button-shadow-focus: var(--orin-part-icon-button-shadow-active);
+}
+
+:where(html[data-custom-theme] :is(
+  .icon-button,
+  .orin-pc-icon-btn,
+  .agent-map-icon-btn,
+  .agent-rail__overflow,
+  .btw-card__icon-btn,
+  .cli-account-switcher__icon-btn,
+  .code-workbench__icon-btn,
+  .code-workbench__close-btn,
+  .code-workbench__viewport-btn,
+  .composer__attach,
+  .composer__voice-button,
+  .live-icon-button,
+  .live-round-button,
+  .schedules-icon-btn,
+  .project-navigation__rail-toggle,
+  .project-navigation__add-chat,
+  .project-navigation__close-mobile,
+  .project-dashboard__composer-icon-btn,
+  .projects-gallery__card-menu,
+  .agents-studio__icon-button,
+  .pulse-proactive-toast__close,
+  .pulse-studio__close-btn,
+  .push-toast__close,
+  .quota-popover__close,
+  .unified-settings__close-btn,
+  .update-banner__close,
+  .workspace-navigation__mobile-trigger
+):is(:disabled, [aria-disabled="true"])) {
+  --orin-part-icon-button-bg: var(--orin-part-icon-button-bg-disabled);
+  --orin-part-icon-button-color: var(--orin-part-icon-button-color-disabled);
+  --orin-part-icon-button-border-color: var(--orin-part-icon-button-border-color-disabled);
+  --orin-part-icon-button-shadow: var(--orin-part-icon-button-shadow-disabled);
+  --orin-part-icon-button-bg-hover: var(--orin-part-icon-button-bg-disabled);
+  --orin-part-icon-button-color-hover: var(--orin-part-icon-button-color-disabled);
+  --orin-part-icon-button-border-color-hover: var(--orin-part-icon-button-border-color-disabled);
+  --orin-part-icon-button-shadow-hover: var(--orin-part-icon-button-shadow-disabled);
+  --orin-part-icon-button-bg-focus: var(--orin-part-icon-button-bg-disabled);
+  --orin-part-icon-button-color-focus: var(--orin-part-icon-button-color-disabled);
+  --orin-part-icon-button-border-color-focus: var(--orin-part-icon-button-border-color-disabled);
+  --orin-part-icon-button-shadow-focus: var(--orin-part-icon-button-shadow-disabled);
+  --orin-part-icon-button-bg-active: var(--orin-part-icon-button-bg-disabled);
+  --orin-part-icon-button-color-active: var(--orin-part-icon-button-color-disabled);
+  --orin-part-icon-button-border-color-active: var(--orin-part-icon-button-border-color-disabled);
+  --orin-part-icon-button-shadow-active: var(--orin-part-icon-button-shadow-disabled);
+}
+
 /* tab */
 :where(
   .unified-hub__segmented-btn,
@@ -1098,6 +1554,40 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .code-workbench__tab
 ):not(:where(.is-active, .is-selected, [aria-selected="true"], [aria-pressed="true"])) {
   border-image: var(--orin-part-tab-frame, none);
+}
+
+:where(html[data-custom-theme] :is(
+  .unified-hub__segmented-btn,
+  .pulse-studio__segmented-btn,
+  .dictation-popover__seg-btn,
+  .chat-header-voice-switch__btn,
+  .vcp-engine-device-btn,
+  .hub-page__tab,
+  .memory-review__tab,
+  .memory-ref11__tab,
+  .project-dashboard__tab,
+  .pulse-studio__tab,
+  .pulse-studio__customizer-tab,
+  .pulse-modal__tab,
+  .schedules-ref09__tab,
+  .skills-ref12__tab,
+  .connections-ref13__tab,
+  .plugins-section__tab,
+  .unified-settings__hub-tab,
+  .users-tab,
+  .picker-provider-tab,
+  .agent-map-popover__tab,
+  .agent-map-filter-btn,
+  .cli-account-switcher__scope-btn,
+  .onboarding-family-tabs__btn,
+  .onboarding-locale-pill__btn,
+  .session-tab,
+  .code-workbench__tab
+):hover:not(:disabled)) {
+  --orin-part-tab-bg: var(--orin-part-tab-bg-hover);
+  --orin-part-tab-color: var(--orin-part-tab-color-hover);
+  --orin-part-tab-border-color: var(--orin-part-tab-border-color-hover);
+  --orin-part-tab-shadow: var(--orin-part-tab-shadow-hover);
 }
 
 /* chip */
@@ -1326,6 +1816,46 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .project-navigation__new-code-btn
 ):not(:where(.is-active, .is-selected, [aria-pressed="true"], .chip--action)) {
   border-image: var(--orin-part-chip-frame, none);
+}
+
+:where(html[data-custom-theme] :is(
+  .chip,
+  .orin-glass-pill,
+  .canvas-header__voice-btn,
+  .home__quick-chip,
+  .attachment-chip,
+  .chat__workspace-chip,
+  .composer__mode-pill,
+  .composer__code,
+  .composer__worktree,
+  .composer__live-toggle,
+  .discord-v2-chip,
+  .onboarding-provider-chip,
+  .onboarding-goal-chip,
+  .overview__agent,
+  .provider-panel__catalog-chip,
+  .pulse-chat-hero__name-btn,
+  .pulse-studio__chip,
+  .pulse-studio__switcher-pill,
+  .pulse-feed__filter-pill,
+  .pulse-modal__project-chip,
+  .pulse-modal__classics-toggle,
+  .pulse-selector-bar__pill,
+  .vcp-voice-chip,
+  .agents-studio__chip-button,
+  .code-workbench__chip-btn,
+  .live-pill-button,
+  .orin-pc-context-toggle,
+  .chat-header-left__expand-btn,
+  .chat-header-workbench-btn,
+  .chat-header-pulse-settings-btn,
+  .chat-header-more-btn,
+  .project-navigation__new-code-btn
+):hover:not(:disabled)) {
+  --orin-part-chip-bg: var(--orin-part-chip-bg-hover);
+  --orin-part-chip-color: var(--orin-part-chip-color-hover);
+  --orin-part-chip-border-color: var(--orin-part-chip-border-color-hover);
+  --orin-part-chip-shadow: var(--orin-part-chip-shadow-hover);
 }
 
 /* badge */
@@ -1761,6 +2291,158 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   border-image: var(--orin-part-card-frame, none);
 }
 
+:where(html[data-custom-theme] :is(
+  .orin-glass-card,
+  .provider-card,
+  .plugin-card,
+  .plugin-library-card,
+  .mcp-server-card,
+  .pipeline-card,
+  .projects-gallery__card,
+  .project-dashboard__chat-card,
+  .project-dashboard__context-card,
+  .home__continue-card,
+  .memory-card-v6,
+  .memory-review__card,
+  .characters-section__char-card,
+  .pulse-link-preview-card,
+  .pulse-modal__template-card,
+  .pulse-modal__character-option,
+  .pulse-studio__avatar-card,
+  .pulse-studio__choice-card,
+  .pulse-studio__family-btn,
+  .pulse-studio__discord-card,
+  .pulse-studio__part-tile,
+  .agents-studio__card,
+  .agents-studio__template,
+  .devices-access__card,
+  .remote-access-card__mode-option,
+  .security-ref15__card,
+  .security-ref15__radio-card,
+  .providers-ref14__card,
+  .connection-row-card,
+  .discord-v2-card,
+  .quota-card,
+  .code-changed-files-card,
+  .code-mode-card,
+  .live-task-card,
+  .friend-delivery-card,
+  .onboarding-ready-card,
+  .onboarding-avatar-option,
+  .orin-pc-install-card,
+  .orin-pc-state-card,
+  .orin-progress-card,
+  .schedule-recurrence-card,
+  .schedules-ref09__table-card,
+  .unified-hub__choice-card,
+  .unified-hub__avatar-choice,
+  .cli-accounts-panel__card
+):hover:not(:disabled)) {
+  --orin-part-card-bg: var(--orin-part-card-bg-hover);
+  --orin-part-card-color: var(--orin-part-card-color-hover);
+  --orin-part-card-border-color: var(--orin-part-card-border-color-hover);
+  --orin-part-card-shadow: var(--orin-part-card-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .orin-glass-card,
+  .provider-card,
+  .plugin-card,
+  .plugin-library-card,
+  .mcp-server-card,
+  .pipeline-card,
+  .projects-gallery__card,
+  .project-dashboard__chat-card,
+  .project-dashboard__context-card,
+  .home__continue-card,
+  .memory-card-v6,
+  .memory-review__card,
+  .characters-section__char-card,
+  .pulse-link-preview-card,
+  .pulse-modal__template-card,
+  .pulse-modal__character-option,
+  .pulse-studio__avatar-card,
+  .pulse-studio__choice-card,
+  .pulse-studio__family-btn,
+  .pulse-studio__discord-card,
+  .pulse-studio__part-tile,
+  .agents-studio__card,
+  .agents-studio__template,
+  .devices-access__card,
+  .remote-access-card__mode-option,
+  .security-ref15__card,
+  .security-ref15__radio-card,
+  .providers-ref14__card,
+  .connection-row-card,
+  .discord-v2-card,
+  .quota-card,
+  .code-changed-files-card,
+  .code-mode-card,
+  .live-task-card,
+  .friend-delivery-card,
+  .onboarding-ready-card,
+  .onboarding-avatar-option,
+  .orin-pc-install-card,
+  .orin-pc-state-card,
+  .orin-progress-card,
+  .schedule-recurrence-card,
+  .schedules-ref09__table-card,
+  .unified-hub__choice-card,
+  .unified-hub__avatar-choice,
+  .cli-accounts-panel__card
+):hover :is(
+  .orin-glass-card,
+  .provider-card,
+  .plugin-card,
+  .plugin-library-card,
+  .mcp-server-card,
+  .pipeline-card,
+  .projects-gallery__card,
+  .project-dashboard__chat-card,
+  .project-dashboard__context-card,
+  .home__continue-card,
+  .memory-card-v6,
+  .memory-review__card,
+  .characters-section__char-card,
+  .pulse-link-preview-card,
+  .pulse-modal__template-card,
+  .pulse-modal__character-option,
+  .pulse-studio__avatar-card,
+  .pulse-studio__choice-card,
+  .pulse-studio__family-btn,
+  .pulse-studio__discord-card,
+  .pulse-studio__part-tile,
+  .agents-studio__card,
+  .agents-studio__template,
+  .devices-access__card,
+  .remote-access-card__mode-option,
+  .security-ref15__card,
+  .security-ref15__radio-card,
+  .providers-ref14__card,
+  .connection-row-card,
+  .discord-v2-card,
+  .quota-card,
+  .code-changed-files-card,
+  .code-mode-card,
+  .live-task-card,
+  .friend-delivery-card,
+  .onboarding-ready-card,
+  .onboarding-avatar-option,
+  .orin-pc-install-card,
+  .orin-pc-state-card,
+  .orin-progress-card,
+  .schedule-recurrence-card,
+  .schedules-ref09__table-card,
+  .unified-hub__choice-card,
+  .unified-hub__avatar-choice,
+  .cli-accounts-panel__card
+):not(:hover)) {
+  --orin-part-card-bg: var(--orin-part-card-bg-rest);
+  --orin-part-card-color: var(--orin-part-card-color-rest);
+  --orin-part-card-border-color: var(--orin-part-card-border-color-rest);
+  --orin-part-card-shadow: var(--orin-part-card-shadow-rest);
+}
+
 /* field */
 :where(
   .palette__input,
@@ -1951,6 +2633,141 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .projects-gallery__search-box
 ) {
   color: var(--orin-part-field-color, inherit);
+}
+
+:where(html[data-custom-theme] :is(
+  .palette__input,
+  .unified-hub__input,
+  .unified-hub__select,
+  .unified-hub__textarea,
+  .orin-pc-input,
+  .orin-pc-select,
+  .orin-pc-chat-select,
+  .pulse-studio__input,
+  .pulse-studio__select,
+  .pulse-studio__textarea,
+  .pulse-modal__input,
+  .pulse-modal__select,
+  .pulse-modal__textarea,
+  .pulse-objectives__input,
+  .pulse-objectives__select,
+  .onboarding-input,
+  .onboarding-select,
+  .characters-section__input,
+  .characters-section__select,
+  .memory-inspector__select,
+  .memory-inspector__textarea,
+  .memory-ref11__search-input,
+  .skills-ref12__search-input,
+  .agent-map-msg-input,
+  .agent-msg-box__input,
+  .code-workbench__url-input,
+  .discord-inspector__input,
+  .discord-v2-select,
+  .effort-panel__select,
+  .session-rename-input,
+  .chat-header-overflow__project-input,
+  .orin-select__trigger,
+  .projects-gallery__search-box
+):hover:not(:disabled)) {
+  --orin-part-field-bg: var(--orin-part-field-bg-hover);
+  --orin-part-field-color: var(--orin-part-field-color-hover);
+  --orin-part-field-border-color: var(--orin-part-field-border-color-hover);
+  --orin-part-field-shadow: var(--orin-part-field-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .palette__input,
+  .unified-hub__input,
+  .unified-hub__select,
+  .unified-hub__textarea,
+  .orin-pc-input,
+  .orin-pc-select,
+  .orin-pc-chat-select,
+  .pulse-studio__input,
+  .pulse-studio__select,
+  .pulse-studio__textarea,
+  .pulse-modal__input,
+  .pulse-modal__select,
+  .pulse-modal__textarea,
+  .pulse-objectives__input,
+  .pulse-objectives__select,
+  .onboarding-input,
+  .onboarding-select,
+  .characters-section__input,
+  .characters-section__select,
+  .memory-inspector__select,
+  .memory-inspector__textarea,
+  .memory-ref11__search-input,
+  .skills-ref12__search-input,
+  .agent-map-msg-input,
+  .agent-msg-box__input,
+  .code-workbench__url-input,
+  .discord-inspector__input,
+  .discord-v2-select,
+  .effort-panel__select,
+  .session-rename-input,
+  .chat-header-overflow__project-input,
+  .orin-select__trigger,
+  .projects-gallery__search-box
+):focus-within:not(:disabled)) {
+  --orin-part-field-bg: var(--orin-part-field-bg-focus);
+  --orin-part-field-color: var(--orin-part-field-color-focus);
+  --orin-part-field-bg-hover: var(--orin-part-field-bg-focus);
+  --orin-part-field-color-hover: var(--orin-part-field-color-focus);
+}
+
+:where(html[data-custom-theme] :is(
+  .palette__input,
+  .unified-hub__input,
+  .unified-hub__select,
+  .unified-hub__textarea,
+  .orin-pc-input,
+  .orin-pc-select,
+  .orin-pc-chat-select,
+  .pulse-studio__input,
+  .pulse-studio__select,
+  .pulse-studio__textarea,
+  .pulse-modal__input,
+  .pulse-modal__select,
+  .pulse-modal__textarea,
+  .pulse-objectives__input,
+  .pulse-objectives__select,
+  .onboarding-input,
+  .onboarding-select,
+  .characters-section__input,
+  .characters-section__select,
+  .memory-inspector__select,
+  .memory-inspector__textarea,
+  .memory-ref11__search-input,
+  .skills-ref12__search-input,
+  .agent-map-msg-input,
+  .agent-msg-box__input,
+  .code-workbench__url-input,
+  .discord-inspector__input,
+  .discord-v2-select,
+  .effort-panel__select,
+  .session-rename-input,
+  .chat-header-overflow__project-input,
+  .orin-select__trigger,
+  .projects-gallery__search-box
+):is(:disabled, [aria-disabled="true"])) {
+  --orin-part-field-bg: var(--orin-part-field-bg-disabled);
+  --orin-part-field-color: var(--orin-part-field-color-disabled);
+  --orin-part-field-border-color: var(--orin-part-field-border-color-disabled);
+  --orin-part-field-shadow: var(--orin-part-field-shadow-disabled);
+  --orin-part-field-bg-hover: var(--orin-part-field-bg-disabled);
+  --orin-part-field-color-hover: var(--orin-part-field-color-disabled);
+  --orin-part-field-border-color-hover: var(--orin-part-field-border-color-disabled);
+  --orin-part-field-shadow-hover: var(--orin-part-field-shadow-disabled);
+  --orin-part-field-bg-focus: var(--orin-part-field-bg-disabled);
+  --orin-part-field-color-focus: var(--orin-part-field-color-disabled);
+  --orin-part-field-border-color-focus: var(--orin-part-field-border-color-disabled);
+  --orin-part-field-shadow-focus: var(--orin-part-field-shadow-disabled);
+  --orin-part-field-bg-active: var(--orin-part-field-bg-disabled);
+  --orin-part-field-color-active: var(--orin-part-field-color-disabled);
+  --orin-part-field-border-color-active: var(--orin-part-field-border-color-disabled);
+  --orin-part-field-shadow-active: var(--orin-part-field-shadow-disabled);
 }
 
 /* modal */
@@ -2245,6 +3062,15 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   border-image: var(--orin-part-bubble-user-frame, none);
 }
 
+:where(html[data-custom-theme] :is(
+  .bubble--user
+):hover:not(:disabled)) {
+  --orin-part-bubble-user-bg: var(--orin-part-bubble-user-bg-hover);
+  --orin-part-bubble-user-color: var(--orin-part-bubble-user-color-hover);
+  --orin-part-bubble-user-border-color: var(--orin-part-bubble-user-border-color-hover);
+  --orin-part-bubble-user-shadow: var(--orin-part-bubble-user-shadow-hover);
+}
+
 /* bubble-assistant */
 :where(
   .bubble--assistant
@@ -2281,6 +3107,15 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .bubble--assistant
 ) {
   border-image: var(--orin-part-bubble-assistant-frame, none);
+}
+
+:where(html[data-custom-theme] :is(
+  .bubble--assistant
+):hover:not(:disabled)) {
+  --orin-part-bubble-assistant-bg: var(--orin-part-bubble-assistant-bg-hover);
+  --orin-part-bubble-assistant-color: var(--orin-part-bubble-assistant-color-hover);
+  --orin-part-bubble-assistant-border-color: var(--orin-part-bubble-assistant-border-color-hover);
+  --orin-part-bubble-assistant-shadow: var(--orin-part-bubble-assistant-shadow-hover);
 }
 
 /* code-block */
@@ -2431,4 +3266,54 @@ html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]
   .btw-card--expanded
 ):not(:where(.verification-card__badge--fail, .agent-progress-row__badge--interrupted, .agent-progress-row__badge--stalled, .workspace-trust)) {
   border-image: var(--orin-part-tool-card-frame, none);
+}
+
+:where(html[data-custom-theme] :is(
+  .activity-card,
+  .activity-group,
+  .code-tool-call-block,
+  .code-tool-batch,
+  .btw-card,
+  .agent-progress-row,
+  .agent-exchange,
+  .verification-card,
+  .memory-learned,
+  .activity-card--tool,
+  .btw-card--expanded
+):hover:not(:disabled)) {
+  --orin-part-tool-card-bg: var(--orin-part-tool-card-bg-hover);
+  --orin-part-tool-card-color: var(--orin-part-tool-card-color-hover);
+  --orin-part-tool-card-border-color: var(--orin-part-tool-card-border-color-hover);
+  --orin-part-tool-card-shadow: var(--orin-part-tool-card-shadow-hover);
+}
+
+:where(html[data-custom-theme] :is(
+  .activity-card,
+  .activity-group,
+  .code-tool-call-block,
+  .code-tool-batch,
+  .btw-card,
+  .agent-progress-row,
+  .agent-exchange,
+  .verification-card,
+  .memory-learned,
+  .activity-card--tool,
+  .btw-card--expanded
+):hover :is(
+  .activity-card,
+  .activity-group,
+  .code-tool-call-block,
+  .code-tool-batch,
+  .btw-card,
+  .agent-progress-row,
+  .agent-exchange,
+  .verification-card,
+  .memory-learned,
+  .activity-card--tool,
+  .btw-card--expanded
+):not(:hover)) {
+  --orin-part-tool-card-bg: var(--orin-part-tool-card-bg-rest);
+  --orin-part-tool-card-color: var(--orin-part-tool-card-color-rest);
+  --orin-part-tool-card-border-color: var(--orin-part-tool-card-border-color-rest);
+  --orin-part-tool-card-shadow: var(--orin-part-tool-card-shadow-rest);
 }

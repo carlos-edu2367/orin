@@ -108,8 +108,8 @@ Tamanho da fonte do chat, contraste das ferramentas e "reduzir movimento" são s
 - **Cobertura:** pelo menos 90% dos botões visíveis em Home, Chat, Code, Pulse, Projetos e Configurações, fora os protegidos, estão classificados como peça ou neutro, medido no navegador. O relatório mostra os dois números separados e lista o restante como exceção.
 - **Ajustes por peça:** fundo (cor, gradiente de até 4 paradas, textura), texto, raio, borda (cor, largura, estilo), sombra (de 0 a 3, limitadas), moldura por imagem (`border-image` com fatias validadas e sem `outset`) e estados `hover`, `active`, `focus` e `disabled`.
 - **Balões:** formatos `rounded`, `square`, `cut`, `manga` e `pixel`, com ou sem cauda. O estilo "barra" continua sendo preferência da pessoa e, quando ativo, desliga o formato, não as cores.
-- **Foco:** o anel de foco pode mudar de cor, mas nunca sumir.
-- **Estados que o componente não declara:** `themeParts.css` tem uma regra por peça, estado e propriedade, ligada só quando o tema define aquele ajuste: `html[data-theme-states~="button.active.bg"]`. O compilador preenche o atributo. Os estados aceitos por peça estão em `theme.schema.json`.
+- **Foco:** o anel de foco pode mudar de cor, mas nunca sumir. Ele segue os tokens `--orin-border-focus` e `--orin-accent`; por isso o estado `focus` de um campo aceita só fundo e texto.
+- **Estados que o componente não declara:** com tema ativo, `themeParts.css` troca no próprio elemento o valor da variável que o componente já lê (`--orin-part-button-bg: var(--orin-part-button-bg-active)`). A regra tem especificidade zero: perde para quem zera a variável (perigo, selecionado, superfície protegida) e, onde a variável não existe, vale o original. O compilador emite sempre todos os estados da peça e, em `card` e `tool-card`, também `-rest`, o valor de repouso de uma peça dentro de outra. Os estados aceitos por peça estão em `theme.schema.json`.
 
 ## 6. Imagens
 

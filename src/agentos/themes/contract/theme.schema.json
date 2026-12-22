@@ -471,7 +471,7 @@
                   "$ref": "#/$defs/state"
                 },
                 "focus": {
-                  "$ref": "#/$defs/state"
+                  "$ref": "#/$defs/focusState"
                 },
                 "disabled": {
                   "$ref": "#/$defs/state"
@@ -1612,6 +1612,19 @@
       "required": [
         "stack"
       ]
+    },
+    "focusState": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Sem borda e sombra: no foco, elas são o anel, que segue os tokens.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/fill"
+        },
+        "color": {
+          "$ref": "#/$defs/color"
+        }
+      }
     }
   }
 }

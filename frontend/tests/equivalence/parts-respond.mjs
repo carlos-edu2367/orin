@@ -12,7 +12,8 @@
  * Onde o contrato manda preservar a aparência (modo shell, `/btw`), a prova é a inversa: a peça não pode aparecer.
  *
  * Uso (cwd = frontend): node tests/equivalence/parts-respond.mjs [--json saida.json]
- * Sai com 1 se houver falha. O hover usa o que o compilador do tema emite: sem ajuste próprio, vale o da base.
+ * Sai com 1 se houver falha. Cada estado recebe um valor diferente do da base, porque ler a base no lugar do estado é
+ * justamente o erro que se procura.
  */
 import console from 'node:console'
 import fs from 'node:fs'
@@ -23,7 +24,7 @@ import postcss from 'postcss'
 import selectorParser from 'postcss-selector-parser'
 import tailwindcss from 'tailwindcss'
 import ts from 'typescript'
-import { INNER_SELECTORS } from '../../scripts/theme-parts-css.mjs'
+import { FOCUS_SUFFIXES, INNER_SELECTORS, PART_STATES } from '../../scripts/theme-parts-css.mjs'
 
 const CONTRACT = 'src/features/themes/contract/parts.json'
 /** Combinações que não são a peça: outra classe do elemento, ou o ancestral, manda na aparência. */
@@ -179,21 +180,29 @@ function collectFromCss() {
   return contexts
 }
 
-const probe = (part) => {
+const STATES = ['', 'hover', 'active', 'focus', 'disabled']
+const STATE_PROPS = ['bg', 'color', 'border-color', 'shadow']
+/** O azul diz de qual estado veio a cor; peça sem aquele estado usa o valor da base, como o compilador faz. */
+const probe = (part, state = '') => {
   const i = names.indexOf(part) + 1
+  const blue = 7 + 10 * (PART_STATES[part]?.includes(state) ? STATES.indexOf(state) : 0)
   return {
-    bg: `rgb(${i}, 201, 7)`,
-    color: `rgb(${i}, 202, 7)`,
-    'border-color': `rgb(${i}, 203, 7)`,
+    bg: `rgb(${i}, 201, ${blue})`,
+    color: `rgb(${i}, 202, ${blue})`,
+    'border-color': `rgb(${i}, 203, ${blue})`,
     'border-width': `${i + 3}px`,
     'border-style': 'dashed',
     radius: `${i + 30}px`,
-    shadow: `rgb(${i}, 204, 7) 0px 0px 5px 0px`,
+    shadow: `rgb(${i}, 204, ${blue}) 0px 0px 5px 0px`,
     frame: `linear-gradient(rgb(${i}, 205, 7), rgb(0, 0, 0)) 1`,
   }
 }
 const vars = names
-  .flatMap((part) => Object.entries(probe(part)).map(([k, v]) => `--orin-part-${part}-${k}: ${v};--orin-part-${part}-${k}-hover: ${v};`))
+  .flatMap((part) =>
+    STATES.flatMap((state) =>
+      Object.entries(probe(part, state)).map(([k, v]) => `--orin-part-${part}-${k}${state && `-${state}`}: ${v};`),
+    ),
+  )
   .join('')
 
 const cases = new Map()
@@ -238,15 +247,22 @@ const SUFFIXES = {
   background: ['bg'], color: ['color'], radius: ['radius'], border: ['border-color', 'border-width', 'border-style'], shadow: ['shadow'], frame: ['frame'],
 }
 /** O estado vira classe para existir na página inteira de uma vez, com a mesma especificidade. */
-const asHoverClass = (text) => text.replace(/:hover\b/g, '.t-hover')
+const asStateClass = (text) =>
+  text
+    .replace(/:hover\b/g, '.t-hover')
+    .replace(/:active\b/g, '.t-active')
+    .replace(/:focus(-within|-visible)?\b/g, '.t-focus')
+    .replace(/:disabled\b/g, '.t-disabled')
+/** Só se pressiona o que está sob o cursor. */
+const CLASSES_BY_STATE = { hover: 't-hover', active: 't-hover t-active', focus: 't-focus', disabled: 't-disabled' }
 const browser = await chromium.launch({ channel: 'msedge' }).catch(() => chromium.launch())
 const failures = []
 try {
   for (const [order, css] of Object.entries(orders)) {
-    for (const [variant, hover] of [['dark', false], ['light', false], ['dark', true], ['light', true]]) {
+    for (const [variant, state] of STATES.flatMap((s) => [['dark', s], ['light', s]])) {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
-      await page.setContent(`<!doctype html><html data-custom-theme="x" data-theme="${variant}" data-accent="violet" data-glass="standard"><head><style>${hover ? asHoverClass(css) : css}
-html[data-custom-theme]{${vars}} *,*::before,*::after{transition:none!important;animation:none!important}</style></head><body>${hover ? html.replace(/(<\w+ id="c\d+" class=")/g, '$1t-hover ') : html}</body></html>`)
+      await page.setContent(`<!doctype html><html data-custom-theme="x" data-theme="${variant}" data-accent="violet" data-glass="standard"><head><style>${state ? asStateClass(css) : css}
+html[data-custom-theme]{${vars}} *,*::before,*::after{transition:none!important;animation:none!important}</style></head><body>${state ? html.replace(/(<\w+ id="c\d+" class=")/g, `$1${CLASSES_BY_STATE[state]} `) : html}</body></html>`)
       const read = await page.evaluate(
         (count) =>
           Array.from({ length: count }, (_, i) => {
@@ -269,12 +285,13 @@ html[data-custom-theme]{${vars}} *,*::before,*::after{transition:none!important;
       )
       await page.close()
       list.forEach(({ part, name, tag, classes, chain, preserved }, i) => {
+        if (state && !PART_STATES[part]?.includes(state)) return
         const own = classes.split(' ')
         const all = [...new Set([part, ...own.flatMap((c) => partsByClass.get(c) ?? [])])]
         // Um primário também tem a classe do botão comum, mas precisa obedecer à própria peça
         const accepted = all.includes('button-primary') ? ['button-primary'] : all
         const matches = (suffix, candidates) =>
-          candidates.map(probe).some((p) => {
+          candidates.map((c) => probe(c, state)).some((p) => {
             const want = suffix === 'frame' ? p.frame.replace(/ 1$/, '') : /width|radius/.test(suffix) ? ` ${p[suffix]}` : p[suffix]
             // Uma imagem literal por cima da cor do tema esconderia o fundo; a seta de um select é a exceção
             if (suffix === 'bg' && !/ (none|url\("data:image\/svg)/.test(read[i].bg)) return false
@@ -282,7 +299,7 @@ html[data-custom-theme]{${vars}} *,*::before,*::after{transition:none!important;
           })
         const report = (suffix, why) =>
           failures.push({
-            variant: `${variant}${hover ? ':hover' : ''}`, order, part, sel: `.${name}`, tag, classes,
+            variant: `${variant}${state && `:${state}`}`, order, part, sel: `.${name}`, tag, classes,
             context: chain.map((c) => `${c.tag}.${c.classes.split(' ').join('.')}`).join(' > '),
             suffix, why, got: read[i][suffix].slice(0, 90), winner: read[i].src[suffix],
           })
@@ -294,8 +311,9 @@ html[data-custom-theme]{${vars}} *,*::before,*::after{transition:none!important;
         }
         for (const suffix of parts[part].properties.flatMap((p) => SUFFIXES[p] ?? [])) {
           if (INNER_SELECTORS.includes(`.${name}`) && !['bg', 'color'].includes(suffix)) continue
+          if (state && !(state === 'focus' ? FOCUS_SUFFIXES : STATE_PROPS).includes(suffix)) continue
           if (matches(suffix, accepted)) continue
-          if (hover && SKIP.some((s) => s.hover && own.includes(s.classes))) continue
+          if (/hover|active/.test(state) && SKIP.some((s) => s.hover && own.includes(s.classes))) continue
           report(suffix, 'não respondeu')
         }
       })
@@ -309,9 +327,9 @@ const out = process.argv.indexOf('--json')
 if (out > 0) fs.writeFileSync(process.argv[out + 1], JSON.stringify(failures, null, 1))
 const byRule = new Map()
 for (const f of failures) {
-  const key = `${f.suffix} | ${f.sel} | ${f.why} | ${f.winner}`
+  const key = `${f.variant.split(':')[1] ?? 'base'} | ${f.suffix} | ${f.sel} | ${f.why} | ${f.winner}`
   byRule.set(key, (byRule.get(key) ?? 0) + 1)
 }
 for (const [key, count] of byRule) console.log(`${count}x ${key}`)
-console.log(`casos=${list.length} (${fromJsx.length} elementos no JSX) x8 (claro/escuro, hover, ordem do CSS); falhas=${failures.length}`)
+console.log(`casos=${list.length} (${fromJsx.length} elementos no JSX) x20 (claro/escuro, 5 estados, ordem do CSS); falhas=${failures.length}`)
 process.exitCode = failures.length ? 1 : 0

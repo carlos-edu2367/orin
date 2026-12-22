@@ -9,6 +9,10 @@
  * A moldura é diferente: `border: ...` zera `border-image`, então a regra dela precisa vencer o componente. Por isso só
  * existe com um tema ativo (`html[data-custom-theme]`).
  *
+ * Nos estados (hover, pressionado, foco, desabilitado), poucos componentes leem a variável própria. Com tema ativo, a
+ * regra troca no elemento o valor da variável que o componente já lê. Como tem especificidade zero, perde para quem
+ * zera a variável (perigo, selecionado), e onde ela não existe vale o original.
+ *
  * Uso (cwd = frontend): node scripts/theme-parts-css.mjs [--check]
  */
 import console from 'node:console'
@@ -53,6 +57,34 @@ const NOT_FIELD = ':where(:not(input, select, textarea))'
 /** Quatro repetições: vence toda regra de componente e fica abaixo do CSS livre do tema. */
 const THEMED = 'html[data-custom-theme][data-custom-theme][data-custom-theme][data-custom-theme]'
 
+/**
+ * Estados de cada peça, iguais aos de `theme.schema.json`. A ordem importa: o último que casar vence.
+ * `sets` são as variáveis que o componente pode estar lendo naquele momento; nunca a do próprio estado, que é a origem.
+ */
+export const PART_STATES = {
+  button: ['hover', 'active', 'disabled'],
+  'button-primary': ['hover', 'active', 'disabled'],
+  'icon-button': ['hover', 'active', 'disabled'],
+  tab: ['hover'],
+  chip: ['hover'],
+  card: ['hover'],
+  'tool-card': ['hover'],
+  'bubble-user': ['hover'],
+  'bubble-assistant': ['hover'],
+  field: ['hover', 'focus', 'disabled'],
+}
+const STATE_RULES = {
+  hover: { selector: ':hover:not(:disabled)', sets: [''] },
+  focus: { selector: ':focus-within:not(:disabled)', sets: ['', '-hover'] },
+  active: { selector: ':active:not(:disabled)', sets: ['', '-hover', '-focus'] },
+  disabled: { selector: ':is(:disabled, [aria-disabled="true"])', sets: ['', '-hover', '-focus', '-active'] },
+}
+const STATE_SUFFIXES = { background: 'bg', color: 'color', border: 'border-color', shadow: 'shadow' }
+/** Borda e sombra são o anel de foco do campo: seguem os tokens `--orin-border-focus` e `--orin-accent`, nunca a peça. */
+export const FOCUS_SUFFIXES = ['bg', 'color']
+/** Peças que podem conter outra igual: a de dentro herdaria o hover da de fora sem estar sob o cursor. */
+const NESTABLE = ['card', 'tool-card']
+
 const list = (selectors) => selectors.join(',\n  ')
 const rule = (selector, declarations) => `${selector} {\n${declarations.map((d) => `  ${d};`).join('\n')}\n}\n`
 
@@ -94,6 +126,17 @@ export function buildThemePartsCss(contract) {
       const original = part.preserved.filter((sel) => sel !== ':disabled')
       const preserved = original.length > 0 ? `:not(:where(${original.join(', ')}))` : ''
       blocks.push(rule(`${THEMED} :is(\n  ${list(outer)}\n)${preserved}`, [`border-image: ${read('frame', 'none')}`]))
+    }
+
+    const suffixes = part.properties.flatMap((property) => STATE_SUFFIXES[property] ?? [])
+    const assign = (target, source) => (source === '-focus' ? suffixes.filter((s) => FOCUS_SUFFIXES.includes(s)) : suffixes).map((s) => `--orin-part-${name}-${s}${target}: var(--orin-part-${name}-${s}${source})`)
+    const group = `:is(\n  ${list(selectors)}\n)`
+    for (const state of PART_STATES[name] ?? []) {
+      const { selector, sets } = STATE_RULES[state]
+      blocks.push(rule(`:where(html[data-custom-theme] ${group}${selector})`, sets.flatMap((target) => assign(target, `-${state}`))))
+    }
+    if (NESTABLE.includes(name)) {
+      blocks.push(rule(`:where(html[data-custom-theme] ${group}:hover ${group}:not(:hover))`, assign('', '-rest')))
     }
   }
   const unknown = BORDERLESS_SELECTORS.filter((sel) => !known.has(sel))

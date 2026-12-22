@@ -1844,7 +1844,7 @@ kbd {
 }
 .skills-search input { min-height: 44px; padding: 10px 13px; }
 .skills-search input::placeholder, .skills-form input::placeholder, .skills-form textarea::placeholder { color: var(--faint); }
-.skills-search input:focus, .skills-form input:focus, .skills-form textarea:focus { border-color: var(--signal-dim); background: var(--raised-strong); }
+.skills-search input:focus, .skills-form input:focus, .skills-form textarea:focus { border-color: var(--signal-dim); background: var(--orin-part-field-bg, var(--raised-strong)); }
 .skills-filters { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0 18px; }
 .skills-state { margin: 22px 0; color: var(--faint); font-size: 13px; }
 .skills-state--error { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--danger); }
