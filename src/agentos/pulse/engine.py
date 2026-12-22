@@ -102,6 +102,7 @@ from .store import (
 )
 from .task_events import (
     TASK_FINISHED_COLLECTOR_NAME,
+    TASK_REPORT_PULSE_STATUSES,
     build_task_finished_proposals,
     has_pending_task_finished_events,
 )
@@ -1965,9 +1966,10 @@ class PulseEngine:
             elapsed = max(0.0, time.monotonic() - cycle_started_mono)
             return utc_now + timedelta(seconds=elapsed)
 
-        pulse = self._store.get_pulse(user_id, pulse_id)
+        previous_status = self._store.get_pulse(user_id, pulse_id).status
+        pulse = self._store.refresh_quota_status(user_id, pulse_id, now=utc_now)
 
-        if pulse.status != "active":
+        if pulse.status not in TASK_REPORT_PULSE_STATUSES:
             return PulseCycleResult(
                 pulse_id=pulse.pulse_id,
                 status=pulse.status,
@@ -1988,21 +1990,33 @@ class PulseEngine:
                 skipped_reason="autonomy_reactive",
             )
 
-        remaining_tokens = self._store.remaining_daily_tokens(user_id, pulse.pulse_id, now=utc_now)
-        if remaining_tokens <= 0:
-            self._store.emit_event(
-                user_id,
+        # Out of tokens for today: only the Zero-LLM reports of finished tasks may still go out.
+        task_reports_only = pulse.status == "quota_limited"
+        if task_reports_only:
+            if previous_status != "quota_limited":
+                self._store.emit_event(
+                    user_id,
+                    pulse.pulse_id,
+                    "pulse.cycle.skipped",
+                    {"reason": "daily_token_budget"},
+                    created_at=utc_now,
+                )
+            if int(pulse.autonomy_level) <= 0 or not has_pending_task_finished_events(
+                self._engine,
+                self._store,
                 pulse.pulse_id,
-                "pulse.cycle.skipped",
-                {"reason": "daily_token_budget"},
-                created_at=utc_now,
-            )
-            self._store.update_pulse(user_id, pulse.pulse_id, status="quota_limited")
-            return PulseCycleResult(
-                pulse_id=pulse.pulse_id,
-                status="quota_limited",
-                skipped_reason="quota_limited",
-            )
+                user_id,
+                quota_limited=True,
+                quiet_hours=pulse.quiet_hours,
+                now=utc_now,
+            ):
+                return PulseCycleResult(
+                    pulse_id=pulse.pulse_id,
+                    status="quota_limited",
+                    skipped_reason="quota_limited",
+                )
+            force_reflect = False
+            deep = False
 
         lease_owner = f"pulse-engine-{uuid.uuid4().hex[:12]}"
         if not self._store.acquire_cycle_lease(pulse.pulse_id, lease_owner, ttl_seconds=180, now=utc_now):
@@ -2044,7 +2058,7 @@ class PulseEngine:
                     retry_state,
                     last_delta_count=0,
                 )
-            has_pending_reflection_retry = bool(retry_state.get("reflection_pending"))
+            has_pending_reflection_retry = bool(retry_state.get("reflection_pending")) and not task_reports_only
 
             batch = collect_all_deltas(
                 self._engine,
@@ -2055,6 +2069,7 @@ class PulseEngine:
                 monitor_providers=self._monitor_providers,
                 update_status_provider=self._update_status_provider,
                 defer_cursors=("system_events", TASK_FINISHED_COLLECTOR_NAME),
+                task_events_only=task_reports_only,
                 now=utc_now,
             )
             if has_pending_reflection_retry and batch.delta_count == 0:
@@ -2162,7 +2177,7 @@ class PulseEngine:
                 deferred_cursors_committed = True
 
             def _run_goal_miner(gm_lang: str) -> tuple[int, int]:
-                if not (
+                if task_reports_only or not (
                     self._goal_miner_enabled
                     and int(pulse.autonomy_level) > 0
                     and (self._goal_extractor_runner is not None or self._reflection_runner is None)
@@ -2201,6 +2216,8 @@ class PulseEngine:
                 rec_lang: str,
                 last_user_chat_at: datetime | None = None,
             ) -> int:
+                if task_reports_only:
+                    return 0
                 try:
                     _renew_lease()
                     rec_res = reconcile_pending_initiatives(
@@ -2240,7 +2257,11 @@ class PulseEngine:
                     _commit_deferred_cursors(verify_lease=True)
                     self._store.update_pulse(user_id, pulse.pulse_id, last_observed_at=utc_now)
                     created_digests: list[str] = []
-                    if pulse.quiet_hours and not is_in_quiet_hours(pulse.quiet_hours, utc_now):
+                    if (
+                        not task_reports_only
+                        and pulse.quiet_hours
+                        and not is_in_quiet_hours(pulse.quiet_hours, utc_now)
+                    ):
                         digest_id = self._consolidate_daily_digest(
                             user_id,
                             pulse,
@@ -2368,8 +2389,11 @@ class PulseEngine:
             # Stage 1b: Execute verifiable ObjectiveCheckExecutor on due objectives before reflection.
             # On deferred reflection retries, do NOT re-execute check_objective for objectives already
             # checked in the prior deferred attempt — reuse cached results stored in retry_state (or skip).
-            cached_check_results = _deserialize_objective_check_results(
-                retry_state.get("checked_objective_results")
+            # A reports-only cycle ignores the cache: acting on it could dispatch an agent turn.
+            cached_check_results = (
+                {}
+                if task_reports_only
+                else _deserialize_objective_check_results(retry_state.get("checked_objective_results"))
             )
             already_checked_oids: set[str] = {
                 str(x).strip()
@@ -2412,7 +2436,7 @@ class PulseEngine:
 
             task_finished_proposals = build_task_finished_proposals(
                 batch,
-                engine=self._engine,
+                engine=None if task_reports_only else self._engine,  # no engine: excerpt instead of LLM summary
                 pulse=pulse,
                 effective_language=effective_language,
                 now=utc_now,
@@ -3541,8 +3565,8 @@ class PulseEngine:
                 chat_messages_delivered += gm_deliv
 
             # Stage 6: Daily digest consolidation & optional autoDream coordination.
-            should_digest = deep or (
-                bool(pulse.quiet_hours) and not is_in_quiet_hours(pulse.quiet_hours, utc_now)
+            should_digest = not task_reports_only and (
+                deep or (bool(pulse.quiet_hours) and not is_in_quiet_hours(pulse.quiet_hours, utc_now))
             )
             if should_digest:
                 digest_id = self._consolidate_daily_digest(
@@ -3897,21 +3921,32 @@ class PulseEngine:
         }
 
     def run_due_pulses(self, *, now: datetime | None = None) -> list[PulseCycleResult]:
-        """Run cycles for all active Pulses with ``autonomy_level > 0`` whose check interval has elapsed."""
+        """Run cycles for all active Pulses with ``autonomy_level > 0`` whose check interval has elapsed.
+
+        Quota-limited Pulses are reactivated first when they have budget again; those still limited
+        only run when finished tasks are waiting to be reported.
+        """
         utc_now = _utcnow(now)
+        try:
+            resumed = self._store.resume_quota_limited_pulses(now=utc_now)
+            if resumed:
+                _LOGGER.info("Pulse daily token budget available again; reactivated %s", ", ".join(resumed))
+        except Exception:
+            _LOGGER.warning("Could not reactivate quota-limited Pulses", exc_info=True)
         with self._engine.connect() as conn:
             rows = (
                 conn.execute(
                     select(
                         pulse_instances.c.pulse_id,
                         pulse_instances.c.user_id,
+                        pulse_instances.c.status,
                         pulse_instances.c.check_interval_minutes,
                         pulse_instances.c.deep_reflect_hours,
                         pulse_instances.c.last_observed_at,
                         pulse_instances.c.last_deep_reflected_at,
                         pulse_instances.c.quiet_hours_json,
                     ).where(
-                        pulse_instances.c.status == "active",
+                        pulse_instances.c.status.in_(TASK_REPORT_PULSE_STATUSES),
                         pulse_instances.c.autonomy_level > 0,
                     )
                 )
@@ -3939,7 +3974,9 @@ class PulseEngine:
             elif isinstance(raw_qh, Mapping):
                 qh = raw_qh
 
-            is_due = last_obs is None or (utc_now - last_obs) >= timedelta(minutes=interval)
+            is_due = str(row["status"]) == "active" and (
+                last_obs is None or (utc_now - last_obs) >= timedelta(minutes=interval)
+            )
             has_task_wakeup = False
             if not is_due:
                 has_task_wakeup = has_pending_task_finished_events(
@@ -3947,6 +3984,7 @@ class PulseEngine:
                     self._store,
                     pid,
                     uid,
+                    quota_limited=str(row["status"]) == "quota_limited",
                     quiet_hours=qh,
                     now=utc_now,
                 )

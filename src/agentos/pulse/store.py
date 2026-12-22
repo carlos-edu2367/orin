@@ -1158,6 +1158,14 @@ class PulseStore:
                 if budget < 0:
                     raise PulseValidationError("daily_token_budget must be >= 0")
                 values["daily_token_budget"] = budget
+                # Raising the budget above today's usage lifts the limit right away.
+                if (
+                    status is _UNSET
+                    and current.status == "quota_limited"
+                    and self._tokens_used_on(current, now) < budget
+                ):
+                    values["status"] = "active"
+                    status_changed = (current.status, "active")
 
             if check_interval_minutes is not _UNSET:
                 interval = int(check_interval_minutes)
@@ -1461,6 +1469,12 @@ class PulseStore:
     # Daily token budget tracking
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _tokens_used_on(instance: PulseInstance, now: datetime) -> int:
+        """Tokens counted against ``now``'s UTC day (0 when the stored counter belongs to another day)."""
+        today = now.strftime("%Y-%m-%d")
+        return int(instance.tokens_used_today) if instance.tokens_usage_date == today else 0
+
     def remaining_daily_tokens(
         self,
         user_id: str,
@@ -1468,9 +1482,72 @@ class PulseStore:
         now: datetime | None = None,
     ) -> int:
         instance = self.get_pulse(user_id, pulse_id)
-        today = _utcnow(now).strftime("%Y-%m-%d")
-        used = instance.tokens_used_today if instance.tokens_usage_date == today else 0
-        return max(0, int(instance.daily_token_budget) - int(used))
+        return max(0, int(instance.daily_token_budget) - self._tokens_used_on(instance, _utcnow(now)))
+
+    def _transition_quota_status(
+        self,
+        instance: PulseInstance,
+        new_status: str,
+        utc_now: datetime,
+    ) -> bool:
+        """Compare-and-set the status so a concurrent pause, budget edit or token write always wins."""
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(pulse_instances)
+                .where(
+                    pulse_instances.c.pulse_id == instance.pulse_id,
+                    pulse_instances.c.user_id == instance.user_id,
+                    pulse_instances.c.status == instance.status,
+                    pulse_instances.c.daily_token_budget == instance.daily_token_budget,
+                    pulse_instances.c.tokens_used_today == instance.tokens_used_today,
+                )
+                .values(status=new_status, updated_at=_db_dt(self._engine, utc_now))
+            )
+        if int(result.rowcount or 0) <= 0:
+            return False
+        self.emit_event(
+            instance.user_id,
+            instance.pulse_id,
+            "pulse.status.changed",
+            {"from": instance.status, "to": new_status, "reason": "daily_token_budget"},
+        )
+        return True
+
+    def refresh_quota_status(
+        self,
+        user_id: str,
+        pulse_id: str,
+        now: datetime | None = None,
+    ) -> PulseInstance:
+        """Align ``active``/``quota_limited`` with today's remaining budget; other statuses are never touched.
+
+        A limited Pulse runs no cycle, so it never spends tokens and ``record_tokens_spent`` alone
+        can never lift the limit when the UTC day rolls over.
+        """
+        instance = self.get_pulse(user_id, pulse_id)
+        if instance.status not in ("active", "quota_limited"):
+            return instance
+        utc_now = _utcnow(now)
+        exhausted = self._tokens_used_on(instance, utc_now) >= int(instance.daily_token_budget)
+        expected = "quota_limited" if exhausted else "active"
+        if instance.status == expected:
+            return instance
+        self._transition_quota_status(instance, expected, utc_now)
+        return self.get_pulse(user_id, pulse_id)
+
+    def resume_quota_limited_pulses(self, now: datetime | None = None) -> list[str]:
+        """Reactivate every ``quota_limited`` Pulse that has budget again. Returns the reactivated ids."""
+        with self._engine.connect() as conn:
+            rows = conn.execute(
+                select(pulse_instances.c.user_id, pulse_instances.c.pulse_id).where(
+                    pulse_instances.c.status == "quota_limited"
+                )
+            ).all()
+        return [
+            str(pid)
+            for uid, pid in rows
+            if self.refresh_quota_status(str(uid), str(pid), now=now).status == "active"
+        ]
 
     def record_tokens_spent(
         self,
@@ -1490,29 +1567,34 @@ class PulseStore:
         with self._engine.begin() as conn:
             row = self._require_pulse_row(conn, uid, pulse_id)
             current = self._row_to_instance(row)
-            base_used = current.tokens_used_today if current.tokens_usage_date == today else 0
+            base_used = self._tokens_used_on(current, utc_now)
             new_used = base_used + spent
             values: dict[str, Any] = {
                 "tokens_used_today": new_used,
                 "tokens_usage_date": today,
                 "updated_at": now_db,
             }
-            if new_used >= current.daily_token_budget and current.status != "quota_limited":
-                values["status"] = "quota_limited"
-                status_changed = (current.status, "quota_limited")
-            elif (
-                current.tokens_usage_date != today
-                and new_used < current.daily_token_budget
-                and current.status == "quota_limited"
-            ):
-                values["status"] = "active"
-                status_changed = (current.status, "active")
-
             conn.execute(
                 update(pulse_instances)
                 .where(pulse_instances.c.pulse_id == pulse_id, pulse_instances.c.user_id == uid)
                 .values(**values)
             )
+
+            # Only an active Pulse becomes limited: a paused one must stay paused, because the limit lifts itself.
+            # The status condition keeps a pause committed after the read above.
+            exhausted = new_used >= current.daily_token_budget
+            old_status, new_status = ("active", "quota_limited") if exhausted else ("quota_limited", "active")
+            transition = conn.execute(
+                update(pulse_instances)
+                .where(
+                    pulse_instances.c.pulse_id == pulse_id,
+                    pulse_instances.c.user_id == uid,
+                    pulse_instances.c.status == old_status,
+                )
+                .values(status=new_status)
+            )
+            if int(transition.rowcount or 0) > 0:
+                status_changed = (old_status, new_status)
 
         if status_changed is not None:
             self.emit_event(

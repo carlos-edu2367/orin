@@ -1,6 +1,6 @@
 {
   "name": "orin-pulse-mobile",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "private": true,
   "main": "index.js",
   "scripts": {

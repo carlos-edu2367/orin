@@ -1523,7 +1523,7 @@ class ScheduledChatService:
                         now=ref_now,
                     )
             except Exception:
-                _LOGGER.debug(
+                _LOGGER.warning(
                     "could not emit pulse.task.finished for failed schedule materialization %s",
                     schedule_id,
                     exc_info=True,
