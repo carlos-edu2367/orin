@@ -108,11 +108,12 @@ def _is_silently_dropped_event(ev: Mapping[str, Any]) -> bool:
         return True
     source = str(ev.get("source") or "schedule").strip().lower()
     sched_source = str(ev.get("schedule_source") or "").strip().lower()
-    is_failure = status in _FAILURE_STATUSES
-    report_requested = bool(ev.get("report_requested"))
-    if (sched_source in _EXEMPT_TOOL_SOURCES or source == "subagent") and not report_requested and not is_failure:
+    if bool(ev.get("report_requested")):
+        return False
+    # A subagent answers to the session that started it, which handles its failure; the person hears from that session.
+    if source == "subagent":
         return True
-    return False
+    return sched_source in _EXEMPT_TOOL_SOURCES and status not in _FAILURE_STATUSES
 
 
 def _parse_json_mapping(raw: Any) -> dict[str, Any]:
@@ -667,8 +668,11 @@ class TaskFinishedCollector:
         deferred_events: list[dict[str, Any]] = [
             dict(item) for item in (cursor.get("deferred_events") or []) if isinstance(item, Mapping)
         ]
+        # Filtered again: a version with looser rules may have buffered events that are silent now.
         pending_window_events: list[dict[str, Any]] = [
-            dict(item) for item in (cursor.get("pending_window_events") or []) if isinstance(item, Mapping)
+            dict(item)
+            for item in (cursor.get("pending_window_events") or [])
+            if isinstance(item, Mapping) and not _is_silently_dropped_event(item)
         ]
         window_flush_at = _ensure_utc(cursor.get("window_flush_at"))
         suppressed_failures_count = max(0, int(cursor.get("suppressed_failures_count") or 0))
@@ -738,7 +742,8 @@ class TaskFinishedCollector:
             is_recurring = bool(ev.get("is_recurring"))
             report_requested = bool(ev.get("report_requested"))
 
-            # M4 + Anti-spam rule 1: silently drop cancelled and unrequested wakeup/monitor/subagent completions.
+            # M4 + Anti-spam rule 1: silently drop cancelled events, unrequested wakeup/monitor completions and
+            # everything about subagents (failures included).
             if _is_silently_dropped_event(ev):
                 continue
 

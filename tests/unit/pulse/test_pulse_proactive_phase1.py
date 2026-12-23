@@ -891,7 +891,7 @@ def test_task_finished_coalescence_antispam_quiet_hours_and_separate_cap() -> No
     d_f3, cursor = col.collect(engine, pulse, cursor, now=now + timedelta(hours=7, minutes=36))
     assert len(d_f3) == 1
 
-    # D) wakeup/monitor/subagent silent on success without report_requested; notifies on failure or report_requested
+    # D) subagents stay silent without report_requested, failures included
     emit_pulse_task_finished(
         engine,
         user_id="carlos",
@@ -917,7 +917,7 @@ def test_task_finished_coalescence_antispam_quiet_hours_and_separate_cap() -> No
         now=now + timedelta(hours=7, minutes=42),
     )
     d_sub_fail, cursor = col.collect(engine, pulse, cursor, now=now + timedelta(hours=7, minutes=53))
-    assert len(d_sub_fail) == 1
+    assert d_sub_fail == []
 
     # E) Quiet hours (23:30 UTC) defers normal completion, but auto_paused failure bypasses immediately
     quiet_now = datetime(2026, 12, 18, 23, 30, tzinfo=UTC)
