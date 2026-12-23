@@ -2,3 +2,6 @@
 # Orin PC: files copied into the Linux distro (scripts without extension, configs, the VS Code extension) stay LF on
 # every checkout, including Windows runners with core.autocrlf=true.
 src/agentos/orin_pc/assets/** text eol=lf
+
+# Theme presets: hashes and ETags depend on the exact bytes, on every platform.
+src/agentos/themes/presets/** -text
