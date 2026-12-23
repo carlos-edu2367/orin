@@ -31,7 +31,7 @@ MAX_CODE_PROPOSAL_TEXT = 16000
 MAX_OUTPUT_CHUNK_TEXT = 16_384
 _LARGE_BUDGET_KEYS = frozenset({
     "questions", "plugin", "server", "structured_patch", "artifacts",
-    "permission_request", "todos", "code_session_proposal",
+    "permission_request", "todos", "code_session_proposal", "theme_proposal",
 })
 _CODE_PROPOSAL_PUBLIC_KEYS = frozenset({
     "proposal_id", "title", "prompt", "workspace_path",

@@ -41,6 +41,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "search_skills", "list_skills", "read_skill_resource", "recall", "recall_earlier_results", "check_subagent", "read_process_output",
     "preview_logs", "preview_open", "search_mcp_tools", "inspect_mcp_server", "list_mcp_servers", "list_mcp_catalog",
     "list_plugins", "search_plugin", "list_projects", "read_project_conversation", "cron_list",
+    "list_themes", "read_theme",
     "list_mcp_resources", "read_mcp_resource", "read_mcp_resource_dir", "refresh_mcp_tools",
     "get_goal",
     # Orin PC (Observer): reads of the person's Linux PC, gated per call by the PC's own pause and never able to act.

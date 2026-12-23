@@ -261,6 +261,7 @@ export type ConversationActivityEvent = {
   mcpApproval?: McpApprovalRequest
   pluginApproval?: PluginApprovalRequest
   codeSessionProposal?: CodeSessionProposalRequest
+  themeProposal?: ThemeProposalInfo
   occurredAt?: string
   /** Preserved end timestamp when multiple streaming deltas are compacted into one event. */
   endedAt?: string
@@ -422,6 +423,30 @@ export type CodeSessionProposalRequest = {
   model_id: string | null
   permission_mode: 'accept_edits' | 'plan_mode' | 'ask_permissions' | 'full_autonomy'
   project_id: string | null
+}
+
+export type ThemeProposalPalette = {
+  background: string
+  surface: string
+  text: string
+  accent: string
+}
+
+export type ThemeProposalPreviewMap = Partial<Record<'dark' | 'light', ThemeProposalPalette>>
+
+export type ThemeProposalInfo = {
+  theme_id: string
+  ref: string
+  name: string
+  description: string
+  action: 'created' | 'updated'
+  etag: string
+  base_etag: string
+  has_draft: boolean
+  draft_origin: 'user' | 'agent' | null
+  has_pending_css: boolean
+  variants: Array<'dark' | 'light'>
+  preview: ThemeProposalPreviewMap
 }
 
 /** One rendered row in the chat: a single event or a collapsed run of them. */

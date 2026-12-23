@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react'
 import { humanizeToolName } from '../../lib/toolHumanizer'
 import { McpReauthCard, type McpReauthInfo } from './McpReauthCard'
 import { SkillProposalCard, extractSkillProposalInfo } from './SkillProposalCard'
+import { ThemeProposalCard, extractThemeProposalInfo } from './ThemeProposalCard'
 import { BrowserHandoffCard, extractBrowserHandoffInfo } from './BrowserHandoffCard'
 import { MarkdownMessage } from './MarkdownMessage'
 import { MessageAttachments } from './MessageAttachments'
@@ -1463,6 +1464,12 @@ export const TurnTimeline = memo(function TurnTimeline({
     const skillProposalInfo = skillProposalEvent ? extractSkillProposalInfo(skillProposalEvent) : null
     if (skillProposalEvent && skillProposalInfo) {
       return <SkillProposalCard info={skillProposalInfo} client={client} />
+    }
+
+    const themeProposalEvent = [...group.events].reverse().find((ev) => extractThemeProposalInfo(ev) !== null)
+    const themeProposalInfo = themeProposalEvent ? extractThemeProposalInfo(themeProposalEvent) : null
+    if (themeProposalEvent && themeProposalInfo) {
+      return <ThemeProposalCard proposal={themeProposalInfo} client={client} />
     }
 
     if (browserHumanHandoffEnabled) {

@@ -113,6 +113,7 @@ from agentos.agentic.tools.agents.team import TeamTools
 from agentos.agentic.tools.git.worktree import WorktreeTools
 from agentos.agentic.tools.orin.preview import PreviewTools
 from agentos.agentic.tools.orin.media import MediaTools
+from agentos.agentic.tools.orin.themes import ThemeTools
 from agentos.agentic.tools.scheduling.cron import CronTools
 from agentos.agentic.tools.scheduling.wakeup import WakeupTools
 from agentos.agentic.tools.scheduling.monitor import MonitorTools
@@ -152,6 +153,12 @@ READ_ONLY_FILE_TOOLS: frozenset[str] = frozenset(
     }
 ) | ORIN_PC_TOOL_NAMES
 VALID_ACCESS_MODES: frozenset[str] = frozenset({"prompt_only", "read_only", "full"})
+_READ_ONLY_MODE_MUTATING_TOOLS: frozenset[str] = frozenset({
+    "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
+    "verify_project", "generate_image", "generate_audio", "generate_video", "create_theme", "update_theme",
+})
+_READ_ONLY_MODE_BLOCKED_DEFS: frozenset[str] = _READ_ONLY_MODE_MUTATING_TOOLS | {"create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent"}
+_READ_ONLY_MODE_BLOCKED_INVOKE: frozenset[str] = _READ_ONLY_MODE_MUTATING_TOOLS | {"monitor"}
 
 
 def _is_trusted_read_only_mcp(definition: ToolDefinition) -> bool:
@@ -191,7 +198,7 @@ class AgentToolset(
     ActiveInvocation, ToolAuditMixin, ReadTools, WriteTools, EditTools, NotebookTools, FilesDeliveryTools, GlobTools, GrepTools, CodeSearchTools,
     BashTools, PowerShellTools, ShellTaskTools, WorkingStateTools, VerifyTools, ResolveFindingsTools, PipelineTools, GoalTools, FetchTools, WebSearchTools,
     MemoryTools, RecallEarlierResultsTools, SkillTools, DiskSkillTools, McpTools, PluginTools, ProjectTools, ModelCatalogTools, TodoTools,
-    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools,
+    TaskTools, TaskClaimTools, PlanModeTools, AskUserTools, BrowserControlTools, AgentTools, TeamTools, WorktreeTools, PreviewTools, MediaTools, ThemeTools,
     CronTools, WakeupTools, MonitorTools, NotifyTools,
     PulseAgentTools, OrinPcTools,
 ):
@@ -697,13 +704,7 @@ class AgentToolset(
                             else (
                                 has_trusted_ro_mcp
                                 if item.name == "call_mcp_tool"
-                                else (
-                                    item.read_only and item.name not in {
-                                        "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "stop_process",
-                                        "verify_project", "create_agent", "ask_agent", "ask_agents", "run_subagent", "check_subagent",
-                                        "generate_image", "generate_audio", "generate_video",
-                                    }
-                                )
+                                else (item.read_only and item.name not in _READ_ONLY_MODE_BLOCKED_DEFS)
                             )
                         )
                     )
@@ -1183,13 +1184,7 @@ class AgentToolset(
                     {"tool_kind": "mcp" if name.startswith("mcp__") else "filesystem"},
                     "READ_ONLY_SUBAGENT",
                 )
-        if self._read_only_mode and (
-            name.startswith("mcp__")
-            or name in {
-                "write_file", "edit_file", "notebook_edit", "run_command", "powershell", "monitor", "stop_process", "verify_project",
-                "generate_image", "generate_audio", "generate_video",
-            }
-        ):
+        if self._read_only_mode and (name.startswith("mcp__") or name in _READ_ONLY_MODE_BLOCKED_INVOKE):
             allowed_ro_mcp = False
             if name.startswith("mcp__"):
                 try:
