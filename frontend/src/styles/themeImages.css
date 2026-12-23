@@ -48,7 +48,10 @@
    ========================================================================== */
 
 @container style(--orin-image-chat-background) and (not style(--orin-image-chat-background: none)) {
-  html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body::before {
+  /* Inside the shell it covers the whole conversation, so no seam shows above the composer. Outside it,
+     `.chat::before` already belongs to app-background. */
+  html[data-custom-theme] .canvas-stage > .chat:not(.conversation-pane--panel)::before,
+  html[data-custom-theme] .chat:not(.canvas-stage > .chat):not(.conversation-pane--panel) > .chat__body::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -61,7 +64,8 @@
     opacity: var(--orin-image-chat-background-opacity, 1);
   }
 
-  html[data-custom-theme] .chat:not(.conversation-pane--panel) > .chat__body::after {
+  html[data-custom-theme] .canvas-stage > .chat:not(.conversation-pane--panel)::after,
+  html[data-custom-theme] .chat:not(.canvas-stage > .chat):not(.conversation-pane--panel) > .chat__body::after {
     content: "";
     position: absolute;
     inset: 0;

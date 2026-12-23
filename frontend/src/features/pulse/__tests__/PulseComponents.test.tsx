@@ -998,6 +998,16 @@ describe('CreatePulseModal', () => {
     ])
   })
 
+  it('keeps task reports already delivered in the chat out of every feed filter', () => {
+    const items: PulseInitiative[] = [
+      makeInitiative({ initiative_id: 'i-report', kind: 'discovery', state: 'ready', chat_only: true }),
+      makeInitiative({ initiative_id: 'i-undelivered', kind: 'discovery', state: 'ready', chat_only: false }),
+    ]
+    for (const filter of ['needs_attention', 'discoveries', 'all'] as const) {
+      expect(filterPulseInitiatives(items, filter).map((item) => item.initiative_id)).toEqual(['i-undelivered'])
+    }
+  })
+
   it('renders localized feed_item badge in PulseInitiativeCard for en and pt-BR', () => {
     const feedInitiative = makeInitiative({
       initiative_id: 'init-feed-badge',

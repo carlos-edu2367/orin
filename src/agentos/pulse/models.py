@@ -367,6 +367,16 @@ class PulseInitiative:
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
+    @property
+    def chat_only(self) -> bool:
+        """An informational report already delivered in the chat: it asks nothing from the person."""
+        message_id = self.metadata.get("chat_message_id")
+        return (
+            self.metadata.get("informational_only") is True
+            and isinstance(message_id, str)
+            and bool(message_id.strip())
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "initiative_id": self.initiative_id,
@@ -374,6 +384,7 @@ class PulseInitiative:
             "pulse_id": self.pulse_id,
             "objective_id": self.objective_id,
             "project_id": self.project_id,
+            "chat_only": self.chat_only,
             "kind": self.kind,
             "state": self.state,
             "urgency": self.urgency,

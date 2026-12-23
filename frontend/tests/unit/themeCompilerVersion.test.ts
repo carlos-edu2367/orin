@@ -41,7 +41,7 @@ const FIXED_THEME: ThemeDocument = {
  * The compiled CSS is cached on the device. When this fails because the compiler output changed on purpose, raise
  * `THEME_COMPILER_VERSION` and update both values below, so old caches are thrown away after an update.
  */
-const PINNED = { version: 1, sha256: 'ca2b32af018e1bf3cb9b716892baa005062c0d02a986f633db948bf4e9018f2d' }
+const PINNED = { version: 2, sha256: '9cb7b5f13d12096fa52dccda5bd28d9678b1218e948640197a0012f2007fdf27' }
 
 describe('theme compiler version', () => {
   it('changes together with the CSS the compiler produces', () => {

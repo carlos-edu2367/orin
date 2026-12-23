@@ -523,6 +523,7 @@ export class ThemeRuntimeStore {
       assets: detail.assets,
       assetUrl: (name: string) => this.assetUrlResolver(ref, detail.id, name),
       fixContrast: true,
+      trustedFonts: ref.startsWith('preset:'),
     })
 
     this.compiledMemo.set(memoKey, compiled)

@@ -1921,6 +1921,14 @@ kbd {
   transition: background .16s var(--ease), border-color .16s var(--ease);
 }
 .workspace-file-card:hover, .workspace-file-card:focus-within { background: var(--raised); border-color: var(--line); }
+.bubble--user .workspace-file-card,
+.bubble--user .workspace-file-card:hover,
+.bubble--user .workspace-file-card:focus-within {
+  padding: 8px; border-color: var(--line); background: var(--orin-surface-1); color: var(--text);
+}
+.bubble--user .workspace-file-card :is(.workspace-file-card__meta, .workspace-file-card__glyph) { color: var(--orin-text-secondary); }
+.bubble--user .workspace-file-card__actions :is(a, button) { color: var(--text); font-size: 11px; }
+.bubble--user .workspace-file-card__actions :is(a, button):hover { background: var(--orin-surface-3); }
 .workspace-file-card__media {
   display: block; width: 100%; max-height: 340px; border-radius: var(--radius-sm);
   border: var(--orin-border-w) solid var(--line); object-fit: contain; background: var(--ink);

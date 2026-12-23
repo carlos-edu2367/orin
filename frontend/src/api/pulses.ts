@@ -178,6 +178,8 @@ export type PulseInitiative = {
   snoozed_until: string | null
   created_at: string | null
   updated_at: string | null
+  /** Informational report already delivered in the Pulse chat; it never enters the initiatives feed. */
+  chat_only?: boolean
 }
 
 export type PulseAuditEvent = {
@@ -748,6 +750,7 @@ export function parsePulseInitiative(value: unknown): PulseInitiative {
     snoozed_until: asNullableString(data.snoozed_until),
     created_at: asNullableString(data.created_at),
     updated_at: asNullableString(data.updated_at),
+    chat_only: data.chat_only === true,
   }
 }
 

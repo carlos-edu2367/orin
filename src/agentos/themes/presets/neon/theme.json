@@ -1,43 +1,43 @@
 {
   "author": "Orin",
-  "description": "Fundo noturno profundo, cantos chanfrados, brilho ciano contido, balões recortados e campo flutuante.",
+  "description": "Metrópole noturna ilustrada, cantos chanfrados, brilho ciano, balões recortados e campo flutuante.",
   "images": {
     "app-background": {
       "fit": "cover",
-      "image": "asset:b94b033ab70ef94df69fc32e500cecacfcfb377a5d525fdaf39c639132b9fe77",
-      "opacity": 0.9,
+      "image": "asset:7b2415fbaee08204809a0388fe8da5fe650be186d3ec1d0cf9e27641d84146d5",
+      "opacity": 1,
       "position": {
         "x": 50,
-        "y": 50
+        "y": 60
       },
       "repeat": "no-repeat",
       "veil": {
         "color": "#090b14",
-        "strength": 0.78
+        "strength": 0.6
       }
     },
     "chat-background": {
       "fit": "cover",
-      "image": "asset:c8b1b5af5acc6f8febaf3bfb2c2b3c606b545e043ad4129e4f9a6a2c20c2444e",
-      "opacity": 0.85,
+      "image": "asset:7b2415fbaee08204809a0388fe8da5fe650be186d3ec1d0cf9e27641d84146d5",
+      "opacity": 1,
       "position": {
         "x": 50,
-        "y": 50
+        "y": 60
       },
       "repeat": "no-repeat",
       "veil": {
         "color": "#090b14",
-        "strength": 0.84
+        "strength": 0.8
       }
     },
     "empty-state": {
-      "image": "asset:1b5ea674b47c22ad2ba6ba206f6c6e0d89660880b7854672dfb63780230dc5c6",
-      "opacity": 0.92
+      "image": "asset:500bb1f4ee1f0dd861be3e129ac2dbdd222bd560c65a73e10b6362c3dbe70177",
+      "opacity": 1
     },
     "home-hero": {
       "fit": "cover",
-      "image": "asset:148b40b75043d001791e0b6fa2a6e522b4fb1bf08ee07e556a9900825bfff6bc",
-      "opacity": 0.92,
+      "image": "asset:36edd82f4a843bbd7e8e07b52103244e7992c58868e1ab16c2bfe89e109fc806",
+      "opacity": 1,
       "position": {
         "x": 50,
         "y": 50
@@ -45,22 +45,22 @@
       "repeat": "no-repeat",
       "veil": {
         "color": "#090b14",
-        "strength": 0.54
+        "strength": 0
       }
     },
     "mascot": {
-      "image": "asset:0796a026b3f080a29466acf6b53a5aa803b04ae62973f375a4ff2d22e19f43ac",
-      "opacity": 0.96
+      "image": "asset:c39a5b2e2303feb88dc0e13fed0a296c76e6d74d940c2d7bc24b25802295d9b4",
+      "opacity": 1
     },
     "sticker-bottom-right": {
-      "image": "asset:2b4d0ea90ed43f5e2cd788c176bf18e11a02818ec9079dd870b5aa75b05a9763",
-      "maxSize": 92,
-      "opacity": 0.34
+      "image": "asset:88d09d16c17c18a610cedcaf22f67b2cfd3e524622ca4dd3f2f2f83df9bd424d",
+      "maxSize": 88,
+      "opacity": 0.8
     },
     "sticker-top-right": {
-      "image": "asset:c0b607a5effcd894f06d4e0b1f6d433988c19fe67a0571c1718189c3b9411cf2",
-      "maxSize": 116,
-      "opacity": 0.42
+      "image": "asset:73171773ec372791e53c49aeb222c751ade69271e216e1879d2678c7f9ff1084",
+      "maxSize": 104,
+      "opacity": 0.8
     }
   },
   "layout": {
@@ -466,5 +466,5 @@
       }
     }
   },
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

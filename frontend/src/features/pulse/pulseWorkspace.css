@@ -402,6 +402,13 @@
   border-bottom: 0;
 }
 
+html[data-custom-theme] .pulse-initiative-card {
+  margin-bottom: 12px;
+  padding: 16px;
+  border: var(--orin-border-w) solid var(--orin-border-subtle);
+  border-radius: var(--orin-r-14);
+}
+
 .pulse-initiative-card__header {
   display: flex;
   flex-wrap: wrap;

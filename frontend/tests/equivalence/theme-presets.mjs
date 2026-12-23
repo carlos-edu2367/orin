@@ -6,7 +6,7 @@
  *   - pixel (dark & light)
  *   - aconchegante (light & dark)
  *
- * Verifies on Home, Chat (code + tool + permission proposal), Code, and Settings at 1440x900:
+ * Verifies on Home, Chat (code + tool + permission proposal), approvals, Code, Pulse, and Settings at 1440x900:
  * 1. Real preset theme.json + binary assets/WOFF2 fonts served with 200 OK and zero page errors.
  * 2. Custom theme attributes, bubble shapes, floating composer (neon only), 9-slice frames (pixel),
  *    bundled OFL @font-face loading (manga, neon, aconchegante), and sidebar never moved to the right.
@@ -33,7 +33,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..', '..')
 const PRESETS_ROOT = path.join(REPO_ROOT, 'src', 'agentos', 'themes', 'presets')
 
 const PRESET_ORDER = ['manga', 'neon', 'pixel', 'aconchegante']
-const SCREEN_IDS = ['home', 'chat-activity', 'code-workbench', 'settings-general']
+const SCREEN_IDS = ['home', 'chat-activity', 'chat-approvals', 'code-workbench', 'pulse', 'settings-general']
 const VIEWPORT = { width: 1440, height: 900 }
 
 const MIME_TYPES = {
@@ -342,4 +342,4 @@ if (failures.length > 0) {
   process.exit(1)
 }
 
-console.log('theme-presets OK (4 presets x variants x 4 screens verified at 1440px)')
+console.log('theme-presets OK (4 presets x variants x 6 screens verified at 1440px)')

@@ -161,6 +161,32 @@ def _all_sent(fake_clients: list[FakeDiscordRestClient]) -> list[dict[str, Any]]
 # ---------------------------------------------------------------------------
 
 
+def test_task_report_delivered_in_chat_asks_nothing_from_the_person(tmp_path) -> None:
+    engine = _make_engine(tmp_path, "chat_only.db")
+    store = PulseStore(engine)
+    user_id = "user-chat-only"
+    pulse = store.ensure_primary(user_id)
+    report = store.create_initiative(
+        user_id, pulse.pulse_id, kind="discovery", title="Concluído: Sessão 4", dedupe_key="k-report",
+        state="ready", urgency="normal", metadata={"task_report": True, "informational_only": True},
+    )
+    # Not in the chat yet (delivery failed or chat is off): the workspace is the only place to see it.
+    assert report.to_dict()["chat_only"] is False
+    assert store.list_pulses(user_id)[0].awaiting_user_initiatives_count == 1
+
+    store.merge_initiative_metadata(user_id, report.initiative_id, {"chat_message_id": "msg-1"})
+    # A deliverable that waits for a review stays, even after it was announced in the chat.
+    store.create_initiative(
+        user_id, pulse.pulse_id, kind="code_preparation", title="Branch pronta", dedupe_key="k-review",
+        state="ready", urgency="normal", metadata={"chat_message_id": "msg-2"},
+    )
+
+    listed = store.list_pulses(user_id)[0]
+    assert listed.awaiting_user_initiatives_count == 1
+    assert listed.pending_initiatives_count == 1
+    assert store.get_initiative(user_id, report.initiative_id).to_dict()["chat_only"] is True
+
+
 def test_awaiting_user_initiatives_count_excludes_evaluating_and_running(tmp_path) -> None:
     engine = _make_engine(tmp_path, "counts.db")
     store = PulseStore(engine)

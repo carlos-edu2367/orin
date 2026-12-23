@@ -89,6 +89,16 @@ _ACTIVE_ORCHESTRATION_TURN_STATES = (
 _SQLITE_LOCK_RETRY_BACKOFFS: tuple[float, ...] = (0.05, 0.15, 0.35)
 
 
+def _not_chat_only_clause() -> Any:
+    """SQL counterpart of ``not PulseInitiative.chat_only``."""
+    raw = pulse_initiatives.c.metadata_json
+    payload = case((func.json_valid(raw) == 1, raw), else_="{}")
+    return or_(
+        func.coalesce(func.json_extract(payload, "$.informational_only"), 0) != 1,
+        func.trim(func.coalesce(func.json_extract(payload, "$.chat_message_id"), "")) == "",
+    )
+
+
 def _is_transient_sqlite_lock(exc: OperationalError) -> bool:
     """Detect transient SQLite lock/busy errors strictly from the driver exception ``exc.orig``."""
     orig = getattr(exc, "orig", None)
@@ -736,12 +746,14 @@ class PulseStore:
 
             pulse_ids = [str(r["pulse_id"]) for r in rows]
 
+            ready_for_user_expr = and_(
+                pulse_initiatives.c.state == "ready",
+                pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
+                _not_chat_only_clause(),
+            )
             awaiting_user_expr = or_(
                 pulse_initiatives.c.state == "awaiting_approval",
-                and_(
-                    pulse_initiatives.c.state == "ready",
-                    pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
-                ),
+                ready_for_user_expr,
             )
             pending_counts: dict[str, int] = {}
             awaiting_user_counts: dict[str, int] = {}
@@ -756,10 +768,7 @@ class PulseStore:
                     pulse_initiatives.c.pulse_id.in_(pulse_ids),
                     or_(
                         pulse_initiatives.c.state.in_(("evaluating", "running", "awaiting_approval")),
-                        and_(
-                            pulse_initiatives.c.state == "ready",
-                            pulse_initiatives.c.kind.notin_(("feed_item", "daily_digest")),
-                        ),
+                        ready_for_user_expr,
                     ),
                 )
                 .group_by(pulse_initiatives.c.pulse_id)

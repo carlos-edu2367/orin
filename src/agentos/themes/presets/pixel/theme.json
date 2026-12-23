@@ -1,43 +1,43 @@
 {
   "author": "Orin",
-  "description": "Moldura em 9 fatias, balões pixelados e paleta de console 16 bits, mantendo fonte limpa no texto corrido.",
+  "description": "Vale ao luar em pixel art, molduras de RPG, balões pixelados e letra de console 16 bits.",
   "images": {
     "app-background": {
-      "fit": "original",
-      "image": "asset:ab84ea5bb4c9949bb5a70c3a37b908f09a7b202b2cf7183f3f3f5796cf7accb5",
-      "opacity": 0.92,
+      "fit": "cover",
+      "image": "asset:8728c02315e9e64c5c81d80a33b1d0ce5950cb91d04e500cbcca6b0ecb68129b",
+      "opacity": 1,
       "position": {
-        "x": 0,
-        "y": 0
+        "x": 50,
+        "y": 60
       },
-      "repeat": "repeat",
+      "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.5
+        "strength": 0.6
       }
     },
     "chat-background": {
-      "fit": "original",
-      "image": "asset:76d6ab0e972152b81dd49b356d5c5324909553b93ee0f5953f93e057069038eb",
-      "opacity": 0.88,
+      "fit": "cover",
+      "image": "asset:8728c02315e9e64c5c81d80a33b1d0ce5950cb91d04e500cbcca6b0ecb68129b",
+      "opacity": 1,
       "position": {
-        "x": 0,
-        "y": 0
+        "x": 50,
+        "y": 60
       },
-      "repeat": "repeat",
+      "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.56
+        "strength": 0.8
       }
     },
     "empty-state": {
-      "image": "asset:f816d8d800eb05c1e85c73803fe1d44c302956686a8f1a4228676aab793d8f48",
-      "opacity": 0.94
+      "image": "asset:30ba61da684fb3666326cecc2c6a34d11eeec37a8bd6bc94bf19111adcd9ad23",
+      "opacity": 1
     },
     "home-hero": {
       "fit": "cover",
-      "image": "asset:3efe2118c5b51b7eeaf8ca70ff30df36ae69f8eb29f6ef4eb1ac17ab50218fe0",
-      "opacity": 0.96,
+      "image": "asset:10cfb7c651cfd66c546627b8336de61866a0f057fb0ff28a20d2c95150c160bd",
+      "opacity": 1,
       "position": {
         "x": 50,
         "y": 50
@@ -45,22 +45,22 @@
       "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.46
+        "strength": 0
       }
     },
     "mascot": {
-      "image": "asset:fa507624ca235cde983b2ad56858ece4766ed430d71715ab7b72f997139ca32f",
-      "opacity": 0.96
+      "image": "asset:a410d3acc4a964fc3660b4ab6be032116e152e8df6498b00c761d2bdce47c73b",
+      "opacity": 1
     },
     "sticker-bottom-right": {
-      "image": "asset:c03421ea94886857cbc937dabacb2037cafd934e6c1666d8f165e0747497e423",
-      "maxSize": 84,
-      "opacity": 0.46
+      "image": "asset:de5335eb5e77b169a10280f59040068fa529a727265819ec8ace749e86b8f97a",
+      "maxSize": 88,
+      "opacity": 0.8
     },
     "sticker-top-right": {
-      "image": "asset:2764300319dabe387192d37fbb548349af4d5386f86f565826018053255558af",
-      "maxSize": 100,
-      "opacity": 0.55
+      "image": "asset:a46d30f633f4e4fbf6f700cf37ed84b260e5e385bd6120cf0fb9b309ef1ca4ce",
+      "maxSize": 104,
+      "opacity": 0.8
     }
   },
   "layout": {
@@ -110,7 +110,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:f0f0b0f0e2367e48c1d9e8d84fb9968d114a2512271aa7c78cc85caf23224798",
+        "image": "asset:7757faaaf15f8f7900290f42041b07e96fcfac4519e9d5b2ab0331a9f8b4cefa",
         "repeat": "round",
         "slice": [
           8,
@@ -158,7 +158,7 @@
       },
       "color": "token:--orin-accent-ink",
       "frame": {
-        "image": "asset:f0f0b0f0e2367e48c1d9e8d84fb9968d114a2512271aa7c78cc85caf23224798",
+        "image": "asset:7757faaaf15f8f7900290f42041b07e96fcfac4519e9d5b2ab0331a9f8b4cefa",
         "repeat": "round",
         "slice": [
           8,
@@ -193,7 +193,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:e40c7b27dae53c136783deee03b998f6d55230354e66f1a9dd38f53e42822d9c",
+        "image": "asset:6b1e52ef973824e11867c66133ac57df8199860ba0c4c6a44338f6147137fb06",
         "repeat": "round",
         "slice": [
           10,
@@ -243,7 +243,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:f0f0b0f0e2367e48c1d9e8d84fb9968d114a2512271aa7c78cc85caf23224798",
+        "image": "asset:7757faaaf15f8f7900290f42041b07e96fcfac4519e9d5b2ab0331a9f8b4cefa",
         "repeat": "round",
         "slice": [
           8,
@@ -264,7 +264,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:e40c7b27dae53c136783deee03b998f6d55230354e66f1a9dd38f53e42822d9c",
+        "image": "asset:6b1e52ef973824e11867c66133ac57df8199860ba0c4c6a44338f6147137fb06",
         "repeat": "round",
         "slice": [
           10,
@@ -319,7 +319,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:e40c7b27dae53c136783deee03b998f6d55230354e66f1a9dd38f53e42822d9c",
+        "image": "asset:6b1e52ef973824e11867c66133ac57df8199860ba0c4c6a44338f6147137fb06",
         "repeat": "round",
         "slice": [
           10,
@@ -348,7 +348,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:f0f0b0f0e2367e48c1d9e8d84fb9968d114a2512271aa7c78cc85caf23224798",
+        "image": "asset:7757faaaf15f8f7900290f42041b07e96fcfac4519e9d5b2ab0331a9f8b4cefa",
         "repeat": "round",
         "slice": [
           8,
@@ -393,7 +393,7 @@
       },
       "color": "token:--orin-text-primary",
       "frame": {
-        "image": "asset:f0f0b0f0e2367e48c1d9e8d84fb9968d114a2512271aa7c78cc85caf23224798",
+        "image": "asset:7757faaaf15f8f7900290f42041b07e96fcfac4519e9d5b2ab0331a9f8b4cefa",
         "repeat": "round",
         "slice": [
           8,
@@ -431,23 +431,33 @@
       "stack": "mono"
     },
     "ui": {
-      "stack": "system"
+      "faces": [
+        {
+          "asset": "asset:d29abf817463fdba7e9e87fc954cfa2b60ea6534e8a79c46e858a0dc5aa6a6f6",
+          "style": "normal",
+          "weight": [
+            400,
+            400
+          ]
+        }
+      ],
+      "stack": "orin"
     }
   },
   "variants": {
     "dark": {
       "palette": {
         "accent": "#4ee6c8",
-        "background": "#141428",
-        "surface": "#1f213d",
-        "text": "#f6f1de"
+        "background": "#161338",
+        "surface": "#211c4e",
+        "text": "#f7f2ff"
       },
       "tokens": {
         "--orin-accent-ink": "#0b1e1d",
         "--orin-border-focus": "#4ee6c8",
-        "--orin-border-subtle": "#8c94c866",
-        "--orin-text-muted": "#adb2d6",
-        "--orin-text-secondary": "#d0d2eb",
+        "--orin-border-subtle": "#9a8ce066",
+        "--orin-text-muted": "#b5abdf",
+        "--orin-text-secondary": "#d5cdf3",
         "--orin-tint-violet-14": "#4ee6c824",
         "--orin-tint-violet-16": "#4ee6c829",
         "--orin-tint-violet-25": "#4ee6c840",
@@ -456,23 +466,23 @@
     },
     "light": {
       "palette": {
-        "accent": "#1c6e78",
-        "background": "#ede7d3",
-        "surface": "#fcf8ec",
-        "text": "#191d36"
+        "accent": "#5a3aa8",
+        "background": "#ebe5f8",
+        "surface": "#fbf9ff",
+        "text": "#1d1640"
       },
       "tokens": {
         "--orin-accent-ink": "#ffffff",
-        "--orin-border-focus": "#1c6e78",
-        "--orin-border-subtle": "#191d3645",
-        "--orin-text-muted": "#4e5478",
-        "--orin-text-secondary": "#383e5e",
-        "--orin-tint-violet-14": "#1c6e7824",
-        "--orin-tint-violet-16": "#1c6e7829",
-        "--orin-tint-violet-25": "#1c6e7840",
-        "--orin-tint-violet-28": "#1c6e7847"
+        "--orin-border-focus": "#5a3aa8",
+        "--orin-border-subtle": "#1d164045",
+        "--orin-text-muted": "#5a4e88",
+        "--orin-text-secondary": "#453a70",
+        "--orin-tint-violet-14": "#5a3aa824",
+        "--orin-tint-violet-16": "#5a3aa829",
+        "--orin-tint-violet-25": "#5a3aa840",
+        "--orin-tint-violet-28": "#5a3aa847"
       }
     }
   },
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

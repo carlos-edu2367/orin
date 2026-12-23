@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import tokensContract from '../../src/features/themes/contract/tokens.json'
 import {
+  checkContrast,
   compileTheme,
   contrastRatio,
   parseCssColor,
@@ -147,19 +148,20 @@ describe('theme engine — compileTheme', () => {
     })
     expect('data-theme-states' in compiled.attributes).toBe(false)
 
-    // Only @font-face blocks and one html[data-custom-theme][data-custom-theme][data-custom-theme] block
+    // Only @font-face blocks, the protected surfaces block and one triple-attribute html block
     const withoutFonts = compiled.css.replace(/@font-face\s*\{[^}]*\}\s*/g, '')
     expect(withoutFonts.trim()).toMatch(
-      /^html\[data-custom-theme\]\[data-custom-theme\]\[data-custom-theme\]\s*\{[\s\S]*\}$/,
+      /^(?:\[data-custom-theme\] \[data-orin-protected\]\[data-orin-protected\]\[data-theme\] \{[^{}]*\}\s*)?html\[data-custom-theme\]\[data-custom-theme\]\[data-custom-theme\]\s*\{[^{}]*\}$/,
     )
     expect(compiled.css).toContain('font-display: swap;')
     expect(compiled.css).toMatch(/font-family:\s*'orin-theme-[0-9a-f]{8}'/)
 
     const vars = extractEmittedVars(compiled.css)
-    // Every declaration inside the html block is a CSS custom property
-    const blockBody = withoutFonts.replace(/^[\s\S]*?\{/, '').replace(/\}\s*$/, '')
-    for (const line of blockBody.split('\n')) {
-      const t = line.trim()
+    // Every declaration inside both blocks is a CSS custom property
+    const blockBodies = [...withoutFonts.matchAll(/\{([^{}]*)\}/g)].map((match) => match[1])
+    expect(blockBodies).toHaveLength(2)
+    for (const declaration of blockBodies.flatMap((body) => body.split(';'))) {
+      const t = declaration.trim()
       if (!t) continue
       expect(t.startsWith('--')).toBe(true)
     }
@@ -689,5 +691,50 @@ describe('theme engine — compileTheme', () => {
     expect(lMid).toBeLessThan(lSoft)
     expect(lStrong).toBeGreaterThan(0.52)
     expect(lStrong).toBeLessThan(lMid)
+  })
+})
+
+describe('protected surface tokens', () => {
+  const PROTECTED_RE = /\[data-custom-theme\] \[data-orin-protected\]\[data-orin-protected\]\[data-theme\] \{([^}]*)\}/
+  const protectedVars = (css: string): Record<string, string> => {
+    const body = PROTECTED_RE.exec(css)?.[1]
+    if (!body) return {}
+    return Object.fromEntries(
+      body.split(';').filter(Boolean).map((decl) => [decl.slice(0, decl.indexOf(':')), decl.slice(decl.indexOf(':') + 1)]),
+    )
+  }
+
+  it('follows the palette and ignores token overrides that would hide the text', () => {
+    const base = makeBaseTheme()
+    const palette = { background: '#1b1512', surface: '#261e1a', text: '#f4eadc', accent: '#e59a58' }
+    const hostile = compileTheme(
+      { ...base, variants: { dark: { palette, tokens: { '--orin-text-primary': '#261e1a00', '--orin-accent-ink': '#e59a58' } } } },
+      'dark',
+      'general',
+      OPTIONS,
+    )
+    const vars = protectedVars(hostile.css)
+    expect(vars['--orin-surface-1']).toBe('#261e1a')
+    expect(vars['--orin-text-primary']).toBe('#f4eadc')
+    expect(vars['--orin-accent']).toBe('#e59a58')
+    expect(vars['--orin-accent-ink']).not.toBe('#e59a58')
+  })
+
+  it('keeps every checked pair readable, or emits nothing, for any palette', () => {
+    const shades = ['#000000', '#ffffff', '#ff00ff', '#00ff00', '#7f7f7f', '#0000ff']
+    for (const background of shades) {
+      for (const surface of shades) {
+        const compiled = compileTheme(
+          { ...makeBaseTheme(), variants: { dark: { palette: { background, surface, text: surface, accent: surface } } } },
+          'dark',
+          'general',
+          OPTIONS,
+        )
+        const vars = protectedVars(compiled.css)
+        if (Object.keys(vars).length > 0) {
+          expect(checkContrast(vars).ok, `${background} ${surface}`).toBe(true)
+        }
+      }
+    }
   })
 })

@@ -20,7 +20,7 @@ Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga
 
 ## O que um tema não pode mudar
 
-- Pedidos de permissão, aprovações, perguntas do agente, segredos e login mantêm a aparência do Orin.
+- Pedidos de permissão, aprovações, perguntas do agente, segredos e login seguem as cores e os cantos do tema, sempre com contraste corrigido. Peças, imagens, CSS e fontes de um pacote não chegam a eles.
 - Tamanho da fonte do chat, contraste das ferramentas e redução de movimento são escolhas da pessoa.
 - Não há vídeo, imagem animada, som, SVG nem carga de arquivos externos.
 
@@ -130,4 +130,4 @@ O Orin nunca usa o texto original. Ele gera um CSS novo só com o que é permiti
 
 ## Direitos sobre imagens e fontes
 
-Use arte sua ou com licença que permita o uso, e inclua a licença das fontes em `LICENSES/`. Os exemplos do Orin trazem arte original.
+Use arte sua ou com licença que permita o uso, e inclua a licença das fontes em `LICENSES/`. Os exemplos do Orin trazem arte original, criada com geração de imagem (fontes em `scripts/theme_art/`, montadas por `scripts/build_theme_presets.py`).

@@ -157,13 +157,13 @@ def test_preset_layout_moderation_and_identity() -> None:
 
         # Every preset uses rich visual slots with background veils for legibility.
         images = doc.get("images") or {}
-        for bg_slot in ("app-background", "chat-background", "home-hero"):
+        for bg_slot in ("app-background", "chat-background"):
             assert bg_slot in images, f"Preset {slug} missing images.{bg_slot}"
             veil = images[bg_slot].get("veil")
             assert isinstance(veil, dict) and veil.get("strength", 0) >= 0.45, (
                 f"Preset {slug} images.{bg_slot} needs sufficient veil for legibility"
             )
-        for fig_slot in ("mascot", "empty-state"):
+        for fig_slot in ("home-hero", "mascot", "empty-state"):
             assert fig_slot in images, f"Preset {slug} missing images.{fig_slot}"
         assert "sticker-top-right" in images or "sticker-bottom-right" in images
 

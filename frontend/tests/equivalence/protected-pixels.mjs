@@ -167,14 +167,20 @@ function countDiffPixels(imgA, imgB, { ignoreRect = null, cornerInset = 0 } = {}
 const NEUTRAL_THEME = {
   schemaVersion: 1,
   name: 'Neutro Base',
+  // Mesma paleta, fonte e forma do tema hostil: só isso pode chegar às superfícies protegidas.
   variants: {
     dark: {
-      palette: { background: '#101014', surface: '#141419', text: '#f4f3f8', accent: '#b4a4ef' },
+      palette: { background: '#ff00ff', surface: '#00ff00', text: '#ffff00', accent: '#00ffff' },
     },
     light: {
-      palette: { background: '#f2f0ec', surface: '#faf9f6', text: '#14121c', accent: '#6d28d9' },
+      palette: { background: '#ff00aa', surface: '#aaff00', text: '#0000ff', accent: '#ff5500' },
     },
   },
+  typography: {
+    ui: { stack: 'mono' },
+    code: { stack: 'serif' },
+  },
+  shape: { radius: 2, borderWidth: 4 },
 }
 
 /**
@@ -448,9 +454,9 @@ async function screenshotInsideElement(page, selector, insetPx = 0) {
 
 let browser
 try {
-  browser = await chromium.launch({ channel: 'msedge' })
+  browser = await chromium.launch({ channel: 'msedge', args: ['--disable-gpu'] })
 } catch {
-  browser = await chromium.launch()
+  browser = await chromium.launch({ args: ['--disable-gpu'] })
 }
 
 const failures = []
@@ -487,7 +493,8 @@ try {
 
       const dockNeutralBuf = await screenshotInsideElement(pNeutral, '#perm-dock')
       const dockHostileBuf = await screenshotInsideElement(pHostile, '#perm-dock')
-      const dockDiff = countDiffPixels(decodePng(dockNeutralBuf), decodePng(dockHostileBuf), { cornerInset: 14 })
+      // Raio do quadro: 24px em cima e 20px embaixo. Fora da curva aparece a página, não a superfície.
+      const dockDiff = countDiffPixels(decodePng(dockNeutralBuf), decodePng(dockHostileBuf), { cornerInset: 24 })
       if (dockDiff.diff !== 0) {
         failures.push(
           `[${variant}] Cenário 1: CodePermissionDock teve ${dockDiff.diff}/${dockDiff.total} pixels alterados sob sombra -24px do composer`,

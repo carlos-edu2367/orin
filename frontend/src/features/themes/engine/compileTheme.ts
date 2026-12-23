@@ -2,8 +2,8 @@
  * Compilador puro de temas personalizados do Orin (Pacote 2C).
  *
  * Gera:
- * - `css`: blocos `@font-face` (se houver) + um único bloco
- *   `html[data-custom-theme][data-custom-theme][data-custom-theme] { ... }` só com variáveis CSS.
+ * - `css`: blocos `@font-face` (se houver), o bloco das superfícies protegidas e o bloco
+ *   `html[data-custom-theme][data-custom-theme][data-custom-theme] { ... }`, os dois só com variáveis CSS.
  * - `attributes`: `data-custom-theme`, `data-theme-scope` e (se definido) `data-bubble-shape`, `data-bubble-tail`.
  * - `warnings`: avisos estruturados (borda oculta, contraste, textura ignorada, clamp de sombra).
  * - `colorScheme`: `'dark' | 'light'`.
@@ -71,13 +71,15 @@ import type {
  * Incremente sempre que mudar o CSS/atributos gerados, tokens derivados, contraste ou peças,
  * para invalidar caches compilados antigos gravados no localStorage.
  */
-export const THEME_COMPILER_VERSION = 1
+export const THEME_COMPILER_VERSION = 2
 
 export interface CompileThemeOptions {
   readonly id: string
   readonly assets: ThemeAssets
   readonly assetUrl: (name: string) => string
   readonly fixContrast: boolean
+  /** Fonts shipped by Orin (presets). A font from a package could draw other words, so it never reaches protected surfaces. */
+  readonly trustedFonts?: boolean
 }
 
 export interface ThemeCompileWarning {
@@ -1190,6 +1192,30 @@ function compileChrome(tokens: Record<string, string>, pageBg: Rgb): CompiledChr
   }
 }
 
+const PROTECTED_SHAPE_VAR_RE = /^--(?:orin-r-|orin-radius-|radius|orin-border-w)/
+
+/**
+ * Tokens for protected surfaces (permissions, approvals, secrets). They follow the theme, but come only from its four
+ * palette seeds with the contrast always corrected: token overrides, parts and images never reach them. When the
+ * palette cannot reach the minimum contrast, nothing is emitted and the surface keeps Orin's own colors.
+ */
+function compileProtectedBlock(
+  variant: ThemeVariantName,
+  rawVariant: ThemeVariant,
+  vars: Record<string, string>,
+  fontNames: readonly string[],
+): string {
+  const seeds: ThemeVariant = { palette: rawVariant.palette }
+  const fixed = fixContrast(deriveTokens(variant, seeds), undefined, undefined, { variantName: variant, variant: seeds })
+  if (!fixed.report.ok) return ''
+  const out: Record<string, string> = { ...fixed.tokens }
+  for (const [name, value] of Object.entries(vars)) {
+    if (PROTECTED_SHAPE_VAR_RE.test(name) || fontNames.includes(name)) out[name] = value
+  }
+  const declarations = Object.keys(out).sort().map((name) => `${name}:${out[name]};`).join('')
+  return `[data-custom-theme] [data-orin-protected][data-orin-protected][data-theme] {${declarations}}`
+}
+
 export function compileTheme(
   theme: ThemeDocument,
   variant: ThemeVariantName,
@@ -1307,6 +1333,7 @@ export function compileTheme(
   // 3. Monta o mapa único de variáveis CSS
   const vars: Record<string, string> = { ...tokens }
   const fontFaces: string[] = []
+  const protectedFontVars: string[] = []
 
   // Mascote na variante clara: substitui os tons pastéis fixos por acento mantendo luminosidade pastel
   if (variant === 'light') {
@@ -1342,10 +1369,14 @@ export function compileTheme(
       }
     }
     if (typo.ui !== undefined) {
-      vars['--orin-font-sans'] = compileFont('ui', typo.ui as ThemeFont, resolveAssetUrl, fontFaces)
+      const uiFont = typo.ui as ThemeFont
+      vars['--orin-font-sans'] = compileFont('ui', uiFont, resolveAssetUrl, fontFaces)
+      if (options.trustedFonts || uiFont.faces === undefined) protectedFontVars.push('--orin-font-sans')
     }
     if (typo.code !== undefined) {
-      const codeStack = compileFont('code', typo.code as ThemeFont, resolveAssetUrl, fontFaces)
+      const codeFont = typo.code as ThemeFont
+      const codeStack = compileFont('code', codeFont, resolveAssetUrl, fontFaces)
+      if (options.trustedFonts || codeFont.faces === undefined) protectedFontVars.push('--orin-font-mono', '--mono')
       vars['--orin-font-mono'] = codeStack
       vars['--mono'] = codeStack
     }
@@ -1378,7 +1409,8 @@ export function compileTheme(
   const sortedNames = Object.keys(vars).sort()
   const declarations = sortedNames.map((name) => `  ${name}: ${vars[name]};`).join('\n')
   const htmlBlock = `html[data-custom-theme][data-custom-theme][data-custom-theme] {\n${declarations}\n}`
-  const css = fontFaces.length > 0 ? `${fontFaces.join('\n\n')}\n\n${htmlBlock}\n` : `${htmlBlock}\n`
+  const protectedBlock = compileProtectedBlock(variant, rawVariant, vars, protectedFontVars)
+  const css = `${[...fontFaces, protectedBlock, htmlBlock].filter(Boolean).join('\n\n')}\n`
 
   const byteLength = new TextEncoder().encode(css).byteLength
   if (byteLength > MAX_CSS_BYTES) {

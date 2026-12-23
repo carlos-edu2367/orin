@@ -48,9 +48,11 @@ const FEED_FILTERS: ReadonlyArray<{
 ]
 
 export function filterPulseInitiatives(
-  items: readonly PulseInitiative[],
+  allItems: readonly PulseInitiative[],
   filter: PulseFeedFilter,
 ): PulseInitiative[] {
+  // Task reports live only in the chat, as a message.
+  const items = allItems.filter((item) => !item.chat_only)
   switch (filter) {
     case 'needs_attention':
       return items.filter(
@@ -82,7 +84,7 @@ export function filterPulseInitiatives(
       )
     case 'all':
     default:
-      return [...items]
+      return items
   }
 }
 
@@ -134,7 +136,7 @@ export function PulseInitiativeFeed({
       in_progress: filterPulseInitiatives(initiatives, 'in_progress').length,
       discoveries: filterPulseInitiatives(initiatives, 'discoveries').length,
       completed: filterPulseInitiatives(initiatives, 'completed').length,
-      all: initiatives.length,
+      all: filterPulseInitiatives(initiatives, 'all').length,
     }),
     [initiatives],
   )

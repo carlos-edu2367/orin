@@ -1,43 +1,43 @@
 {
   "author": "Orin",
-  "description": "Papel quente, cantos macios, textura suave de linho e tons terrosos para leitura confortável.",
+  "description": "Canto de leitura ilustrado, luz de fim de tarde, cantos macios e tons terrosos.",
   "images": {
     "app-background": {
       "fit": "cover",
-      "image": "asset:ad47272db4305f6be68c40a4cd3530d791be9a7faaa4495c3dc640a83f6eb4a6",
-      "opacity": 0.92,
+      "image": "asset:e107ce4e27350fc0185a91faa19a00daf0a92febbae13a7deb78c302ee9a701a",
+      "opacity": 1,
       "position": {
         "x": 50,
-        "y": 50
+        "y": 60
       },
       "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.48
+        "strength": 0.62
       }
     },
     "chat-background": {
-      "fit": "original",
-      "image": "asset:301f58d3702ccca5525c42fca3b0d8e43b1c2a28acb6acf7ceef437c5261b093",
-      "opacity": 0.88,
+      "fit": "cover",
+      "image": "asset:e107ce4e27350fc0185a91faa19a00daf0a92febbae13a7deb78c302ee9a701a",
+      "opacity": 1,
       "position": {
-        "x": 0,
-        "y": 0
+        "x": 50,
+        "y": 60
       },
-      "repeat": "repeat",
+      "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.54
+        "strength": 0.8
       }
     },
     "empty-state": {
-      "image": "asset:f428c43e82b5933a5420e23a9de22d6e525a55f7935e3c946440fade8aa5cd8c",
-      "opacity": 0.92
+      "image": "asset:43de667f707c2173f4a1ee93654c203091dfc41a8ffe051f9ad98822e69eb788",
+      "opacity": 1
     },
     "home-hero": {
       "fit": "cover",
-      "image": "asset:bc627e40e6f32b0a93501f3b4322343d1d37208f38ae3fad8d2924d31b2ac6da",
-      "opacity": 0.95,
+      "image": "asset:87dcc77e13b1323ba831991ed6d766f3605427c79a86440a7e5ffa9807fa90ad",
+      "opacity": 1,
       "position": {
         "x": 50,
         "y": 50
@@ -45,22 +45,22 @@
       "repeat": "no-repeat",
       "veil": {
         "color": "token:--orin-page-bg",
-        "strength": 0.46
+        "strength": 0
       }
     },
     "mascot": {
-      "image": "asset:3752876178dad007e81937cad01c6afe8320a835b61ea2c3ee1ae5469369d5a3",
-      "opacity": 0.95
+      "image": "asset:343c11acf6d45c781a71db0949fc54295ef96443b3682286eafe146f3f45de8d",
+      "opacity": 1
     },
     "sticker-bottom-right": {
-      "image": "asset:8864104da65712ff7dae4a0b6f2037cba0db5ef3e1b006efe89322023ec9c921",
+      "image": "asset:4c1fd55263981d528daefaec564a8a767358303fe0ef1c7928044ebf3d539ed7",
       "maxSize": 88,
-      "opacity": 0.3
+      "opacity": 0.8
     },
     "sticker-top-right": {
-      "image": "asset:ff82c9a5d7dc5940e9fefc476f607b91cf9fada60f7326932e521498a63e811b",
-      "maxSize": 124,
-      "opacity": 0.36
+      "image": "asset:e425c20c355142c68886e29bc8d258b1534270c66dd5aca0d40bb888a4c16ec8",
+      "maxSize": 104,
+      "opacity": 0.8
     }
   },
   "layout": {
@@ -392,5 +392,5 @@
       }
     }
   },
-  "version": "1.0.0"
+  "version": "2.0.0"
 }

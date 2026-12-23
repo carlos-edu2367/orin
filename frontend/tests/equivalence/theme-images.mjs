@@ -571,9 +571,9 @@ try {
     await page.waitForTimeout(300)
 
     const chatCheck = await page.evaluate((shas) => {
-      const chatBody = document.querySelector('.chat__body')
-      const chatBefore = chatBody ? getComputedStyle(chatBody, '::before') : null
-      const chatAfter = chatBody ? getComputedStyle(chatBody, '::after') : null
+      const chatRoot = document.querySelector('.canvas-stage > .chat')
+      const chatBefore = chatRoot ? getComputedStyle(chatRoot, '::before') : null
+      const chatAfter = chatRoot ? getComputedStyle(chatRoot, '::after') : null
       const assistantMascot = document.querySelector('.chat__assistant-mascot .orin-mascot')
       const assistantBefore = assistantMascot ? getComputedStyle(assistantMascot, '::before') : null
       const shellSticker = document.querySelector('.workspace-shell__canvas > .orin-theme-sticker--top-right')
