@@ -57,3 +57,13 @@ def test_orin_spec_bundles_the_example_themes() -> None:
     presets = SRC / "themes" / "presets"
     assert sorted(p.name for p in presets.iterdir()) == ["aconchegante", "manga", "neon", "pixel"]
     assert all((preset / "theme.json").is_file() for preset in presets.iterdir())
+
+
+def test_python_package_declares_the_theme_data_files() -> None:
+    """The server image runs `pip install .`; a data file missing from package-data breaks themes only there."""
+    import tomllib
+
+    patterns = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["agentos"]
+    declared = {path for pattern in patterns for path in SRC.glob(pattern)}
+    needed = {p for folder in ("contract", "presets") for p in (SRC / "themes" / folder).rglob("*") if p.is_file()}
+    assert needed - declared == set()

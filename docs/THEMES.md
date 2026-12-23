@@ -4,7 +4,7 @@ Um tema muda cores, fontes, forma das peças, imagens e layout do Orin. Ele pode
 
 ## Usar
 
-Abra **Configurações > Geral > Aparência**.
+Abra **Configurações > Geral e Aparência > Temas**.
 
 - **Aplicar** um exemplo ou um tema seu, ou escolher um tema para cada modo.
 - **Criar novo** ou **Editar** abre o editor ao lado do app, com abas de cores, peças, imagens, fontes, layout e CSS. Editar um exemplo cria uma cópia.
@@ -16,7 +16,7 @@ Também dá para pedir no chat: "faz um tema com essa imagem". O Orin cria a pro
 
 ### Se um tema atrapalhar
 
-Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga os temas na hora.
+Aperte `Ctrl+Alt+Shift+0` ou abra o app com `?theme=safe`. O modo seguro desliga os temas na hora, e um aviso no app oferece reativar, editar ou voltar ao visual padrão.
 
 ## O que um tema não pode mudar
 
@@ -41,6 +41,9 @@ meu-tema.orintheme          (zip)
 | Imagem | 10 MB e 4096px por lado |
 | Fonte | 2 MB, até 4 por tema, só WOFF2 |
 | `theme.json` / `theme.css` | 256 KB / 128 KB |
+| Imagens e fontes por tema | 48 arquivos e 36 MB somados |
+| Soma das imagens | 200 megapixels |
+| Licenças | 8 arquivos de até 256 KB |
 | Temas por usuário | 100 |
 
 As imagens são reencodadas e perdem os metadados. Um pacote com qualquer outro arquivo é recusado.
@@ -80,7 +83,15 @@ Uma cor é `#rgb`, `#rrggbb`, `#rrggbbaa` ou `token:--orin-accent`. Uma imagem o
 
 `app`, `sidebar`, `header`, `composer`, `button`, `button-primary`, `icon-button`, `tab`, `chip`, `badge`, `card`, `field`, `modal`, `popover`, `bubble-user`, `bubble-assistant`, `code-block` e `tool-card`.
 
-Conforme a peça, dá para mudar `background` (cor, gradiente ou textura), `color`, `radius`, `border`, `shadow` (até 3), `frame` (moldura por imagem) e `states` (`hover`, `active`, `focus`, `disabled`).
+Conforme a peça, dá para mudar `background` (cor, gradiente ou textura), `color`, `radius`, `border`, `shadow` (até 3), `frame` (moldura por imagem) e `states`. Os estados variam:
+
+| Peça | Estados |
+|---|---|
+| `button`, `button-primary`, `icon-button` | `hover`, `active`, `disabled` |
+| `tab`, `chip`, `card`, `bubble-user`, `bubble-assistant`, `tool-card` | `hover` |
+| `field` | `hover`, `focus`, `disabled` |
+
+As demais peças não têm estados.
 
 ```json
 "parts": {

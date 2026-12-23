@@ -70,6 +70,15 @@ no-binary-package = ["claude-agent-sdk"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# `pip install .` (deploy/Dockerfile.server) carries only .py files unless the data is declared here.
+[tool.setuptools.package-data]
+agentos = [
+    "themes/contract/*.json",
+    "themes/presets/*/theme.json",
+    "themes/presets/*/assets/*",
+    "themes/presets/*/LICENSES/*",
+]
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
