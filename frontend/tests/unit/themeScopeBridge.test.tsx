@@ -252,7 +252,7 @@ describe('ThemeScopeBridge, escopo por rota, cycleMode e modo seguro', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
   })
 
-  it('renderiza aviso protegido do modo seguro com Reativar e Voltar ao padrão (sem Editar até a onda 3)', async () => {
+  it('renderiza aviso protegido do modo seguro com Reativar, Voltar ao padrão e Editar para um tema da pessoa', async () => {
     const dualDetail = makeDetail('dual', makeDoc('Dual', true))
     const putCalls: unknown[] = []
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
@@ -304,8 +304,7 @@ describe('ThemeScopeBridge, escopo por rota, cycleMode e modo seguro', () => {
     const banner = await screen.findByTestId('theme-safe-mode-banner')
     expect(banner.hasAttribute('data-orin-protected')).toBe(true)
     expect(document.documentElement.hasAttribute('data-custom-theme')).toBe(false)
-    // Editar deve ficar oculto até a onda 3
-    expect(screen.queryByRole('button', { name: /editar|edit/i })).toBeNull()
+    expect(screen.getByTestId('theme-safe-mode-edit')).toBeInTheDocument()
 
     // Reativar volta o tema
     fireEvent.click(screen.getByTestId('theme-safe-mode-reactivate'))
