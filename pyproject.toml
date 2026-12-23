@@ -32,6 +32,8 @@ dependencies = [
     # Pipelines (YAML schema v1) parse with a restricted SafeLoader subclass;
     # skills frontmatter already imported it lazily via uvicorn[standard].
     "PyYAML>=6,<7",
+    # Free-form custom theme CSS allowlist filter (lazy-imported only when filtering CSS).
+    "tinycss2>=1.3,<2",
     # Windows does not ship the IANA database used by zoneinfo. Keep it in the
     # application package so schedules behave the same on every supported host.
     "tzdata>=2025.2,<2027",

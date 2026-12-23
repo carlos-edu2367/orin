@@ -44,6 +44,7 @@ from agentos.themes.state import (
     InvalidThemeReferenceError,
     ThemeState,
     ThemeStateRepository,
+    validate_css_sha256,
     validate_theme_ref,
 )
 from agentos.themes.store import MAX_THEMES_PER_USER, ThemeStore, user_themes_root
@@ -56,6 +57,7 @@ THEME_CLIENT_HEADER_VALUE = "1"
 # Streaming body limits enforced BEFORE accumulating in memory:
 # - Theme JSON + CSS + small envelope/escaping overhead (32 KB)
 MAX_THEME_PAYLOAD_BYTES = MAX_THEME_JSON_BYTES + MAX_THEME_CSS_BYTES + 32 * 1024
+MAX_CSS_CHECK_BODY_BYTES = MAX_THEME_CSS_BYTES + 32 * 1024
 MAX_SMALL_JSON_BYTES = 16 * 1024
 MAX_ASSET_BODY_BYTES = MAX_IMAGE_BYTES
 MAX_IMPORT_BODY_BYTES = MAX_PACKAGE_COMPRESSED_BYTES
@@ -65,6 +67,11 @@ _ASSET_SECURITY_HEADERS: dict[str, str] = {
     "Content-Security-Policy": "default-src 'none'; sandbox",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cache-Control": "private, max-age=31536000, immutable",
+}
+_CSS_SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "private, no-cache",
 }
 
 _CTRL_AND_BIDI_RE = re.compile(
@@ -527,6 +534,80 @@ def _format_draft_response(draft: dict[str, Any]) -> dict[str, Any]:
         "base_etag": draft["base_etag"],
         "assets": draft["assets"],
     }
+
+
+def _parse_css_check_body(raw_bytes: bytes) -> tuple[str | None, bool]:
+    if not raw_bytes or not raw_bytes.strip():
+        return None, False
+    parsed = _parse_json_strict(raw_bytes)
+    if not isinstance(parsed, dict):
+        raise ThemeValidationError(
+            [{"path": "", "message": "Request body must be a JSON object"}],
+            message="Request body must be a JSON object",
+        )
+    unknown = sorted(k for k in parsed.keys() if k not in {"css", "draft"})
+    if unknown:
+        raise ThemeValidationError(
+            [{"path": k, "message": f"Unknown field {k!r}"} for k in unknown],
+            message="Unknown fields in CSS check request body",
+        )
+    css_val = parsed.get("css")
+    if css_val is not None and not isinstance(css_val, str):
+        raise ThemeValidationError(
+            [{"path": "css", "message": "'css' must be a string or null"}],
+            message="'css' must be a string or null",
+        )
+    draft_val = parsed.get("draft", False)
+    if not isinstance(draft_val, bool):
+        raise ThemeValidationError(
+            [{"path": "draft", "message": "'draft' must be a boolean"}],
+            message="'draft' must be a boolean",
+        )
+    return css_val, draft_val
+
+
+def _parse_css_approve_body(raw_bytes: bytes) -> str:
+    if not raw_bytes or not raw_bytes.strip():
+        raise ThemeValidationError(
+            [{"path": "css_sha256", "message": "'css_sha256' is required"}],
+            message="'css_sha256' is required",
+        )
+    parsed = _parse_json_strict(raw_bytes)
+    if not isinstance(parsed, dict):
+        raise ThemeValidationError(
+            [{"path": "", "message": "Request body must be a JSON object"}],
+            message="Request body must be a JSON object",
+        )
+    unknown = sorted(k for k in parsed.keys() if k != "css_sha256")
+    if unknown:
+        raise ThemeValidationError(
+            [{"path": k, "message": f"Unknown field {k!r}"} for k in unknown],
+            message="Unknown fields in CSS approve request body",
+        )
+    raw_sha = parsed.get("css_sha256")
+    if not isinstance(raw_sha, str):
+        raise ThemeValidationError(
+            [{"path": "css_sha256", "message": "'css_sha256' must be a 64-character hex string"}],
+            message="'css_sha256' must be a 64-character hex string",
+        )
+    return validate_css_sha256(raw_sha, path="css_sha256")
+
+
+def _build_filtered_css_response(request: Request, css_text: str, etag_value: str) -> Response:
+    etag_header = _format_etag_header(etag_value)
+    headers = {**_CSS_SECURITY_HEADERS, "ETag": etag_header}
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match:
+        candidates = [normalize_etag(part) for part in if_none_match.split(",")]
+        if "*" in candidates or etag_value in candidates:
+            return Response(status_code=304, headers=headers)
+
+    return Response(
+        content=css_text.encode("utf-8"),
+        media_type="text/css; charset=utf-8",
+        headers=headers,
+    )
 
 
 def _build_asset_bytes_response(request: Request, content: bytes, media_type: str, asset_name: str) -> Response:
@@ -1085,6 +1166,202 @@ def register_theme_routes(
             return result
         asset_bytes, media_type = result
         return _build_asset_bytes_response(request, asset_bytes, media_type, asset_name)
+
+    @app.get("/v1/themes/{theme_id}/css/source")
+    async def get_theme_css_source(theme_id: str, request: Request) -> JSONResponse:
+        def _load_source() -> JSONResponse:
+            current = principal(request, mutable=False, purpose="themes.css.source")
+            store = ThemeStore(user_themes_root(current.user_id))
+            try:
+                store.get_theme(theme_id)
+                raw_css, css_sha256 = store.get_css(theme_id, draft=False)
+            except ThemeError as exc:
+                return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            return JSONResponse(
+                content={
+                    "css": raw_css or "",
+                    "css_sha256": css_sha256,
+                },
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                    "Cross-Origin-Resource-Policy": "same-origin",
+                },
+            )
+
+        return await run_in_threadpool(_load_source)
+
+    @app.get("/v1/themes/{theme_id}/css")
+    async def get_theme_css(theme_id: str, request: Request) -> Response:
+        def _load() -> tuple[str, str] | JSONResponse:
+            current = principal(request, mutable=False, purpose="themes.css.get")
+            store = ThemeStore(user_themes_root(current.user_id))
+            state_repo = _resolve_state_repo(services)
+            try:
+                doc = store.get_theme(theme_id)
+                raw_css, css_sha256 = store.get_css(theme_id, draft=False)
+            except ThemeError as exc:
+                return _theme_error_response(exc)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            if not css_sha256 or not raw_css:
+                return _error_response(404, "theme_css_not_found", "Theme has no active CSS")
+
+            try:
+                approved = state_repo.is_css_approved(current.user_id, theme_id, css_sha256)
+            except Exception:
+                return _error_response(500, "theme_state_error", "Failed to verify CSS approval state")
+
+            if not approved:
+                return _error_response(
+                    404,
+                    "theme_css_not_approved",
+                    "Theme CSS is not approved for the current hash",
+                )
+
+            from agentos.themes.css_filter import (
+                MAX_OUTPUT_CSS_BYTES,
+                compute_filtered_css_etag,
+                filter_theme_css,
+            )
+
+            try:
+                filtered = filter_theme_css(
+                    raw_css,
+                    theme_id,
+                    etag=doc["etag"],
+                    assets=doc["assets"],
+                )
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            if not filtered.ok or len(filtered.css.encode("utf-8")) > MAX_OUTPUT_CSS_BYTES:
+                return _error_response(
+                    404,
+                    "theme_css_not_available",
+                    "Theme CSS failed security filter limits",
+                )
+
+            etag_value = compute_filtered_css_etag(theme_id, css_sha256, filtered.css)
+            return filtered.css, etag_value
+
+        result = await run_in_threadpool(_load)
+        if isinstance(result, JSONResponse):
+            return result
+        css_text, etag_value = result
+        return _build_filtered_css_response(request, css_text, etag_value)
+
+    @app.post("/v1/themes/{theme_id}/css/check")
+    async def check_theme_css(theme_id: str, request: Request) -> JSONResponse:
+        current, rejected = await prepare_mutation(request, purpose="themes.css.check")
+        if rejected is not None or current is None:
+            return rejected  # type: ignore[return-value]
+
+        try:
+            raw_body = await _read_limited_body(request, MAX_CSS_CHECK_BODY_BYTES)
+        except _PayloadTooLargeError as exc:
+            return _error_response(413, "theme_payload_too_large", str(exc))
+
+        def _check() -> JSONResponse:
+            store = ThemeStore(user_themes_root(current.user_id))
+            try:
+                inline_css, use_draft = _parse_css_check_body(raw_body)
+                if inline_css is not None:
+                    doc = store.get_theme(theme_id)
+                    etag = doc["etag"]
+                    assets = doc["assets"]
+                    target_css = inline_css
+                else:
+                    etag, assets, target_css, _sha = store.get_css_check_context(
+                        theme_id, draft=use_draft
+                    )
+            except ThemeError as exc:
+                status = 400 if exc.code == "theme_invalid_json" else None
+                return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            from agentos.themes.css_filter import filter_theme_css
+
+            try:
+                filtered = filter_theme_css(
+                    target_css,
+                    theme_id,
+                    etag=etag,
+                    assets=assets,
+                )
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            payload = filtered.to_check_dict()
+            if inline_css is None:
+                payload["source"] = target_css
+            return JSONResponse(
+                payload,
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        return await run_in_threadpool(_check)
+
+    @app.post("/v1/themes/{theme_id}/css/approve")
+    async def approve_theme_css(theme_id: str, request: Request) -> JSONResponse:
+        current, rejected = await prepare_mutation(request, purpose="themes.css.approve")
+        if rejected is not None or current is None:
+            return rejected  # type: ignore[return-value]
+
+        try:
+            raw_body = await _read_limited_body(request, MAX_SMALL_JSON_BYTES)
+        except _PayloadTooLargeError as exc:
+            return _error_response(413, "theme_payload_too_large", str(exc))
+
+        def _approve() -> JSONResponse:
+            store = ThemeStore(user_themes_root(current.user_id))
+            try:
+                doc = store.get_theme(theme_id)
+                requested_sha = _parse_css_approve_body(raw_body)
+            except ThemeError as exc:
+                status = 400 if exc.code == "theme_invalid_json" else None
+                return _theme_error_response(exc, status_override=status)
+            except Exception as exc:
+                return _unexpected_error_response(exc)
+
+            current_sha = doc.get("css_sha256")
+            if not isinstance(current_sha, str) or current_sha != requested_sha:
+                return _error_response(
+                    409,
+                    "theme_conflict",
+                    "Provided css_sha256 does not match the current published theme CSS",
+                    problems=[
+                        {
+                            "path": "css_sha256",
+                            "message": "Hash does not match current published CSS",
+                        }
+                    ],
+                    extra_error={
+                        "current_css_sha256": current_sha,
+                        "etag": doc["etag"],
+                    },
+                )
+
+            state_repo = _resolve_state_repo(services)
+            try:
+                state_repo.approve_css(current.user_id, theme_id, requested_sha)
+            except InvalidThemeReferenceError as exc:
+                return _theme_error_response(exc, status_override=422)
+            except Exception:
+                return _error_response(500, "theme_state_error", "Failed to record CSS approval")
+
+            doc = _apply_css_approval(doc, user_id=current.user_id, state_repo=state_repo, is_summary=False)
+            return JSONResponse(doc, headers={"ETag": _format_etag_header(doc["etag"])})
+
+        return await run_in_threadpool(_approve)
 
     @app.get("/v1/themes/{theme_id}/export")
     async def export_theme(theme_id: str, request: Request) -> Response:

@@ -1126,6 +1126,23 @@ class ThemeStore:
             _theme, css, _etag, css_sha, _upd = self._load_published_unlocked(clean_id, theme_dir)
             return css, css_sha
 
+    def get_css_check_context(
+        self, theme_id: str, *, draft: bool = False
+    ) -> tuple[str, dict[str, Any], str, str | None]:
+        """Atomically read (etag, assets, raw_css_text, css_sha256) under a single theme lock."""
+        clean_id = self._validate_theme_id(theme_id)
+        self._assert_theme_dir_candidate(clean_id)
+        with self._theme_lock(clean_id):
+            theme_dir = self._theme_dir(clean_id, must_exist=True)
+            _theme, pub_css, pub_etag, pub_css_sha, _upd = self._load_published_unlocked(clean_id, theme_dir)
+            assets = self._inspect_assets_unlocked(theme_dir, write_cache=True)
+            if draft:
+                draft_loaded = self._load_draft_unlocked(clean_id, theme_dir)
+                if draft_loaded is None:
+                    raise ThemeNotFoundError(f"Theme {clean_id!r} has no draft")
+                return draft_loaded[2], assets, draft_loaded[1], draft_loaded[3]
+            return pub_etag, assets, pub_css, pub_css_sha
+
     def create_theme_with_files(
         self,
         theme: Mapping[str, Any] | bytes | bytearray | str,

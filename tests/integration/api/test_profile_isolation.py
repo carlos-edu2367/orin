@@ -158,13 +158,17 @@ OWNED = {
     ("DELETE", "/v1/discord/pulse-routes/{pulse_id}"),
     ("DELETE", "/v1/mobile/push/register/{device_id}"),
     ("GET", "/v1/mobile/notifications/{notification_event_id}"),
-    # Custom themes (Wave 2B): per-user theme files, assets, drafts and export.
+    # Custom themes (Wave 2B & Wave 4B): per-user theme files, assets, CSS, drafts and export.
     ("GET", "/v1/themes/{theme_id}"),
     ("PUT", "/v1/themes/{theme_id}"),
     ("DELETE", "/v1/themes/{theme_id}"),
     ("POST", "/v1/themes/{theme_id}/duplicate"),
     ("POST", "/v1/themes/{theme_id}/assets"),
     ("GET", "/v1/themes/{theme_id}/assets/{asset_name}"),
+    ("GET", "/v1/themes/{theme_id}/css"),
+    ("GET", "/v1/themes/{theme_id}/css/source"),
+    ("POST", "/v1/themes/{theme_id}/css/check"),
+    ("POST", "/v1/themes/{theme_id}/css/approve"),
     ("GET", "/v1/themes/{theme_id}/export"),
     ("GET", "/v1/themes/{theme_id}/draft"),
     ("PUT", "/v1/themes/{theme_id}/draft"),
